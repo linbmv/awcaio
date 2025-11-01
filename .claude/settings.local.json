@@ -32,7 +32,8 @@
       "Bash(xargs kill -9)",
       "Bash(taskkill /F /IM node.exe)",
       "Bash(kill -9 750 731)",
-      "Bash(PORT=3004 npm start)"
+      "Bash(PORT=3004 npm start)",
+      "Bash(time curl -s \"http://localhost:3004/api/daily-plan?date=2025-11-01&type=reading\")"
     ],
     "deny": [],
     "ask": []

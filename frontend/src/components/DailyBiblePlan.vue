@@ -1,7 +1,19 @@
 <template>
-  <div v-if="readingPlan" class="daily-bible-plan">
-    <div class="reading-plan">
+  <div class="daily-bible-plan">
+    <!-- 显示加载状态 -->
+    <div v-if="loading" class="loading">
+      <div class="loading-spinner"></div>
+      <span class="loading-text">正在加载读经计划...</span>
+    </div>
+
+    <!-- 显示读经计划 -->
+    <div v-else-if="readingPlan" class="reading-plan">
       <span class="content">❤️{{ currentYear }}读经计划❤️ {{ formatDate(readingPlan.date) }} {{ readingPlanChapters }}</span>
+    </div>
+
+    <!-- 无数据状态 -->
+    <div v-else class="no-data">
+      <span>暂无读经计划</span>
     </div>
   </div>
 </template>
@@ -83,8 +95,38 @@ export default {
   font-size: 14px;
   line-height: 1.4;
   box-sizing: border-box;
+  min-height: 60px;
 }
 
+/* 加载状态 */
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #7f8c8d;
+}
+
+.loading-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid #e0e0e0;
+  border-top: 2px solid #3498db;
+  border-radius: 50%;
+  animation: spin 1s linear infinite;
+}
+
+.loading-text {
+  font-size: 14px;
+  color: #7f8c8d;
+}
+
+@keyframes spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+/* 读经计划 */
 .reading-plan {
   display: inline-flex;
   flex-wrap: wrap;
@@ -99,5 +141,14 @@ export default {
   font-weight: normal;
   word-wrap: break-word;
   white-space: normal;
+}
+
+/* 无数据状态 */
+.no-data {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #95a5a6;
+  font-size: 14px;
 }
 </style>
