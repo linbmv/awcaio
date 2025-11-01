@@ -1,7 +1,7 @@
 <template>
   <div v-if="readingPlan" class="daily-bible-plan">
     <div class="reading-plan">
-      <span class="content">❤️2025读经计划❤️ {{ formatDate(readingPlan.date) }} {{ readingPlanChapters }}</span>
+      <span class="content">❤️{{ currentYear }}读经计划❤️ {{ formatDate(readingPlan.date) }} {{ readingPlanChapters }}</span>
     </div>
   </div>
 </template>
@@ -14,6 +14,11 @@ export default {
   setup() {
     const readingPlan = ref(null)
     const loading = ref(false)
+
+    // 计算属性：获取当前年份
+    const currentYear = computed(() => {
+      return new Date().getFullYear()
+    })
 
     // 计算属性：格式化日期
     const formatDate = (dateStr) => {
@@ -58,6 +63,7 @@ export default {
 
     return {
       readingPlan,
+      currentYear,
       formatDate,
       readingPlanChapters,
       loading
