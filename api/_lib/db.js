@@ -93,6 +93,9 @@ initEdgeConfig();
 // Redis键名常量
 const USERS_KEY = 'bible-reading-users';
 const CONFIG_KEY = 'bible-reading-config';
+const BIBLE_READING_PLANS_KEY = 'bible-reading-plans';
+const SAINT_CALENDAR_KEY = 'saint-calendar';
+const USER_READING_STATUS_KEY = 'user-reading-status';
 
 // GitHub Gist配置
 const GIST_ID = process.env.GIST_ID;
@@ -470,6 +473,94 @@ const db = {
     } catch (error) {
       console.error('更新重置时间失败:', error);
       throw error;
+    }
+  },
+
+  // 读取读经计划
+  async getBibleReadingPlan(date) {
+    if (redisConnected) {
+      try {
+        const planStr = await redisClient.get(`${BIBLE_READING_PLANS_KEY}:${date}`);
+        return planStr ? JSON.parse(planStr) : null;
+      } catch (error) {
+        console.error('从Redis读取读经计划失败:', error);
+      }
+    }
+    // 后备方案：从Gist或其他存储读取
+    return null;
+  },
+
+  // 读取圣徒日历
+  async getSaintCalendar(date) {
+    if (redisConnected) {
+      try {
+        const calendarStr = await redisClient.get(`${SAINT_CALENDAR_KEY}:${date}`);
+        return calendarStr ? JSON.parse(calendarStr) : null;
+      } catch (error) {
+        console.error('从Redis读取圣徒日历失败:', error);
+      }
+    }
+    // 后备方案
+    return null;
+  },
+
+  // 更新用户读经状态
+  async updateUserReadingStatus(userId, date, status) {
+    if (redisConnected) {
+      try {
+        const key = `${USER_READING_STATUS_KEY}:${userId}:${date}`;
+        await redisClient.setex(key, 86400 * 30, JSON.stringify(status)); // 保存30天
+        return status;
+      } catch (error) {
+        console.error('更新用户读经状态失败:', error);
+      }
+    }
+    // 后备方案
+    return null;
+  },
+
+  // 获取用户读经状态
+  async getUserReadingStatus(userId, date) {
+    if (redisConnected) {
+      try {
+        const key = `${USER_READING_STATUS_KEY}:${userId}:${date}`;
+        const statusStr = await redisClient.get(key);
+        return statusStr ? JSON.parse(statusStr) : null;
+      } catch (error) {
+        console.error('从Redis获取用户读经状态失败:', error);
+      }
+    }
+    // 后备方案
+    return null;
+  },
+
+  // 批量保存一年的读经计划
+  async saveBibleReadingPlans(plans) {
+    if (redisConnected) {
+      try {
+        for (const plan of plans) {
+          await redisClient.setex(`${BIBLE_READING_PLANS_KEY}:${plan.date}`, 86400 * 366, JSON.stringify(plan));
+        }
+        return { success: true, count: plans.length };
+      } catch (error) {
+        console.error('保存读经计划失败:', error);
+        throw error;
+      }
+    }
+  },
+
+  // 批量保存一年的圣徒日历
+  async saveSaintCalendar(calendar) {
+    if (redisConnected) {
+      try {
+        for (const item of calendar) {
+          await redisClient.setex(`${SAINT_CALENDAR_KEY}:${item.date}`, 86400 * 366, JSON.stringify(item));
+        }
+        return { success: true, count: calendar.length };
+      } catch (error) {
+        console.error('保存圣徒日历失败:', error);
+        throw error;
+      }
     }
   }
 };

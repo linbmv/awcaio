@@ -14,7 +14,18 @@
       "Read(//c/Users/LinHome/Documents/Github/**)",
       "Bash(npm run build-frontend)",
       "Bash(npm install baileys)",
-      "Bash(node -e \"console.log(JSON.parse(require(''fs'').readFileSync(''vercel.json'', ''utf8'')));\")"
+      "Bash(node -e \"console.log(JSON.parse(require(''fs'').readFileSync(''vercel.json'', ''utf8'')));\")",
+      "Bash(redis-cli:*)",
+      "Bash(node:*)",
+      "Bash(curl:*)",
+      "Bash(PORT=3004 npm run dev)",
+      "Bash(netstat -tulpn)",
+      "Bash(PORT=3005 npm run dev)",
+      "Bash(PORT=3006 npm run dev)",
+      "Bash(PORT=3007 npm run dev)",
+      "Bash(pkill -f \"PORT=3007 npm run dev\")",
+      "Bash(PORT=3008 npm run dev)",
+      "Bash(npm install puppeteer)"
     ],
     "deny": [],
     "ask": []

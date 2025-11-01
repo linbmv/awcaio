@@ -10,10 +10,10 @@
     <!-- 头部 -->
     <header>
       <h1>泛亚中文读经</h1>
-      <div class="reading-plan" id="readingPlan">
-        {{ readingPlan }}
-      </div>
     </header>
+
+    <!-- 每日读经计划 -->
+    <DailyBiblePlan />
 
     <!-- 添加用户按钮 -->
     <button class="add-user-btn" @click="showAddUserModal = true">+</button>
@@ -71,6 +71,7 @@ import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
+import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
@@ -85,7 +86,6 @@ const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
-const readingPlan = ref('')
 const liveStatistics = ref('')
 
 // 检查本地存储的密码
@@ -97,7 +97,6 @@ onMounted(async () => {
     if (isValid) {
       isAuthenticated.value = true
       await userStore.fetchUsers()
-      await loadReadingPlan()
     } else {
       // 如果存储的密码无效，清除它
       localStorage.removeItem('appPassword')
@@ -127,7 +126,6 @@ async function handleLogin(inputPassword) {
     localStorage.setItem('appPassword', inputPassword)
     isAuthenticated.value = true
     await userStore.fetchUsers()
-    await loadReadingPlan()
   } else {
     alert('密码错误，请重试')
   }
@@ -141,19 +139,6 @@ async function verifyPassword(password) {
   } catch (error) {
     console.error('密码验证失败:', error)
     return false
-  }
-}
-
-// 读经计划
-async function loadReadingPlan() {
-  try {
-    const response = await fetch('https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt')
-    let text = await response.text()
-    text = text.replace(/[\r\n]+/g, ' ').trim()
-    readingPlan.value = text
-  } catch (error) {
-    console.error('获取读经计划失败:', error)
-    readingPlan.value = '获取读经计划失败'
   }
 }
 

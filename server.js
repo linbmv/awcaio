@@ -215,6 +215,133 @@ app.post('/api/test-cron', async (req, res) => {
     }
 });
 
+// 新增API路由 - 在SPA路由之前
+// 每日读经计划API
+app.get('/api/daily-plan', async (req, res) => {
+    try {
+        const { date, type } = req.query;
+
+        if (!date) {
+            return res.status(400).json({ error: '缺少日期参数' });
+        }
+
+        let result;
+        if (type === 'reading') {
+            result = await dbModule.getBibleReadingPlan(date);
+        } else if (type === 'calendar') {
+            result = await dbModule.getSaintCalendar(date);
+        } else {
+            // 返回完整的每日内容
+            const readingPlan = await dbModule.getBibleReadingPlan(date);
+            const saintCalendar = await dbModule.getSaintCalendar(date);
+            result = { readingPlan, saintCalendar };
+        }
+
+        if (!result) {
+            return res.status(404).json({ error: '未找到指定日期的内容' });
+        }
+
+        res.status(200).json(result);
+    } catch (error) {
+        console.error('获取每日计划失败:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+// 用户读经状态API
+app.get('/api/user-reading-status', async (req, res) => {
+    try {
+        const { date } = req.query;
+        const userId = req.headers['user-id']; // 从请求头获取用户ID
+
+        if (!userId || !date) {
+            return res.status(400).json({ error: '缺少用户ID或日期参数' });
+        }
+
+        const status = await dbModule.getUserReadingStatus(userId, date);
+        res.status(200).json(status || { is_read: false });
+    } catch (error) {
+        console.error('获取用户读经状态失败:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+app.post('/api/user-reading-status', async (req, res) => {
+    try {
+        const { date } = req.body;
+        const userId = req.headers['user-id']; // 从请求头获取用户ID
+
+        if (!userId || !date) {
+            return res.status(400).json({ error: '缺少用户ID或日期参数' });
+        }
+
+        const status = await dbModule.updateUserReadingStatus(userId, date, {
+            is_read: true,
+            read_time: new Date().toISOString()
+        });
+
+        res.status(200).json(status);
+    } catch (error) {
+        console.error('更新用户读经状态失败:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+// 管理员内容管理API
+app.post('/api/admin/content', async (req, res) => {
+    // 验证管理员权限
+    const authHeader = req.headers['authorization'];
+    if (authHeader !== `Bearer ${process.env.ADMIN_SECRET}`) {
+        return res.status(401).json({ error: '未授权的访问' });
+    }
+
+    try {
+        // 批量导入读经计划
+        if (req.body.type === 'bible-reading-plans') {
+            const result = await dbModule.saveBibleReadingPlans(req.body.data);
+            return res.status(200).json(result);
+        }
+
+        // 批量导入圣徒日历
+        if (req.body.type === 'saint-calendar') {
+            const result = await dbModule.saveSaintCalendar(req.body.data);
+            return res.status(200).json(result);
+        }
+
+        res.status(400).json({ error: '无效的请求' });
+    } catch (error) {
+        console.error('管理员内容管理错误:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+app.get('/api/admin/content', async (req, res) => {
+    // 验证管理员权限
+    const authHeader = req.headers['authorization'];
+    if (authHeader !== `Bearer ${process.env.ADMIN_SECRET}`) {
+        return res.status(401).json({ error: '未授权的访问' });
+    }
+
+    try {
+        // 获取特定日期的读经计划
+        if (req.query.type === 'bible-reading-plan' && req.query.date) {
+            const plan = await dbModule.getBibleReadingPlan(req.query.date);
+            return res.status(200).json(plan || {});
+        }
+
+        // 获取特定日期的圣徒日历
+        if (req.query.type === 'saint-calendar' && req.query.date) {
+            const calendar = await dbModule.getSaintCalendar(req.query.date);
+            return res.status(200).json(calendar || {});
+        }
+
+        res.status(400).json({ error: '无效的请求' });
+    } catch (error) {
+        console.error('管理员内容管理错误:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
 // SPA路由 - 在所有API路由之后
 app.get('*', (req, res) => {
     res.sendFile(path.join(__dirname, 'frontend/dist', 'index.html'));

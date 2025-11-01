@@ -132,6 +132,222 @@ const db = {
       console.error('更新重置时间失败:', error);
       throw error;
     }
+  },
+
+  // 读取读经计划
+  async getBibleReadingPlan(date) {
+    try {
+      // 首先尝试从保存的文件读取
+      const tempDir = path.join(__dirname, '..', 'temp');
+      const filePath = path.join(tempDir, 'reading-plans.json');
+
+      if (fsSync.existsSync(filePath)) {
+        const content = await fs.readFile(filePath, 'utf8');
+        const plans = JSON.parse(content);
+        // 查找特定日期的计划
+        const plan = plans.find(p => p.date === date || p.id === date);
+        if (plan) {
+          return plan;
+        }
+      }
+
+      // 如果没有找到，返回生成的示例数据
+      return this._generateSampleReadingPlan(date);
+    } catch (error) {
+      console.error('获取读经计划失败:', error);
+      return this._generateSampleReadingPlan(date);
+    }
+  },
+
+  // 读取圣徒日历
+  async getSaintCalendar(date) {
+    try {
+      // 首先尝试从保存的文件读取
+      const tempDir = path.join(__dirname, '..', 'temp');
+      const filePath = path.join(tempDir, 'saint-calendar.json');
+
+      if (fsSync.existsSync(filePath)) {
+        const content = await fs.readFile(filePath, 'utf8');
+        const calendar = JSON.parse(content);
+        // 查找特定日期的日历
+        const item = calendar.find(c => c.date === date || c.id === date);
+        if (item) {
+          return item;
+        }
+      }
+
+      // 如果没有找到，返回生成的示例数据
+      return this._generateSampleSaintCalendar(date);
+    } catch (error) {
+      console.error('获取圣徒日历失败:', error);
+      return this._generateSampleSaintCalendar(date);
+    }
+  },
+
+  // 更新用户读经状态
+  async updateUserReadingStatus(userId, date, status) {
+    try {
+      // 简化实现：将状态保存到内存或本地存储
+      // 替换冒号为下划线以避免Windows文件系统问题
+      const key = `reading-status_${userId}_${date}`;
+      await this._writeToFile(key, JSON.stringify(status));
+      return status;
+    } catch (error) {
+      console.error('更新用户读经状态失败:', error);
+      return null;
+    }
+  },
+
+  // 获取用户读经状态
+  async getUserReadingStatus(userId, date) {
+    try {
+      // 简化实现：从内存或本地存储读取状态
+      // 替换冒号为下划线以避免Windows文件系统问题
+      const key = `reading-status_${userId}_${date}`;
+      try {
+        const content = await this._readFromFile(key);
+        return content ? JSON.parse(content) : null;
+      } catch (fileError) {
+        // 文件不存在或读取失败，返回默认值
+        return null;
+      }
+    } catch (error) {
+      console.error('获取用户读经状态失败:', error);
+      return null;
+    }
+  },
+
+  // 批量保存一年的读经计划
+  async saveBibleReadingPlans(plans) {
+    try {
+      console.log('接收到的计划数据:', plans.length, '条');
+      // 简化实现：写入临时目录
+      const tempDir = path.join(__dirname, '..', 'temp');
+      if (!fsSync.existsSync(tempDir)) {
+        fsSync.mkdirSync(tempDir, { recursive: true });
+      }
+
+      // 如果传入的是包装对象，则提取 data 数组
+      let plansArray = plans;
+      if (plans.data && Array.isArray(plans.data)) {
+        plansArray = plans.data;
+      }
+
+      console.log('保存计划数据:', plansArray.length, '条');
+      await fs.writeFile(
+        path.join(tempDir, 'reading-plans.json'),
+        JSON.stringify(plansArray, null, 2),
+        'utf8'
+      );
+      return { success: true, count: plansArray.length };
+    } catch (error) {
+      console.error('保存读经计划失败:', error);
+      throw error;
+    }
+  },
+
+  // 批量保存一年的圣徒日历
+  async saveSaintCalendar(calendar) {
+    try {
+      console.log('接收到的日历数据:', calendar.length, '条');
+      // 简化实现：写入临时目录
+      const tempDir = path.join(__dirname, '..', 'temp');
+      if (!fsSync.existsSync(tempDir)) {
+        fsSync.mkdirSync(tempDir, { recursive: true });
+      }
+
+      // 如果传入的是包装对象，则提取 data 数组
+      let calendarArray = calendar;
+      if (calendar.data && Array.isArray(calendar.data)) {
+        calendarArray = calendar.data;
+      }
+
+      console.log('保存日历数据:', calendarArray.length, '条');
+      await fs.writeFile(
+        path.join(tempDir, 'saint-calendar.json'),
+        JSON.stringify(calendarArray, null, 2),
+        'utf8'
+      );
+      return { success: true, count: calendarArray.length };
+    } catch (error) {
+      console.error('保存圣徒日历失败:', error);
+      throw error;
+    }
+  },
+
+  // 内部辅助函数
+  _generateSampleReadingPlan(date) {
+    const d = new Date(date);
+    const month = d.getMonth() + 1;
+    const day = d.getDate();
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const weekday = weekdays[d.getDay()];
+
+    return {
+      id: date,
+      date: date,
+      content: `❤️2025读经计划❤️\n${month}月${day}日 (${weekday})\n创世记1-2章\n马太福音1章`,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+  },
+
+  _generateSampleSaintCalendar(date) {
+    const d = new Date(date);
+    const month = d.getMonth() + 1;
+    const day = d.getDate();
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const weekday = weekdays[d.getDay()];
+
+    return {
+      id: date,
+      date: date,
+      verse: '「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）',
+      content: `🌹圣徒日历 ${month}.${day}🌹\n\n「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）\n\n基督徒的服事不是基于一时的冲动，而是建立在稳固的根基上。我们的服事有永恒的价值，因为是在主里面进行的。`,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+  },
+
+  async _writeToFile(key, content) {
+    try {
+      const tempDir = path.join(__dirname, '..', 'temp');
+      console.log('创建temp目录:', tempDir);
+      if (!fsSync.existsSync(tempDir)) {
+        console.log('目录不存在，正在创建...');
+        fsSync.mkdirSync(tempDir, { recursive: true, mode: 0o777 });
+        console.log('目录创建成功');
+      } else {
+        console.log('目录已存在');
+      }
+      const filePath = path.join(tempDir, `${key}.json`);
+      console.log('写入文件路径:', filePath);
+      await fs.writeFile(filePath, content, 'utf8');
+      console.log('文件写入成功');
+    } catch (error) {
+      console.error('写入文件失败:', error);
+      throw error;
+    }
+  },
+
+  async _readFromFile(key) {
+    try {
+      const tempDir = path.join(__dirname, '..', 'temp');
+      console.log('读取文件目录:', tempDir);
+      if (!fsSync.existsSync(tempDir)) {
+        console.log('目录不存在，返回null');
+        return null;
+      }
+      const filePath = path.join(tempDir, `${key}.json`);
+      console.log('读取文件路径:', filePath);
+      const content = await fs.readFile(filePath, 'utf8');
+      console.log('文件读取成功');
+      return content;
+    } catch (error) {
+      console.error('读取文件失败:', error);
+      // 不抛出错误，而是返回null，表示文件不存在
+      return null;
+    }
   }
 };
 

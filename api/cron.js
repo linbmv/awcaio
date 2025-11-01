@@ -1,5 +1,6 @@
 // api/cron.js - 定时任务
 import { db } from './_lib/db.js';
+import { generateStatisticsText } from './_lib/utils.js';
 
 export default async function handler(req, res) {
   // Vercel Cron 通常使用 GET 请求
@@ -27,6 +28,13 @@ export default async function handler(req, res) {
   try {
     console.log('开始执行定时任务 at', new Date().toISOString());
 
+    // 获取当前日期的读经计划和圣徒日历
+    const today = new Date();
+    const todayStr = today.toISOString().split('T')[0]; // YYYY-MM-DD
+
+    const readingPlan = await db.getBibleReadingPlan(todayStr);
+    const saintCalendar = await db.getSaintCalendar(todayStr);
+
     // 获取所有用户和配置
     const users = await db.getUsers();
     console.log(`获取到 ${users.length} 个用户`);
@@ -35,6 +43,32 @@ export default async function handler(req, res) {
     const maxUnreadDays = config.maxUnreadDays || 7;
     console.log(`最大未读天数配置: ${maxUnreadDays}`);
 
+    // 发送到指定的三个WhatsApp群组
+    if (readingPlan && saintCalendar) {
+      const whatsappGroups = [
+        process.env.WHATSAPP_GROUP_1,
+        process.env.WHATSAPP_GROUP_2,
+        process.env.WHATSAPP_GROUP_3
+      ];
+
+      for (const group of whatsappGroups) {
+        if (group) {
+          try {
+            // 发送读经计划
+            await sendWhatsAppMessage(group, readingPlan.content);
+            console.log(`读经计划已发送到群组: ${group}`);
+
+            // 发送圣徒日历
+            await sendWhatsAppMessage(group, saintCalendar.content);
+            console.log(`圣徒日历已发送到群组: ${group}`);
+          } catch (sendError) {
+            console.error(`发送到群组 ${group} 失败:`, sendError);
+          }
+        }
+      }
+    }
+
+    // 重置用户读经状态
     let processedUsers = 0;
     for (const user of users) {
       if (!user.frozen) {
@@ -52,6 +86,13 @@ export default async function handler(req, res) {
           user.unreadDays = 1;
           console.log(`用户 ${user.name} 状态重置为未读`);
         }
+
+        // 重置用户当日读经状态
+        await db.updateUserReadingStatus(user.id, todayStr, {
+          is_read: false,
+          read_time: null
+        });
+
         await db.updateUser(user.id, {
           isRead: user.isRead,
           unreadDays: user.unreadDays,
@@ -70,10 +111,59 @@ export default async function handler(req, res) {
       message: 'Cron job executed successfully',
       processedUsers: processedUsers,
       totalUsers: users.length,
+      readingPlan: !!readingPlan,
+      saintCalendar: !!saintCalendar,
       result: users.length
     });
   } catch (error) {
     console.error('Cron job failed:', error);
     res.status(500).json({ error: 'Cron job failed', details: error.message });
+  }
+}
+
+// 发送WhatsApp消息的辅助函数
+async function sendWhatsAppMessage(to, message) {
+  try {
+    // 在Serverless环境中，使用require来加载CommonJS模块
+    const whatsappSenderModule = require('./whatsapp-sender.js');
+
+    // 模拟API请求和响应对象来调用模块
+    const req = {
+      method: 'POST',
+      body: { to, message }
+    };
+
+    let responseSent = false;
+    let responseData = null;
+    let responseStatus = 200;
+
+    const res = {
+      setHeader: () => {},
+      status: (status) => {
+        responseStatus = status;
+        return {
+          json: (data) => {
+            responseData = data;
+            responseSent = true;
+          }
+        };
+      }
+    };
+
+    // 调用whatsapp-sender模块
+    await whatsappSenderModule(req, res);
+
+    if (responseSent) {
+      if (responseStatus >= 200 && responseStatus < 300) {
+        return responseData;
+      } else {
+        throw new Error(responseData?.error || `HTTP Error: ${responseStatus}`);
+      }
+    } else {
+      throw new Error('No response received from WhatsApp sender');
+    }
+  } catch (error) {
+    console.error('发送WhatsApp消息失败:', error);
+    throw error;
   }
 }
