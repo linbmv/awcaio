@@ -29,9 +29,13 @@
       />
     </div>
 
-    <!-- 统计信息区域 -->
-    <div class="statistics-section">
+    <!-- 管理和统计信息区域 -->
+    <div class="admin-stats-section">
       <div class="stats-header">
+        <button class="admin-btn" @click="showAdminPanel = true" title="管理">
+          <i class="fas fa-cog"></i>
+          <span class="btn-text">管理</span>
+        </button>
         <button class="send-stats-btn" @click="sendStatistics" title="统计">
           <i class="fab fa-whatsapp whatsapp-btn-icon"></i>
           <span class="btn-text">统计</span>
@@ -39,6 +43,19 @@
       </div>
       <div class="live-statistics" id="liveStatistics">
         {{ liveStatistics }}
+      </div>
+    </div>
+
+    <!-- 管理面板模态框 -->
+    <div v-if="showAdminPanel" class="modal-overlay" @click="showAdminPanel = false">
+      <div class="modal-content" @click.stop>
+        <div class="modal-header">
+          <h3>管理面板</h3>
+          <button class="close-btn" @click="showAdminPanel = false">&times;</button>
+        </div>
+        <div class="modal-body">
+          <AdminPanel />
+        </div>
       </div>
     </div>
 
@@ -73,6 +90,7 @@ import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
+import AdminPanel from './components/AdminPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
@@ -84,6 +102,7 @@ const isAuthenticated = ref(false)
 // 状态
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
+const showAdminPanel = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
@@ -355,4 +374,79 @@ function showSuccess(message) {
 
 <style>
 /* 样式将从main.css导入 */
+
+/* 管理面板模态框样式 */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.modal-content {
+  background: white;
+  border-radius: 12px;
+  width: 90%;
+  max-width: 800px;
+  max-height: 90vh;
+  overflow-y: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  animation: modalSlideIn 0.3s ease-out;
+}
+
+@keyframes modalSlideIn {
+  from {
+    transform: translateY(-50px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 20px 0 20px;
+  border-bottom: 2px solid #eee;
+}
+
+.modal-header h3 {
+  margin: 0;
+  color: #2c3e50;
+  font-size: 1.5em;
+}
+
+.close-btn {
+  background: none;
+  border: none;
+  font-size: 1.5em;
+  cursor: pointer;
+  color: #7f8c8d;
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  transition: background-color 0.2s;
+}
+
+.close-btn:hover {
+  background-color: #f8f9fa;
+  color: #2c3e50;
+}
+
+.modal-body {
+  padding: 20px;
+}
 </style>

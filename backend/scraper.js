@@ -171,54 +171,37 @@ async function getSaintCalendarFromWebsite(dateStr) {
     // 等待页面加载完成 - 尝试多个可能的选择器
     await page.waitForSelector('body', { timeout: 60000 });
 
-    // 尝试获取页面内容的多种方式
-    let content = '';
-    try {
-      // 尝试多种可能的选择器
-      const selectors = ['.content', '.dailyword', '.daily-word', 'body', '.main-content', '.post-content'];
-      for (const selector of selectors) {
-        try {
-          content = await page.$eval(selector, el => el.innerText.trim());
-          if (content && content.length > 10) { // 确保内容不为空
-            break;
-          }
-        } catch (e) {
-          continue; // 尝试下一个选择器
-        }
-      }
+    // 等待页面加载完成
+    await page.waitForSelector('#dailywordMain', { timeout: 30000 });
 
-      // 如果上述选择器都失败，获取整个body的内容
-      if (!content || content.length <= 10) {
-        content = await page.evaluate(() => document.body.innerText);
-      }
-    } catch (e) {
-      console.log('无法通过CSS选择器获取内容，使用全文本提取');
-      content = await page.evaluate(() => document.body.innerText);
-    }
+    // 获取标题
+    const title_raw = await page.$eval('#dailywordVerse', el => el.innerText.trim())
+                      .catch(() => '未找到标题');
 
-    // 提取与日期相关的部分（可能包含圣徒日历内容）
-    // 根据日期提取相关内容
-    const datePattern = new RegExp(`${month}月${day}日|${month}/${day}|${day}/${month}|${day}日|${month}月`, 'g');
-    const dateMatches = content.match(datePattern);
+    // 清理标题：移除末尾的日期信息
+    const title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').trim();
 
-    // 如果找到了日期，尝试提取相关内容
-    if (dateMatches) {
-      // 寻找包含日期的段落
-      const paragraphs = content.split('\n');
-      const relevantParagraphs = paragraphs.filter(p => datePattern.test(p));
-      if (relevantParagraphs.length > 0) {
-        content = relevantParagraphs.join('\n');
-      }
-    }
+    // 获取主要内容
+    const content_raw = await page.$eval('#dailywordMain', el => el.innerText.trim())
+                       .catch(() => '未找到内容');
 
-    // 构建返回对象 - 按照用户指定的格式
+    // 获取注释
+    const note_raw = await page.$eval('#dailywordNote', el => el.innerText.trim())
+                    .catch(() => '未找到注释');
+
+    // 构建格式化内容
+    const current_date = new Date();
+    const formatted_date_title = `${current_date.getMonth() + 1}.${current_date.getDate()}`;
+    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${title}\n\n${content_raw}\n\n${note_raw}`;
+
+    // 构建返回对象
     const result = {
       id: dateStr,
       date: dateStr,
       year: year,
       month: month,
       day: day,
-      content: `🌹圣徒日历 ${month}.${day}🌹\n\n${content.substring(0, 500)}...`, // 限制长度并按指定格式
+      content: full_content,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     };
