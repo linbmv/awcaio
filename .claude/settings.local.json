@@ -27,7 +27,12 @@
       "Bash(PORT=3008 npm run dev)",
       "Bash(npm install puppeteer)",
       "Bash(git remote set-url origin https://github.com/linbmv/awcaio.git)",
-      "Bash(pkill -f \"node server.js\")"
+      "Bash(pkill -f \"node server.js\")",
+      "Bash(lsof -ti:3003)",
+      "Bash(xargs kill -9)",
+      "Bash(taskkill /F /IM node.exe)",
+      "Bash(kill -9 750 731)",
+      "Bash(PORT=3004 npm start)"
     ],
     "deny": [],
     "ask": []

@@ -2,6 +2,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const fsSync = require('fs'); // 同步版本用于检查目录是否存在
+const { getBibleReadingPlanFromWebsite } = require('./scraper');
 
 // 数据文件路径
 const DATA_FILE = path.join(__dirname, '..', 'data', 'local-data.json');
@@ -137,7 +138,17 @@ const db = {
   // 读取读经计划
   async getBibleReadingPlan(date) {
     try {
-      // 首先尝试从保存的文件读取
+      console.log('正在获取读经计划，日期:', date);
+
+      // 优先从灵命日粮官网获取实时数据
+      const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
+      if (planFromWebsite) {
+        console.log('成功从官网获取读经计划');
+        return planFromWebsite;
+      }
+
+      // 如果从网站获取失败，尝试从本地文件读取
+      console.log('从网站获取失败，尝试从本地文件读取');
       const tempDir = path.join(__dirname, '..', 'temp');
       const filePath = path.join(tempDir, 'reading-plans.json');
 
@@ -147,11 +158,13 @@ const db = {
         // 查找特定日期的计划
         const plan = plans.find(p => p.date === date || p.id === date);
         if (plan) {
+          console.log('从本地文件找到读经计划');
           return plan;
         }
       }
 
-      // 如果没有找到，返回生成的示例数据
+      // 如果还是没有找到，返回生成的示例数据
+      console.log('未找到数据，返回示例数据');
       return this._generateSampleReadingPlan(date);
     } catch (error) {
       console.error('获取读经计划失败:', error);

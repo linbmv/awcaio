@@ -46,7 +46,7 @@ export default {
         const dateStr = today.toISOString().split('T')[0]
 
         // 获取读经计划
-        const planResponse = await fetch(`/api/daily-plan?date=${dateStr}&type=reading`)
+        const planResponse = await fetch(`http://localhost:3004/api/daily-plan?date=${dateStr}&type=reading`)
         if (planResponse.ok) {
           readingPlan.value = await planResponse.json()
         }
