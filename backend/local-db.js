@@ -140,30 +140,32 @@ const db = {
     try {
       console.log('正在获取读经计划，日期:', date);
 
-      // 优先从灵命日粮官网获取实时数据
+      // 首先尝试从本地缓存文件读取
+      const year = new Date(date).getFullYear();
+      const tempDir = path.join(__dirname, '..', 'temp');
+      const filePath = path.join(tempDir, `reading-plans-${year}.json`);
+
+      if (fsSync.existsSync(filePath)) {
+        console.log(`从本地缓存文件读取${year}年数据`);
+        const content = await fs.readFile(filePath, 'utf8');
+        const plans = JSON.parse(content);
+        // 查找特定日期的计划
+        const plan = plans.find(p => p.date === date || p.id === date);
+        if (plan) {
+          console.log('从本地缓存文件找到读经计划');
+          return plan;
+        }
+      }
+
+      // 如果本地缓存没有找到，尝试从网站获取
+      console.log('本地缓存未找到，从官网获取数据');
       const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
       if (planFromWebsite) {
         console.log('成功从官网获取读经计划');
         return planFromWebsite;
       }
 
-      // 如果从网站获取失败，尝试从本地文件读取
-      console.log('从网站获取失败，尝试从本地文件读取');
-      const tempDir = path.join(__dirname, '..', 'temp');
-      const filePath = path.join(tempDir, 'reading-plans.json');
-
-      if (fsSync.existsSync(filePath)) {
-        const content = await fs.readFile(filePath, 'utf8');
-        const plans = JSON.parse(content);
-        // 查找特定日期的计划
-        const plan = plans.find(p => p.date === date || p.id === date);
-        if (plan) {
-          console.log('从本地文件找到读经计划');
-          return plan;
-        }
-      }
-
-      // 如果还是没有找到，返回生成的示例数据
+      // 如果从网站获取失败，返回生成的示例数据
       console.log('未找到数据，返回示例数据');
       return this._generateSampleReadingPlan(date);
     } catch (error) {

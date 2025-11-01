@@ -143,6 +143,9 @@ app.post('/api/verify-password', async (req, res) => {
 });
 
 // --- 定时任务 ---
+// 导入scraper模块
+const { getBibleReadingPlanForYear } = require('./backend/scraper');
+
 async function runCronJob() {
     try {
         console.log('开始执行定时任务 at', new Date().toISOString());
@@ -181,6 +184,21 @@ async function runCronJob() {
             } else {
                 console.log(`用户 ${user.name} 已被冻结，跳过处理`);
             }
+        }
+
+        // 获取明天的数据，为明天的访问做准备
+        try {
+            const tomorrow = new Date();
+            tomorrow.setDate(tomorrow.getDate() + 1);
+            const tomorrowDate = tomorrow.toISOString().split('T')[0];
+            console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
+
+            // 获取明天的数据，这会自动缓存到本地
+            const { getBibleReadingPlanFromWebsite } = require('./backend/scraper');
+            await getBibleReadingPlanFromWebsite(tomorrowDate);
+            console.log(`明天(${tomorrowDate})的读经计划数据获取完成`);
+        } catch (scrapeError) {
+            console.error('获取明天数据失败:', scrapeError);
         }
 
         await dbModule.updateLastResetTime();
