@@ -69,14 +69,9 @@ export default {
 <style scoped>
 .daily-bible-plan {
   display: inline-block;
-  border: 2px solid #e74c3c;
-  border-radius: 8px;
-  padding: 10px 15px;
-  background-color: #fff;
   font-family: Arial, sans-serif;
   font-size: 14px;
   line-height: 1.4;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.1);
   max-width: 100%;
   word-wrap: break-word;
 }
