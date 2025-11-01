@@ -1,11 +1,7 @@
 <template>
   <div v-if="readingPlan" class="daily-bible-plan">
     <div class="reading-plan">
-      <span class="heart">❤️</span>
-      <span class="title">2025读经计划</span>
-      <span class="heart">❤️</span>
-      <span class="date">{{ currentDateString }}</span>
-      <span class="content">{{ readingPlanNoNewlines }}</span>
+      <span class="content">❤️2025读经计划❤️ {{ currentDateString }} {{ readingPlanNoNewlines }}</span>
     </div>
   </div>
 </template>
@@ -88,28 +84,11 @@ export default {
 .reading-plan {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.heart {
-  font-size: 16px;
-}
-
-.title {
-  font-weight: bold;
-  color: #2c3e50;
-}
-
-.date {
-  color: #7f8c8d;
-  font-weight: normal;
 }
 
 .content {
   color: #2c3e50;
   font-weight: normal;
-  flex: 1;
-  min-width: 0;
+  white-space: nowrap;
 }
 </style>
