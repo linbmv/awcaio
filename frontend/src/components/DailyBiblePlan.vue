@@ -1,7 +1,7 @@
 <template>
   <div v-if="readingPlan" class="daily-bible-plan">
     <div class="reading-plan">
-      <span class="content">❤️2025读经计划❤️ {{ currentDateString }} {{ readingPlanNoNewlines }}</span>
+      <span class="content">❤️2025读经计划❤️ {{ formatDate(readingPlan.date) }} {{ readingPlanChapters }}</span>
     </div>
   </div>
 </template>
@@ -13,32 +13,32 @@ export default {
   name: 'DailyBiblePlan',
   setup() {
     const readingPlan = ref(null)
-    const currentDateString = ref('')
     const loading = ref(false)
 
-    // 计算属性：去掉换行符的读经计划（仅用于显示，原始数据保持不变）
-    const readingPlanNoNewlines = computed(() => {
-      if (!readingPlan.value || !readingPlan.value.content) {
-        return ''
-      }
-      return readingPlan.value.content.replace(/\n/g, ' ')
-    })
-
     // 计算属性：格式化日期
-    const getFormattedDate = (date) => {
+    const formatDate = (dateStr) => {
+      if (!dateStr) return ''
+      const date = new Date(dateStr)
       const month = date.getMonth() + 1
       const day = date.getDate()
       const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
       const weekday = weekdays[date.getDay()]
-      return `${month}月${day}日 ${weekday}`
+      return `${month}月${day}日 (${weekday})`
     }
+
+    // 计算属性：获取读经章节
+    const readingPlanChapters = computed(() => {
+      if (!readingPlan.value || !readingPlan.value.chapters) {
+        return ''
+      }
+      return readingPlan.value.chapters.join(' ')
+    })
 
     const loadPlan = async () => {
       loading.value = true
       try {
         const today = new Date()
         const dateStr = today.toISOString().split('T')[0]
-        currentDateString.value = getFormattedDate(today)
 
         // 获取读经计划
         const planResponse = await fetch(`/api/daily-plan?date=${dateStr}&type=reading`)
@@ -58,8 +58,8 @@ export default {
 
     return {
       readingPlan,
-      readingPlanNoNewlines,
-      currentDateString,
+      formatDate,
+      readingPlanChapters,
       loading
     }
   }
@@ -68,22 +68,30 @@ export default {
 
 <style scoped>
 .daily-bible-plan {
-  display: inline-block;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding: 20px 0;
   font-family: Arial, sans-serif;
   font-size: 14px;
   line-height: 1.4;
-  max-width: 100%;
-  word-wrap: break-word;
+  box-sizing: border-box;
 }
 
 .reading-plan {
-  display: flex;
+  display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
+  text-align: center;
+  max-width: 100%;
 }
 
 .content {
   color: #2c3e50;
   font-weight: normal;
-  white-space: nowrap;
+  word-wrap: break-word;
+  white-space: normal;
 }
 </style>
