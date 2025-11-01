@@ -135,6 +135,134 @@ async function getBibleReadingPlanForYear(year) {
 }
 
 /**
+ * 从基督学院获取圣徒日历
+ * @param {string} dateStr - 日期字符串，格式：YYYY-MM-DD
+ * @returns {Promise<Object>} 圣徒日历对象
+ */
+async function getSaintCalendarFromWebsite(dateStr) {
+  let browser = null;
+  try {
+    // 解析日期
+    const date = new Date(dateStr);
+    const year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const day = date.getDate();
+
+    // 基督学院圣徒日历URL
+    const url = `https://www.academyofchrist.net/dailyword/index.php?lang2=sc`;
+
+    console.log(`\n获取《圣徒日历》: ${year}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`);
+    console.log('网址:', url);
+
+    // 启动浏览器
+    browser = await puppeteer.launch({
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox']
+    });
+
+    const page = await browser.newPage();
+
+    // 设置用户代理，避免被拒绝
+    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+
+    // 访问页面
+    await page.goto(url, { timeout: 60000 });
+
+    // 等待页面加载完成 - 尝试多个可能的选择器
+    await page.waitForSelector('body', { timeout: 60000 });
+
+    // 尝试获取页面内容的多种方式
+    let content = '';
+    try {
+      // 尝试多种可能的选择器
+      const selectors = ['.content', '.dailyword', '.daily-word', 'body', '.main-content', '.post-content'];
+      for (const selector of selectors) {
+        try {
+          content = await page.$eval(selector, el => el.innerText.trim());
+          if (content && content.length > 10) { // 确保内容不为空
+            break;
+          }
+        } catch (e) {
+          continue; // 尝试下一个选择器
+        }
+      }
+
+      // 如果上述选择器都失败，获取整个body的内容
+      if (!content || content.length <= 10) {
+        content = await page.evaluate(() => document.body.innerText);
+      }
+    } catch (e) {
+      console.log('无法通过CSS选择器获取内容，使用全文本提取');
+      content = await page.evaluate(() => document.body.innerText);
+    }
+
+    // 提取与日期相关的部分（可能包含圣徒日历内容）
+    // 根据日期提取相关内容
+    const datePattern = new RegExp(`${month}月${day}日|${month}/${day}|${day}/${month}|${day}日|${month}月`, 'g');
+    const dateMatches = content.match(datePattern);
+
+    // 如果找到了日期，尝试提取相关内容
+    if (dateMatches) {
+      // 寻找包含日期的段落
+      const paragraphs = content.split('\n');
+      const relevantParagraphs = paragraphs.filter(p => datePattern.test(p));
+      if (relevantParagraphs.length > 0) {
+        content = relevantParagraphs.join('\n');
+      }
+    }
+
+    // 构建返回对象 - 按照用户指定的格式
+    const result = {
+      id: dateStr,
+      date: dateStr,
+      year: year,
+      month: month,
+      day: day,
+      content: `🌹圣徒日历 ${month}.${day}🌹\n\n${content.substring(0, 500)}...`, // 限制长度并按指定格式
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    console.log('《圣徒日历》内容获取完成');
+    return result;
+
+  } catch (error) {
+    console.error('获取圣徒日历失败:', error);
+
+    // 如果获取失败，返回生成的示例数据
+    return generateFallbackSaintCalendar(dateStr);
+  } finally {
+    if (browser) {
+      await browser.close();
+    }
+  }
+}
+
+/**
+ * 生成备用圣徒日历（当网络请求失败时使用）
+ * @param {string} dateStr - 日期字符串
+ * @returns {Object} 备用圣徒日历
+ */
+function generateFallbackSaintCalendar(dateStr) {
+  const date = new Date(dateStr);
+  const year = date.getFullYear();
+  const month = date.getMonth() + 1;
+  const day = date.getDate();
+
+  return {
+    id: dateStr,
+    date: dateStr,
+    year: year,
+    month: month,
+    day: day,
+    content: `🌹圣徒日历 ${month}.${day}🌹\n\n「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）\n\n基督徒的服事不是基于一时的冲动，而是建立在稳固的根基上。我们的服事有永恒的价值，因为是在主里面进行的。`,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    error: '无法从网站获取数据，使用备用数据'
+  };
+}
+
+/**
  * 生成备用读经计划（当网络请求失败时使用）
  * @param {string} dateStr - 日期字符串
  * @returns {Object} 备用读经计划
@@ -163,5 +291,6 @@ function generateFallbackReadingPlan(dateStr) {
 
 module.exports = {
   getBibleReadingPlanFromWebsite,
-  getBibleReadingPlanForYear
+  getBibleReadingPlanForYear,
+  getSaintCalendarFromWebsite
 };

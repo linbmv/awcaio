@@ -177,21 +177,18 @@ const db = {
   // 读取圣徒日历
   async getSaintCalendar(date) {
     try {
-      // 首先尝试从保存的文件读取
-      const tempDir = path.join(__dirname, '..', 'temp');
-      const filePath = path.join(tempDir, 'saint-calendar.json');
+      console.log('正在获取圣徒日历，日期:', date);
 
-      if (fsSync.existsSync(filePath)) {
-        const content = await fs.readFile(filePath, 'utf8');
-        const calendar = JSON.parse(content);
-        // 查找特定日期的日历
-        const item = calendar.find(c => c.date === date || c.id === date);
-        if (item) {
-          return item;
-        }
+      // 从网站获取圣徒日历数据（不使用缓存）
+      const { getSaintCalendarFromWebsite } = require('./scraper');
+      const calendarFromWebsite = await getSaintCalendarFromWebsite(date);
+      if (calendarFromWebsite) {
+        console.log('成功从官网获取圣徒日历');
+        return calendarFromWebsite;
       }
 
-      // 如果没有找到，返回生成的示例数据
+      // 如果从网站获取失败，返回生成的示例数据
+      console.log('未找到圣徒日历数据，返回示例数据');
       return this._generateSampleSaintCalendar(date);
     } catch (error) {
       console.error('获取圣徒日历失败:', error);
