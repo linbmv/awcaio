@@ -19,13 +19,14 @@
 </template>
 
 <script>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
 
 export default {
   name: 'DailyBiblePlan',
   setup() {
     const readingPlan = ref(null)
     const loading = ref(false)
+    const currentDate = ref(new Date().toISOString().split('T')[0]) // 添加当前日期引用
 
     // 计算属性：获取当前年份
     const currentYear = computed(() => {
@@ -56,21 +57,116 @@ export default {
       try {
         const today = new Date()
         const dateStr = today.toISOString().split('T')[0]
+        currentDate.value = dateStr // 更新当前日期
 
-        // 获取读经计划
-        const planResponse = await fetch(`http://localhost:3004/api/daily-plan?date=${dateStr}&type=reading`)
-        if (planResponse.ok) {
-          readingPlan.value = await planResponse.json()
+        // 优先从本地缓存读取，立即显示
+        const cachedPlan = localStorage.getItem(`daily-plan-${dateStr}`)
+        if (cachedPlan) {
+          try {
+            readingPlan.value = JSON.parse(cachedPlan)
+            // 如果有缓存数据，立即停止加载状态，不再等待服务器响应
+            loading.value = false
+          } catch (e) {
+            console.log('缓存数据解析失败:', e)
+          }
+        }
+
+        // 异步更新数据，但不阻塞UI
+        const updateFromServer = async () => {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
+
+          try {
+            const planResponse = await fetch(`http://localhost:3001/api/daily-plan?date=${dateStr}&type=reading`, {
+              signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+
+            if (planResponse.ok) {
+              const freshPlan = await planResponse.json()
+
+              // 只有当返回的数据与缓存不同时才更新
+              const cached = localStorage.getItem(`daily-plan-${dateStr}`);
+              const cachedData = cached ? JSON.stringify(JSON.parse(cached)) : '';
+              const newData = JSON.stringify(freshPlan);
+
+              if (cachedData !== newData) {
+                readingPlan.value = freshPlan
+                localStorage.setItem(`daily-plan-${dateStr}`, newData)
+                console.log('数据已从服务器更新')
+              }
+            }
+          } catch (error) {
+            if (error.name !== 'AbortError') {
+              console.log('更新数据失败:', error.message)
+            }
+          }
+        };
+
+        // 不等待更新完成，立即继续
+        updateFromServer()
+
+        // 如果没有缓存数据，则继续等待服务器响应
+        if (!readingPlan.value) {
+          // 继续等待服务器响应
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
+
+          try {
+            const planResponse = await fetch(`http://localhost:3001/api/daily-plan?date=${dateStr}&type=reading`, {
+              signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+
+            if (planResponse.ok) {
+              const freshPlan = await planResponse.json()
+              readingPlan.value = freshPlan
+              localStorage.setItem(`daily-plan-${dateStr}`, JSON.stringify(freshPlan))
+            }
+          } catch (error) {
+            if (error.name !== 'AbortError') {
+              console.log('获取数据失败:', error.message)
+            }
+          } finally {
+            loading.value = false
+          }
         }
       } catch (error) {
-        console.error('加载读经计划失败:', error)
-      } finally {
+        if (error.name === 'AbortError') {
+          console.error('获取读经计划超时:', error)
+          // 超时错误我们静默处理，因为缓存数据可能已经显示
+        } else {
+          console.error('加载读经计划失败:', error)
+          // 对于其他错误，可以考虑显示用户友好的提示
+        }
         loading.value = false
       }
     }
 
+    // 检查日期是否变化的函数
+    const checkDateChange = () => {
+      const today = new Date().toISOString().split('T')[0]
+      if (currentDate.value !== today) {
+        loadPlan() // 日期变化时重新加载
+      }
+    }
+
+    // 定时检查日期变化（每分钟检查一次）
+    let dateCheckInterval = null
+
     onMounted(() => {
       loadPlan()
+      // 每分钟检查一次日期是否变化
+      dateCheckInterval = setInterval(checkDateChange, 60000) // 60秒检查一次
+    })
+
+    // 组件卸载时清理定时器
+    onUnmounted(() => {
+      if (dateCheckInterval) {
+        clearInterval(dateCheckInterval)
+      }
     })
 
     return {

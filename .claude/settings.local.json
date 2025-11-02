@@ -34,7 +34,20 @@
       "Bash(kill -9 750 731)",
       "Bash(PORT=3004 npm start)",
       "Bash(time curl -s \"http://localhost:3004/api/daily-plan?date=2025-11-01&type=reading\")",
-      "Bash(PORT=3004 node:*)"
+      "Bash(PORT=3004 node:*)",
+      "Bash(npm install @whatsapp/web-core)",
+      "Bash(PORT=3005 node server.js)",
+      "Bash(findstr:*)",
+      "Bash(lsof:*)",
+      "Bash(powershell:*)",
+      "Bash(PORT=3005 npm start)",
+      "Bash(npm run dev -- --port 3000)",
+      "Bash(kill -9 1495)",
+      "Bash(PORT=3001 node server.js)",
+      "Bash(tasklist:*)",
+      "Bash(dir:*)",
+      "Bash(taskkill /f /im node.exe)",
+      "Bash(del:*)"
     ],
     "deny": [],
     "ask": []

@@ -28,7 +28,7 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
     // 启动浏览器
     browser = await puppeteer.launch({
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--disable-web-security', '--disable-features=VizDisplayCompositor']
     });
 
     const page = await browser.newPage();
@@ -157,7 +157,7 @@ async function getSaintCalendarFromWebsite(dateStr) {
     // 启动浏览器
     browser = await puppeteer.launch({
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--disable-web-security', '--disable-features=VizDisplayCompositor']
     });
 
     const page = await browser.newPage();
@@ -178,8 +178,12 @@ async function getSaintCalendarFromWebsite(dateStr) {
     const title_raw = await page.$eval('#dailywordVerse', el => el.innerText.trim())
                       .catch(() => '未找到标题');
 
-    // 清理标题：移除末尾的日期信息
-    const title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').trim();
+    // 清理标题：移除末尾的日期信息和开头的标题格式
+    let cleaned_title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').trim();
+    // 同时移除可能存在的"🌹圣徒日历 XX.XX🌹"格式
+    cleaned_title = cleaned_title.replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').trim();
+    // 移除可能的引号或括号中的标题
+    cleaned_title = cleaned_title.replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
 
     // 获取主要内容
     const content_raw = await page.$eval('#dailywordMain', el => el.innerText.trim())
@@ -189,10 +193,40 @@ async function getSaintCalendarFromWebsite(dateStr) {
     const note_raw = await page.$eval('#dailywordNote', el => el.innerText.trim())
                     .catch(() => '未找到注释');
 
-    // 构建格式化内容
-    const current_date = new Date();
-    const formatted_date_title = `${current_date.getMonth() + 1}.${current_date.getDate()}`;
-    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${title}\n\n${content_raw}\n\n${note_raw}`;
+    // 构建格式化内容 - 使用指定日期而不是当前日期
+    const formatted_date_title = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
+
+    // 清理重复内容 - 移除版权信息和标题重复
+    let cleaned_content_raw = content_raw;
+    let cleaned_note_raw = note_raw;
+
+    // 检查是否有重复的版权信息并移除
+    const copyrightText = '以上为倪柝声弟兄的信息选辑，由活泉出版社出版，本网页按日转载。';
+
+    // 移除内容中可能的标题重复
+    const titlePattern = /^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/;
+    if (cleaned_content_raw.match(titlePattern)) {
+      cleaned_content_raw = cleaned_content_raw.replace(titlePattern, '').trim();
+    }
+
+    // 移除内容末尾的版权信息（如果存在）
+    if (cleaned_content_raw.includes(copyrightText)) {
+      const lastIndex = cleaned_content_raw.lastIndexOf(copyrightText);
+      cleaned_content_raw = cleaned_content_raw.substring(0, lastIndex).trim();
+    }
+
+    // 移除注释末尾的版权信息（如果存在）
+    if (cleaned_note_raw.includes(copyrightText)) {
+      const lastIndex = cleaned_note_raw.lastIndexOf(copyrightText);
+      cleaned_note_raw = cleaned_note_raw.substring(0, lastIndex).trim();
+    }
+
+    // 移除注释中可能的标题重复
+    if (cleaned_note_raw.match(titlePattern)) {
+      cleaned_note_raw = cleaned_note_raw.replace(titlePattern, '').trim();
+    }
+
+    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}\n\n${cleaned_note_raw}\n\n${copyrightText}`;
 
     // 构建返回对象
     const result = {

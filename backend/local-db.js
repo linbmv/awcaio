@@ -153,6 +153,18 @@ const db = {
         const plan = plans.find(p => p.date === date || p.id === date);
         if (plan) {
           console.log('从本地缓存文件找到读经计划');
+
+          // 对于今天的日期，启动后台更新但不等待结果
+          const today = new Date();
+          const todayStr = today.toISOString().split('T')[0];
+
+          if (date === todayStr) {
+            // 在后台异步更新数据，不阻塞当前请求
+            this._updateTodaysPlanInBackground(date).catch(err => {
+              console.log('后台更新今日计划失败:', err.message);
+            });
+          }
+
           return plan;
         }
       }
@@ -174,25 +186,84 @@ const db = {
     }
   },
 
-  // 读取圣徒日历
+  // 后台更新今日计划的辅助方法
+  async _updateTodaysPlanInBackground(date) {
+    try {
+      console.log('正在后台更新今日计划...');
+      const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
+      if (planFromWebsite) {
+        console.log('从官网获取到更新的数据，准备保存');
+
+        // 读取当前年份的计划文件
+        const year = new Date(date).getFullYear();
+        const tempDir = path.join(__dirname, '..', 'temp');
+        const filePath = path.join(tempDir, `reading-plans-${year}.json`);
+
+        let plans = [];
+        if (fsSync.existsSync(filePath)) {
+          const content = await fs.readFile(filePath, 'utf8');
+          plans = JSON.parse(content);
+        }
+
+        // 更新或添加今天的计划
+        const existingIndex = plans.findIndex(p => p.date === date || p.id === date);
+        if (existingIndex !== -1) {
+          plans[existingIndex] = planFromWebsite;
+        } else {
+          plans.push(planFromWebsite);
+        }
+
+        // 保存回文件
+        await fs.writeFile(filePath, JSON.stringify(plans, null, 2), 'utf8');
+        console.log('今日计划已更新并保存到本地文件');
+      }
+    } catch (error) {
+      console.error('后台更新今日计划失败:', error);
+    }
+  },
+
+  // 读取圣徒日历 - 只从本地缓存读取，不从网站获取
   async getSaintCalendar(date) {
     try {
-      console.log('正在获取圣徒日历，日期:', date);
+      console.log('正在从本地缓存获取圣徒日历，日期:', date);
 
-      // 从网站获取圣徒日历数据（不使用缓存）
-      const { getSaintCalendarFromWebsite } = require('./scraper');
-      const calendarFromWebsite = await getSaintCalendarFromWebsite(date);
-      if (calendarFromWebsite) {
-        console.log('成功从官网获取圣徒日历');
-        return calendarFromWebsite;
+      // 只从本地缓存文件读取
+      const year = new Date(date).getFullYear();
+      const tempDir = path.join(__dirname, '..', 'temp');
+      const filePath = path.join(tempDir, `saint-calendar-${year}.json`);
+
+      if (fsSync.existsSync(filePath)) {
+        console.log(`从本地缓存文件读取${year}年圣徒日历数据`);
+        const content = await fs.readFile(filePath, 'utf8');
+        const calendars = JSON.parse(content);
+        // 查找特定日期的日历
+        const calendar = calendars.find(c => c.date === date || c.id === date);
+        if (calendar) {
+          console.log('从本地缓存文件找到圣徒日历');
+          return calendar;
+        }
       }
 
-      // 如果从网站获取失败，返回生成的示例数据
-      console.log('未找到圣徒日历数据，返回示例数据');
-      return this._generateSampleSaintCalendar(date);
+      console.log('未在本地缓存中找到圣徒日历数据，尝试从官网获取');
+      // 如果本地缓存没有找到，尝试从网站获取
+      const { getSaintCalendarFromWebsite } = require('./scraper');
+      try {
+        const calendarFromWebsite = await getSaintCalendarFromWebsite(date);
+        if (calendarFromWebsite) {
+          console.log('成功从官网获取圣徒日历');
+          // 保存到本地缓存
+          await this.saveSaintCalendar([calendarFromWebsite]);
+          return calendarFromWebsite;
+        }
+      } catch (err) {
+        console.error('从官网获取圣徒日历失败:', err);
+      }
+
+      // 返回null表示没有找到数据
+      return null;
     } catch (error) {
-      console.error('获取圣徒日历失败:', error);
-      return this._generateSampleSaintCalendar(date);
+      console.error('从本地缓存获取圣徒日历失败:', error);
+      return null;
     }
   },
 
@@ -245,9 +316,16 @@ const db = {
         plansArray = plans.data;
       }
 
-      console.log('保存计划数据:', plansArray.length, '条');
+      // 如果数据数组不为空，根据第一条记录的年份来确定文件名
+      let fileName = 'reading-plans.json';
+      if (plansArray && plansArray.length > 0 && plansArray[0].date) {
+        const year = new Date(plansArray[0].date).getFullYear();
+        fileName = `reading-plans-${year}.json`;
+      }
+
+      console.log('保存计划数据:', plansArray.length, '条 到文件:', fileName);
       await fs.writeFile(
-        path.join(tempDir, 'reading-plans.json'),
+        path.join(tempDir, fileName),
         JSON.stringify(plansArray, null, 2),
         'utf8'
       );
@@ -274,9 +352,16 @@ const db = {
         calendarArray = calendar.data;
       }
 
-      console.log('保存日历数据:', calendarArray.length, '条');
+      // 如果数据数组不为空，根据第一条记录的年份来确定文件名
+      let fileName = 'saint-calendar.json';
+      if (calendarArray && calendarArray.length > 0 && calendarArray[0].date) {
+        const year = new Date(calendarArray[0].date).getFullYear();
+        fileName = `saint-calendar-${year}.json`;
+      }
+
+      console.log('保存日历数据:', calendarArray.length, '条 到文件:', fileName);
       await fs.writeFile(
-        path.join(tempDir, 'saint-calendar.json'),
+        path.join(tempDir, fileName),
         JSON.stringify(calendarArray, null, 2),
         'utf8'
       );

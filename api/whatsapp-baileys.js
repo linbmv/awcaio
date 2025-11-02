@@ -1,8 +1,7 @@
 /* eslint-disable no-undef */
 // /api/whatsapp-baileys.js - 使用Baileys库发送WhatsApp消息
 const { Boom } = require('@hapi/boom');
-const { DisconnectReason, useMultiFileAuthState, makeInMemoryStore, jidNormalizedUser, proto, getContentType } = require('@whatsapp/web-core');
-const { makeWASocket, Browsers } = require('baileys');
+const { makeWASocket, Browsers, DisconnectReason, useMultiFileAuthState, makeInMemoryStore, jidNormalizedUser, proto, getContentType } = require('baileys');
 const { generateStatisticsText } = require('./_lib/utils.js');
 
 // 创建内存存储，用于存储聊天记录
@@ -27,8 +26,14 @@ class WhatsAppBaileysService {
 
     const sock = makeWASocket({
       auth: state,
-      logger: console,
-      printQRInTerminal: true, // 打印QR码到终端，用于首次登录
+      logger: {
+        child: () => console,
+        trace: console.log,
+        debug: console.log,
+        info: console.log,
+        warn: console.warn,
+        error: console.error
+      },
       browser: Browsers.baileys('Desktop'), // 使用桌面浏览器标识
       markOnlineOnConnect: true,
       retryRequestDelayMs: 100,

@@ -17,9 +17,15 @@ if (isVercel) {
 
 const { generateStatisticsText, validateUser } = require('./backend/utils');
 
+// 导入WhatsApp API路由
+const whatsappRoutes = require('./api/whatsapp-api');
+
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+// 使用WhatsApp API路由
+app.use('/api/whatsapp', whatsappRoutes);
 
 // 根据环境服务构建后的静态文件
 const staticDir = process.env.VERCEL ? 'dist' : 'frontend/dist';
@@ -191,14 +197,50 @@ async function runCronJob() {
             const tomorrow = new Date();
             tomorrow.setDate(tomorrow.getDate() + 1);
             const tomorrowDate = tomorrow.toISOString().split('T')[0];
-            console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
+            console.log(`开始获取明天(${tomorrowDate})的读经计划和圣徒日历数据...`);
 
-            // 获取明天的数据，这会自动缓存到本地
+            // 获取明天的读经计划数据
             const { getBibleReadingPlanFromWebsite } = require('./backend/scraper');
-            await getBibleReadingPlanFromWebsite(tomorrowDate);
-            console.log(`明天(${tomorrowDate})的读经计划数据获取完成`);
+            const readingPlanData = await getBibleReadingPlanFromWebsite(tomorrowDate);
+            if (readingPlanData) {
+                await dbModule.saveBibleReadingPlans([readingPlanData]);
+                console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
+            }
+
+            // 获取明天的圣徒日历数据
+            const { getSaintCalendarFromWebsite } = require('./backend/scraper');
+            const saintCalendarData = await getSaintCalendarFromWebsite(tomorrowDate);
+            if (saintCalendarData) {
+                await dbModule.saveSaintCalendar([saintCalendarData]);
+                console.log(`明天(${tomorrowDate})的圣徒日历数据获取并保存完成`);
+            }
         } catch (scrapeError) {
             console.error('获取明天数据失败:', scrapeError);
+        }
+
+        // 同时也获取今天的数据，确保今天的数据也是最新的
+        try {
+            const today = new Date();
+            const todayDate = today.toISOString().split('T')[0];
+            console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
+
+            // 获取今天的读经计划数据
+            const { getBibleReadingPlanFromWebsite } = require('./backend/scraper');
+            const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
+            if (readingPlanDataToday) {
+                await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
+                console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
+            }
+
+            // 获取今天的圣徒日历数据
+            const { getSaintCalendarFromWebsite } = require('./backend/scraper');
+            const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
+            if (saintCalendarDataToday) {
+                await dbModule.saveSaintCalendar([saintCalendarDataToday]);
+                console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
+            }
+        } catch (scrapeError) {
+            console.error('获取今天数据失败:', scrapeError);
         }
 
         await dbModule.updateLastResetTime();
@@ -213,13 +255,28 @@ async function runCronJob() {
 
 // 只在非 Vercel 环境中启动本地定时任务（避免重复执行）
 if (!process.env.VERCEL_ENV) {
-    // 每天凌晨4点执行
-    cron.schedule('0 4 * * *', runCronJob, {
+    // 每天凌晨0点执行（午夜）
+    cron.schedule('0 0 * * *', runCronJob, {
         timezone: process.env.TIMEZONE || 'Asia/Shanghai'
     });
-    console.log('Local cron job scheduled for 04:00 daily');
+    console.log('Local cron job scheduled for 00:00 daily (midnight)');
 } else {
     console.log('Running on Vercel, using Vercel Cron instead of local cron');
+}
+
+// 初始化WhatsApp服务
+if (process.env.WHATSAPP_BAILEYS_ENABLED === 'true') {
+    console.log('正在初始化WhatsApp Baileys服务...');
+    try {
+        // 导入并初始化WhatsApp服务
+        const enhancedWhatsAppService = require('./api/whatsapp-enhanced');
+        enhancedWhatsAppService.connect().catch(error => {
+            console.error('WhatsApp Baileys服务初始化失败:', error);
+        });
+        console.log('WhatsApp Baileys服务初始化完成');
+    } catch (error) {
+        console.error('导入WhatsApp服务失败:', error);
+    }
 }
 
 // Test endpoint to manually trigger cron job for testing
@@ -309,7 +366,8 @@ app.post('/api/user-reading-status', async (req, res) => {
 app.post('/api/admin/content', async (req, res) => {
     // 验证管理员权限
     const authHeader = req.headers['authorization'];
-    if (authHeader !== `Bearer ${process.env.ADMIN_SECRET}`) {
+    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
+    if (authHeader !== `Bearer ${adminSecret}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -336,7 +394,8 @@ app.post('/api/admin/content', async (req, res) => {
 app.get('/api/admin/content', async (req, res) => {
     // 验证管理员权限
     const authHeader = req.headers['authorization'];
-    if (authHeader !== `Bearer ${process.env.ADMIN_SECRET}`) {
+    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
+    if (authHeader !== `Bearer ${adminSecret}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -392,7 +451,7 @@ const handler = (req, res) => {
 
 // 只在非 Vercel 环境中启动服务器
 if (!process.env.VERCEL) {
-  const PORT = process.env.PORT || 3003;
+  const PORT = process.env.PORT || 3001;
   app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });

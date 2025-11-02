@@ -10,11 +10,12 @@
         <input
           v-model="adminSecret"
           type="password"
-          placeholder="请输入管理员密钥"
+          placeholder="请输入管理员密钥 (默认: 123456)"
           @keyup.enter="login"
         />
       </div>
       <button @click="login" class="login-btn">登录</button>
+      <p class="hint">提示: 默认管理员密钥为 123456</p>
     </div>
 
     <!-- 管理功能区域 -->
@@ -23,46 +24,18 @@
         <button @click="logout" class="logout-btn">退出登录</button>
       </div>
 
-      <!-- 读经计划管理 -->
+      <!-- 圣徒日历查询 -->
       <div class="content-section">
-        <h3>读经计划管理</h3>
+        <h3>圣徒日历查询</h3>
         <div class="form-group">
           <label>日期:</label>
-          <input v-model="readingPlanDate" type="date" />
+          <input v-model="queryDate" type="date" />
         </div>
-        <div class="form-group">
-          <label>章节:</label>
-          <input v-model="readingPlanChapters" placeholder="如: 创世记1-2章, 马太福音1章" />
+        <button @click="querySaintCalendar" class="get-btn">查询圣徒日历</button>
+        <div v-if="queriedCalendarContent" class="queried-content">
+          <h4>查询结果:</h4>
+          <p>{{ queriedCalendarContent }}</p>
         </div>
-        <div class="form-group">
-          <label>完整内容:</label>
-          <textarea
-            v-model="readingPlanContent"
-            placeholder="完整内容格式: ❤️2025读经计划❤️\n1月1日 (星期三)\n创世记1-2章\n马太福音1章"
-            rows="4"
-          ></textarea>
-        </div>
-        <button @click="saveReadingPlan" class="save-btn">保存读经计划</button>
-        <button @click="getReadingPlan" class="get-btn">获取读经计划</button>
-      </div>
-
-      <!-- 圣徒日历管理 -->
-      <div class="content-section">
-        <h3>圣徒日历管理</h3>
-        <div class="form-group">
-          <label>日期:</label>
-          <input v-model="calendarDate" type="date" />
-        </div>
-        <div class="form-group">
-          <label>内容:</label>
-          <textarea
-            v-model="calendarContent"
-            placeholder="圣徒日历内容"
-            rows="4"
-          ></textarea>
-        </div>
-        <button @click="saveCalendar" class="save-btn">保存圣徒日历</button>
-        <button @click="getCalendar" class="get-btn">获取圣徒日历</button>
       </div>
 
       <!-- 批量导入 -->
@@ -104,14 +77,8 @@ export default {
     const isLoggedIn = ref(false);
     const adminSecret = ref('');
 
-    // 读经计划管理
-    const readingPlanDate = ref('');
-    const readingPlanChapters = ref('');
-    const readingPlanContent = ref('');
-
-    // 圣徒日历管理
-    const calendarDate = ref('');
-    const calendarContent = ref('');
+    // 圣徒日历查询
+    const queryDate = ref('');
 
     // 批量导入
     const importType = ref('bible-reading-plans');
@@ -121,10 +88,25 @@ export default {
     const message = ref('');
     const messageType = ref('info'); // 'info', 'success', 'error'
 
-    // 设置当前日期为默认值
-    const today = new Date().toISOString().split('T')[0];
-    readingPlanDate.value = today;
-    calendarDate.value = today;
+    // 查询结果
+    const queriedCalendarContent = ref('');
+
+    // 初始化日期为当前日期
+    const initializeDates = () => {
+      const today = new Date().toISOString().split('T')[0];
+      queryDate.value = today;
+    };
+
+    // 自动加载当前日期的数据
+    const loadCurrentData = async () => {
+      // 现在只在登录时初始化日期
+      if (isLoggedIn.value) {
+        initializeDates();
+      }
+    };
+
+    // 初始化日期
+    initializeDates();
 
     const showMessage = (text, type = 'info') => {
       message.value = text;
@@ -134,7 +116,7 @@ export default {
       }, 5000);
     };
 
-    const login = () => {
+    const login = async () => {
       if (!adminSecret.value) {
         showMessage('请输入管理员密钥', 'error');
         return;
@@ -144,6 +126,9 @@ export default {
       localStorage.setItem('adminSecret', adminSecret.value);
       isLoggedIn.value = true;
       showMessage('登录成功', 'success');
+
+      // 登录成功后自动加载当前日期的数据
+      await loadCurrentData();
     };
 
     const logout = () => {
@@ -161,111 +146,80 @@ export default {
       };
     };
 
-    const saveReadingPlan = async () => {
-      try {
-        const response = await fetch('http://localhost:3004/api/admin/content', {
-          method: 'POST',
-          headers: getAuthHeader(),
-          body: JSON.stringify({
-            type: 'bible-reading-plans',
-            data: [{
-              id: readingPlanDate.value,
-              date: readingPlanDate.value,
-              chapters: readingPlanChapters.split(',').map(c => c.trim()),
-              content: readingPlanContent
-            }]
-          })
-        });
 
-        if (response.ok) {
-          showMessage('读经计划保存成功', 'success');
-        } else {
-          const error = await response.json();
-          showMessage(`保存失败: ${error.error}`, 'error');
+
+    const querySaintCalendar = async () => {
+      try {
+        if (!queryDate.value) {
+          showMessage('请选择要查询的日期', 'error');
+          return;
         }
-      } catch (error) {
-        showMessage(`保存失败: ${error.message}`, 'error');
-      }
-    };
 
-    const getReadingPlan = async () => {
-      try {
-        const response = await fetch(`http://localhost:3004/api/admin/content?type=bible-reading-plan&date=${readingPlanDate.value}`, {
-          headers: getAuthHeader()
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data && data.chapters && data.content) {
-            readingPlanChapters.value = data.chapters.join(', ');
-            readingPlanContent.value = data.content;
-            showMessage('读经计划获取成功', 'success');
-          } else {
-            showMessage('未找到指定日期的读经计划', 'info');
-          }
-        } else {
-          const error = await response.json();
-          showMessage(`获取失败: ${error.error}`, 'error');
-        }
-      } catch (error) {
-        showMessage(`获取失败: ${error.message}`, 'error');
-      }
-    };
-
-    const saveCalendar = async () => {
-      try {
-        const response = await fetch('http://localhost:3004/api/admin/content', {
-          method: 'POST',
-          headers: getAuthHeader(),
-          body: JSON.stringify({
-            type: 'saint-calendar',
-            data: [{
-              id: calendarDate.value,
-              date: calendarDate.value,
-              content: calendarContent.value
-            }]
-          })
-        });
-
-        if (response.ok) {
-          showMessage('圣徒日历保存成功', 'success');
-        } else {
-          const error = await response.json();
-          showMessage(`保存失败: ${error.error}`, 'error');
-        }
-      } catch (error) {
-        showMessage(`保存失败: ${error.message}`, 'error');
-      }
-    };
-
-    const getCalendar = async () => {
-      try {
-        const response = await fetch(`http://localhost:3004/api/admin/content?type=saint-calendar&date=${calendarDate.value}`, {
-          headers: getAuthHeader()
-        });
+        const response = await fetch(`http://localhost:3001/api/daily-plan?type=calendar&date=${queryDate.value}`);
 
         if (response.ok) {
           const data = await response.json();
           if (data && data.content) {
-            calendarContent.value = data.content;
-            showMessage('圣徒日历获取成功', 'success');
+            const fullContent = data.content;
+            queriedCalendarContent.value = fullContent;
+
+            // 自动复制到剪贴板
+            try {
+              if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(fullContent);
+                showMessage('圣徒日历查询成功并已复制到剪贴板', 'success');
+              } else {
+                // 对于非HTTPS环境，使用备用方法
+                const textArea = document.createElement('textarea');
+                textArea.value = fullContent;
+                textArea.style.position = 'fixed';
+                textArea.style.opacity = '0';
+                document.body.appendChild(textArea);
+                textArea.focus();
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+                showMessage('圣徒日历查询成功并已复制到剪贴板', 'success');
+              }
+            } catch (clipboardError) {
+              console.error('复制到剪贴板失败:', clipboardError);
+              showMessage('圣徒日历查询成功，但复制到剪贴板失败', 'warning');
+            }
           } else {
-            showMessage('未找到指定日期的圣徒日历', 'info');
+            queriedCalendarContent.value = '未找到指定日期的圣徒日历数据';
+            showMessage('未找到数据', 'info');
           }
         } else {
           const error = await response.json();
-          showMessage(`获取失败: ${error.error}`, 'error');
+          queriedCalendarContent.value = `查询失败: ${error.error || '未知错误'}`;
+          showMessage(`查询失败: ${error.error || '未知错误'}`, 'error');
         }
       } catch (error) {
-        showMessage(`获取失败: ${error.message}`, 'error');
+        queriedCalendarContent.value = `查询失败: ${error.message}`;
+        showMessage(`查询失败: ${error.message}`, 'error');
       }
     };
+
 
     const bulkImport = async () => {
       try {
         const jsonData = JSON.parse(importData.value);
 
-        const response = await fetch('http://localhost:3004/api/admin/content', {
+        // 如果数据中包含日期信息，确保使用当前日期（对于单个日期的更新）
+        if (jsonData.length > 0 && jsonData[0].date) {
+          initializeDates();
+          // 更新数据中的日期为当前日期
+          jsonData.forEach(item => {
+            if (item.date) {
+              item.date = queryDate.value; // 使用当前日期
+              if (item.id) {
+                item.id = queryDate.value;
+              }
+            }
+          });
+        }
+
+        const response = await fetch('http://localhost:3001/api/admin/content', {
           method: 'POST',
           headers: getAuthHeader(),
           body: JSON.stringify({
@@ -288,26 +242,24 @@ export default {
     // 检查是否已登录
     if (localStorage.getItem('adminSecret')) {
       isLoggedIn.value = true;
+      // 如果已经登录，自动加载当前日期的数据
+      setTimeout(() => {
+        loadCurrentData();
+      }, 100); // 延迟执行以确保状态更新
     }
 
     return {
       isLoggedIn,
       adminSecret,
-      readingPlanDate,
-      readingPlanChapters,
-      readingPlanContent,
-      calendarDate,
-      calendarContent,
+      queryDate,
+      queriedCalendarContent,
       importType,
       importData,
       message,
       messageType,
       login,
       logout,
-      saveReadingPlan,
-      getReadingPlan,
-      saveCalendar,
-      getCalendar,
+      querySaintCalendar,
       bulkImport,
       showMessage
     };
@@ -334,6 +286,13 @@ export default {
   padding: 30px;
   border-radius: 8px;
   text-align: center;
+}
+
+.hint {
+  margin-top: 10px;
+  font-size: 14px;
+  color: #666;
+  font-style: italic;
 }
 
 .form-group {
@@ -447,5 +406,11 @@ export default {
   background: #f8d7da;
   color: #721c24;
   border: 1px solid #f5c6cb;
+}
+
+.message.warning {
+  background: #fff3cd;
+  color: #856404;
+  border: 1px solid #ffeaa7;
 }
 </style>

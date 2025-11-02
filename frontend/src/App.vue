@@ -9,6 +9,10 @@
   <div v-if="isAuthenticated" class="container">
     <!-- 头部 -->
     <header>
+      <button class="admin-btn header-btn" @click="showAdminPanel = true" title="管理">
+        <i class="fas fa-cog"></i>
+        <span class="btn-text">设置</span>
+      </button>
       <h1>泛亚中文读经</h1>
     </header>
 
@@ -32,10 +36,6 @@
     <!-- 管理和统计信息区域 -->
     <div class="admin-stats-section">
       <div class="stats-header">
-        <button class="admin-btn" @click="showAdminPanel = true" title="管理">
-          <i class="fas fa-cog"></i>
-          <span class="btn-text">管理</span>
-        </button>
         <button class="send-stats-btn" @click="sendStatistics" title="统计">
           <i class="fab fa-whatsapp whatsapp-btn-icon"></i>
           <span class="btn-text">统计</span>
@@ -53,8 +53,33 @@
           <h3>管理面板</h3>
           <button class="close-btn" @click="showAdminPanel = false">&times;</button>
         </div>
+
+        <!-- 选项卡导航 -->
+        <div class="tab-nav">
+          <button
+            :class="['tab-btn', { active: activeTab === 'basic' }]"
+            @click="activeTab = 'basic'"
+          >
+            📝 基础管理
+          </button>
+          <button
+            :class="['tab-btn', { active: activeTab === 'whatsapp' }]"
+            @click="activeTab = 'whatsapp'"
+          >
+            📱 WhatsApp
+          </button>
+        </div>
+
         <div class="modal-body">
-          <AdminPanel />
+          <!-- 基础管理面板 -->
+          <div v-if="activeTab === 'basic'">
+            <AdminPanel />
+          </div>
+
+          <!-- WhatsApp管理面板 -->
+          <div v-if="activeTab === 'whatsapp'">
+            <WhatsAppPanel />
+          </div>
         </div>
       </div>
     </div>
@@ -91,6 +116,7 @@ import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import AdminPanel from './components/AdminPanel.vue'
+import WhatsAppPanel from './components/WhatsAppPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
@@ -103,6 +129,7 @@ const isAuthenticated = ref(false)
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const showAdminPanel = ref(false)
+const activeTab = ref('basic')
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
@@ -448,5 +475,60 @@ function showSuccess(message) {
 
 .modal-body {
   padding: 20px;
+}
+
+/* 选项卡导航 */
+.tab-nav {
+  display: flex;
+  border-bottom: 2px solid #eee;
+  margin-bottom: 20px;
+}
+
+.tab-btn {
+  flex: 1;
+  padding: 12px 20px;
+  border: none;
+  background: none;
+  color: #666;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  border-bottom: 3px solid transparent;
+}
+
+.tab-btn:hover {
+  background: #f8f9fa;
+  color: #2c3e50;
+}
+
+.tab-btn.active {
+  color: #3498db;
+  border-bottom-color: #3498db;
+  background: #f8f9fa;
+}
+
+/* 设置按钮在头部的样式 */
+.header-btn {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 10;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.9);
+  border: none;
+  border-radius: 6px;
+  color: #2c3e50;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
+}
+
+.header-btn:hover {
+  background: #fff;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
+}
+
+.header-btn .btn-text {
+  margin-left: 5px;
 }
 </style>
