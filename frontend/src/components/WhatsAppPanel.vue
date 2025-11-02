@@ -1,0 +1,982 @@
+<template>
+  <div class="whatsapp-panel">
+    <h2>📱 WhatsApp 管理面板</h2>
+
+    <!-- 连接状态 -->
+    <div class="connection-status">
+      <div class="status-indicator" :class="connectionStatus">
+        <span class="status-dot"></span>
+        <span class="status-text">{{ connectionText }}</span>
+      </div>
+      <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
+        🔗 连接 WhatsApp
+      </button>
+    </div>
+
+    <!-- 二维码显示 -->
+    <div v-if="showQRCode" class="qr-code-section">
+      <h3>📱 扫描二维码登录 WhatsApp</h3>
+      <p>请使用手机上的 WhatsApp 扫描下方二维码以完成连接</p>
+      <div class="qr-code-container">
+        <div class="qr-code-placeholder">
+          <span class="qr-icon">📱</span>
+          <p>请在服务器控制台中查看并扫描 QR 码</p>
+        </div>
+      </div>
+      <div class="qr-code-actions">
+        <button @click="connectWhatsApp" class="refresh-btn">🔄 刷新连接状态</button>
+      </div>
+    </div>
+
+    <!-- 主要功能区域 -->
+    <div v-if="isConnected" class="main-content">
+
+      <!-- 群组管理 -->
+      <div class="section">
+        <h3>👥 群组管理</h3>
+        <div class="groups-grid">
+          <div v-for="group in groups" :key="group.id" class="group-card">
+            <div class="group-header">
+              <h4>{{ group.name }}</h4>
+              <span class="participant-count">{{ group.participantCount }} 人</span>
+            </div>
+
+            <div class="group-stats">
+              <div class="stat-item">
+                <span class="label">活跃度</span>
+                <span class="value" :class="group.isActive ? 'active' : 'inactive'">
+                  {{ group.isActive ? '✅ 活跃' : '❌ 安静' }}
+                </span>
+              </div>
+              <div class="stat-item">
+                <span class="label">最后活动</span>
+                <span class="value">{{ formatDate(group.lastActivity) }}</span>
+              </div>
+            </div>
+
+            <div class="group-actions">
+              <button @click="toggleMonitoring(group.id)" class="action-btn">
+                {{ group.isMonitoring ? '停止监控' : '开始监控' }}
+              </button>
+              <button @click="sendStatistic(group.id)" class="action-btn primary">
+                📊 发送统计
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- @用户统计 -->
+      <div class="section">
+        <h3>🏷️ @用户统计</h3>
+        <div class="mention-stats">
+          <div v-if="mentionRankings.length === 0" class="empty-state">
+            暂无@用户数据
+          </div>
+          <div v-else class="ranking-list">
+            <div v-for="(user, index) in mentionRankings" :key="user.key" class="ranking-item">
+              <span class="rank">#{{ index + 1 }}</span>
+              <span class="name">{{ user.name }}</span>
+              <span class="mentions">@ {{ user.count }} 次</span>
+              <div class="progress-bar">
+                <div class="progress" :style="{ width: user.percentage + '%' }"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 用户关联管理 -->
+      <div class="section">
+        <h3>🔗 读经用户关联</h3>
+        <div class="user-mapping">
+          <div class="mapping-controls">
+            <button @click="refreshUserMapping" class="refresh-btn">
+              🔄 刷新关联状态
+            </button>
+            <button @click="showMappingModal = true" class="mapping-btn">
+              + 手动关联用户
+            </button>
+          </div>
+
+          <div class="mapping-list">
+            <div v-for="user in users" :key="user.id" class="mapping-item">
+              <span class="user-name">{{ user.name }}</span>
+              <span class="mapping-status" :class="{ 'mapped': user.whatsapp_contact_id }">
+                {{ user.whatsapp_contact_id ? '✅ 已关联' : '❌ 未关联' }}
+              </span>
+              <button v-if="!user.whatsapp_contact_id" @click="openMappingModal(user)" class="link-btn">
+                关联
+              </button>
+              <button v-else @click="unlinkUser(user.id)" class="unlink-btn">
+                取消关联
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 统计报告 -->
+      <div class="section">
+        <h3>📊 详细统计报告</h3>
+        <div class="statistics-summary">
+          <div class="summary-card">
+            <h4>总体数据</h4>
+            <div class="summary-stats">
+              <div class="stat">
+                <span class="label">监控群组</span>
+                <span class="value">{{ statistics.totalGroups || 0 }}</span>
+              </div>
+              <div class="stat">
+                <span class="label">消息总数</span>
+                <span class="value">{{ statistics.totalMessages || 0 }}</span>
+              </div>
+              <div class="stat">
+                <span class="label">@消息数</span>
+                <span class="value">{{ statistics.mentionMessages || 0 }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-container">
+          <h4>活跃度趋势</h4>
+          <div class="activity-chart">
+            <div v-for="day in activityData" :key="day.date" class="activity-bar">
+              <span class="date">{{ formatShortDate(day.date) }}</span>
+              <div class="bar">
+                <div class="fill" :style="{ width: day.percentage + '%' }"></div>
+              </div>
+              <span class="count">{{ day.count }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- 用户关联模态框 -->
+    <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
+      <div class="modal-content" @click.stop>
+        <h3>关联读经用户: {{ selectedUser?.name }}</h3>
+
+        <div class="search-section">
+          <input v-model="contactSearch" placeholder="搜索WhatsApp联系人..." class="search-input" />
+        </div>
+
+        <div class="contact-list">
+          <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
+            <span class="name">{{ contact.notify || contact.pushname || contact.waid }}</span>
+            <span class="number">{{ contact.waid }}</span>
+            <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
+              关联此联系人
+            </button>
+          </div>
+        </div>
+
+        <button @click="closeMappingModal" class="close-btn">关闭</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import { ref, computed, onMounted } from 'vue';
+
+export default {
+  name: 'WhatsAppPanel',
+  setup() {
+    // 状态
+    const isConnected = ref(false);
+    const groups = ref([]);
+    const users = ref([]);
+    const statistics = ref({});
+    const mentionRankings = ref([]);
+    const showMappingModal = ref(false);
+    const selectedUser = ref(null);
+    const contactSearch = ref('');
+    const activityData = ref([]);
+    const contacts = ref([]);
+    const showQRCode = ref(false);
+
+    // 计算属性
+    const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
+    const connectionText = computed(() => isConnected.value ? '已连接' : '未连接');
+
+    const filteredContacts = computed(() => {
+      if (!contactSearch.value) return contacts.value;
+      return contacts.value.filter(contact =>
+        contact.notify?.toLowerCase().includes(contactSearch.value.toLowerCase()) ||
+        contact.pushname?.toLowerCase().includes(contactSearch.value.toLowerCase())
+      );
+    });
+
+    // 方法
+    const connectWhatsApp = async () => {
+      try {
+        // 检查服务连接状态
+        const response = await fetch('http://localhost:3001/api/whatsapp/status');
+        const result = await response.json();
+
+        if (result.connected) {
+          isConnected.value = true;
+          await loadGroups();
+          await loadUsers();
+          await loadStatistics();
+          showQRCode.value = false;
+        } else {
+          // 如果未连接，显示二维码
+          showQRCode.value = true;
+        }
+      } catch (error) {
+        console.error('连接检查失败:', error);
+        // 如果API请求失败，也显示二维码让用户扫码
+        showQRCode.value = true;
+      }
+    };
+
+    const loadGroups = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/whatsapp/groups');
+        const result = await response.json();
+        groups.value = result.groups || [];
+      } catch (error) {
+        console.error('加载群组失败:', error);
+      }
+    };
+
+    const loadUsers = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/users');
+        const result = await response.json();
+        users.value = result;
+      } catch (error) {
+        console.error('加载用户失败:', error);
+      }
+    };
+
+    const loadStatistics = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/whatsapp/statistics');
+        const result = await response.json();
+        statistics.value = result;
+        mentionRankings.value = result.mentionRankings || [];
+        activityData.value = result.activityData || [];
+      } catch (error) {
+        console.error('加载统计失败:', error);
+      }
+    };
+
+    const toggleMonitoring = async (groupId) => {
+      try {
+        const group = groups.value.find(g => g.id === groupId);
+        if (group) {
+          const response = await fetch(`http://localhost:3001/api/whatsapp/groups/${groupId}/monitor`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: group.isMonitoring ? 'stop' : 'start' })
+          });
+
+          if (response.ok) {
+            group.isMonitoring = !group.isMonitoring;
+          }
+        }
+      } catch (error) {
+        console.error('切换监控失败:', error);
+      }
+    };
+
+    const sendStatistic = async (groupId) => {
+      try {
+        const response = await fetch(`http://localhost:3001/api/whatsapp/groups/${groupId}/statistic`, {
+          method: 'POST'
+        });
+
+        if (response.ok) {
+          alert('统计消息已发送！');
+        }
+      } catch (error) {
+        console.error('发送统计失败:', error);
+      }
+    };
+
+    const openMappingModal = (user) => {
+      selectedUser.value = user;
+      showMappingModal.value = true;
+      loadContacts();
+    };
+
+    const closeMappingModal = () => {
+      showMappingModal.value = false;
+      selectedUser.value = null;
+      contactSearch.value = '';
+    };
+
+    const loadContacts = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/whatsapp/contacts');
+        const result = await response.json();
+        contacts.value = result.contacts || [];
+      } catch (error) {
+        console.error('加载联系人失败:', error);
+      }
+    };
+
+    const linkUser = async (userId, whatsappContactId) => {
+      try {
+        const response = await fetch(`http://localhost:3001/api/users/${userId}/link-whatsapp`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ whatsapp_contact_id: whatsappContactId })
+        });
+
+        if (response.ok) {
+          const user = users.value.find(u => u.id === userId);
+          if (user) {
+            user.whatsapp_contact_id = whatsappContactId;
+          }
+          closeMappingModal();
+          alert('关联成功！');
+        }
+      } catch (error) {
+        console.error('关联失败:', error);
+        alert('关联失败，请重试');
+      }
+    };
+
+    const unlinkUser = async (userId) => {
+      try {
+        const response = await fetch(`http://localhost:3001/api/users/${userId}/unlink-whatsapp`, {
+          method: 'POST'
+        });
+
+        if (response.ok) {
+          const user = users.value.find(u => u.id === userId);
+          if (user) {
+            user.whatsapp_contact_id = null;
+          }
+          alert('已取消关联');
+        }
+      } catch (error) {
+        console.error('取消关联失败:', error);
+      }
+    };
+
+    const refreshUserMapping = async () => {
+      await loadUsers();
+      await loadStatistics();
+    };
+
+    const formatDate = (date) => {
+      if (!date) return '未知';
+      return new Date(date).toLocaleString();
+    };
+
+    const formatShortDate = (date) => {
+      return new Date(date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+    };
+
+    // 初始化
+    onMounted(async () => {
+      // 检查连接状态
+      try {
+        const response = await fetch('http://localhost:3001/api/whatsapp/status');
+        const result = await response.json();
+        isConnected.value = result.connected;
+
+        if (result.connected) {
+          await Promise.all([
+            loadGroups(),
+            loadUsers(),
+            loadStatistics()
+          ]);
+        } else {
+          // 未连接时显示二维码
+          showQRCode.value = true;
+        }
+      } catch (error) {
+        console.error('初始化失败:', error);
+        // API请求失败时显示二维码
+        showQRCode.value = true;
+      }
+    });
+
+    return {
+      isConnected,
+      groups,
+      users,
+      statistics,
+      mentionRankings,
+      showMappingModal,
+      selectedUser,
+      contactSearch,
+      activityData,
+      showQRCode,
+      connectionStatus,
+      connectionText,
+      filteredContacts,
+      connectWhatsApp,
+      toggleMonitoring,
+      sendStatistic,
+      openMappingModal,
+      closeMappingModal,
+      linkUser,
+      unlinkUser,
+      refreshUserMapping,
+      formatDate,
+      formatShortDate
+    };
+  }
+};
+</script>
+
+<style scoped>
+.whatsapp-panel {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 20px;
+  font-family: Arial, sans-serif;
+}
+
+h2 {
+  text-align: center;
+  color: #2c3e50;
+  margin-bottom: 30px;
+}
+
+/* 连接状态 */
+.connection-status {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 20px;
+  background: #f8f9fa;
+  border-radius: 8px;
+  margin-bottom: 30px;
+}
+
+.status-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: bold;
+}
+
+.status-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ccc;
+}
+
+.status-indicator.connected .status-dot {
+  background: #28a745;
+}
+
+.status-indicator.disconnected .status-dot {
+  background: #dc3545;
+}
+
+.connect-btn {
+  padding: 10px 20px;
+  background: #007bff;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.connect-btn:hover {
+  background: #0056b3;
+}
+
+/* 二维码区域 */
+.qr-code-section {
+  background: white;
+  padding: 30px;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+  text-align: center;
+  margin-bottom: 30px;
+}
+
+.qr-code-section h3 {
+  margin-top: 0;
+  color: #2c3e50;
+  margin-bottom: 20px;
+}
+
+.qr-code-section p {
+  color: #666;
+  margin-bottom: 30px;
+}
+
+.qr-code-container {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 30px;
+}
+
+.qr-code-placeholder {
+  width: 300px;
+  height: 300px;
+  background: #f8f9fa;
+  border: 2px dashed #ddd;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 20px;
+}
+
+.qr-icon {
+  font-size: 80px;
+}
+
+.qr-code-placeholder p {
+  color: #666;
+  margin: 0;
+  font-size: 14px;
+}
+
+.qr-code-actions {
+  display: flex;
+  justify-content: center;
+}
+
+.refresh-btn {
+  padding: 10px 20px;
+  background: #007bff;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.refresh-btn:hover {
+  background: #0056b3;
+}
+
+/* 主要内容 */
+.main-content {
+  display: flex;
+  flex-direction: column;
+  gap: 30px;
+}
+
+/* 区域样式 */
+.section {
+  background: white;
+  padding: 25px;
+  border-radius: 10px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+}
+
+.section h3 {
+  margin-top: 0;
+  color: #2c3e50;
+  border-bottom: 2px solid #3498db;
+  padding-bottom: 10px;
+}
+
+/* 群组网格 */
+.groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 20px;
+}
+
+.group-card {
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  padding: 20px;
+  background: #fafafa;
+}
+
+.group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 15px;
+}
+
+.group-header h4 {
+  margin: 0;
+  color: #2c3e50;
+}
+
+.participant-count {
+  background: #3498db;
+  color: white;
+  padding: 4px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+}
+
+.group-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stat-item .label {
+  font-size: 12px;
+  color: #666;
+}
+
+.stat-item .value {
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.stat-item .value.active {
+  color: #28a745;
+}
+
+.stat-item .value.inactive {
+  color: #6c757d;
+}
+
+.group-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.action-btn {
+  flex: 1;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.action-btn:not(.primary) {
+  background: #6c757d;
+  color: white;
+}
+
+.action-btn.primary {
+  background: #28a745;
+  color: white;
+}
+
+.action-btn:hover {
+  opacity: 0.9;
+}
+
+/* @用户统计 */
+.mention-stats {
+  min-height: 200px;
+}
+
+.empty-state {
+  text-align: center;
+  color: #666;
+  font-style: italic;
+  padding: 40px;
+}
+
+.ranking-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ranking-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 10px;
+  background: #f8f9fa;
+  border-radius: 5px;
+}
+
+.rank {
+  font-weight: bold;
+  color: #3498db;
+  min-width: 30px;
+}
+
+.name {
+  flex: 1;
+  font-weight: bold;
+}
+
+.mentions {
+  color: #28a745;
+  font-weight: bold;
+}
+
+.progress-bar {
+  width: 100px;
+  height: 8px;
+  background: #e0e0e0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.progress {
+  height: 100%;
+  background: linear-gradient(90deg, #3498db, #2ecc71);
+  transition: width 0.3s ease;
+}
+
+/* 用户关联 */
+.mapping-controls {
+  display: flex;
+  gap: 15px;
+  margin-bottom: 20px;
+}
+
+.refresh-btn, .mapping-btn {
+  padding: 10px 15px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.refresh-btn {
+  background: #6c757d;
+  color: white;
+}
+
+.mapping-btn {
+  background: #007bff;
+  color: white;
+}
+
+.mapping-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mapping-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 15px;
+  border: 1px solid #e0e0e0;
+  border-radius: 5px;
+}
+
+.user-name {
+  flex: 1;
+  font-weight: bold;
+}
+
+.mapping-status {
+  padding: 4px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.mapping-status.mapped {
+  background: #d4edda;
+  color: #155724;
+}
+
+.mapping-status:not(.mapped) {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.link-btn {
+  padding: 5px 10px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.unlink-btn {
+  padding: 5px 10px;
+  background: #dc3545;
+  color: white;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+/* 统计报告 */
+.statistics-summary {
+  margin-bottom: 30px;
+}
+
+.summary-card {
+  background: #f8f9fa;
+  padding: 20px;
+  border-radius: 8px;
+}
+
+.summary-card h4 {
+  margin-top: 0;
+  color: #2c3e50;
+}
+
+.summary-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 20px;
+}
+
+.stat {
+  text-align: center;
+}
+
+.stat .label {
+  display: block;
+  font-size: 14px;
+  color: #666;
+  margin-bottom: 5px;
+}
+
+.stat .value {
+  font-size: 24px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.chart-container h4 {
+  color: #2c3e50;
+  margin-bottom: 15px;
+}
+
+.activity-chart {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 10px 0;
+}
+
+.activity-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+}
+
+.date {
+  font-size: 12px;
+  color: #666;
+  min-width: 40px;
+}
+
+.bar {
+  width: 60px;
+  height: 20px;
+  background: #e0e0e0;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  background: linear-gradient(90deg, #3498db, #2ecc71);
+  transition: width 0.3s ease;
+}
+
+.count {
+  font-size: 12px;
+  font-weight: bold;
+  color: #2c3e50;
+  min-width: 20px;
+}
+
+/* 模态框 */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.modal-content {
+  background: white;
+  border-radius: 10px;
+  padding: 30px;
+  max-width: 600px;
+  width: 90%;
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+.modal-content h3 {
+  margin-top: 0;
+  color: #2c3e50;
+}
+
+.search-section {
+  margin-bottom: 20px;
+}
+
+.search-input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+}
+
+.contact-list {
+  max-height: 300px;
+  overflow-y: auto;
+  margin-bottom: 20px;
+}
+
+.contact-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 10px;
+  border-bottom: 1px solid #eee;
+}
+
+.contact-item:last-child {
+  border-bottom: none;
+}
+
+.contact-item .name {
+  flex: 1;
+  font-weight: bold;
+}
+
+.contact-item .number {
+  color: #666;
+  font-size: 12px;
+}
+
+.close-btn {
+  padding: 10px 20px;
+  background: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  width: 100%;
+}
+
+.close-btn:hover {
+  background: #5a6268;
+}
+</style>
