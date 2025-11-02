@@ -18,9 +18,12 @@
       <h3>📱 扫描二维码登录 WhatsApp</h3>
       <p>请使用手机上的 WhatsApp 扫描下方二维码以完成连接</p>
       <div class="qr-code-container">
-        <div class="qr-code-placeholder">
+        <div v-if="qrCodeDataURL" class="qr-code-image">
+          <img :src="qrCodeDataURL" alt="WhatsApp QR Code" />
+        </div>
+        <div v-else class="qr-code-placeholder">
           <span class="qr-icon">📱</span>
-          <p>请在服务器控制台中查看并扫描 QR 码</p>
+          <p>请稍候，正在生成二维码...</p>
         </div>
       </div>
       <div class="qr-code-actions">
@@ -182,6 +185,7 @@
 
 <script>
 import { ref, computed, onMounted } from 'vue';
+import QRCode from 'qrcode';
 
 export default {
   name: 'WhatsAppPanel',
@@ -198,6 +202,7 @@ export default {
     const activityData = ref([]);
     const contacts = ref([]);
     const showQRCode = ref(false);
+    const qrCodeDataURL = ref(''); // 存储二维码的DataURL
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -224,14 +229,41 @@ export default {
           await loadUsers();
           await loadStatistics();
           showQRCode.value = false;
+          qrCodeDataURL.value = '';
         } else {
           // 如果未连接，显示二维码
           showQRCode.value = true;
+          await loadQRCode();
         }
       } catch (error) {
         console.error('连接检查失败:', error);
         // 如果API请求失败，也显示二维码让用户扫码
         showQRCode.value = true;
+      }
+    };
+
+    // 获取并生成二维码
+    const loadQRCode = async () => {
+      try {
+        const response = await fetch('http://localhost:3001/api/whatsapp/qr');
+        const result = await response.json();
+
+        if (result.hasQR && result.qrCode) {
+          // 使用qrcode库生成二维码图像
+          qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
+            width: 300,
+            margin: 2,
+            color: {
+              dark: '#000000',
+              light: '#ffffff'
+            }
+          });
+        } else {
+          qrCodeDataURL.value = '';
+        }
+      } catch (error) {
+        console.error('获取二维码失败:', error);
+        qrCodeDataURL.value = '';
       }
     };
 
@@ -412,6 +444,7 @@ export default {
       contactSearch,
       activityData,
       showQRCode,
+      qrCodeDataURL,
       connectionStatus,
       connectionText,
       filteredContacts,
@@ -515,6 +548,23 @@ h2 {
   display: flex;
   justify-content: center;
   margin-bottom: 30px;
+}
+
+.qr-code-image {
+  width: 300px;
+  height: 300px;
+  background: white;
+  border: 2px solid #ddd;
+  border-radius: 10px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px;
+}
+
+.qr-code-image img {
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .qr-code-placeholder {
