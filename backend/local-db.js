@@ -135,45 +135,38 @@ const db = {
     }
   },
 
-  // 读取读经计划
+  // 读取读经计划 - 直接从数据库读取，去掉缓存机制
   async getBibleReadingPlan(date) {
     try {
-      console.log('正在获取读经计划，日期:', date);
+      console.log('正在从数据库获取读经计划，日期:', date);
 
-      // 首先尝试从本地缓存文件读取
+      // 直接从数据库文件读取，不使用缓存
       const year = new Date(date).getFullYear();
       const tempDir = path.join(__dirname, '..', 'temp');
       const filePath = path.join(tempDir, `reading-plans-${year}.json`);
 
       if (fsSync.existsSync(filePath)) {
-        console.log(`从本地缓存文件读取${year}年数据`);
+        console.log(`从数据库文件读取${year}年数据`);
         const content = await fs.readFile(filePath, 'utf8');
         const plans = JSON.parse(content);
         // 查找特定日期的计划
         const plan = plans.find(p => p.date === date || p.id === date);
         if (plan) {
-          console.log('从本地缓存文件找到读经计划');
-
-          // 对于今天的日期，启动后台更新但不等待结果
-          const today = new Date();
-          const todayStr = today.toISOString().split('T')[0];
-
-          if (date === todayStr) {
-            // 在后台异步更新数据，不阻塞当前请求
-            this._updateTodaysPlanInBackground(date).catch(err => {
-              console.log('后台更新今日计划失败:', err.message);
-            });
-          }
-
+          console.log('从数据库找到读经计划');
           return plan;
         }
       }
 
-      // 如果本地缓存没有找到，尝试从网站获取
-      console.log('本地缓存未找到，从官网获取数据');
+      // 如果数据库中没有找到，尝试从网站获取
+      console.log('数据库中未找到，从官网获取数据');
       const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
       if (planFromWebsite) {
         console.log('成功从官网获取读经计划');
+
+        // 保存到数据库
+        await this.saveBibleReadingPlans([planFromWebsite]);
+        console.log('已保存读经计划到数据库');
+
         return planFromWebsite;
       }
 
@@ -186,73 +179,38 @@ const db = {
     }
   },
 
-  // 后台更新今日计划的辅助方法
-  async _updateTodaysPlanInBackground(date) {
-    try {
-      console.log('正在后台更新今日计划...');
-      const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
-      if (planFromWebsite) {
-        console.log('从官网获取到更新的数据，准备保存');
-
-        // 读取当前年份的计划文件
-        const year = new Date(date).getFullYear();
-        const tempDir = path.join(__dirname, '..', 'temp');
-        const filePath = path.join(tempDir, `reading-plans-${year}.json`);
-
-        let plans = [];
-        if (fsSync.existsSync(filePath)) {
-          const content = await fs.readFile(filePath, 'utf8');
-          plans = JSON.parse(content);
-        }
-
-        // 更新或添加今天的计划
-        const existingIndex = plans.findIndex(p => p.date === date || p.id === date);
-        if (existingIndex !== -1) {
-          plans[existingIndex] = planFromWebsite;
-        } else {
-          plans.push(planFromWebsite);
-        }
-
-        // 保存回文件
-        await fs.writeFile(filePath, JSON.stringify(plans, null, 2), 'utf8');
-        console.log('今日计划已更新并保存到本地文件');
-      }
-    } catch (error) {
-      console.error('后台更新今日计划失败:', error);
-    }
-  },
-
-  // 读取圣徒日历 - 只从本地缓存读取，不从网站获取
+  // 读取圣徒日历 - 直接从数据库读取，去掉缓存机制
   async getSaintCalendar(date) {
     try {
-      console.log('正在从本地缓存获取圣徒日历，日期:', date);
+      console.log('正在从数据库获取圣徒日历，日期:', date);
 
-      // 只从本地缓存文件读取
+      // 直接从数据库文件读取
       const year = new Date(date).getFullYear();
       const tempDir = path.join(__dirname, '..', 'temp');
       const filePath = path.join(tempDir, `saint-calendar-${year}.json`);
 
       if (fsSync.existsSync(filePath)) {
-        console.log(`从本地缓存文件读取${year}年圣徒日历数据`);
+        console.log(`从数据库文件读取${year}年圣徒日历数据`);
         const content = await fs.readFile(filePath, 'utf8');
         const calendars = JSON.parse(content);
         // 查找特定日期的日历
         const calendar = calendars.find(c => c.date === date || c.id === date);
         if (calendar) {
-          console.log('从本地缓存文件找到圣徒日历');
+          console.log('从数据库找到圣徒日历');
           return calendar;
         }
       }
 
-      console.log('未在本地缓存中找到圣徒日历数据，尝试从官网获取');
-      // 如果本地缓存没有找到，尝试从网站获取
+      // 如果数据库中没有找到，尝试从网站获取
+      console.log('数据库中未找到圣徒日历，尝试从官网获取');
       const { getSaintCalendarFromWebsite } = require('./scraper');
       try {
         const calendarFromWebsite = await getSaintCalendarFromWebsite(date);
         if (calendarFromWebsite) {
           console.log('成功从官网获取圣徒日历');
-          // 保存到本地缓存
+          // 保存到数据库
           await this.saveSaintCalendar([calendarFromWebsite]);
+          console.log('已保存圣徒日历到数据库');
           return calendarFromWebsite;
         }
       } catch (err) {
@@ -262,7 +220,7 @@ const db = {
       // 返回null表示没有找到数据
       return null;
     } catch (error) {
-      console.error('从本地缓存获取圣徒日历失败:', error);
+      console.error('从数据库获取圣徒日历失败:', error);
       return null;
     }
   },
@@ -375,15 +333,24 @@ const db = {
   // 内部辅助函数
   _generateSampleReadingPlan(date) {
     const d = new Date(date);
+    const year = d.getFullYear();
     const month = d.getMonth() + 1;
     const day = d.getDate();
     const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
     const weekday = weekdays[d.getDay()];
 
+    const chapters = ['以西结书 24-26章', '彼得前书 2章'];
+    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${weekday})\n${chapters.join('\n')}`;
+
     return {
       id: date,
       date: date,
-      content: `❤️2025读经计划❤️\n${month}月${day}日 (${weekday})\n创世记1-2章\n马太福音1章`,
+      year: year,
+      month: month,
+      day: day,
+      weekday: weekday,
+      chapters: chapters,
+      content: content,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     };

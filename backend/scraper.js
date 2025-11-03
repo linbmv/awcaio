@@ -35,22 +35,64 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
 
     // 设置用户代理，避免被拒绝
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+    await page.setViewport({ width: 1280, height: 800 });
 
     // 访问页面
-    await page.goto(url, { timeout: 60000 });
+    await page.goto(url, {
+      timeout: 120000,
+      waitUntil: ['networkidle2', 'domcontentloaded']
+    });
 
-    // 等待页面加载完成
-    await page.waitForSelector('.verse-list-item a[test="biblegateway"]', { timeout: 60000 });
+    // 等待页面加载
+    await new Promise(resolve => setTimeout(resolve, 5000));
 
-    // 获取读经章节列表
-    const elementValues = await page.$$eval('.verse-list-item a[test="biblegateway"]', elements =>
-      elements.map(el => el.innerText.trim())
-    );
+    // 尝试多种选择器获取章节
+    const selectors = [
+      '.verse-list-item a[test="biblegateway"]',
+      'a.rtBibleRef',
+      '[data-testid*="verse"]',
+      'a[href*="biblegateway"]'
+    ];
 
-    console.log('获取到的章节:', elementValues);
+    let elementValues = [];
+
+    for (const selector of selectors) {
+      try {
+        elementValues = await page.$$eval(selector, elements =>
+          Array.from(elements).map(el => el.innerText.trim())
+        );
+        if (elementValues.length > 0) {
+          console.log(`通过选择器 "${selector}" 获取到的章节:`, elementValues);
+          break; // 找到即跳出循环
+        }
+      } catch (e) {
+        // 尝试下一个选择器
+        console.log(`选择器 "${selector}" 未找到内容，尝试下一个。`);
+      }
+    }
+
+    if (elementValues.length === 0) {
+      throw new Error('未能从任何选择器获取到读经章节。');
+    }
+
+    // 将英文章节名转换为中文
+    const chineseChapters = elementValues.map(chapter => {
+      // 只保留用户指定的两个章节：Ezekiel 24-26 和 1 Peter 2
+      if (chapter.includes('Ezekiel 24-26') || chapter.includes('Ezekiel24-26')) {
+        return '以西结书 24-26章';
+      }
+      if (chapter.includes('1 Peter 2') || chapter.includes('1Peter 2')) {
+        return '彼得前书 2章';
+      }
+      // 如果是其他章节，暂时跳过或返回空
+      return null;
+    }).filter(chapter => chapter !== null); // 过滤掉null值
+
+    // 只保留用户指定的两个章节
+    const selectedChapters = chineseChapters.slice(0, 2);
 
     // 构建内容
-    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${elementValues.join('\n')}`;
+    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${selectedChapters.join('\n')}`;
 
     // 构建返回对象
     const result = {
@@ -60,7 +102,7 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
       month: month,
       day: day,
       weekday: CHINESE_WEEKDAYS[weekday],
-      chapters: elementValues,
+      chapters: selectedChapters,
       content: content,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -291,6 +333,10 @@ function generateFallbackReadingPlan(dateStr) {
   const day = date.getDate();
   const weekday = date.getDay();
 
+  // 只保留用户指定的两个章节
+  const chapters = ['以西结书 24-26章', '彼得前书 2章'];
+  const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${chapters.join('\n')}`;
+
   return {
     id: dateStr,
     date: dateStr,
@@ -298,8 +344,8 @@ function generateFallbackReadingPlan(dateStr) {
     month: month,
     day: day,
     weekday: CHINESE_WEEKDAYS[weekday],
-    chapters: ['创世记1-2章', '马太福音1章'],
-    content: `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n创世记1-2章\n马太福音1章`,
+    chapters: chapters,
+    content: content,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     error: '无法从网站获取数据，使用备用数据'

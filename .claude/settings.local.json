@@ -47,7 +47,13 @@
       "Bash(tasklist:*)",
       "Bash(dir:*)",
       "Bash(taskkill /f /im node.exe)",
-      "Bash(del:*)"
+      "Bash(del:*)",
+      "Bash(pnpm run dev)",
+      "Bash(npm install:*)",
+      "Bash(netstat:*)",
+      "Bash(taskkill:*)",
+      "Bash(pnpm run build)",
+      "Bash(cmd /c:*)"
     ],
     "deny": [],
     "ask": []
