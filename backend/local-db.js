@@ -258,15 +258,10 @@ const db = {
     }
   },
 
-  // 批量保存一年的读经计划
+  // 批量保存一年的读经计划 - 合并新数据而不是覆盖
   async saveBibleReadingPlans(plans) {
     try {
       console.log('接收到的计划数据:', plans.length, '条');
-      // 简化实现：写入临时目录
-      const tempDir = path.join(__dirname, '..', 'temp');
-      if (!fsSync.existsSync(tempDir)) {
-        fsSync.mkdirSync(tempDir, { recursive: true });
-      }
 
       // 如果传入的是包装对象，则提取 data 数组
       let plansArray = plans;
@@ -281,13 +276,35 @@ const db = {
         fileName = `reading-plans-${year}.json`;
       }
 
-      console.log('保存计划数据:', plansArray.length, '条 到文件:', fileName);
-      await fs.writeFile(
-        path.join(tempDir, fileName),
-        JSON.stringify(plansArray, null, 2),
-        'utf8'
-      );
-      return { success: true, count: plansArray.length };
+      const tempDir = path.join(__dirname, '..', 'temp');
+      const filePath = path.join(tempDir, fileName);
+
+      // 读取现有数据
+      let existingPlans = [];
+      if (fsSync.existsSync(filePath)) {
+        const content = await fs.readFile(filePath, 'utf8');
+        existingPlans = JSON.parse(content);
+        console.log('读取现有数据:', existingPlans.length, '条');
+      }
+
+      // 合并数据，避免重复
+      const mergedPlans = [...existingPlans];
+      for (const newPlan of plansArray) {
+        const existingIndex = mergedPlans.findIndex(p => p.date === newPlan.date);
+        if (existingIndex !== -1) {
+          // 更新现有记录
+          mergedPlans[existingIndex] = newPlan;
+          console.log('更新已有记录:', newPlan.date);
+        } else {
+          // 添加新记录
+          mergedPlans.push(newPlan);
+          console.log('添加新记录:', newPlan.date);
+        }
+      }
+
+      console.log('保存合并后的计划数据:', mergedPlans.length, '条 到文件:', fileName);
+      await fs.writeFile(filePath, JSON.stringify(mergedPlans, null, 2), 'utf8');
+      return { success: true, count: mergedPlans.length };
     } catch (error) {
       console.error('保存读经计划失败:', error);
       throw error;

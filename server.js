@@ -294,10 +294,14 @@ app.post('/api/test-cron', async (req, res) => {
 // 每日读经计划API
 app.get('/api/daily-plan', async (req, res) => {
     try {
-        const { date, type } = req.query;
+        const { date: queryDate, type } = req.query;
 
-        if (!date) {
-            return res.status(400).json({ error: '缺少日期参数' });
+        let date;
+        if (queryDate) {
+            date = queryDate;
+        } else {
+            const today = new Date();
+            date = today.toISOString().split('T')[0];
         }
 
         let result;

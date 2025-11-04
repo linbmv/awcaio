@@ -33,8 +33,9 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
 
     const page = await browser.newPage();
 
-    // 设置用户代理，避免被拒绝
+    // 设置用户代理和语言偏好，避免被拒绝
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
+    await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' });
     await page.setViewport({ width: 1280, height: 800 });
 
     // 访问页面
@@ -44,15 +45,34 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
     });
 
     // 等待页面加载
-    await new Promise(resolve => setTimeout(resolve, 5000));
-
-    // 尝试多种选择器获取章节
     const selectors = [
       '.verse-list-item a[test="biblegateway"]',
       'a.rtBibleRef',
       '[data-testid*="verse"]',
-      'a[href*="biblegateway"]'
+      'a[href*="biblegateway"]',
+      '.reading-plan a',  // 尝试新的中文选择器
+      '.bible-reading a',
+      '.daily-reading a',
+      '.content a[href*="biblegateway"]',
+      '.verse-item a'
     ];
+
+    // 等待页面加载
+    let foundSelector = false;
+    for (const selector of selectors) {
+      try {
+        await page.waitForSelector(selector, { timeout: 15000 }); // 给每个选择器15秒的等待时间
+        foundSelector = true;
+        break; // 找到即跳出循环
+      } catch (e) {
+        console.warn(`等待选择器 "${selector}" 超时或失败。`);
+      }
+    }
+
+    if (!foundSelector) {
+      // 如果所有选择器都未找到，则抛出错误
+      throw new Error('未能从任何选择器获取到读经章节 (等待超时)。');
+    }
 
     let elementValues = [];
 
@@ -62,7 +82,6 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
           Array.from(elements).map(el => el.innerText.trim())
         );
         if (elementValues.length > 0) {
-          console.log(`通过选择器 "${selector}" 获取到的章节:`, elementValues);
           break; // 找到即跳出循环
         }
       } catch (e) {
@@ -76,23 +95,95 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
     }
 
     // 将英文章节名转换为中文
-    const chineseChapters = elementValues.map(chapter => {
-      // 只保留用户指定的两个章节：Ezekiel 24-26 和 1 Peter 2
-      if (chapter.includes('Ezekiel 24-26') || chapter.includes('Ezekiel24-26')) {
-        return '以西结书 24-26章';
-      }
-      if (chapter.includes('1 Peter 2') || chapter.includes('1Peter 2')) {
-        return '彼得前书 2章';
-      }
-      // 如果是其他章节，暂时跳过或返回空
-      return null;
-    }).filter(chapter => chapter !== null); // 过滤掉null值
+    const bibleBookMapping = {
+      'Genesis': '创世记',
+      'Exodus': '出埃及记',
+      'Leviticus': '利未记',
+      'Numbers': '民数记',
+      'Deuteronomy': '申命记',
+      'Joshua': '约书亚记',
+      'Judges': '士师记',
+      'Ruth': '路得记',
+      '1 Samuel': '撒母耳记上',
+      '2 Samuel': '撒母耳记下',
+      '1 Kings': '列王纪上',
+      '2 Kings': '列王纪下',
+      '1 Chronicles': '历代志上',
+      '2 Chronicles': '历代志下',
+      'Ezra': '以斯拉记',
+      'Nehemiah': '尼希米记',
+      'Esther': '以斯帖记',
+      'Job': '约伯记',
+      'Psalms': '诗篇',
+      'Proverbs': '箴言',
+      'Ecclesiastes': '传道书',
+      'Song of Songs': '雅歌',
+      'Isaiah': '以赛亚书',
+      'Jeremiah': '耶利米书',
+      'Lamentations': '耶利米哀歌',
+      'Ezekiel': '以西结书',
+      'Daniel': '但以理书',
+      'Hosea': '何西阿书',
+      'Joel': '约珥书',
+      'Amos': '阿摩司书',
+      'Obadiah': '俄巴底亚书',
+      'Jonah': '约拿书',
+      'Micah': '弥迦书',
+      'Nahum': '那鸿书',
+      'Habakkuk': '哈巴谷书',
+      'Zephaniah': '西番雅书',
+      'Haggai': '哈该书',
+      'Zechariah': '撒迦利亚书',
+      'Malachi': '玛拉基书',
+      'Matthew': '马太福音',
+      'Mark': '马可福音',
+      'Luke': '路加福音',
+      'John': '约翰福音',
+      'Acts': '使徒行传',
+      'Romans': '罗马书',
+      '1 Corinthians': '哥林多前书',
+      '2 Corinthians': '哥林多后书',
+      'Galatians': '加拉太书',
+      'Ephesians': '以弗所书',
+      'Philippians': '腓立比书',
+      'Colossians': '歌罗西书',
+      '1 Thessalonians': '帖撒罗尼迦前书',
+      '2 Thessalonians': '帖撒罗尼迦后书',
+      '1 Timothy': '提摩太前书',
+      '2 Timothy': '提摩太后书',
+      'Titus': '提多书',
+      'Philemon': '腓利门书',
+      'Hebrews': '希伯来书',
+      'James': '雅各书',
+      '1 Peter': '彼得前书',
+      '2 Peter': '彼得后书',
+      '1 John': '约翰一书',
+      '2 John': '约翰二书',
+      '3 John': '约翰三书',
+      'Jude': '犹大书',
+      'Revelation': '启示录'
+    };
 
-    // 只保留用户指定的两个章节
-    const selectedChapters = chineseChapters.slice(0, 2);
+    const selectedChapters = elementValues.map(chapter => {
+      // 尝试将英文书名转换为中文
+      for (const [englishName, chineseName] of Object.entries(bibleBookMapping)) {
+        if (chapter.startsWith(englishName)) {
+          return chapter.replace(englishName, chineseName);
+        }
+      }
+      // 如果没有匹配的映射，则返回原始章节名
+      return chapter;
+    });
+
+    if (selectedChapters.length === 0) {
+      throw new Error('未能获取到读经章节。');
+    }
+
+    // 仅保留前两个章节
+    const limitedChapters = selectedChapters.slice(0, 2);
 
     // 构建内容
-    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${selectedChapters.join('\n')}`;
+    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${limitedChapters.join('\n')}`;
 
     // 构建返回对象
     const result = {
@@ -102,7 +193,7 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
       month: month,
       day: day,
       weekday: CHINESE_WEEKDAYS[weekday],
-      chapters: selectedChapters,
+      chapters: limitedChapters,
       content: content,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -155,8 +246,6 @@ async function getBibleReadingPlanForYear(year) {
       plans.push(fallbackPlan);
     }
 
-    // 添加延迟以避免请求过于频繁
-    await new Promise(resolve => setTimeout(resolve, 2000));
 
     // 移动到下一天
     currentDate.setDate(currentDate.getDate() + 1);
@@ -268,7 +357,7 @@ async function getSaintCalendarFromWebsite(dateStr) {
       cleaned_note_raw = cleaned_note_raw.replace(titlePattern, '').trim();
     }
 
-    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}\n\n${cleaned_note_raw}\n\n${copyrightText}`;
+    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
 
     // 构建返回对象
     const result = {
@@ -333,10 +422,6 @@ function generateFallbackReadingPlan(dateStr) {
   const day = date.getDate();
   const weekday = date.getDay();
 
-  // 只保留用户指定的两个章节
-  const chapters = ['以西结书 24-26章', '彼得前书 2章'];
-  const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${chapters.join('\n')}`;
-
   return {
     id: dateStr,
     date: dateStr,
@@ -344,8 +429,8 @@ function generateFallbackReadingPlan(dateStr) {
     month: month,
     day: day,
     weekday: CHINESE_WEEKDAYS[weekday],
-    chapters: chapters,
-    content: content,
+    chapters: [], // 获取失败时，章节为空
+    content: `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n\n[读经计划获取失败，请稍后再试或检查网络]`, // 提供更友好的提示
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     error: '无法从网站获取数据，使用备用数据'
