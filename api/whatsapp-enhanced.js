@@ -1,8 +1,20 @@
 /* eslint-disable no-undef */
 // 扩展的WhatsApp Baileys服务 - 支持群组监控和@用户功能
-const { makeWASocket, Browsers, DisconnectReason, useMultiFileAuthState, makeInMemoryStore, jidNormalizedUser, proto, getContentType } = require('baileys');
-const path = require('path');
-const fs = require('fs').promises;
+import * as baileys from 'baileys';
+import path from 'path';
+import { promises as fs } from 'fs';
+
+// 解构导入的函数
+const {
+  makeWASocket,
+  Browsers,
+  DisconnectReason,
+  useMultiFileAuthState,
+  makeInMemoryStore,
+  jidNormalizedUser,
+  proto,
+  getContentType
+} = baileys;
 
 // 扩展的WhatsApp服务类
 class EnhancedWhatsAppService {
@@ -33,18 +45,14 @@ class EnhancedWhatsAppService {
 
     this.sock = makeWASocket({
       auth: state,
-      logger: {
-        child: () => console,
-        trace: console.log,
-        debug: console.log,
-        info: console.log,
-        warn: console.warn,
-        error: console.error
-      },
-      browser: Browsers.baileys('Desktop'),
-      markOnlineOnConnect: true,
-      retryRequestDelayMs: 100,
-      maxMsgRetryCount: 10,
+      browser: ['Chrome', '114.0.0.0', 'Windows'],
+      // 修复 decodeFrame 问题的简化配置
+      connectTimeoutMs: 120000,
+      defaultQueryTimeoutMs: 120000,
+      keepAliveIntervalMs: 10000,
+      printQRInTerminal: false,
+      emitOwnEvents: false,
+      syncFullHistory: false
     });
 
     // 设置事件监听器
@@ -426,4 +434,4 @@ class EnhancedWhatsAppService {
 // 创建全局实例
 const enhancedWhatsAppService = new EnhancedWhatsAppService();
 
-module.exports = enhancedWhatsAppService;
+export default enhancedWhatsAppService;

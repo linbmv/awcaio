@@ -77,7 +77,8 @@ export default {
           const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
 
           try {
-            const planResponse = await fetch(`http://localhost:3001/api/daily-plan?date=${dateStr}&type=reading`, {
+            const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+            const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
               signal: controller.signal
             });
 
@@ -114,7 +115,8 @@ export default {
           const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
 
           try {
-            const planResponse = await fetch(`http://localhost:3001/api/daily-plan?date=${dateStr}&type=reading`, {
+            const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+            const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
               signal: controller.signal
             });
 

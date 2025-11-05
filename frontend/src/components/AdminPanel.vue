@@ -59,6 +59,7 @@
         <button @click="bulkImport" class="import-btn">批量导入</button>
       </div>
 
+
       <!-- 操作结果 -->
       <div v-if="message" class="message" :class="messageType">
         {{ message }}
@@ -90,6 +91,7 @@ export default {
 
     // 查询结果
     const queriedCalendarContent = ref('');
+
 
     // 初始化日期为当前日期
     const initializeDates = () => {
@@ -155,7 +157,8 @@ export default {
           return;
         }
 
-        const response = await fetch(`http://localhost:3001/api/daily-plan?type=calendar&date=${queryDate.value}`);
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/daily-plan?type=calendar&date=${queryDate.value}`);
 
         if (response.ok) {
           const data = await response.json();
@@ -219,7 +222,8 @@ export default {
           });
         }
 
-        const response = await fetch('http://localhost:3001/api/admin/content', {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/admin/content`, {
           method: 'POST',
           headers: getAuthHeader(),
           body: JSON.stringify({
@@ -413,4 +417,5 @@ export default {
   color: #856404;
   border: 1px solid #ffeaa7;
 }
+
 </style>

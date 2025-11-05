@@ -1,7 +1,8 @@
 /* eslint-disable no-undef */
 // WhatsApp API 路由处理
-const express = require('express');
-const enhancedWhatsAppService = require('./whatsapp-enhanced');
+import express from 'express';
+const whatsappModule = await import('./whatsapp-enhanced.js');
+const enhancedWhatsAppService = whatsappModule.default || whatsappModule;
 
 // 创建路由器
 const router = express.Router();
@@ -203,4 +204,4 @@ router.get('/contacts', async (req, res) => {
   }
 });
 
-module.exports = router;
+export default router;

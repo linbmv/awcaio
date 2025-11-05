@@ -36,8 +36,8 @@
       "id": "1760511531031",
       "name": "旺卿",
       "isRead": false,
-      "unreadDays": 7,
-      "frozen": true,
+      "unreadDays": 1,
+      "frozen": false,
       "createdAt": "2025-10-15T06:58:51.030Z"
     },
     {
@@ -163,9 +163,9 @@
     {
       "id": "1760511531053",
       "name": "红英",
-      "isRead": false,
-      "unreadDays": 2,
-      "frozen": false,
+      "isRead": true,
+      "unreadDays": 0,
+      "frozen": true,
       "createdAt": "2025-10-15T06:58:51.052Z"
     },
     {

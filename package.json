@@ -2,23 +2,32 @@
   "name": "abread",
   "version": "1.0.0",
   "description": "Bible Reading Tracker",
+  "type": "module",
   "main": "server.js",
   "scripts": {
-    "build": "node build-script.js",
-    "build-frontend": "node build-script.js",
     "start": "node server.js",
-    "dev": "node server.js",
-    "test-redis": "node test-redis.js"
+    "dev": "nodemon server.js",
+    "dev:server": "node server.js",
+    "build": "npm run build-frontend",
+    "build-frontend": "cd frontend && npm run build",
+    "install-frontend": "cd frontend && npm install",
+    "test": "echo \"No tests specified\" && exit 0"
   },
   "dependencies": {
     "@vercel/edge-config": "^1.0.1",
-    "baileys": "^6.7.20",
+    "axios": "^1.13.1",
+    "baileys": "^7.0.0-rc.6",
     "cors": "^2.8.5",
+    "dayjs": "^1.11.19",
     "dotenv": "^17.2.3",
     "express": "^4.18.2",
     "node-cron": "^4.2.1",
     "node-fetch": "^2.6.7",
+    "playwright": "^1.56.1",
     "puppeteer": "^24.27.0",
     "redis": "^4.6.14"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.1"
   }
 }

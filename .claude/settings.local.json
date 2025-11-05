@@ -57,7 +57,12 @@
       "Bash(npm cache clean:*)",
       "Bash(cat:*)",
       "Bash(kill:*)",
-      "WebFetch(domain:simplified-odb.org)"
+      "WebFetch(domain:simplified-odb.org)",
+      "Bash(PORT=3001 npm run dev)",
+      "Bash(npx playwright install:*)",
+      "Bash(nul:*)",
+      "Bash(pkill:*)",
+      "Bash(git clean:*)"
     ],
     "deny": [],
     "ask": []

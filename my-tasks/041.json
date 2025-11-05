@@ -1,0 +1,29 @@
+{
+  "taskTitle": "exhaustiveness类型保护模式",
+  "taskType": "exhaustiveness-type-guard-pattern",
+  "description": "exhaustiveness类型保护模式是一种在TypeScript中使用的设计模式，用于确保所有可能的分支都被处理。它通常用于联合类型、枚举或开关语句，确保没有遗漏任何可能的值。",
+  "example": {
+    "before": {
+      "typescript": "function processStatus(status: 'pending' | 'approved' | 'rejected') {\n  if (status === 'pending') {\n    return '处理中...';\n  } else if (status === 'approved') {\n    return '已批准';\n  } else if (status === 'rejected') {\n    return '已拒绝';\n  }\n  // 如果有新的status类型，这个函数不会报错，但可能不会处理新情况\n}"
+    },
+    "after": {
+      "typescript": "type UserStatus = 'pending' | 'approved' | 'rejected';\n\nfunction assertNever(value: never): never {\n  throw new Error(`未处理的值: ${value}`);\n}\n\nfunction processStatus(status: UserStatus): string {\n  switch (status) {\n    case 'pending':\n      return '处理中...';\n    case 'approved':\n      return '已批准';\n    case 'rejected':\n      return '已拒绝';\n    default:\n      return assertNever(status);\n  }\n}"
+    }
+  },
+  "usage": {
+    "scenarios": [
+      "联合类型的分支处理",
+      "枚举值的完整性检查",
+      "条件类型的安全处理",
+      "状态机的状态管理"
+    ],
+    "benefits": [
+      "编译时检查遗漏的分支",
+      "提高代码的健壮性",
+      "便于重构时发现遗漏的代码",
+      "增强代码可读性"
+    ]
+  },
+  "relatedPattern": "类型断言（Type Assertion）",
+  "notes": "这个模式也称为'穷举性检查'（Exhaustiveness Check）"
+}

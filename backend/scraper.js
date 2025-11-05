@@ -1,217 +1,175 @@
-// /backend/scraper.js - 从灵命日粮官网获取读经计划
+// /backend/scraper.js - 从灵命日粮官网获取读经计划（精简版）
 const puppeteer = require('puppeteer');
 const fs = require('fs').promises;
 const path = require('path');
+const { getBibleReadingPlanFromAPI } = require('./odb_api');
 
 const CHINESE_WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
+// 浏览器配置选项
+const BROWSER_OPTIONS = {
+  headless: process.env.NODE_ENV === 'production' ? 'new' : false, // Use 'new' headless mode in production
+  args: [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-dev-shm-usage',
+    '--lang=zh-CN,zh;q=0.9,en;q=0.8',
+    '--disable-blink-features=AutomationControlled'
+  ],
+  env: {
+    LANG: 'zh_CN.UTF-8',
+    LC_ALL: 'zh_CN.UTF-8'
+  }
+};
+
 /**
- * 从灵命日粮官网获取指定日期的读经计划
+ * 创建浏览器页面的辅助函数
+ * @returns {Promise<Object>} 包含浏览器和页面对象的配置
+ */
+async function createBrowserPage() {
+  const browser = await puppeteer.launch(BROWSER_OPTIONS);
+  const page = await browser.newPage();
+
+  // 设置更真实的用户代理
+  await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+  await page.setViewport({ width: 1280, height: 800 });
+  await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' });
+
+  // 隐藏自动化特征
+  await page.evaluateOnNewDocument(() => {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+    Object.defineProperty(navigator, 'language', { get: () => 'zh-CN' });
+    Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN', 'zh', 'en'] });
+    Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+  });
+
+  return { browser, page };
+}
+
+/**
+ * 从simplified-odb.org/today获取每日读经计划（使用Puppeteer）
+ * @returns {Promise<Array>} 读经章节数组
+ */
+async function getBibleReadingPlanFromTodayPage() {
+  let browser = null;
+  let page = null;
+  try {
+    const PLAN_URL = 'https://simplified-odb.org/today';
+    console.log(`\n通过 Puppeteer 从 /today 页面获取《每日读经》: ${PLAN_URL}`);
+
+    const browserPage = await createBrowserPage();
+    browser = browserPage.browser;
+    page = browserPage.page;
+
+    // 访问页面并等待内容加载
+    await page.goto(PLAN_URL, { waitUntil: 'networkidle2', timeout: 60_000 });
+
+    // 等待页面元素加载
+    await page.waitForSelector('ul.verse-list', { timeout: 30_000 });
+
+    // 添加等待时间确保动态内容加载完成
+    await page.waitForTimeout(2000);
+
+    // 获取读经计划内容
+    const plan = await page.evaluate(() => {
+      const verseListItems = document.querySelectorAll('ul.verse-list li a');
+      return Array.from(verseListItems)
+        .map(a => a.textContent?.trim())
+        .filter(text => text && /[\u4E00-\u9FFF]/.test(text) && text.includes('章')); // 只保留包含中文和"章"字的条目
+    });
+
+    if (plan.length > 0) {
+      console.log('从 /today 页面获取到读经计划:', plan);
+      return plan;
+    } else {
+      console.log('从 /today 页面未找到读经计划内容');
+      return null;
+    }
+  } catch (err) {
+    console.error('从 /today 页面获取读经计划失败：', err);
+    return null;
+  } finally {
+    if (page) {
+      try {
+        await page.close();
+      } catch (error) {
+        console.warn('关闭页面时出错:', error);
+      }
+    }
+    if (browser) {
+      try {
+        await browser.close();
+      } catch (error) {
+        console.warn('关闭浏览器时出错:', error);
+      }
+    }
+  }
+}
+
+/**
+ * 从灵命日粮官网获取指定日期的读经计划（精简版）
  * @param {string} dateStr - 日期字符串，格式：YYYY-MM-DD
  * @returns {Promise<Object>} 读经计划对象
  */
 async function getBibleReadingPlanFromWebsite(dateStr) {
-  let browser = null;
+  // 优先使用 Puppeteer /today 页面方法
   try {
-    // 解析日期
-    const date = new Date(dateStr);
-    const year = date.getFullYear();
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
-    const weekday = date.getDay();
-    const formattedDate = `${year}/${month.toString().padStart(2, '0')}/${day.toString().padStart(2, '0')}`;
-    const url = `https://simplified-odb.org/${formattedDate}`;
+    const todayPlan = await getBibleReadingPlanFromTodayPage();
+    if (todayPlan && todayPlan.length > 0) {
+      const date = new Date(dateStr);
+      const year = date.getFullYear();
+      const month = date.getMonth() + 1;
+      const day = date.getDate();
+      const weekday = date.getDay();
 
-    console.log(`\n获取《每日读经》: ${formattedDate} (${CHINESE_WEEKDAYS[weekday]})`);
-    console.log('网址:', url);
-
-    // 启动浏览器
-    browser = await puppeteer.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--disable-web-security', '--disable-features=VizDisplayCompositor']
-    });
-
-    const page = await browser.newPage();
-
-    // 设置用户代理和语言偏好，避免被拒绝
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-    await page.setExtraHTTPHeaders({ 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' });
-    await page.setViewport({ width: 1280, height: 800 });
-
-    // 访问页面
-    await page.goto(url, {
-      timeout: 120000,
-      waitUntil: ['networkidle2', 'domcontentloaded']
-    });
-
-    // 等待页面加载
-    const selectors = [
-      '.verse-list-item a[test="biblegateway"]',
-      'a.rtBibleRef',
-      '[data-testid*="verse"]',
-      'a[href*="biblegateway"]',
-      '.reading-plan a',  // 尝试新的中文选择器
-      '.bible-reading a',
-      '.daily-reading a',
-      '.content a[href*="biblegateway"]',
-      '.verse-item a'
-    ];
-
-    // 等待页面加载
-    let foundSelector = false;
-    for (const selector of selectors) {
-      try {
-        await page.waitForSelector(selector, { timeout: 15000 }); // 给每个选择器15秒的等待时间
-        foundSelector = true;
-        break; // 找到即跳出循环
-      } catch (e) {
-        console.warn(`等待选择器 "${selector}" 超时或失败。`);
-      }
+      return {
+        id: dateStr,
+        date: dateStr,
+        year,
+        month,
+        day,
+        weekday: CHINESE_WEEKDAYS[weekday],
+        chapters: todayPlan,
+        content: `❤️${year}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${todayPlan.join('\n')}`,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        source: 'puppeteer-today'
+      };
     }
-
-    if (!foundSelector) {
-      // 如果所有选择器都未找到，则抛出错误
-      throw new Error('未能从任何选择器获取到读经章节 (等待超时)。');
-    }
-
-    let elementValues = [];
-
-    for (const selector of selectors) {
-      try {
-        elementValues = await page.$$eval(selector, elements =>
-          Array.from(elements).map(el => el.innerText.trim())
-        );
-        if (elementValues.length > 0) {
-          break; // 找到即跳出循环
-        }
-      } catch (e) {
-        // 尝试下一个选择器
-        console.log(`选择器 "${selector}" 未找到内容，尝试下一个。`);
-      }
-    }
-
-    if (elementValues.length === 0) {
-      throw new Error('未能从任何选择器获取到读经章节。');
-    }
-
-    // 将英文章节名转换为中文
-    const bibleBookMapping = {
-      'Genesis': '创世记',
-      'Exodus': '出埃及记',
-      'Leviticus': '利未记',
-      'Numbers': '民数记',
-      'Deuteronomy': '申命记',
-      'Joshua': '约书亚记',
-      'Judges': '士师记',
-      'Ruth': '路得记',
-      '1 Samuel': '撒母耳记上',
-      '2 Samuel': '撒母耳记下',
-      '1 Kings': '列王纪上',
-      '2 Kings': '列王纪下',
-      '1 Chronicles': '历代志上',
-      '2 Chronicles': '历代志下',
-      'Ezra': '以斯拉记',
-      'Nehemiah': '尼希米记',
-      'Esther': '以斯帖记',
-      'Job': '约伯记',
-      'Psalms': '诗篇',
-      'Proverbs': '箴言',
-      'Ecclesiastes': '传道书',
-      'Song of Songs': '雅歌',
-      'Isaiah': '以赛亚书',
-      'Jeremiah': '耶利米书',
-      'Lamentations': '耶利米哀歌',
-      'Ezekiel': '以西结书',
-      'Daniel': '但以理书',
-      'Hosea': '何西阿书',
-      'Joel': '约珥书',
-      'Amos': '阿摩司书',
-      'Obadiah': '俄巴底亚书',
-      'Jonah': '约拿书',
-      'Micah': '弥迦书',
-      'Nahum': '那鸿书',
-      'Habakkuk': '哈巴谷书',
-      'Zephaniah': '西番雅书',
-      'Haggai': '哈该书',
-      'Zechariah': '撒迦利亚书',
-      'Malachi': '玛拉基书',
-      'Matthew': '马太福音',
-      'Mark': '马可福音',
-      'Luke': '路加福音',
-      'John': '约翰福音',
-      'Acts': '使徒行传',
-      'Romans': '罗马书',
-      '1 Corinthians': '哥林多前书',
-      '2 Corinthians': '哥林多后书',
-      'Galatians': '加拉太书',
-      'Ephesians': '以弗所书',
-      'Philippians': '腓立比书',
-      'Colossians': '歌罗西书',
-      '1 Thessalonians': '帖撒罗尼迦前书',
-      '2 Thessalonians': '帖撒罗尼迦后书',
-      '1 Timothy': '提摩太前书',
-      '2 Timothy': '提摩太后书',
-      'Titus': '提多书',
-      'Philemon': '腓利门书',
-      'Hebrews': '希伯来书',
-      'James': '雅各书',
-      '1 Peter': '彼得前书',
-      '2 Peter': '彼得后书',
-      '1 John': '约翰一书',
-      '2 John': '约翰二书',
-      '3 John': '约翰三书',
-      'Jude': '犹大书',
-      'Revelation': '启示录'
-    };
-
-    const selectedChapters = elementValues.map(chapter => {
-      // 尝试将英文书名转换为中文
-      for (const [englishName, chineseName] of Object.entries(bibleBookMapping)) {
-        if (chapter.startsWith(englishName)) {
-          return chapter.replace(englishName, chineseName);
-        }
-      }
-      // 如果没有匹配的映射，则返回原始章节名
-      return chapter;
-    });
-
-    if (selectedChapters.length === 0) {
-      throw new Error('未能获取到读经章节。');
-    }
-
-    // 仅保留前两个章节
-    const limitedChapters = selectedChapters.slice(0, 2);
-
-    // 构建内容
-    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${limitedChapters.join('\n')}`;
-
-    // 构建返回对象
-    const result = {
-      id: dateStr,
-      date: dateStr,
-      year: year,
-      month: month,
-      day: day,
-      weekday: CHINESE_WEEKDAYS[weekday],
-      chapters: limitedChapters,
-      content: content,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-
-    console.log('《每日读经》内容获取完成');
-    return result;
-
-  } catch (error) {
-    console.error('获取读经计划失败:', error);
-
-    // 如果获取失败，返回生成的示例数据
-    return generateFallbackReadingPlan(dateStr);
-  } finally {
-    if (browser) {
-      await browser.close();
-    }
+  } catch (e) {
+    console.warn('Puppeteer方法失败，尝试API：', e?.message || e);
   }
+
+  // 回退到API方法
+  try {
+    const apiResult = await getBibleReadingPlanFromAPI(dateStr);
+    if (apiResult && apiResult.chapters?.length) {
+      const date = new Date(dateStr);
+      const year = date.getFullYear();
+      const month = date.getMonth() + 1;
+      const day = date.getDate();
+      const weekday = date.getDay();
+
+      return {
+        id: dateStr,
+        date: dateStr,
+        year,
+        month,
+        day,
+        weekday: CHINESE_WEEKDAYS[weekday],
+        chapters: apiResult.chapters,
+        content: `❤️${year}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${apiResult.chapters.join('\n')}`,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        source: 'wp-json'
+      };
+    }
+  } catch (e) {
+    console.warn('API方法失败：', e?.message || e);
+  }
+
+  // 最终回退到备用数据
+  return generateFallbackReadingPlan(dateStr);
 }
 
 /**
@@ -226,7 +184,6 @@ async function getBibleReadingPlanForYear(year) {
   const startDate = new Date(`${year}-01-01`);
   const endDate = new Date(`${year}-12-31`);
 
-  // 计算总天数
   const totalDays = Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
   let processedDays = 0;
 
@@ -239,21 +196,20 @@ async function getBibleReadingPlanForYear(year) {
       console.log(`正在获取 ${dateStr} 的读经计划... (${++processedDays}/${totalDays})`);
       const plan = await getBibleReadingPlanFromWebsite(dateStr);
       plans.push(plan);
+
+      // 添加延迟以避免请求过于频繁
+      await new Promise(resolve => setTimeout(resolve, 100));
     } catch (error) {
       console.error(`获取 ${dateStr} 的读经计划失败:`, error);
-      // 即使失败也继续处理下一天
       const fallbackPlan = generateFallbackReadingPlan(dateStr);
       plans.push(fallbackPlan);
     }
 
-
-    // 移动到下一天
     currentDate.setDate(currentDate.getDate() + 1);
   }
 
   console.log(`${year}年读经计划获取完成，共${plans.length}条记录`);
 
-  // 保存到本地文件
   const tempDir = path.join(__dirname, '..', 'temp');
   await fs.mkdir(tempDir, { recursive: true });
 
@@ -272,100 +228,80 @@ async function getBibleReadingPlanForYear(year) {
  */
 async function getSaintCalendarFromWebsite(dateStr) {
   let browser = null;
+  let page = null;
   try {
-    // 解析日期
     const date = new Date(dateStr);
     const year = date.getFullYear();
     const month = date.getMonth() + 1;
     const day = date.getDate();
 
-    // 基督学院圣徒日历URL
     const url = `https://www.academyofchrist.net/dailyword/index.php?lang2=sc`;
 
-    console.log(`\n获取《圣徒日历》: ${year}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`);
+    console.log(
+      `\n获取《圣徒日历》: ${year}-${month.toString().padStart(2, '0')}-${day
+        .toString()
+        .padStart(2, '0')}`
+    );
     console.log('网址:', url);
 
-    // 启动浏览器
-    browser = await puppeteer.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--ignore-certificate-errors', '--ignore-certificate-errors-spki-list', '--disable-web-security', '--disable-features=VizDisplayCompositor']
-    });
+    const browserPage = await createBrowserPage();
+    browser = browserPage.browser;
+    page = browserPage.page;
 
-    const page = await browser.newPage();
-
-    // 设置用户代理，避免被拒绝
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36');
-
-    // 访问页面
-    await page.goto(url, { timeout: 60000 });
-
-    // 等待页面加载完成 - 尝试多个可能的选择器
+    await page.goto(url, { timeout: 60000, waitUntil: 'networkidle2' });
     await page.waitForSelector('body', { timeout: 60000 });
-
-    // 等待页面加载完成
     await page.waitForSelector('#dailywordMain', { timeout: 30000 });
 
-    // 获取标题
-    const title_raw = await page.$eval('#dailywordVerse', el => el.innerText.trim())
-                      .catch(() => '未找到标题');
+    const title_raw =
+      (await page.$eval('#dailywordVerse', (el) => el.innerText.trim()).catch(() => null)) ||
+      '未找到标题';
 
-    // 清理标题：移除末尾的日期信息和开头的标题格式
-    let cleaned_title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').trim();
-    // 同时移除可能存在的"🌹圣徒日历 XX.XX🌹"格式
-    cleaned_title = cleaned_title.replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').trim();
-    // 移除可能的引号或括号中的标题
-    cleaned_title = cleaned_title.replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
+    const content_raw =
+      (await page.$eval('#dailywordMain', (el) => el.innerText.trim()).catch(() => null)) ||
+      '未找到内容';
 
-    // 获取主要内容
-    const content_raw = await page.$eval('#dailywordMain', el => el.innerText.trim())
-                       .catch(() => '未找到内容');
+    const note_raw =
+      (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => null)) ||
+      '';
 
-    // 获取注释
-    const note_raw = await page.$eval('#dailywordNote', el => el.innerText.trim())
-                    .catch(() => '未找到注释');
+    // 清理标题
+    let cleaned_title = title_raw
+      .replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '')
+      .replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '')
+      .replace(/^[「"]/, '')
+      .replace(/[」"]$/, '')
+      .trim();
 
-    // 构建格式化内容 - 使用指定日期而不是当前日期
-    const formatted_date_title = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
+    // 清理重复/版权
+    const copyrightText =
+      '以上为倪柝声弟兄的信息选辑，由活泉出版社出版，本网页按日转载。';
 
-    // 清理重复内容 - 移除版权信息和标题重复
-    let cleaned_content_raw = content_raw;
-    let cleaned_note_raw = note_raw;
+    const stripTail = (txt) => {
+      if (!txt) return '';
+      const titlePattern = /^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/;
+      if (titlePattern.test(txt)) txt = txt.replace(titlePattern, '').trim();
+      if (txt.includes(copyrightText)) {
+        const lastIndex = txt.lastIndexOf(copyrightText);
+        txt = txt.substring(0, lastIndex).trim();
+      }
+      return txt;
+    };
 
-    // 检查是否有重复的版权信息并移除
-    const copyrightText = '以上为倪柝声弟兄的信息选辑，由活泉出版社出版，本网页按日转载。';
+    let cleaned_content_raw = stripTail(content_raw);
+    let cleaned_note_raw = stripTail(note_raw);
 
-    // 移除内容中可能的标题重复
-    const titlePattern = /^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/;
-    if (cleaned_content_raw.match(titlePattern)) {
-      cleaned_content_raw = cleaned_content_raw.replace(titlePattern, '').trim();
-    }
-
-    // 移除内容末尾的版权信息（如果存在）
-    if (cleaned_content_raw.includes(copyrightText)) {
-      const lastIndex = cleaned_content_raw.lastIndexOf(copyrightText);
-      cleaned_content_raw = cleaned_content_raw.substring(0, lastIndex).trim();
-    }
-
-    // 移除注释末尾的版权信息（如果存在）
-    if (cleaned_note_raw.includes(copyrightText)) {
-      const lastIndex = cleaned_note_raw.lastIndexOf(copyrightText);
-      cleaned_note_raw = cleaned_note_raw.substring(0, lastIndex).trim();
-    }
-
-    // 移除注释中可能的标题重复
-    if (cleaned_note_raw.match(titlePattern)) {
-      cleaned_note_raw = cleaned_note_raw.replace(titlePattern, '').trim();
-    }
+    const formatted_date_title = `${month.toString().padStart(2, '0')}.${day
+      .toString()
+      .padStart(2, '0')}`;
 
     const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
 
-    // 构建返回对象
     const result = {
       id: dateStr,
       date: dateStr,
-      year: year,
-      month: month,
-      day: day,
+      year,
+      month,
+      day,
       content: full_content,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -373,15 +309,23 @@ async function getSaintCalendarFromWebsite(dateStr) {
 
     console.log('《圣徒日历》内容获取完成');
     return result;
-
   } catch (error) {
     console.error('获取圣徒日历失败:', error);
-
-    // 如果获取失败，返回生成的示例数据
     return generateFallbackSaintCalendar(dateStr);
   } finally {
+    if (page) {
+      try {
+        await page.close();
+      } catch (error) {
+        console.warn('关闭页面时出错:', error);
+      }
+    }
     if (browser) {
-      await browser.close();
+      try {
+        await browser.close();
+      } catch (error) {
+        console.warn('关闭浏览器时出错:', error);
+      }
     }
   }
 }
@@ -400,9 +344,9 @@ function generateFallbackSaintCalendar(dateStr) {
   return {
     id: dateStr,
     date: dateStr,
-    year: year,
-    month: month,
-    day: day,
+    year,
+    month,
+    day,
     content: `🌹圣徒日历 ${month}.${day}🌹\n\n「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）\n\n基督徒的服事不是基于一时的冲动，而是建立在稳固的根基上。我们的服事有永恒的价值，因为是在主里面进行的。`,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
@@ -425,12 +369,16 @@ function generateFallbackReadingPlan(dateStr) {
   return {
     id: dateStr,
     date: dateStr,
-    year: year,
-    month: month,
-    day: day,
+    year,
+    month,
+    day,
     weekday: CHINESE_WEEKDAYS[weekday],
-    chapters: [], // 获取失败时，章节为空
-    content: `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${CHINESE_WEEKDAYS[weekday]})\n\n[读经计划获取失败，请稍后再试或检查网络]`, // 提供更友好的提示
+    chapters: [],
+    content: `❤️${year}读经计划❤️\n${month
+      .toString()
+      .padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${
+      CHINESE_WEEKDAYS[weekday]
+    })\n\n[读经计划获取失败，请稍后再试或检查网络]`,
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
     error: '无法从网站获取数据，使用备用数据'

@@ -1,24 +1,51 @@
-require('dotenv').config();
-const express = require('express');
-const cors = require('cors');
-const path = require('path');
-const cron = require('node-cron');
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import path, { dirname } from 'path';
+import cron from 'node-cron';
+import { fileURLToPath } from 'url';
+import fs from 'fs';
+
+// For compatibility with CommonJS-style path operations
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+
+// 导入模块（使用动态导入）
+const getDbModule = async () => {
+  const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
+  if (isVercel) {
+    // Vercel环境使用Edge Config
+    const dbModuleObj = await import('./backend/db.js');
+    return dbModuleObj.db;
+  } else {
+    // 本地开发环境使用本地数据库
+    const localDbModuleObj = await import('./backend/local-db.js');
+    return localDbModuleObj.db;
+  }
+};
+
+const getUtilsModule = async () => await import('./backend/utils.js');
+
+const getWhatsAppRoutes = async () => {
+  const whatsappRoutesModule = await import('./api/whatsapp-api.js');
+  return whatsappRoutesModule.default;
+};
+
+// 导入scraper模块
+const getScraperModule = async () => await import('./backend/scraper.js');
+
+// 导入whatsapp-enhanced模块
+const getWhatsAppEnhancedModule = async () => {
+  const whatsappModule = await import('./api/whatsapp-enhanced.js');
+  return whatsappModule.default || whatsappModule;
+};
 
 // 根据环境选择数据库实现
-const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
-let dbModule;
-if (isVercel) {
-  // Vercel环境使用Edge Config
-  ({ db: dbModule } = require('./backend/db'));
-} else {
-  // 本地开发环境使用本地数据库
-  ({ db: dbModule } = require('./backend/local-db'));
-}
-
-const { generateStatisticsText, validateUser } = require('./backend/utils');
-
-// 导入WhatsApp API路由
-const whatsappRoutes = require('./api/whatsapp-api');
+const dbModule = await getDbModule();
+const utilsModule = await getUtilsModule();
+const { generateStatisticsText, validateUser } = utilsModule;
+const whatsappRoutes = await getWhatsAppRoutes();
+const scraperModule = await getScraperModule();
 
 const app = express();
 app.use(cors());
@@ -30,7 +57,7 @@ app.use('/api/whatsapp', whatsappRoutes);
 // 根据环境服务构建后的静态文件
 const staticDir = process.env.VERCEL ? 'dist' : 'frontend/dist';
 const staticPath = path.join(__dirname, staticDir);
-if (require('fs').existsSync(staticPath)) {
+if (fs.existsSync(staticPath)) {
   app.use(express.static(staticPath));
 } else {
   console.warn(`警告: 静态文件目录 ${staticPath} 不存在`);
@@ -149,8 +176,7 @@ app.post('/api/verify-password', async (req, res) => {
 });
 
 // --- 定时任务 ---
-// 导入scraper模块
-const { getBibleReadingPlanForYear } = require('./backend/scraper');
+const { getBibleReadingPlanForYear, getBibleReadingPlanFromWebsite, getSaintCalendarFromWebsite } = scraperModule;
 
 async function runCronJob() {
     try {
@@ -200,7 +226,6 @@ async function runCronJob() {
             console.log(`开始获取明天(${tomorrowDate})的读经计划和圣徒日历数据...`);
 
             // 获取明天的读经计划数据
-            const { getBibleReadingPlanFromWebsite } = require('./backend/scraper');
             const readingPlanData = await getBibleReadingPlanFromWebsite(tomorrowDate);
             if (readingPlanData) {
                 await dbModule.saveBibleReadingPlans([readingPlanData]);
@@ -208,7 +233,6 @@ async function runCronJob() {
             }
 
             // 获取明天的圣徒日历数据
-            const { getSaintCalendarFromWebsite } = require('./backend/scraper');
             const saintCalendarData = await getSaintCalendarFromWebsite(tomorrowDate);
             if (saintCalendarData) {
                 await dbModule.saveSaintCalendar([saintCalendarData]);
@@ -218,14 +242,13 @@ async function runCronJob() {
             console.error('获取明天数据失败:', scrapeError);
         }
 
-        // 同时也获取今天的数据，确保今天的数据也是最新的
+        // 同时也获取今天的数据，确保 today's data is also the latest
         try {
             const today = new Date();
             const todayDate = today.toISOString().split('T')[0];
             console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
 
             // 获取今天的读经计划数据
-            const { getBibleReadingPlanFromWebsite } = require('./backend/scraper');
             const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
             if (readingPlanDataToday) {
                 await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
@@ -233,7 +256,6 @@ async function runCronJob() {
             }
 
             // 获取今天的圣徒日历数据
-            const { getSaintCalendarFromWebsite } = require('./backend/scraper');
             const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
             if (saintCalendarDataToday) {
                 await dbModule.saveSaintCalendar([saintCalendarDataToday]);
@@ -269,11 +291,16 @@ if (process.env.WHATSAPP_BAILEYS_ENABLED === 'true') {
     console.log('正在初始化WhatsApp Baileys服务...');
     try {
         // 导入并初始化WhatsApp服务
-        const enhancedWhatsAppService = require('./api/whatsapp-enhanced');
-        enhancedWhatsAppService.connect().catch(error => {
-            console.error('WhatsApp Baileys服务初始化失败:', error);
-        });
-        console.log('WhatsApp Baileys服务初始化完成');
+        const whatsappModule = await import('./api/whatsapp-enhanced.js');
+        const enhancedWhatsAppService = whatsappModule.default || whatsappModule;
+        if (enhancedWhatsAppService && typeof enhancedWhatsAppService.connect === 'function') {
+            enhancedWhatsAppService.connect().catch(error => {
+                console.error('WhatsApp Baileys服务连接失败:', error);
+            });
+            console.log('WhatsApp Baileys服务初始化完成');
+        } else {
+            console.error('WhatsApp服务模块未正确导出connect方法');
+        }
     } catch (error) {
         console.error('导入WhatsApp服务失败:', error);
     }
@@ -310,9 +337,11 @@ app.get('/api/daily-plan', async (req, res) => {
         } else if (type === 'calendar') {
             result = await dbModule.getSaintCalendar(date);
         } else {
-            // 返回完整的每日内容
-            const readingPlan = await dbModule.getBibleReadingPlan(date);
-            const saintCalendar = await dbModule.getSaintCalendar(date);
+            // 返回完整的每日内容 - use Promise.all for better performance
+            const [readingPlan, saintCalendar] = await Promise.all([
+                dbModule.getBibleReadingPlan(date),
+                dbModule.getSaintCalendar(date)
+            ]);
             result = { readingPlan, saintCalendar };
         }
 
@@ -460,25 +489,6 @@ app.get('*', (req, res) => {
 
 // Vercel 兼容的处理函数
 const handler = (req, res) => {
-  // 检查是否已经构建了前端文件
-  const staticDir = process.env.VERCEL ? 'dist' : 'frontend/dist';
-  const path = require('path');
-
-  // 动态设置静态文件目录，但只在第一次请求时设置
-  // 检查是否已存在静态中间件，避免重复添加
-  let hasStaticMiddleware = false;
-  for (const layer of app._router.stack) {
-    if (layer.name === 'serveStatic') {
-      hasStaticMiddleware = true;
-      break;
-    }
-  }
-
-  if (!hasStaticMiddleware) {
-    const express = require('express');
-    app.use(express.static(path.join(__dirname, staticDir)));
-  }
-
   // 代理请求到 Express 应用
   app(req, res);
 };
@@ -489,10 +499,8 @@ if (!process.env.VERCEL) {
   app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });
-
-  // 导出 app 用于本地开发
-  module.exports = app;
-} else {
-  // 在 Vercel 环境中导出处理函数
-  module.exports = handler;
 }
+
+// 导出 app 用于本地开发和 Vercel 环境
+export default app;
+export { handler };

@@ -1,9 +1,9 @@
 import axios from 'axios'
 
 // 创建axios实例
-// 固定使用端口3001的后端API
+// 使用环境变量中的API基础URL
 const api = axios.create({
-  baseURL: 'http://localhost:3001/api',
+  baseURL: import.meta.env.VITE_API_BASE || 'http://localhost:3001/api',
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json'

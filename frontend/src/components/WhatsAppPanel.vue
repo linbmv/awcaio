@@ -220,7 +220,8 @@ export default {
     const connectWhatsApp = async () => {
       try {
         // 检查服务连接状态
-        const response = await fetch('http://localhost:3001/api/whatsapp/status');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
 
         if (result.connected) {
@@ -245,7 +246,8 @@ export default {
     // 获取并生成二维码
     const loadQRCode = async () => {
       try {
-        const response = await fetch('http://localhost:3001/api/whatsapp/qr');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/qr`);
         const result = await response.json();
 
         if (result.hasQR && result.qrCode) {
@@ -269,7 +271,8 @@ export default {
 
     const loadGroups = async () => {
       try {
-        const response = await fetch('http://localhost:3001/api/whatsapp/groups');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/groups`);
         const result = await response.json();
         groups.value = result.groups || [];
       } catch (error) {
@@ -279,7 +282,8 @@ export default {
 
     const loadUsers = async () => {
       try {
-        const response = await fetch('http://localhost:3001/api/users');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/users`);
         const result = await response.json();
         users.value = result;
       } catch (error) {
@@ -289,7 +293,8 @@ export default {
 
     const loadStatistics = async () => {
       try {
-        const response = await fetch('http://localhost:3001/api/whatsapp/statistics');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/statistics`);
         const result = await response.json();
         statistics.value = result;
         mentionRankings.value = result.mentionRankings || [];
@@ -303,7 +308,8 @@ export default {
       try {
         const group = groups.value.find(g => g.id === groupId);
         if (group) {
-          const response = await fetch(`http://localhost:3001/api/whatsapp/groups/${groupId}/monitor`, {
+          const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+          const response = await fetch(`${baseURL}/whatsapp/groups/${groupId}/monitor`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: group.isMonitoring ? 'stop' : 'start' })
@@ -320,7 +326,8 @@ export default {
 
     const sendStatistic = async (groupId) => {
       try {
-        const response = await fetch(`http://localhost:3001/api/whatsapp/groups/${groupId}/statistic`, {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/groups/${groupId}/statistic`, {
           method: 'POST'
         });
 
@@ -346,7 +353,8 @@ export default {
 
     const loadContacts = async () => {
       try {
-        const response = await fetch('http://localhost:3001/api/whatsapp/contacts');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/contacts`);
         const result = await response.json();
         contacts.value = result.contacts || [];
       } catch (error) {
@@ -356,7 +364,8 @@ export default {
 
     const linkUser = async (userId, whatsappContactId) => {
       try {
-        const response = await fetch(`http://localhost:3001/api/users/${userId}/link-whatsapp`, {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/users/${userId}/link-whatsapp`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ whatsapp_contact_id: whatsappContactId })
@@ -378,7 +387,8 @@ export default {
 
     const unlinkUser = async (userId) => {
       try {
-        const response = await fetch(`http://localhost:3001/api/users/${userId}/unlink-whatsapp`, {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/users/${userId}/unlink-whatsapp`, {
           method: 'POST'
         });
 
@@ -412,7 +422,8 @@ export default {
     onMounted(async () => {
       // 检查连接状态
       try {
-        const response = await fetch('http://localhost:3001/api/whatsapp/status');
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
         isConnected.value = result.connected;
 
