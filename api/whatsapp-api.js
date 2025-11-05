@@ -183,21 +183,8 @@ router.get('/contacts', async (req, res) => {
       return res.status(503).json({ error: 'WhatsApp服务未连接' });
     }
 
-    // 获取联系人（模拟数据，实际应该从baileys获取）
-    const contacts = [
-      {
-        jid: '1234567890@s.whatsapp.net',
-        notify: '张三',
-        pushname: '张三',
-        waid: '1234567890'
-      },
-      {
-        jid: '9876543210@s.whatsapp.net',
-        notify: '李四',
-        pushname: '李四',
-        waid: '9876543210'
-      }
-    ];
+    // 从WhatsApp Baileys服务获取真实联系人数据
+    const contacts = await enhancedWhatsAppService.getContacts();
 
     res.json({ contacts });
   } catch (error) {

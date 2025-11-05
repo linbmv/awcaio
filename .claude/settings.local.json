@@ -62,7 +62,13 @@
       "Bash(npx playwright install:*)",
       "Bash(nul:*)",
       "Bash(pkill:*)",
-      "Bash(git clean:*)"
+      "Bash(git clean:*)",
+      "Bash(wmic process where \"ProcessId=5668\" call terminate)",
+      "Bash(PORT=3002 npm run dev)",
+      "Bash(wmic process where \"ProcessId=35136\" call terminate)",
+      "Bash(PORT=3002 node server.js)",
+      "Bash(killall node)",
+      "Bash(PORT=3000 pnpm run dev)"
     ],
     "deny": [],
     "ask": []

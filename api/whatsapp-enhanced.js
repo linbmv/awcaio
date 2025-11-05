@@ -444,6 +444,40 @@ class EnhancedWhatsAppService {
     }
     return cleanNumber + '@s.whatsapp.net';
   }
+
+  // 获取联系人列表
+  async getContacts() {
+    if (!this.isConnected()) {
+      throw new Error('WhatsApp未连接');
+    }
+
+    try {
+      // 从群组中提取联系人信息
+      const contacts = new Map();
+
+      // 遍历所有群组，提取参与者信息
+      for (const [groupId, groupData] of this.groupChats.entries()) {
+        if (groupData.participants && Array.isArray(groupData.participants)) {
+          for (const participant of groupData.participants) {
+            const contactId = participant.id;
+            if (!contacts.has(contactId)) {
+              contacts.set(contactId, {
+                jid: contactId,
+                notify: participant.notify || participant.name || contactId.split('@')[0],
+                pushname: participant.pushname || participant.notify || '',
+                waid: contactId.split('@')[0]
+              });
+            }
+          }
+        }
+      }
+
+      return Array.from(contacts.values());
+    } catch (error) {
+      console.error('获取联系人失败:', error);
+      throw error;
+    }
+  }
 }
 
 // 创建并导出全局实例（单例模式）

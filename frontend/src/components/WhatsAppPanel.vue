@@ -37,26 +37,15 @@
       <!-- 群组管理 -->
       <div class="section">
         <h3>👥 群组管理</h3>
-        <div class="groups-grid">
-          <div v-for="group in groups" :key="group.id" class="group-card">
-            <div class="group-header">
-              <h4>{{ group.name }}</h4>
-              <span class="participant-count">{{ group.participantCount }} 人</span>
+        <div class="groups-list">
+          <div v-if="groups.length === 0" class="empty-state">
+            暂无群组数据
+          </div>
+          <div v-else class="group-item" v-for="group in groups" :key="group.id">
+            <div class="group-info">
+              <h4 class="group-name">{{ group.name }}</h4>
+              <span class="group-id">{{ group.id }}</span>
             </div>
-
-            <div class="group-stats">
-              <div class="stat-item">
-                <span class="label">活跃度</span>
-                <span class="value" :class="group.isActive ? 'active' : 'inactive'">
-                  {{ group.isActive ? '✅ 活跃' : '❌ 安静' }}
-                </span>
-              </div>
-              <div class="stat-item">
-                <span class="label">最后活动</span>
-                <span class="value">{{ formatDate(group.lastActivity) }}</span>
-              </div>
-            </div>
-
             <div class="group-actions">
               <button @click="toggleMonitoring(group.id)" class="action-btn">
                 {{ group.isMonitoring ? '停止监控' : '开始监控' }}
@@ -72,9 +61,19 @@
       <!-- @用户统计 -->
       <div class="section">
         <h3>🏷️ @用户统计</h3>
+        <div class="section-description">
+          <p><strong>功能说明：</strong>监控群组中@用户的频率，统计被@次数最多的用户排名。</p>
+          <p><strong>操作方法：</strong></p>
+          <ul>
+            <li>在需要监控的群组中点击"开始监控"</li>
+            <li>系统会自动记录群组内的@消息</li>
+            <li>实时更新用户被@次数的排行榜</li>
+            <li>可用于分析群组活跃度和用户互动情况</li>
+          </ul>
+        </div>
         <div class="mention-stats">
           <div v-if="mentionRankings.length === 0" class="empty-state">
-            暂无@用户数据
+            暂无@用户数据 - 请先开始监控群组
           </div>
           <div v-else class="ranking-list">
             <div v-for="(user, index) in mentionRankings" :key="user.key" class="ranking-item">
@@ -119,38 +118,76 @@
         </div>
       </div>
 
-      <!-- 统计报告 -->
+      <!-- 智能统计报告 -->
       <div class="section">
-        <h3>📊 详细统计报告</h3>
+        <h3>📊 智能统计报告</h3>
+        <div class="section-description">
+          <p><strong>功能说明：</strong>智能监控群组聊天，自动分析用户读经打卡情况，并更新读经状态。</p>
+          <p><strong>使用方法：</strong></p>
+          <ul>
+            <li>在群组管理中开启"开始监控"功能</li>
+            <li>系统自动分析群组消息中的读经打卡信息</li>
+            <li>匹配WhatsApp用户与读经用户</li>
+            <li>自动更新用户的读经状态（isRead=true）</li>
+          </ul>
+        </div>
+
+        <div class="monitoring-controls">
+          <h4>监控设置</h4>
+          <div class="control-group">
+            <label>
+              <input type="checkbox" v-model="enableAutoReadingUpdate" @change="toggleAutoReadingUpdate" />
+              启用自动读经状态更新
+            </label>
+            <p class="hint">开启后，系统会自动将群组中的打卡消息与读经用户关联并更新状态</p>
+          </div>
+        </div>
+
         <div class="statistics-summary">
           <div class="summary-card">
-            <h4>总体数据</h4>
+            <h4>监控数据</h4>
             <div class="summary-stats">
               <div class="stat">
                 <span class="label">监控群组</span>
-                <span class="value">{{ statistics.totalGroups || 0 }}</span>
+                <span class="value">{{ monitoredGroupsCount }}</span>
               </div>
               <div class="stat">
-                <span class="label">消息总数</span>
-                <span class="value">{{ statistics.totalMessages || 0 }}</span>
+                <span class="label">今日打卡</span>
+                <span class="value">{{ todayCheckins.length }}</span>
               </div>
               <div class="stat">
-                <span class="label">@消息数</span>
-                <span class="value">{{ statistics.mentionMessages || 0 }}</span>
+                <span class="label">自动更新</span>
+                <span class="value">{{ autoUpdatedCount }}</span>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="chart-container">
-          <h4>活跃度趋势</h4>
-          <div class="activity-chart">
-            <div v-for="day in activityData" :key="day.date" class="activity-bar">
-              <span class="date">{{ formatShortDate(day.date) }}</span>
-              <div class="bar">
-                <div class="fill" :style="{ width: day.percentage + '%' }"></div>
+        <div class="reading-status-section">
+          <h4>今日打卡情况</h4>
+          <div v-if="todayCheckins.length === 0" class="empty-state">
+            今日暂无打卡记录
+          </div>
+          <div v-else class="checkin-list">
+            <div v-for="checkin in todayCheckins" :key="checkin.id" class="checkin-item">
+              <div class="checkin-info">
+                <span class="user-name">{{ checkin.userName }}</span>
+                <span class="whatsapp-user">WhatsApp: {{ checkin.whatsappUser }}</span>
+                <span class="time">{{ formatTime(checkin.timestamp) }}</span>
               </div>
-              <span class="count">{{ day.count }}</span>
+              <div class="checkin-status" :class="{ 'updated': checkin.autoUpdated }">
+                {{ checkin.autoUpdated ? '✅ 已自动更新' : '⏳ 待确认' }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="auto-update-log" v-if="updateLog.length > 0">
+          <h4>自动更新日志</h4>
+          <div class="log-list">
+            <div v-for="log in updateLog" :key="log.id" class="log-item">
+              <span class="log-time">{{ formatTime(log.timestamp) }}</span>
+              <span class="log-message">{{ log.message }}</span>
             </div>
           </div>
         </div>
@@ -203,6 +240,9 @@ export default {
     const contacts = ref([]);
     const showQRCode = ref(false);
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
+    const enableAutoReadingUpdate = ref(false);
+    const todayCheckins = ref([]);
+    const updateLog = ref([]);
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -214,6 +254,16 @@ export default {
         contact.notify?.toLowerCase().includes(contactSearch.value.toLowerCase()) ||
         contact.pushname?.toLowerCase().includes(contactSearch.value.toLowerCase())
       );
+    });
+
+    // 计算属性：监控群组数量
+    const monitoredGroupsCount = computed(() => {
+      return groups.value.filter(g => g.isMonitoring).length;
+    });
+
+    // 计算属性：自动更新的打卡数量
+    const autoUpdatedCount = computed(() => {
+      return todayCheckins.value.filter(c => c.autoUpdated).length;
     });
 
     // 方法
@@ -428,6 +478,34 @@ export default {
       return new Date(date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
     };
 
+    const formatTime = (date) => {
+      if (!date) return '未知';
+      return new Date(date).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    };
+
+    // 切换自动读经状态更新
+    const toggleAutoReadingUpdate = async () => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/auto-reading-update`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: enableAutoReadingUpdate.value })
+        });
+
+        if (response.ok) {
+          updateLog.value.unshift({
+            id: Date.now(),
+            timestamp: new Date(),
+            message: enableAutoReadingUpdate.value ? '已启用自动读经状态更新' : '已禁用自动读经状态更新'
+          });
+        }
+      } catch (error) {
+        console.error('切换自动读经更新失败:', error);
+        enableAutoReadingUpdate.value = !enableAutoReadingUpdate.value; // 回滚
+      }
+    };
+
     // 定时器引用
     let statusCheckInterval = null;
 
@@ -524,6 +602,11 @@ export default {
       activityData,
       showQRCode,
       qrCodeDataURL,
+      enableAutoReadingUpdate,
+      todayCheckins,
+      updateLog,
+      monitoredGroupsCount,
+      autoUpdatedCount,
       connectionStatus,
       connectionText,
       filteredContacts,
@@ -536,8 +619,10 @@ export default {
       linkUser,
       unlinkUser,
       refreshUserMapping,
+      toggleAutoReadingUpdate,
       formatDate,
-      formatShortDate
+      formatShortDate,
+      formatTime
     };
   }
 };
@@ -710,69 +795,207 @@ h2 {
   padding-bottom: 10px;
 }
 
-/* 群组网格 */
-.groups-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 20px;
-}
-
-.group-card {
-  border: 1px solid #e0e0e0;
+.section-description {
+  background: #f8f9fa;
+  padding: 15px;
   border-radius: 8px;
-  padding: 20px;
-  background: #fafafa;
+  margin-bottom: 20px;
+  border-left: 4px solid #3498db;
 }
 
-.group-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 15px;
+.section-description p {
+  margin: 0 0 10px 0;
+  color: #555;
+  font-size: 14px;
 }
 
-.group-header h4 {
-  margin: 0;
+.section-description p:last-child {
+  margin-bottom: 0;
+}
+
+.section-description ul {
+  margin: 10px 0 0 20px;
+  padding: 0;
+}
+
+.section-description li {
+  color: #666;
+  font-size: 13px;
+  margin-bottom: 5px;
+}
+
+/* 监控设置 */
+.monitoring-controls {
+  background: #f8f9fa;
+  padding: 15px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  border-left: 4px solid #28a745;
+}
+
+.monitoring-controls h4 {
+  margin: 0 0 15px 0;
   color: #2c3e50;
 }
 
-.participant-count {
-  background: #3498db;
-  color: white;
-  padding: 4px 8px;
-  border-radius: 12px;
-  font-size: 12px;
+.control-group label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: bold;
+  color: #2c3e50;
+  cursor: pointer;
 }
 
-.group-stats {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.control-group input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.control-group .hint {
+  margin: 10px 0 0 28px;
+  font-size: 12px;
+  color: #666;
+  font-style: italic;
+}
+
+/* 打卡列表 */
+.checkin-list {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+}
+
+.checkin-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 15px;
+  background: #f8f9fa;
+  border-radius: 6px;
+  border-left: 3px solid #3498db;
+}
+
+.checkin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.user-name {
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.whatsapp-user {
+  font-size: 12px;
+  color: #666;
+  font-family: monospace;
+}
+
+.time {
+  font-size: 11px;
+  color: #999;
+}
+
+.checkin-status {
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.checkin-status.updated {
+  background: #d4edda;
+  color: #155724;
+}
+
+.checkin-status:not(.updated) {
+  background: #fff3cd;
+  color: #856404;
+}
+
+/* 更新日志 */
+.auto-update-log {
+  margin-top: 20px;
+}
+
+.auto-update-log h4 {
+  color: #2c3e50;
   margin-bottom: 15px;
 }
 
-.stat-item {
+.log-list {
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+}
+
+.log-item {
+  padding: 8px 12px;
+  border-bottom: 1px solid #f0f0f0;
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.log-item:last-child {
+  border-bottom: none;
+}
+
+.log-time {
+  color: #999;
+  white-space: nowrap;
+}
+
+.log-message {
+  color: #555;
+}
+
+/* 群组列表 */
+.groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.group-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px 20px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background: #fafafa;
+  transition: background-color 0.2s;
+}
+
+.group-item:hover {
+  background: #f0f0f0;
+}
+
+.group-info {
   display: flex;
   flex-direction: column;
   gap: 5px;
 }
 
-.stat-item .label {
+.group-name {
+  margin: 0;
+  color: #2c3e50;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.group-id {
   font-size: 12px;
   color: #666;
-}
-
-.stat-item .value {
-  font-weight: bold;
-  color: #2c3e50;
-}
-
-.stat-item .value.active {
-  color: #28a745;
-}
-
-.stat-item .value.inactive {
-  color: #6c757d;
+  font-family: monospace;
+  background: #e0e0e0;
+  padding: 2px 6px;
+  border-radius: 4px;
 }
 
 .group-actions {

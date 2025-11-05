@@ -364,22 +364,15 @@ async function sendStatistics() {
     // 尝试发送到后端通知服务
     try {
       // 根据环境变量配置选择通知渠道
-      // 优先级: Bark -> Telegram -> WhatsApp -> Webhook
-      let channel = null;
+      // 优先级: WhatsApp -> Bark -> Webhook -> all
+      const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys';
 
-      if (process.env.VUE_APP_NOTIFICATION_CHANNEL) {
-        channel = process.env.VUE_APP_NOTIFICATION_CHANNEL;
-      } else {
-        // 可以根据配置决定默认渠道
-        channel = 'bark'; // 临时改为bark进行测试
-      }
-
-      await apiService.sendStatisticsToChannel(stats, channel)
-      showSuccess(`统计信息已发送到 ${channel}`)
+      await apiService.sendStatisticsToChannel(stats, channel);
+      showSuccess(`统计信息已发送到 ${channel}`);
     } catch (sendError) {
-      console.error(`发送统计到 ${channel} 失败:`, sendError)
+      console.error('发送统计失败:', sendError);
       // 如果发送失败，至少用户已将信息复制到剪贴板
-      showSuccess(`统计信息已复制到剪贴板（发送到${channel}失败）`)
+      showSuccess('统计信息已复制到剪贴板（发送通知失败）');
     }
   } catch (error) {
     showError(error.message)

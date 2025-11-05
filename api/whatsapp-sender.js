@@ -103,16 +103,17 @@ class WhatsAppSender {
   }
 
   // 格式化JID（WhatsApp号码格式）
-  formatJid(phoneNumber) {
-    // 移除所有非数字字符
-    const cleanNumber = phoneNumber.replace(/\D/g, '');
-
-    // 添加@s.whatsapp.net后缀
-    if (!cleanNumber.includes('@')) {
-      return cleanNumber + '@s.whatsapp.net';
+  formatJid(recipient) {
+    // 如果已经包含@符号（群组或个人号）
+    if (recipient.includes('@')) {
+      return recipient;
     }
 
-    return cleanNumber;
+    // 移除所有非数字字符
+    const cleanNumber = recipient.replace(/\D/g, '');
+
+    // 个人号：添加@s.whatsapp.net后缀
+    return cleanNumber + '@s.whatsapp.net';
   }
 
   // 设置QR码回调函数（可选，用于前端显示QR码）

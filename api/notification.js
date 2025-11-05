@@ -15,11 +15,16 @@ try {
 class NotificationService {
     // 通过Baileys发送WhatsApp消息（仅发送）
     async sendWhatsAppBaileys(message) {
+        // 支持群组或个人号发送
+        const recipientGroupId = process.env.WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID;
         const recipientPhone = process.env.WHATSAPP_BAILEYS_RECIPIENT_PHONE;
         const baileysEnabled = process.env.WHATSAPP_BAILEYS_ENABLED === 'true';
 
-        if (!baileysEnabled || !recipientPhone) {
-            console.warn('WhatsApp Baileys 配置未设置 (WHATSAPP_BAILEYS_ENABLED=true, WHATSAPP_BAILEYS_RECIPIENT_PHONE)');
+        // 优先使用群组ID，如果没有则使用个人号
+        const recipient = recipientGroupId || recipientPhone;
+
+        if (!baileysEnabled || !recipient) {
+            console.warn('WhatsApp Baileys 配置未设置 (WHATSAPP_BAILEYS_ENABLED=true, WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID 或 WHATSAPP_BAILEYS_RECIPIENT_PHONE)');
             return;
         }
 
@@ -34,7 +39,7 @@ class NotificationService {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    to: recipientPhone,
+                    to: recipient,
                     message: message
                 })
             });
@@ -44,7 +49,7 @@ class NotificationService {
                 throw new Error(`发送 WhatsApp Baileys 消息失败: ${errorData.error?.message || response.statusText}`);
             }
 
-            console.log('WhatsApp Baileys 消息发送成功');
+            console.log(`WhatsApp Baileys 消息发送成功到: ${recipient}`);
         } catch (error) {
             console.error('发送 WhatsApp Baileys 消息失败:', error);
             throw error;
