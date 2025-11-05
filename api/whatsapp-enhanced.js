@@ -22,6 +22,7 @@ class EnhancedWhatsAppService {
     this.sock = null;
     this.isReady = false;
     this.authState = null;
+    this.saveCreds = null; // 保存凭据更新函数
     this.groupChats = new Map(); // 存储群组聊天信息
     this.userMentionCounts = new Map(); // 存储@用户统计
     this.userMapping = new Map(); // 存储读经用户与WhatsApp用户关联
@@ -42,6 +43,7 @@ class EnhancedWhatsAppService {
 
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
     this.authState = state;
+    this.saveCreds = saveCreds;
 
     this.sock = makeWASocket({
       auth: state,
@@ -91,7 +93,7 @@ class EnhancedWhatsAppService {
 
       // 凭据更新
       if (events['creds.update']) {
-        await saveCreds();
+        await this.saveCreds();
       }
 
       // 消息接收
@@ -406,6 +408,19 @@ class EnhancedWhatsAppService {
     return this.isReady && this.sock !== null;
   }
 
+  // 处理群组更新
+  async handleGroupUpdate(groups) {
+    if (!groups || !Array.isArray(groups)) return;
+
+    for (const group of groups) {
+      const existingGroup = this.groupChats.get(group.id);
+      if (existingGroup) {
+        existingGroup.lastActivity = new Date();
+        this.groupChats.set(group.id, existingGroup);
+      }
+    }
+  }
+
   // 获取二维码
   getQRCode() {
     return this.qrCode;
@@ -431,7 +446,14 @@ class EnhancedWhatsAppService {
   }
 }
 
-// 创建全局实例
-const enhancedWhatsAppService = new EnhancedWhatsAppService();
+// 创建并导出全局实例（单例模式）
+let instance = null;
 
-export default enhancedWhatsAppService;
+function getWhatsAppService() {
+  if (!instance) {
+    instance = new EnhancedWhatsAppService();
+  }
+  return instance;
+}
+
+export default getWhatsAppService();

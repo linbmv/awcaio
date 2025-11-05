@@ -27,7 +27,7 @@
         </div>
       </div>
       <div class="qr-code-actions">
-        <button @click="connectWhatsApp" class="refresh-btn">🔄 刷新连接状态</button>
+        <button @click="refreshConnection" class="refresh-btn">🔄 刷新连接状态</button>
       </div>
     </div>
 
@@ -184,7 +184,7 @@
 </template>
 
 <script>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
 
 export default {
@@ -231,15 +231,21 @@ export default {
           await loadStatistics();
           showQRCode.value = false;
           qrCodeDataURL.value = '';
+          // 停止定时检查
+          stopStatusCheck();
         } else {
-          // 如果未连接，显示二维码
+          // 如果未连接，显示二维码并启动定时检查
+          isConnected.value = false;
           showQRCode.value = true;
           await loadQRCode();
+          startStatusCheck();
         }
       } catch (error) {
         console.error('连接检查失败:', error);
         // 如果API请求失败，也显示二维码让用户扫码
+        isConnected.value = false;
         showQRCode.value = true;
+        startStatusCheck();
       }
     };
 
@@ -409,6 +415,10 @@ export default {
       await loadStatistics();
     };
 
+    const refreshConnection = async () => {
+      await connectWhatsApp();
+    };
+
     const formatDate = (date) => {
       if (!date) return '未知';
       return new Date(date).toLocaleString();
@@ -418,6 +428,53 @@ export default {
       return new Date(date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
     };
 
+    // 定时器引用
+    let statusCheckInterval = null;
+
+    // 开始定时检查连接状态
+    const startStatusCheck = () => {
+      if (statusCheckInterval) return;
+      statusCheckInterval = setInterval(async () => {
+        try {
+          const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+          const response = await fetch(`${baseURL}/whatsapp/status`);
+          const result = await response.json();
+
+          if (result.connected !== isConnected.value) {
+            isConnected.value = result.connected;
+            if (result.connected) {
+              // 连接成功，加载所有数据
+              showQRCode.value = false;
+              await Promise.all([
+                loadGroups(),
+                loadUsers(),
+                loadStatistics()
+              ]);
+              // 停止定时检查
+              if (statusCheckInterval) {
+                clearInterval(statusCheckInterval);
+                statusCheckInterval = null;
+              }
+            } else {
+              // 连接断开，显示二维码
+              showQRCode.value = true;
+              await loadQRCode();
+            }
+          }
+        } catch (error) {
+          console.error('检查连接状态失败:', error);
+        }
+      }, 2000); // 每2秒检查一次
+    };
+
+    // 停止定时检查
+    const stopStatusCheck = () => {
+      if (statusCheckInterval) {
+        clearInterval(statusCheckInterval);
+        statusCheckInterval = null;
+      }
+    };
+
     // 初始化
     onMounted(async () => {
       // 检查连接状态
@@ -425,23 +482,34 @@ export default {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
         const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
-        isConnected.value = result.connected;
 
         if (result.connected) {
+          isConnected.value = true;
           await Promise.all([
             loadGroups(),
             loadUsers(),
             loadStatistics()
           ]);
+          showQRCode.value = false;
         } else {
           // 未连接时显示二维码
+          isConnected.value = false;
           showQRCode.value = true;
+          await loadQRCode(); // 重要：获取二维码数据
+          // 开始定时检查
+          startStatusCheck();
         }
       } catch (error) {
         console.error('初始化失败:', error);
         // API请求失败时显示二维码
         showQRCode.value = true;
+        startStatusCheck();
       }
+    });
+
+    // 组件卸载时清理定时器
+    onUnmounted(() => {
+      stopStatusCheck();
     });
 
     return {
@@ -460,6 +528,7 @@ export default {
       connectionText,
       filteredContacts,
       connectWhatsApp,
+      refreshConnection,
       toggleMonitoring,
       sendStatistic,
       openMappingModal,

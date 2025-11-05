@@ -286,17 +286,24 @@ if (!process.env.VERCEL_ENV) {
     console.log('Running on Vercel, using Vercel Cron instead of local cron');
 }
 
+// 全局WhatsApp服务实例（确保单例）
+let whatsappServiceInstance = null;
+
 // 初始化WhatsApp服务
 if (process.env.WHATSAPP_BAILEYS_ENABLED === 'true') {
     console.log('正在初始化WhatsApp Baileys服务...');
     try {
-        // 导入并初始化WhatsApp服务
+        // 导入并获取WhatsApp服务单例
         const whatsappModule = await import('./api/whatsapp-enhanced.js');
-        const enhancedWhatsAppService = whatsappModule.default || whatsappModule;
-        if (enhancedWhatsAppService && typeof enhancedWhatsAppService.connect === 'function') {
-            enhancedWhatsAppService.connect().catch(error => {
-                console.error('WhatsApp Baileys服务连接失败:', error);
-            });
+        whatsappServiceInstance = whatsappModule.default || whatsappModule;
+
+        if (whatsappServiceInstance && typeof whatsappServiceInstance.connect === 'function') {
+            // 检查是否已经连接
+            if (!whatsappServiceInstance.isConnected()) {
+                whatsappServiceInstance.connect().catch(error => {
+                    console.error('WhatsApp Baileys服务连接失败:', error);
+                });
+            }
             console.log('WhatsApp Baileys服务初始化完成');
         } else {
             console.error('WhatsApp服务模块未正确导出connect方法');
@@ -495,7 +502,7 @@ const handler = (req, res) => {
 
 // 只在非 Vercel 环境中启动服务器
 if (!process.env.VERCEL) {
-  const PORT = process.env.PORT || 3001;
+  const PORT = 3001; // 固定端口为3001
   app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });

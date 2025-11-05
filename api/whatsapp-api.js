@@ -1,6 +1,8 @@
 /* eslint-disable no-undef */
 // WhatsApp API 路由处理
 import express from 'express';
+
+// 导入并使用全局WhatsApp服务实例（单例）
 const whatsappModule = await import('./whatsapp-enhanced.js');
 const enhancedWhatsAppService = whatsappModule.default || whatsappModule;
 
