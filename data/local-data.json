@@ -20,7 +20,7 @@
       "id": "1760511531028",
       "name": "在熙",
       "isRead": false,
-      "unreadDays": 5,
+      "unreadDays": 6,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.028Z"
     },
@@ -28,8 +28,8 @@
       "id": "1760511531030",
       "name": "施广云",
       "isRead": false,
-      "unreadDays": 6,
-      "frozen": false,
+      "unreadDays": 7,
+      "frozen": true,
       "createdAt": "2025-10-15T06:58:51.029Z"
     },
     {
@@ -100,7 +100,7 @@
       "id": "1760511531043",
       "name": "蔡文丰",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 3,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.043Z"
     },
@@ -108,7 +108,7 @@
       "id": "1760511531044",
       "name": "蔡维爱",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 1,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.044Z"
     },
@@ -116,7 +116,7 @@
       "id": "1760511531045",
       "name": "陈子枫",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 1,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.045Z"
     },
@@ -124,7 +124,7 @@
       "id": "1760511531047",
       "name": "龚成鹏",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 3,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.046Z"
     },
@@ -132,7 +132,7 @@
       "id": "1760511531048",
       "name": "倪小珍",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 1,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.047Z"
     },
@@ -140,7 +140,7 @@
       "id": "1760511531049",
       "name": "刘霞",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 1,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.048Z"
     },
@@ -148,7 +148,7 @@
       "id": "1760511531050",
       "name": "吕庆",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 3,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.049Z"
     },
@@ -156,7 +156,7 @@
       "id": "1760511531051",
       "name": "杨起悦",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 3,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.051Z"
     },
@@ -172,7 +172,7 @@
       "id": "1760511531054",
       "name": "杨起纳",
       "isRead": false,
-      "unreadDays": 2,
+      "unreadDays": 3,
       "frozen": false,
       "createdAt": "2025-10-15T06:58:51.053Z"
     },
@@ -180,31 +180,15 @@
       "id": "1762018100922",
       "name": "Ivan",
       "isRead": false,
-      "unreadDays": 4,
+      "unreadDays": 5,
       "frozen": false,
       "createdAt": "2025-11-01T17:28:20.921Z"
-    },
-    {
-      "id": "1762320979422",
-      "name": "cwt",
-      "isRead": false,
-      "unreadDays": 1,
-      "frozen": false,
-      "createdAt": "2025-11-05T05:36:19.421Z"
-    },
-    {
-      "id": "1762320979424",
-      "name": "新加坡",
-      "isRead": false,
-      "unreadDays": 1,
-      "frozen": false,
-      "createdAt": "2025-11-05T05:36:19.423Z"
     }
   ],
   "config": {
     "resetHour": 4,
     "timezone": "Asia/Shanghai",
     "maxUnreadDays": 7,
-    "lastReset": "2025-11-04T03:07:01.907Z"
+    "lastReset": "2025-11-05T16:00:50.353Z"
   }
 }

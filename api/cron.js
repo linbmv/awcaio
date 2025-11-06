@@ -28,11 +28,33 @@ export default async function handler(req, res) {
   try {
     console.log('开始执行定时任务 at', new Date().toISOString());
 
-    // 获取当前日期的读经计划和圣徒日历
+    // 第一步：检查并抓取当日数据
     const today = new Date();
     const todayStr = today.toISOString().split('T')[0]; // YYYY-MM-DD
 
-    const readingPlan = await db.getBibleReadingPlan(todayStr);
+    let readingPlan = await db.getBibleReadingPlan(todayStr);
+    if (!readingPlan) {
+      console.log('今日数据不存在，启动抓取...');
+
+      // 调用每日抓取脚本
+      try {
+        const { dailyScrape } = await import('../scripts/daily-scraper.cjs');
+        const scrapeSuccess = await dailyScrape();
+
+        if (scrapeSuccess) {
+          // 重新获取数据
+          readingPlan = await db.getBibleReadingPlan(todayStr);
+          console.log('✅ 抓取完成，已更新今日数据');
+        } else {
+          console.log('⚠️ 抓取失败，使用备用数据');
+        }
+      } catch (scrapeError) {
+        console.error('❌ 抓取过程出错:', scrapeError.message);
+      }
+    } else {
+      console.log('✅ 今日数据已存在，跳过抓取');
+    }
+
     const saintCalendar = await db.getSaintCalendar(todayStr);
 
     // 获取所有用户和配置

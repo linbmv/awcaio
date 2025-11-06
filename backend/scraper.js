@@ -123,14 +123,12 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
       const weekday = date.getDay();
 
       return {
-        id: dateStr,
-        date: dateStr,
-        year,
+        id: `${month}-${day}`,
+        date: `${month}-${day}`,
         month,
         day,
-        weekday: CHINESE_WEEKDAYS[weekday],
         chapters: todayPlan,
-        content: `❤️${year}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${todayPlan.join('\n')}`,
+        content: `❤️{YEAR}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${todayPlan.join('\n')}`,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         source: 'puppeteer-today'
@@ -151,14 +149,12 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
       const weekday = date.getDay();
 
       return {
-        id: dateStr,
-        date: dateStr,
-        year,
+        id: `${month}-${day}`,
+        date: `${month}-${day}`,
         month,
         day,
-        weekday: CHINESE_WEEKDAYS[weekday],
         chapters: apiResult.chapters,
-        content: `❤️${year}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${apiResult.chapters.join('\n')}`,
+        content: `❤️{YEAR}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${apiResult.chapters.join('\n')}`,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
         source: 'wp-json'
@@ -367,14 +363,12 @@ function generateFallbackReadingPlan(dateStr) {
   const weekday = date.getDay();
 
   return {
-    id: dateStr,
-    date: dateStr,
-    year,
+    id: `${month}-${day}`,
+    date: `${month}-${day}`,
     month,
     day,
-    weekday: CHINESE_WEEKDAYS[weekday],
     chapters: [],
-    content: `❤️${year}读经计划❤️\n${month
+    content: `❤️{YEAR}读经计划❤️\n${month
       .toString()
       .padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${
       CHINESE_WEEKDAYS[weekday]
