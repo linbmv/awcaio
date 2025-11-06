@@ -2,25 +2,30 @@
 // WhatsApp API 路由处理
 import express from 'express';
 
-// 导入并使用全局WhatsApp服务实例（单例）
-const whatsappModule = await import('./whatsapp-enhanced.js');
-const enhancedWhatsAppService = whatsappModule.default || whatsappModule;
+// 使用增强服务（获取消息等高级功能）
+import enhancedWhatsAppService from './whatsapp-enhanced.js';
+
+// 使用全新的短连接服务（真正参考用户脚本模式）
+import whatsappShortService from './whatsapp-short.js';
 
 // 创建路由器
 const router = express.Router();
 
-// 检查WhatsApp连接状态
-router.get('/status', (req, res) => {
+// 检查WhatsApp连接状态（增强服务）
+router.get('/status', async (req, res) => {
   try {
+    // 使用增强服务检查连接状态
     const isConnected = enhancedWhatsAppService.isConnected();
     res.json({
       connected: isConnected,
-      message: isConnected ? 'WhatsApp已连接' : 'WhatsApp未连接'
+      message: isConnected ? 'WhatsApp服务可用' : 'WhatsApp服务未就绪',
+      mode: 'enhanced-service'  // 标识使用增强服务模式
     });
   } catch (error) {
     res.status(500).json({
       connected: false,
-      error: error.message
+      error: error.message,
+      mode: 'enhanced-service'
     });
   }
 });
@@ -45,6 +50,31 @@ router.get('/qr', (req, res) => {
   } catch (error) {
     res.status(500).json({
       hasQR: false,
+      error: error.message
+    });
+  }
+});
+
+// 重置连接（清除认证并重新生成二维码）
+router.post('/reset', async (req, res) => {
+  try {
+    const result = await enhancedWhatsAppService.resetConnection();
+
+    if (result.success) {
+      res.json({
+        success: true,
+        message: result.message
+      });
+    } else {
+      res.status(500).json({
+        success: false,
+        error: result.error
+      });
+    }
+  } catch (error) {
+    console.error('重置连接失败:', error);
+    res.status(500).json({
+      success: false,
       error: error.message
     });
   }
@@ -150,7 +180,7 @@ router.get('/statistics', async (req, res) => {
   }
 });
 
-// 发送自定义消息
+// 发送自定义消息（使用短连接服务）
 router.post('/send', async (req, res) => {
   try {
     const { to, message } = req.body;
@@ -159,20 +189,23 @@ router.post('/send', async (req, res) => {
       return res.status(400).json({ error: '缺少to或message参数' });
     }
 
-    if (!enhancedWhatsAppService.isConnected()) {
-      return res.status(503).json({ error: 'WhatsApp服务未连接' });
-    }
+    console.log('📤 API收到发送请求:', { to, messageLength: message.length });
 
-    const result = await enhancedWhatsAppService.sendMessage(to, message);
+    // 使用短连接服务发送消息
+    const result = await whatsappShortService.sendMessage(to, message, 3, 60000);
 
     res.json({
       success: true,
-      message: '消息发送成功',
-      result
+      message: '消息发送成功（短连接模式）',
+      result,
+      mode: 'short-connection'
     });
   } catch (error) {
     console.error('发送消息失败:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({
+      error: error.message,
+      mode: 'short-connection'
+    });
   }
 });
 
@@ -190,6 +223,171 @@ router.get('/contacts', async (req, res) => {
   } catch (error) {
     console.error('获取联系人失败:', error);
     res.status(500).json({ error: error.message });
+  }
+});
+
+// 配置统计报告发送（使用短连接服务）
+router.post('/stats-report', async (req, res) => {
+  try {
+    const { enabled, groupId } = req.body;
+
+    if (!groupId) {
+      return res.status(400).json({
+        success: false,
+        error: '必须指定群组ID'
+      });
+    }
+
+    // 如果启用统计报告，立即发送一次统计作为测试
+    if (enabled) {
+      try {
+        console.log(`📊 开始发送统计报告到群组 ${groupId}（短连接模式）...`);
+
+        // 生成简单的统计消息
+        const now = new Date();
+        const statsMessage = `📊 群组统计报告\n\n📅 时间: ${now.toLocaleString('zh-CN')}\n👥 群组: ${groupId}\n📱 模式: 短连接模式\n\n此为统计功能测试消息。`;
+
+        // 使用短连接服务发送消息
+        await whatsappShortService.sendMessage(groupId, statsMessage, 3, 60000);
+
+        console.log('✅ 统计报告已成功发送到群组');
+      } catch (statsError) {
+        console.error('发送统计报告失败:', statsError);
+        return res.status(500).json({
+          success: false,
+          error: `启用统计报告失败: ${statsError.message}`,
+          details: '请检查WhatsApp连接状态和群组ID是否正确'
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `统计报告已${enabled ? '启用并发送测试消息' : '禁用'}`,
+      mode: 'short-connection',
+      config: {
+        enabled: enabled || false,
+        groupId: groupId || null
+      }
+    });
+  } catch (error) {
+    console.error('配置统计报告失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message,
+      mode: 'short-connection'
+    });
+  }
+});
+
+// 获取聊天记录
+router.get('/messages/:jid', async (req, res) => {
+  try {
+    const { jid } = req.params;
+    const { limit = 50, since } = req.query;
+
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    console.log(`📨 API请求获取聊天记录: ${jid}, 限制: ${limit}, 起始ID: ${since || '最新'}`);
+
+    const messages = await enhancedWhatsAppService.fetchMessages(jid, parseInt(limit), since || null);
+
+    res.json({
+      success: true,
+      jid: jid,
+      messageCount: messages.length,
+      messages: messages
+    });
+  } catch (error) {
+    console.error('获取聊天记录失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 增量获取新消息
+router.get('/messages/new/:jid', async (req, res) => {
+  try {
+    const { jid } = req.params;
+    const { limit = 50 } = req.query;
+
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    console.log(`📨 API请求增量获取新消息: ${jid}, 限制: ${limit}`);
+
+    const messages = await enhancedWhatsAppService.fetchNewMessages(jid, parseInt(limit));
+
+    res.json({
+      success: true,
+      jid: jid,
+      messageCount: messages.length,
+      messages: messages,
+      mode: 'incremental'
+    });
+  } catch (error) {
+    console.error('增量获取新消息失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 获取所有群组的新消息
+router.get('/groups/messages/new', async (req, res) => {
+  try {
+    const { limit = 50 } = req.query;
+
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    console.log(`📨 API请求获取所有群组的新消息, 限制: ${limit}`);
+
+    const results = await enhancedWhatsAppService.fetchAllGroupsNewMessages(parseInt(limit));
+
+    const totalMessages = Object.values(results).reduce((sum, group) => sum + group.messageCount, 0);
+
+    res.json({
+      success: true,
+      groupCount: Object.keys(results).length,
+      totalMessages: totalMessages,
+      groups: results,
+      mode: 'incremental-all'
+    });
+  } catch (error) {
+    console.error('获取所有群组新消息失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 获取最后已读消息ID
+router.get('/messages/last-read/:jid', async (req, res) => {
+  try {
+    const { jid } = req.params;
+
+    const lastReadId = await enhancedWhatsAppService.getLastReadMessageId(jid);
+
+    res.json({
+      success: true,
+      jid: jid,
+      lastReadMessageId: lastReadId
+    });
+  } catch (error) {
+    console.error('获取最后已读消息ID失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
   }
 });
 

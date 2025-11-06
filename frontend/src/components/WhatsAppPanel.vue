@@ -37,56 +37,48 @@
       <!-- 群组管理 -->
       <div class="section">
         <h3>👥 群组管理</h3>
-        <div class="groups-list">
+        <div class="group-message-section">
           <div v-if="groups.length === 0" class="empty-state">
             暂无群组数据
           </div>
-          <div v-else class="group-item" v-for="group in groups" :key="group.id">
-            <div class="group-info">
-              <h4 class="group-name">{{ group.name }}</h4>
-              <span class="group-id">{{ group.id }}</span>
+          <div v-else>
+            <!-- 群组列表 -->
+            <div class="groups-list">
+              <div class="group-item" v-for="group in groups" :key="group.id">
+                <div class="group-info">
+                  <h4 class="group-name">{{ group.name }}</h4>
+                  <span class="group-id">{{ group.id }}</span>
+                </div>
+              </div>
             </div>
-            <div class="group-actions">
-              <button @click="toggleMonitoring(group.id)" class="action-btn">
-                {{ group.isMonitoring ? '停止监控' : '开始监控' }}
-              </button>
-              <button @click="sendStatistic(group.id)" class="action-btn primary">
-                📊 发送统计
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
 
-      <!-- @用户统计 -->
-      <div class="section">
-        <h3>🏷️ @用户统计</h3>
-        <div class="section-description">
-          <p><strong>功能说明：</strong>监控群组中@用户的频率，统计被@次数最多的用户排名。</p>
-          <p><strong>操作方法：</strong></p>
-          <ul>
-            <li>在需要监控的群组中点击"开始监控"</li>
-            <li>系统会自动记录群组内的@消息</li>
-            <li>实时更新用户被@次数的排行榜</li>
-            <li>可用于分析群组活跃度和用户互动情况</li>
-          </ul>
-        </div>
-        <div class="mention-stats">
-          <div v-if="mentionRankings.length === 0" class="empty-state">
-            暂无@用户数据 - 请先开始监控群组
-          </div>
-          <div v-else class="ranking-list">
-            <div v-for="(user, index) in mentionRankings" :key="user.key" class="ranking-item">
-              <span class="rank">#{{ index + 1 }}</span>
-              <span class="name">{{ user.name }}</span>
-              <span class="mentions">@ {{ user.count }} 次</span>
-              <div class="progress-bar">
-                <div class="progress" :style="{ width: user.percentage + '%' }"></div>
+            <!-- 消息发送区域 -->
+            <div class="message-sender">
+              <div class="sender-controls">
+                <label>选择群组：</label>
+                <select v-model="selectedGroupId" class="group-select">
+                  <option value="">请选择群组</option>
+                  <option v-for="group in groups" :key="group.id" :value="group.id">
+                    {{ group.name }}
+                  </option>
+                </select>
+              </div>
+              <div class="message-input-area">
+                <textarea
+                  v-model="messageToSend"
+                  placeholder="输入要发送到群组的消息..."
+                  class="message-input"
+                  rows="4"
+                ></textarea>
+                <button @click="sendMessageToGroup" class="send-btn" :disabled="!selectedGroupId || !messageToSend.trim()">
+                  发送
+                </button>
               </div>
             </div>
           </div>
         </div>
       </div>
+
 
       <!-- 用户关联管理 -->
       <div class="section">
@@ -118,75 +110,73 @@
         </div>
       </div>
 
-      <!-- 智能统计报告 -->
+      <!-- 定时任务监控 -->
       <div class="section">
-        <h3>📊 智能统计报告</h3>
+        <h3>⏰ 定时任务监控</h3>
         <div class="section-description">
-          <p><strong>功能说明：</strong>智能监控群组聊天，自动分析用户读经打卡情况，并更新读经状态。</p>
-          <p><strong>使用方法：</strong></p>
+          <p><strong>功能说明：</strong>监控系统定时任务的执行状态和结果。</p>
+          <p><strong>任务调度：</strong></p>
           <ul>
-            <li>在群组管理中开启"开始监控"功能</li>
-            <li>系统自动分析群组消息中的读经打卡信息</li>
-            <li>匹配WhatsApp用户与读经用户</li>
-            <li>自动更新用户的读经状态（isRead=true）</li>
+            <li><strong>每日凌晨4点01分：</strong>重置用户状态</li>
+            <li><strong>每日凌晨4点01分：</strong>发送"每日读经计划"和"圣徒日历"</li>
+            <li><strong>每日晚间10点31分：</strong>发送统计报告（可配置启用/禁用）</li>
+            <li><strong>异常监控：</strong>WhatsApp断线或其他错误通过Bark通知</li>
           </ul>
-        </div>
-
-        <div class="monitoring-controls">
-          <h4>监控设置</h4>
-          <div class="control-group">
-            <label>
-              <input type="checkbox" v-model="enableAutoReadingUpdate" @change="toggleAutoReadingUpdate" />
-              启用自动读经状态更新
-            </label>
-            <p class="hint">开启后，系统会自动将群组中的打卡消息与读经用户关联并更新状态</p>
-          </div>
         </div>
 
         <div class="statistics-summary">
           <div class="summary-card">
-            <h4>监控数据</h4>
+            <h4>任务状态</h4>
             <div class="summary-stats">
               <div class="stat">
-                <span class="label">监控群组</span>
-                <span class="value">{{ monitoredGroupsCount }}</span>
+                <span class="label">重置任务</span>
+                <span class="value">{{ taskStatus.resetTask ? '✅' : '❌' }}</span>
               </div>
               <div class="stat">
-                <span class="label">今日打卡</span>
-                <span class="value">{{ todayCheckins.length }}</span>
+                <span class="label">计划发送</span>
+                <span class="value">{{ taskStatus.planSend ? '✅' : '❌' }}</span>
               </div>
               <div class="stat">
-                <span class="label">自动更新</span>
-                <span class="value">{{ autoUpdatedCount }}</span>
+                <span class="label">统计发送</span>
+                <span class="value">{{ taskStatus.statsSend ? '✅' : '❌' }}</span>
               </div>
             </div>
           </div>
         </div>
 
-        <div class="reading-status-section">
-          <h4>今日打卡情况</h4>
-          <div v-if="todayCheckins.length === 0" class="empty-state">
-            今日暂无打卡记录
-          </div>
-          <div v-else class="checkin-list">
-            <div v-for="checkin in todayCheckins" :key="checkin.id" class="checkin-item">
-              <div class="checkin-info">
-                <span class="user-name">{{ checkin.userName }}</span>
-                <span class="whatsapp-user">WhatsApp: {{ checkin.whatsappUser }}</span>
-                <span class="time">{{ formatTime(checkin.timestamp) }}</span>
-              </div>
-              <div class="checkin-status" :class="{ 'updated': checkin.autoUpdated }">
-                {{ checkin.autoUpdated ? '✅ 已自动更新' : '⏳ 待确认' }}
-              </div>
+        <div class="task-schedule-section">
+          <h4>任务配置</h4>
+          <div class="schedule-controls">
+            <label>
+              <input type="checkbox" v-model="enableStatsReport" @change="toggleStatsReport" />
+              启用晚间统计报告发送
+            </label>
+            <p class="hint">开启后，每日晚上10点31分将自动发送统计报告到指定群组</p>
+
+            <div class="group-selection">
+              <label>选择发送群组：</label>
+              <select v-model="selectedStatsGroupId" class="group-select">
+                <option value="">请选择群组</option>
+                <option v-for="group in groups" :key="group.id" :value="group.id">
+                  {{ group.name }}
+                </option>
+              </select>
             </div>
           </div>
         </div>
 
-        <div class="auto-update-log" v-if="updateLog.length > 0">
-          <h4>自动更新日志</h4>
-          <div class="log-list">
-            <div v-for="log in updateLog" :key="log.id" class="log-item">
+        <div class="task-execution-log">
+          <h4>任务执行日志</h4>
+          <div v-if="taskExecutionLogs.length === 0" class="empty-state">
+            暂无任务执行记录
+          </div>
+          <div v-else class="log-list">
+            <div v-for="log in taskExecutionLogs" :key="log.id" class="log-item">
               <span class="log-time">{{ formatTime(log.timestamp) }}</span>
+              <span class="log-task">{{ log.taskName }}</span>
+              <span class="log-status" :class="{ 'success': log.success, 'error': !log.success }">
+                {{ log.success ? '✅ 成功' : '❌ 失败' }}
+              </span>
               <span class="log-message">{{ log.message }}</span>
             </div>
           </div>
@@ -232,17 +222,26 @@ export default {
     const groups = ref([]);
     const users = ref([]);
     const statistics = ref({});
-    const mentionRankings = ref([]);
     const showMappingModal = ref(false);
     const selectedUser = ref(null);
     const contactSearch = ref('');
-    const activityData = ref([]);
     const contacts = ref([]);
     const showQRCode = ref(false);
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
-    const enableAutoReadingUpdate = ref(false);
-    const todayCheckins = ref([]);
-    const updateLog = ref([]);
+
+    // 群组消息发送状态
+    const selectedGroupId = ref('');
+    const messageToSend = ref('');
+
+    // 定时任务状态
+    const taskStatus = ref({
+      resetTask: false,
+      planSend: false,
+      statsSend: false
+    });
+    const enableStatsReport = ref(false);
+    const selectedStatsGroupId = ref('');
+    const taskExecutionLogs = ref([]);
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -254,16 +253,6 @@ export default {
         contact.notify?.toLowerCase().includes(contactSearch.value.toLowerCase()) ||
         contact.pushname?.toLowerCase().includes(contactSearch.value.toLowerCase())
       );
-    });
-
-    // 计算属性：监控群组数量
-    const monitoredGroupsCount = computed(() => {
-      return groups.value.filter(g => g.isMonitoring).length;
-    });
-
-    // 计算属性：自动更新的打卡数量
-    const autoUpdatedCount = computed(() => {
-      return todayCheckins.value.filter(c => c.autoUpdated).length;
     });
 
     // 方法
@@ -353,45 +342,67 @@ export default {
         const response = await fetch(`${baseURL}/whatsapp/statistics`);
         const result = await response.json();
         statistics.value = result;
-        mentionRankings.value = result.mentionRankings || [];
-        activityData.value = result.activityData || [];
       } catch (error) {
         console.error('加载统计失败:', error);
       }
     };
 
-    const toggleMonitoring = async (groupId) => {
+    // 发送消息到群组
+    const sendMessageToGroup = async () => {
       try {
-        const group = groups.value.find(g => g.id === groupId);
-        if (group) {
-          const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-          const response = await fetch(`${baseURL}/whatsapp/groups/${groupId}/monitor`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: group.isMonitoring ? 'stop' : 'start' })
-          });
-
-          if (response.ok) {
-            group.isMonitoring = !group.isMonitoring;
-          }
+        if (!selectedGroupId.value || !messageToSend.value.trim()) {
+          alert('请选择群组并输入消息内容');
+          return;
         }
-      } catch (error) {
-        console.error('切换监控失败:', error);
-      }
-    };
 
-    const sendStatistic = async (groupId) => {
-      try {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/whatsapp/groups/${groupId}/statistic`, {
-          method: 'POST'
+        const response = await fetch(`${baseURL}/whatsapp/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: selectedGroupId.value,
+            message: messageToSend.value
+          })
         });
 
         if (response.ok) {
-          alert('统计消息已发送！');
+          alert('消息发送成功！');
+          messageToSend.value = '';
+        } else {
+          const error = await response.json();
+          alert('发送失败：' + (error.error || '未知错误'));
         }
       } catch (error) {
-        console.error('发送统计失败:', error);
+        console.error('发送消息失败:', error);
+        alert('发送失败，请检查网络连接');
+      }
+    };
+
+    // 切换统计报告发送
+    const toggleStatsReport = async () => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/stats-report`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: enableStatsReport.value,
+            groupId: selectedStatsGroupId.value
+          })
+        });
+
+        if (response.ok) {
+          taskExecutionLogs.value.unshift({
+            id: Date.now(),
+            timestamp: new Date(),
+            taskName: '晚间统计报告',
+            success: true,
+            message: enableStatsReport.value ? '已启用晚间统计报告发送' : '已禁用晚间统计报告发送'
+          });
+        }
+      } catch (error) {
+        console.error('切换统计报告失败:', error);
+        enableStatsReport.value = !enableStatsReport.value; // 回滚
       }
     };
 
@@ -469,6 +480,35 @@ export default {
       await connectWhatsApp();
     };
 
+    // 重置连接并重新扫码
+    const resetAndReconnect = async () => {
+      try {
+        const confirmed = confirm('确定要重新扫码吗？这将清除当前的连接状态。');
+        if (!confirmed) return;
+
+        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const response = await fetch(`${baseURL}/whatsapp/reset`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' }
+        });
+
+        if (response.ok) {
+          const result = await response.json();
+          alert(result.message || '连接已重置');
+          // 重新加载二维码
+          await loadQRCode();
+          // 重新开始状态检查
+          startStatusCheck();
+        } else {
+          const error = await response.json();
+          alert('重置失败：' + (error.error || '未知错误'));
+        }
+      } catch (error) {
+        console.error('重置连接失败:', error);
+        alert('重置连接失败，请检查网络连接');
+      }
+    };
+
     const formatDate = (date) => {
       if (!date) return '未知';
       return new Date(date).toLocaleString();
@@ -481,29 +521,6 @@ export default {
     const formatTime = (date) => {
       if (!date) return '未知';
       return new Date(date).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    };
-
-    // 切换自动读经状态更新
-    const toggleAutoReadingUpdate = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/whatsapp/auto-reading-update`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ enabled: enableAutoReadingUpdate.value })
-        });
-
-        if (response.ok) {
-          updateLog.value.unshift({
-            id: Date.now(),
-            timestamp: new Date(),
-            message: enableAutoReadingUpdate.value ? '已启用自动读经状态更新' : '已禁用自动读经状态更新'
-          });
-        }
-      } catch (error) {
-        console.error('切换自动读经更新失败:', error);
-        enableAutoReadingUpdate.value = !enableAutoReadingUpdate.value; // 回滚
-      }
     };
 
     // 定时器引用
@@ -595,31 +612,30 @@ export default {
       groups,
       users,
       statistics,
-      mentionRankings,
       showMappingModal,
       selectedUser,
       contactSearch,
-      activityData,
       showQRCode,
       qrCodeDataURL,
-      enableAutoReadingUpdate,
-      todayCheckins,
-      updateLog,
-      monitoredGroupsCount,
-      autoUpdatedCount,
+      selectedGroupId,
+      messageToSend,
+      taskStatus,
+      enableStatsReport,
+      selectedStatsGroupId,
+      taskExecutionLogs,
       connectionStatus,
       connectionText,
       filteredContacts,
       connectWhatsApp,
       refreshConnection,
-      toggleMonitoring,
-      sendStatistic,
+      resetAndReconnect,
+      sendMessageToGroup,
+      toggleStatsReport,
       openMappingModal,
       closeMappingModal,
       linkUser,
       unlinkUser,
       refreshUserMapping,
-      toggleAutoReadingUpdate,
       formatDate,
       formatShortDate,
       formatTime
@@ -771,6 +787,20 @@ h2 {
 
 .refresh-btn:hover {
   background: #0056b3;
+}
+
+.reset-btn {
+  padding: 10px 20px;
+  background: #dc3545;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  margin-right: 10px;
+}
+
+.reset-btn:hover {
+  background: #c82333;
 }
 
 /* 主要内容 */
@@ -998,9 +1028,173 @@ h2 {
   border-radius: 4px;
 }
 
-.group-actions {
+/* 群组消息发送区域 */
+.group-message-section {
+  margin-top: 20px;
+}
+
+.message-sender {
+  margin-top: 20px;
+  padding: 20px;
+  background: #f8f9fa;
+  border-radius: 8px;
+  border: 1px solid #e0e0e0;
+}
+
+.sender-controls {
+  margin-bottom: 15px;
+}
+
+.sender-controls label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.group-select {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+  background: white;
+}
+
+.message-input-area {
   display: flex;
+  flex-direction: column;
   gap: 10px;
+}
+
+.message-input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+  font-family: Arial, sans-serif;
+  resize: vertical;
+  min-height: 100px;
+}
+
+.send-btn {
+  padding: 12px 24px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+  align-self: flex-end;
+  transition: background-color 0.2s;
+}
+
+.send-btn:hover:not(:disabled) {
+  background: #218838;
+}
+
+.send-btn:disabled {
+  background: #ccc;
+  cursor: not-allowed;
+}
+
+/* 任务配置区域 */
+.schedule-controls {
+  background: #f8f9fa;
+  padding: 15px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  border-left: 4px solid #007bff;
+}
+
+.schedule-controls label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: bold;
+  color: #2c3e50;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+
+.schedule-controls input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.group-selection {
+  margin-top: 15px;
+}
+
+.group-selection label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.group-selection .group-select {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+}
+
+/* 任务执行日志 */
+.task-execution-log {
+  margin-top: 20px;
+}
+
+.task-execution-log h4 {
+  color: #2c3e50;
+  margin-bottom: 15px;
+}
+
+.log-item {
+  display: flex;
+  gap: 15px;
+  padding: 12px 15px;
+  border-bottom: 1px solid #f0f0f0;
+  align-items: center;
+  font-size: 13px;
+}
+
+.log-item:last-child {
+  border-bottom: none;
+}
+
+.log-task {
+  font-weight: bold;
+  color: #2c3e50;
+  min-width: 120px;
+}
+
+.log-status {
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: bold;
+  min-width: 80px;
+  text-align: center;
+}
+
+.log-status.success {
+  background: #d4edda;
+  color: #155724;
+}
+
+.log-status.error {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.log-message {
+  color: #555;
+  flex: 1;
 }
 
 .action-btn {

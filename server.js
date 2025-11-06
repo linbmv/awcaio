@@ -49,10 +49,19 @@ const scraperModule = await getScraperModule();
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+// 显式设置UTF-8编码以支持中文
+app.use(express.json({ encoding: 'utf-8' }));
 
 // 使用WhatsApp API路由
 app.use('/api/whatsapp', whatsappRoutes);
+
+// 使用通知API路由
+const getNotificationModule = async () => {
+  const notificationModule = await import('./api/notification.js');
+  return notificationModule.default;
+};
+const notificationHandler = await getNotificationModule();
+app.use('/api/notification', notificationHandler);
 
 // 根据环境服务构建后的静态文件
 const staticDir = process.env.VERCEL ? 'dist' : 'frontend/dist';
@@ -155,6 +164,33 @@ app.post('/api/send-statistics', async (req, res) => {
         res.json({ success: true, message: '统计信息已发送' });
     } catch (error) {
         res.status(500).json({ error: '发送统计信息失败' });
+    }
+});
+
+// 通过特定渠道发送统计信息
+app.post('/api/statistics-to-channel', async (req, res) => {
+    try {
+        const { customStats, channel } = req.body;
+
+        if (!customStats || !channel) {
+            return res.status(400).json({ error: '缺少customStats或channel参数' });
+        }
+
+        // 导入notification模块并创建服务实例
+        const notificationModule = await import('./api/notification.js');
+        const NotificationService = notificationModule.NotificationService;
+        const notificationService = new NotificationService();
+
+        await notificationService.send(channel, customStats);
+
+        res.json({
+            success: true,
+            message: `统计信息已发送到 ${channel}`,
+            channel
+        });
+    } catch (error) {
+        console.error('发送统计信息失败:', error);
+        res.status(500).json({ error: error.message });
     }
 });
 

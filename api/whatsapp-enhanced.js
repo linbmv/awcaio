@@ -10,7 +10,6 @@ const {
   Browsers,
   DisconnectReason,
   useMultiFileAuthState,
-  makeInMemoryStore,
   jidNormalizedUser,
   proto,
   getContentType
@@ -20,14 +19,18 @@ const {
 class EnhancedWhatsAppService {
   constructor() {
     this.sock = null;
+    this.store = null; // Baileys内存存储，用于管理消息历史
     this.isReady = false;
     this.authState = null;
     this.saveCreds = null; // 保存凭据更新函数
+    this.authDir = './whatsapp_auth'; // 认证目录路径
     this.groupChats = new Map(); // 存储群组聊天信息
     this.userMentionCounts = new Map(); // 存储@用户统计
     this.userMapping = new Map(); // 存储读经用户与WhatsApp用户关联
     this.messageHistory = []; // 存储消息历史用于分析
     this.qrCode = null; // 存储二维码
+    this.keepAliveInterval = null; // 保活定时器
+    this.retryCount = 0; // 重连次数
   }
 
   // 初始化连接
@@ -47,14 +50,31 @@ class EnhancedWhatsAppService {
 
     this.sock = makeWASocket({
       auth: state,
-      browser: ['Chrome', '114.0.0.0', 'Windows'],
-      // 修复 decodeFrame 问题的简化配置
-      connectTimeoutMs: 120000,
-      defaultQueryTimeoutMs: 120000,
-      keepAliveIntervalMs: 10000,
-      printQRInTerminal: false,
-      emitOwnEvents: false,
-      syncFullHistory: false
+      browser: Browsers.baileys('Desktop'), // 使用Baileys推荐的桌面浏览器标识
+      // 优化网络配置以确保稳定性
+      connectTimeoutMs: 60000,           // 连接超时：1分钟
+      defaultQueryTimeoutMs: 60000,      // 默认查询超时：1分钟
+      keepAliveIntervalMs: 30000,        // 保活间隔：30秒
+      emitOwnEvents: false,              // 不发送自有事件
+      syncFullHistory: false,            // 不同步完整历史
+      markOnlineOnConnect: false,        // 连接时不标记在线（避免被检测）
+      // 优化网络性能
+      retryRequestDelayMs: 250,          // 请求重试延迟
+      maxMsgRetryCount: 4,               // 最大消息重试次数
+      maxMsgRetryCountPreKeys: 4,        // 预密钥消息最大重试次数
+      // 优化连接稳定性
+      connectCooldownMs: 5000,           // 连接冷却时间
+      shouldSyncHistoryMessage: () => false, // 不同步历史消息
+      // 跳过预密钥验证以提高稳定性
+      skipValidation: false,
+      // XML解析错误处理
+      patchMessageBeforeSending: (message) => {
+        const deviceIdentity = message.deviceSentMessage?.deviceListMetadata;
+        if (deviceIdentity && !deviceIdentity.identity) {
+          deviceIdentity.identity = null; // 修复身份验证问题
+        }
+        return message;
+      }
     });
 
     // 设置事件监听器
@@ -80,13 +100,44 @@ class EnhancedWhatsAppService {
           console.log('✅ 已成功连接到WhatsApp');
           this.isReady = true;
           this.qrCode = null; // 连接成功后清除二维码
+          this.retryCount = 0; // 重置重连计数
           await this.loadGroupChats();
+          // 启动保活机制
+          this.startKeepAlive();
         } else if (connection === 'close') {
           console.log('❌ 与WhatsApp断开连接');
           this.isReady = false;
-          const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
+          // 清除保活定时器
+          this.stopKeepAlive();
+
+          // 检查断开连接的具体原因
+          const lastDisconnectError = lastDisconnect?.error;
+          const statusCode = lastDisconnectError?.output?.statusCode;
+          const errorMessage = lastDisconnectError?.message || lastDisconnectError?.toString?.() || 'Unknown error';
+
+          // 特别处理xml-not-well-formed错误
+          if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
+            console.log('⚠️ 检测到XML解析错误，准备重连...');
+          }
+
+          const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
           if (shouldReconnect) {
-            setTimeout(() => this.connect(), 5000);
+            // 智能重连：指数退避策略，针对XML错误使用更长的延迟
+            const retryCount = this.retryCount || 0;
+            let delay;
+
+            // 如果是XML解析错误，使用更长的重连延迟
+            if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
+              delay = Math.min(60000, 10000 * Math.pow(1.5, retryCount)); // 最大60秒，起始10秒
+            } else {
+              delay = Math.min(30000, 5000 * Math.pow(1.5, retryCount)); // 最大30秒
+            }
+
+            console.log(`🔄 将在 ${delay/1000} 秒后重连... (重试次数: ${retryCount + 1}, 原因: ${errorMessage})`);
+            this.retryCount = retryCount + 1;
+            setTimeout(() => this.connect(), delay);
+          } else {
+            console.log('❌ 账户已登出，需要重新扫描二维码');
           }
         }
       }
@@ -98,17 +149,34 @@ class EnhancedWhatsAppService {
 
       // 消息接收
       if (events['messages.upsert']) {
-        await this.handleIncomingMessage(events['messages.upsert']);
+        try {
+          await this.handleIncomingMessage(events['messages.upsert']);
+        } catch (error) {
+          console.error('处理消息时出错:', error.message);
+          // 如果是XML解析错误，记录并继续
+          if (error.message?.includes('xml-not-well-formed')) {
+            console.warn('忽略XML解析错误，继续处理其他消息');
+          }
+        }
       }
 
       // 群组更新
       if (events['groups.update']) {
-        await this.handleGroupUpdate(events['groups.update']);
+        try {
+          await this.handleGroupUpdate(events['groups.update']);
+        } catch (error) {
+          console.error('处理群组更新时出错:', error.message);
+        }
       }
 
       // 群组元数据更新
       if (events['group-metadata.update']) {
         console.log('📊 群组元数据更新');
+      }
+
+      // 添加对ws.close事件的监听，用于处理WebSocket连接问题
+      if (events['messaging-history.set']) {
+        console.log('📋 消息历史已设置');
       }
     });
   }
@@ -119,7 +187,7 @@ class EnhancedWhatsAppService {
       if (message.fromMe || message.isStatus) continue;
 
       try {
-        const chat = await this.sock.chatById(message.key.remoteJid);
+        const chat = this.sock.chat.readFromJid ? this.sock.chat.readFromJid(message.key.remoteJid) : null;
         if (!chat) continue;
 
         // 获取发消息的用户信息
@@ -219,14 +287,18 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
+    console.log('📊 调用 generateAndSendStatistic 方法');
     try {
       const statistic = await this.generateGroupStatistic(groupId);
       const formattedMessage = this.formatStatisticMessage(statistic);
+      console.log('📝 格式化统计消息完成，长度:', formattedMessage.length);
 
-      await this.sock.sendMessage(groupId, { text: formattedMessage });
+      // 使用增强的sendMessage方法（支持重试和超时）
+      await this.sendMessage(groupId, formattedMessage);
       console.log('✅ 群组统计已发送');
     } catch (error) {
       console.error('发送统计失败:', error);
+      throw error; // 重新抛出错误，让上层处理
     }
   }
 
@@ -405,7 +477,46 @@ class EnhancedWhatsAppService {
 
   // 检查连接状态
   isConnected() {
+    // 主要检查 isReady 标志和 socket 是否存在
+    // ws.readyState 检查在新版本中可能不稳定
     return this.isReady && this.sock !== null;
+  }
+
+  // 检查连接健康状态
+  async isConnectionHealthy() {
+    // 仅检查连接状态，不实际发送ping（避免兼容性问题）
+    return this.isConnected();
+  }
+
+  // 启动保活机制
+  startKeepAlive() {
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval);
+    }
+
+    // 每30秒检查一次连接状态（保活机制）
+    this.keepAliveInterval = setInterval(async () => {
+      if (this.isConnected()) {
+        try {
+          // 重置重连计数
+          this.retryCount = 0;
+          console.debug('🔄 保活检查：连接正常');
+        } catch (error) {
+          console.warn('保活检查失败:', error.message);
+        }
+      }
+    }, 30000);
+
+    console.log('🚀 保活机制已启动（每30秒一次）');
+  }
+
+  // 停止保活机制
+  stopKeepAlive() {
+    if (this.keepAliveInterval) {
+      clearInterval(this.keepAliveInterval);
+      this.keepAliveInterval = null;
+      console.log('⏹️ 保活机制已停止');
+    }
   }
 
   // 处理群组更新
@@ -426,14 +537,170 @@ class EnhancedWhatsAppService {
     return this.qrCode;
   }
 
+  // 重置连接（删除认证文件并重新连接）
+  async resetConnection() {
+    try {
+      console.log('正在重置WhatsApp连接...');
+
+      // 停止当前连接
+      this.stopKeepAlive();
+      this.isReady = false;
+
+      // 删除认证文件
+      const authDir = './whatsapp_auth';
+      try {
+        await fs.rm(authDir, { recursive: true, force: true });
+        console.log('✅ 认证文件已删除');
+      } catch (error) {
+        console.warn('删除认证文件失败:', error.message);
+      }
+
+      // 重新连接
+      await this.connect();
+
+      return {
+        success: true,
+        message: '连接已重置，请扫描新二维码'
+      };
+    } catch (error) {
+      console.error('重置连接失败:', error);
+      return {
+        success: false,
+        error: error.message
+      };
+    }
+  }
+
   // 发送消息
-  async sendMessage(to, message) {
+  async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000) {
+    console.log('🔥🔥🔥 调用增强版 sendMessage 方法 🔥🔥🔥');
+    console.log('参数:', { to, message, maxRetries, timeoutMs });
+
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
     }
 
+    // 在发送消息前检查连接健康状态
+    const isHealthy = await this.isConnectionHealthy();
+    if (!isHealthy) {
+      console.warn('连接不健康，尝试重新连接...');
+      throw new Error('WhatsApp连接不稳定，请稍后重试');
+    }
+
     const formattedNumber = this.formatPhoneNumber(to);
-    return await this.sock.sendMessage(formattedNumber, { text: message });
+    const cleanMessage = this.encodeMessage(message);
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        // 使用Promise.race实现超时控制
+        const timeoutPromise = new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('发送消息超时')), timeoutMs);
+        });
+
+        const sendPromise = this.sock.sendMessage(formattedNumber, { text: cleanMessage });
+        const result = await Promise.race([sendPromise, timeoutPromise]);
+
+        console.log(`✅ 消息发送成功 (尝试 ${attempt}/${maxRetries})`);
+        return result;
+      } catch (error) {
+        console.error(`❌ 发送消息失败 (尝试 ${attempt}/${maxRetries}):`, error.message);
+
+        // 只有非可重试错误或最后一次尝试失败时才抛出
+        // 可重试错误包括：timeout、xml-not-well-formed、Stream Errored、Connection Closed
+        if (attempt === maxRetries) {
+          throw error;
+        }
+
+        // 检查是否是可重试的错误类型
+        const isRetryableError =
+          error.message?.includes('timeout') ||
+          error.message?.includes('xml-not-well-formed') ||
+          error.message?.includes('Stream Errored') ||
+          error.message?.includes('Connection Closed');
+
+        // 如果不是可重试的错误，直接抛出
+        if (!isRetryableError) {
+          throw error;
+        }
+
+        // 如果是连接问题，触发重连
+        if (error.message?.includes('xml-not-well-formed') ||
+            error.message?.includes('Stream Errored') ||
+            error.message?.includes('Connection Closed')) {
+          console.log('🔄 检测到连接问题，尝试重连...');
+          this.isReady = false;
+
+          try {
+            await this.reconnect();
+            console.log('✅ 重连成功');
+          } catch (reconnectError) {
+            console.error('❌ 重连失败:', reconnectError.message);
+          }
+        }
+
+        // 等待一段时间后重试
+        if (attempt < maxRetries) {
+          const delayMs = 2000 * attempt; // 指数退避
+          console.log(`⏳ 等待 ${delayMs}ms 后重试...`);
+          await this.sleep(delayMs);
+        }
+      }
+    }
+
+    throw new Error(`消息发送失败，已重试 ${maxRetries} 次`);
+  }
+
+  // 重连方法
+  async reconnect() {
+    console.log('🔄 开始重连...');
+    this.isReady = false;
+
+    try {
+      // 关闭现有连接
+      if (this.sock) {
+        try {
+          this.sock.ws?.close();
+        } catch (e) {
+          // 忽略关闭错误
+        }
+        this.sock = null;
+      }
+
+      // 等待一段时间让连接完全关闭
+      await this.sleep(2000);
+
+      // 重新创建连接
+      await this.init();
+
+      // 等待连接稳定
+      await this.sleep(3000);
+
+      console.log('✅ 重连完成');
+    } catch (error) {
+      console.error('❌ 重连失败:', error.message);
+      throw error;
+    }
+  }
+
+  // 辅助方法：延迟
+  sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  // 编码处理函数：确保消息编码正确
+  encodeMessage(message) {
+    try {
+      // 如果消息不是字符串，转换为字符串
+      if (typeof message !== 'string') {
+        return String(message);
+      }
+
+      // 移除控制字符但保留所有可见字符（包括中文、emoji等）
+      return message.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+    } catch (error) {
+      console.warn('消息编码处理失败，使用原始消息:', error.message);
+      return String(message);
+    }
   }
 
   // 格式化电话号码
@@ -477,6 +744,103 @@ class EnhancedWhatsAppService {
       console.error('获取联系人失败:', error);
       throw error;
     }
+  }
+
+  // 按需获取聊天记录（简化版 - 暂时返回空数组）
+  async fetchMessages(jid, limit = 50, sinceMessageId = null) {
+    if (!this.isConnected()) {
+      throw new Error('WhatsApp未连接');
+    }
+
+    try {
+      console.log(`📨 开始按需获取聊天记录: ${jid}, 限制: ${limit}, 起始ID: ${sinceMessageId || '最新'}`);
+
+      // 注意：在Baileys v7中，Store API已变更
+      // 当前实现为简化版本，返回空数组
+      // 后续可以根据需要集成实时消息收集功能
+      const messagesArray = [];
+
+      console.log(`✅ 当前为简化版实现，未收集实时消息，返回 ${messagesArray.length} 条消息`);
+
+      // 记录最后一次获取时间
+      await this.markMessagesAsRead(jid, `fetch_${Date.now()}`);
+
+      return messagesArray;
+    } catch (error) {
+      console.error('获取聊天记录失败:', error);
+      throw error;
+    }
+  }
+
+  // 标记消息为已读（存储最后读取的消息ID）
+  async markMessagesAsRead(jid, messageId) {
+    try {
+      // 从认证目录读取消息标记
+      const marksFile = path.join(this.authDir, 'message-marks.json');
+
+      let marks = {};
+      try {
+        const data = await fs.readFile(marksFile, 'utf8');
+        marks = JSON.parse(data);
+      } catch (error) {
+        // 文件不存在或解析失败，使用默认空对象
+        marks = {};
+      }
+
+      // 更新该聊天的最后已读消息ID
+      marks[jid] = {
+        lastReadMessageId: messageId,
+        timestamp: new Date().toISOString()
+      };
+
+      // 写回文件
+      await fs.writeFile(marksFile, JSON.stringify(marks, null, 2), 'utf8');
+      console.log(`📌 已标记 ${jid} 的最后消息: ${messageId}`);
+    } catch (error) {
+      console.error('标记消息失败:', error);
+      // 不抛出错误，避免影响主流程
+    }
+  }
+
+  // 获取最后已读消息ID
+  async getLastReadMessageId(jid) {
+    try {
+      const marksFile = path.join(this.authDir, 'message-marks.json');
+      const data = await fs.readFile(marksFile, 'utf8');
+      const marks = JSON.parse(data);
+      return marks[jid]?.lastReadMessageId || null;
+    } catch (error) {
+      // 文件不存在或解析失败，返回null
+      return null;
+    }
+  }
+
+  // 增量获取消息（获取自上次标记后的新消息）
+  async fetchNewMessages(jid, limit = 50) {
+    const lastMessageId = await this.getLastReadMessageId(jid);
+    return this.fetchMessages(jid, limit, lastMessageId);
+  }
+
+  // 获取所有群组的最新消息
+  async fetchAllGroupsNewMessages(limit = 50) {
+    const results = {};
+
+    for (const [groupId, groupData] of this.groupChats.entries()) {
+      try {
+        const messages = await this.fetchNewMessages(groupId, limit);
+        if (messages.length > 0) {
+          results[groupId] = {
+            groupName: groupData.subject || groupId,
+            messageCount: messages.length,
+            messages: messages
+          };
+        }
+      } catch (error) {
+        console.warn(`获取群组 ${groupId} 消息失败:`, error.message);
+      }
+    }
+
+    return results;
   }
 }
 

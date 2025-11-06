@@ -1,19 +1,12 @@
 /* eslint-disable no-undef */
 // /api/notification.js - 消息推送API
 
-const { generateStatisticsText } = require('./_lib/utils.js');
-
-// 导入Baileys发送器
-let WhatsAppSender;
-try {
-    WhatsAppSender = require('./whatsapp-sender');
-} catch (error) {
-    console.log('Baileys模块未找到，跳过WhatsApp Baileys支持');
-}
+// 导入新的短连接WhatsApp服务
+import whatsappShortService from './whatsapp-short.js';
 
 // 统一的消息推送服务
 class NotificationService {
-    // 通过Baileys发送WhatsApp消息（仅发送）
+    // 通过Baileys发送WhatsApp消息（短连接模式，参考用户脚本）
     async sendWhatsAppBaileys(message) {
         // 支持群组或个人号发送
         const recipientGroupId = process.env.WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID;
@@ -29,176 +22,208 @@ class NotificationService {
         }
 
         try {
-            // 检查是否已安装Baileys模块
-            if (!WhatsAppSender) {
-                throw new Error('Baileys模块未安装或未找到');
-            }
+            console.log('📤 使用短连接模式发送WhatsApp消息到:', recipient);
 
-            // 发送消息的API端点
-            const response = await fetch('/api/whatsapp-sender', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    to: recipient,
-                    message: message
-                })
-            });
+            // 使用新的短连接服务（每次发送创建新连接，发送后关闭）
+            const result = await whatsappShortService.sendMessage(
+                recipient,
+                message,
+                2000  // 2秒延迟（参考用户脚本）
+            );
 
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(`发送 WhatsApp Baileys 消息失败: ${errorData.error?.message || response.statusText}`);
-            }
-
-            console.log(`WhatsApp Baileys 消息发送成功到: ${recipient}`);
+            console.log('✅ WhatsApp消息发送成功');
+            return result;
         } catch (error) {
-            console.error('发送 WhatsApp Baileys 消息失败:', error);
+            console.error('❌ 发送 WhatsApp 消息失败:', error.message);
             throw error;
         }
     }
 
-    // 发送到Bark
-    async sendBark(message) {
-        const barkUrl = process.env.BARK_URL;
-        if (!barkUrl) {
-            throw new Error('Bark URL未配置');
+    // 获取聊天记录功能
+    async fetchChatMessages(groupId, options = {}) {
+        try {
+            console.log('📚 开始获取聊天记录...');
+
+            const result = await whatsappShortService.fetchAndMarkMessages({
+                groupId,
+                markAsRead: true,
+                limit: options.limit || 100,
+                since: options.since || null
+            });
+
+            console.log(`✅ 获取到 ${result.count} 条消息`);
+            return result;
+        } catch (error) {
+            console.error('❌ 获取聊天记录失败:', error.message);
+            throw error;
         }
-        // Bark的URL通常是 https://api.day.app/your_device_key/推送内容
-        const fullUrl = barkUrl.endsWith('/') ?
-            `${barkUrl}${encodeURIComponent(message)}` :
-            `${barkUrl}/${encodeURIComponent(message)}`;
-
-        const response = await fetch(fullUrl, {
-            method: 'GET'
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(`发送 Bark 消息失败: HTTP ${response.status} - ${errorText}`);
-        }
-
-        return response;
     }
 
-    // 发送到通用Webhook
+    // 获取增量消息（只获取新消息）
+    async fetchNewMessages(groupId) {
+        try {
+            console.log('🔄 获取新消息...');
+
+            const result = await whatsappShortService.fetchNewMessages(groupId);
+
+            return result;
+        } catch (error) {
+            console.error('❌ 获取新消息失败:', error.message);
+            throw error;
+        }
+    }
+
+    // 通过Bark发送iOS通知
+    async sendBark(message) {
+        const barkKey = process.env.BARK_KEY;
+        const barkUrl = process.env.BARK_URL;
+
+        if (!barkKey) {
+            console.warn('Bark 配置未设置 (BARK_KEY)');
+            return;
+        }
+
+        try {
+            // 使用Bark API发送通知
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 15000); // 15秒超时
+
+            const response = await fetch(`${barkUrl || 'https://api.day.app'}/${barkKey}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    body: message,
+                    title: '读经追踪通知',
+                    icon: 'https://example.com/icon.png',
+                    sound: 'minuet.caf'
+                }),
+                signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(`发送 Bark 通知失败: ${errorData.error || response.statusText}`);
+            }
+
+            const result = await response.json();
+            console.log('Bark通知发送成功:', result);
+            return result;
+        } catch (error) {
+            if (error.name === 'AbortError') {
+                console.error('发送 Bark 通知超时:', error.message);
+                throw new Error('发送通知超时');
+            }
+            console.error('发送 Bark 通知失败:', error.message);
+            throw error;
+        }
+    }
+
+    // 通过webhook发送通知
     async sendWebhook(message) {
         const webhookUrl = process.env.WEBHOOK_URL;
+
         if (!webhookUrl) {
-            throw new Error('Webhook URL未配置');
-        }
-        await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content: message }), // 很多webhook接受content字段
-        });
-    }
-
-    async send(channel, message) {
-        const adapters = {
-            'whatsapp_baileys': this.sendWhatsAppBaileys,
-            'bark': this.sendBark,
-            'webhook': this.sendWebhook
-        };
-        if (!adapters[channel]) {
-            throw new Error(`不支持的消息渠道: ${channel}`);
-        }
-        return adapters[channel](message);
-    }
-
-    // 发送到所有已配置的渠道
-    async sendToAllChannels(message) {
-        const channels = [];
-
-        // 检查并收集所有已配置的渠道
-        if (process.env.WHATSAPP_BAILEYS_ENABLED === 'true' && process.env.WHATSAPP_BAILEYS_RECIPIENT_PHONE) {
-            channels.push('whatsapp_baileys');
+            console.warn('Webhook 配置未设置 (WEBHOOK_URL)');
+            return;
         }
 
-        if (process.env.BARK_URL) {
-            channels.push('bark');
-        }
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 15000); // 15秒超时
 
-        if (process.env.WEBHOOK_URL) {
-            channels.push('webhook');
-        }
+            const response = await fetch(webhookUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    text: message,
+                    title: '读经追踪通知'
+                }),
+                signal: controller.signal
+            });
 
-        if (channels.length === 0) {
-            throw new Error('没有配置任何通知渠道');
-        }
+            clearTimeout(timeoutId);
 
-        // 并行发送到所有已配置的渠道
-        const results = await Promise.allSettled(
-            channels.map(channel => this.send(channel, message))
-        );
-
-        // 记录结果
-        const successful = [];
-        const failed = [];
-
-        results.forEach((result, index) => {
-            if (result.status === 'fulfilled') {
-                successful.push(channels[index]);
-            } else {
-                failed.push({ channel: channels[index], error: result.reason });
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(`发送 Webhook 通知失败: ${errorData.error || response.statusText}`);
             }
-        });
 
-        return {
-            successful,
-            failed,
-            total: channels.length,
-            message: `成功发送到 ${successful.length}/${channels.length} 个渠道`
-        };
+            const result = await response.json();
+            console.log('Webhook通知发送成功:', result);
+            return result;
+        } catch (error) {
+            if (error.name === 'AbortError') {
+                console.error('发送 Webhook 通知超时:', error.message);
+                throw new Error('发送通知超时');
+            }
+            console.error('发送 Webhook 通知失败:', error.message);
+            throw error;
+        }
+    }
+
+    // 统一的消息发送接口
+    async send(channel, message) {
+        console.log(`开始通过渠道 ${channel} 发送消息...`);
+
+        switch (channel) {
+            case 'whatsapp':
+            case 'whatsapp_baileys':
+                return await this.sendWhatsAppBaileys(message);
+
+            case 'bark':
+                return await this.sendBark(message);
+
+            case 'webhook':
+                return await this.sendWebhook(message);
+
+            case 'notification':
+            default:
+                console.log('默认通知渠道:', message);
+                return { success: true, message: '消息已处理', channel };
+        }
     }
 }
 
+// 导出NotificationService类
+export { NotificationService };
+
 // Vercel Serverless Function for notification
-module.exports = async (req, res) => {
-  // Set CORS headers
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+const handler = async (req, res) => {
+    // Set CORS headers
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
-  // Handle preflight request
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-
-  // Only allow POST requests
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  try {
-    const { channel, message } = req.body;
-
-    if (!message) {
-      return res.status(400).json({ error: '缺少message参数' });
+    // Handle preflight request
+    if (req.method === 'OPTIONS') {
+        return res.status(200).end();
     }
 
-    const notificationService = new NotificationService();
-
-    // 如果channel为'all'，则发送到所有已配置的渠道
-    let result;
-    if (channel === 'all' || channel === 'all_channels') {
-      result = await notificationService.sendToAllChannels(message);
-      return res.status(200).json({
-        success: true,
-        message: result.message,
-        details: result
-      });
-    } else {
-      if (!channel) {
-        return res.status(400).json({ error: '缺少channel参数' });
-      }
-      await notificationService.send(channel, message);
-      return res.status(200).json({ success: true, message: `消息已发送到 ${channel}` });
+    // Only allow POST requests
+    if (req.method !== 'POST') {
+        return res.status(405).json({ error: 'Method not allowed' });
     }
-  } catch (error) {
-    console.error(`发送通知失败:`, error);
-    return res.status(500).json({ error: error.message });
-  }
+
+    try {
+        const { channel, message } = req.body;
+
+        if (!message) {
+            return res.status(400).json({ error: '缺少message参数' });
+        }
+
+        const notificationService = new NotificationService();
+        await notificationService.send(channel || 'notification', message);
+
+        res.status(200).json({
+            success: true,
+            message: `消息已通过渠道 ${channel || 'notification'} 发送`
+        });
+    } catch (error) {
+        console.error('Notification发送失败:', error);
+        res.status(500).json({ error: error.message });
+    }
 };
 
-module.exports.config = {
-  runtime: 'nodejs',
-};
+export default handler;
