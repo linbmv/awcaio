@@ -1,9 +1,9 @@
 /* eslint-disable no-undef */
 // /api/users.js - 用户管理API
 
-// 由于Vercel构建问题，需要使用require导入
-const { db } = require('./_lib/db.js');
-const { validateUser } = require('./_lib/utils.js');
+// 使用ES6导入
+import { db } from './_lib/db.js';
+import { validateUser } from './_lib/utils.js';
 
 // Vercel Serverless Function for user management
 module.exports = async (req, res) => {

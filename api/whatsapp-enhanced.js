@@ -4,6 +4,19 @@ import * as baileys from 'baileys';
 import path from 'path';
 import { promises as fs } from 'fs';
 
+// 导入数据库模块
+const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
+let db;
+if (isVercel) {
+  // Vercel环境使用Edge Config
+  const dbModule = await import('../backend/db.js');
+  db = dbModule.db;
+} else {
+  // 本地开发环境使用本地数据库
+  const localDbModule = await import('../backend/local-db.js');
+  db = localDbModule.db;
+}
+
 // 解构导入的函数
 const {
   makeWASocket,
@@ -29,7 +42,8 @@ class EnhancedWhatsAppService {
     this.authDir = './whatsapp_auth'; // 认证目录路径
     this.groupChats = new Map(); // 存储群组聊天信息
     this.userMentionCounts = new Map(); // 存储@用户统计
-    this.userMapping = new Map(); // 存储读经用户与WhatsApp用户关联
+    this.userMapping = new Map(); // 存储读经用户ID与WhatsApp用户关联
+    this.usernameToJidMap = new Map(); // 存储用户名到WhatsApp JID的映射
     this.messageHistory = []; // 存储消息历史用于分析
     this.qrCode = null; // 存储二维码
     this.keepAliveInterval = null; // 保活定时器
@@ -39,6 +53,9 @@ class EnhancedWhatsAppService {
   // 初始化连接
   async connect() {
     console.log('正在连接到WhatsApp (增强版)...');
+
+    // 从数据库加载用户关联信息
+    await this.loadUserMappingsFromDatabase();
 
     const authDir = './whatsapp_auth';
     try {
@@ -68,7 +85,7 @@ class EnhancedWhatsAppService {
       defaultQueryTimeoutMs: 60000,      // 默认查询超时：1分钟
       keepAliveIntervalMs: 30000,        // 保活间隔：30秒
       emitOwnEvents: false,              // 不发送自有事件
-      syncFullHistory: false,            // 不同步完整历史
+      syncFullHistory: true,             // 同步完整历史以获取联系人数据
       markOnlineOnConnect: false,        // 连接时不标记在线（避免被检测）
       // 优化网络性能
       retryRequestDelayMs: 250,          // 请求重试延迟
@@ -76,7 +93,7 @@ class EnhancedWhatsAppService {
       maxMsgRetryCountPreKeys: 4,        // 预密钥消息最大重试次数
       // 优化连接稳定性
       connectCooldownMs: 5000,           // 连接冷却时间
-      shouldSyncHistoryMessage: () => false, // 不同步历史消息
+      shouldSyncHistoryMessage: (msg) => true, // 同步历史消息以获取联系人
       // 跳过预密钥验证以提高稳定性
       skipValidation: false,
       // XML解析错误处理
@@ -104,6 +121,9 @@ class EnhancedWhatsAppService {
   // 设置事件监听器
   setupEventListeners() {
     this.sock.ev.process(async (events) => {
+      // 添加调试日志来查看事件
+      console.log('📡 收到事件:', Object.keys(events));
+
       // 连接更新
       if (events['connection.update']) {
         const { connection, lastDisconnect, qr } = events['connection.update'];
@@ -215,9 +235,25 @@ class EnhancedWhatsAppService {
         console.log('📊 群组元数据更新');
       }
 
-      // 添加对ws.close事件的监听，用于处理WebSocket连接问题
+      // 添加对messaging-history.set事件的监听，用于获取历史消息和联系人
       if (events['messaging-history.set']) {
         console.log('📋 消息历史已设置');
+        // 检查是否有联系人数据
+        const historyContacts = events['messaging-history.set'].contacts;
+        if (historyContacts && Array.isArray(historyContacts)) {
+          console.log(`📞 从消息历史获取了 ${historyContacts.length} 个联系人`);
+          // 将联系人数据保存到内部存储
+          if (!this.internalContacts) {
+            this.internalContacts = new Map();
+          }
+
+          for (const contact of historyContacts) {
+            if (contact && contact.id) {
+              const id = contact.id._serialized || contact.id;
+              this.internalContacts.set(id, contact);
+            }
+          }
+        }
       }
     });
   }
@@ -331,11 +367,11 @@ class EnhancedWhatsAppService {
     console.log('📊 调用 generateAndSendStatistic 方法');
     try {
       const statistic = await this.generateGroupStatistic(groupId);
-      const formattedMessage = this.formatStatisticMessage(statistic);
+      const { message: formattedMessage, mentionedJids } = this.formatStatisticMessageWithMentions(statistic);
       console.log('📝 格式化统计消息完成，长度:', formattedMessage.length);
 
-      // 使用增强的sendMessage方法（支持重试和超时）
-      await this.sendMessage(groupId, formattedMessage);
+      // 使用增强的sendMessage方法（支持重试和超时，以及提及用户）
+      await this.sendMessage(groupId, formattedMessage, 3, 60000, mentionedJids);
       console.log('✅ 群组统计已发送');
     } catch (error) {
       console.error('发送统计失败:', error);
@@ -418,6 +454,115 @@ class EnhancedWhatsAppService {
     return message;
   }
 
+  // 格式化统计消息并收集提及的用户JID
+  formatStatisticMessageWithMentions(statistic) {
+    let message = `📊 *群组统计分析*\n\n`;
+    const mentionedJids = []; // 存储要提及的用户JID
+
+    // 用户活跃度排行 - 尝试找到对应的用户JID并添加提及
+    const topUsers = Object.entries(statistic.userActivity)
+      .sort(([,a], [,b]) => b.messageCount - a.messageCount)
+      .slice(0, 5);
+
+    message += `🏆 *活跃用户TOP5:*\n`;
+    topUsers.forEach(([,user], index) => {
+      // 检查user.id是否是有效的JID格式（包含@）
+      if (user.id && user.id.includes('@')) {
+        mentionedJids.push(user.id);
+        // 在消息中使用特殊格式，以便Baileys能正确识别提及
+        message += `${index + 1}. @${user.id.split('@')[0]} - ${user.messageCount}条消息\n`;
+      } else {
+        message += `${index + 1}. ${user.name} - ${user.messageCount}条消息\n`;
+      }
+    });
+
+    // @用户统计
+    const topMentioned = Object.entries(statistic.mentionStats)
+      .sort(([,a], [,b]) => b.mentioned - a.mentioned)
+      .slice(0, 5);
+
+    if (topMentioned.length > 0) {
+      message += `\n🏷️ *@用户统计:*\n`;
+      topMentioned.forEach(([user, stats]) => {
+        // 尝试从user key中提取JID信息
+        // user key的格式可能是 groupId_username 或直接是JID
+        const parts = user.split('_');
+        if (parts.length > 1) {
+          // 如果是 groupId_username 格式，尝试构建JID
+          const username = parts[1];
+          // 这里需要从已知联系人中查找匹配的JID
+          const matchingContact = this.findContactByUsername(username);
+          if (matchingContact) {
+            mentionedJids.push(matchingContact.jid);
+            message += `@${username} - 被@ ${stats.mentioned}次\n`;
+          } else {
+            message += `@${user} - 被@ ${stats.mentioned}次\n`;
+          }
+        } else {
+          // 如果不是分组格式，直接使用user作为用户名
+          const matchingContact = this.findContactByUsername(user);
+          if (matchingContact) {
+            mentionedJids.push(matchingContact.jid);
+            message += `@${user} - 被@ ${stats.mentioned}次\n`;
+          } else {
+            message += `@${user} - 被@ ${stats.mentioned}次\n`;
+          }
+        }
+      });
+    }
+
+    message += `\n📈 总消息数: ${statistic.totalMessages}`;
+    message += `\n⏰ 生成时间: ${statistic.generatedAt.toLocaleString()}`;
+
+    return { message, mentionedJids: [...new Set(mentionedJids)] }; // 去重
+  }
+
+  // 根据用户名查找联系人JID
+  findContactByUsername(username) {
+    // 首先尝试通过用户名到JID的映射查找（优先使用已关联的用户）
+    // 这是基于数据库中保存的关联关系，应该优先使用
+    if (this.usernameToJidMap && this.usernameToJidMap.has(username)) {
+      const jid = this.usernameToJidMap.get(username);
+      return { jid, contact: { name: username, id: jid } };
+    }
+
+    // 如果在用户名映射中没找到，再检查其他联系人源
+    if (!this.internalContacts && (!this.store || !this.store.contacts)) {
+      return null;
+    }
+
+    // 首先在内部联系人中查找
+    if (this.internalContacts) {
+      for (const [jid, contact] of this.internalContacts.entries()) {
+        if (contact.notify === username || contact.name === username || contact.pushName === username) {
+          return { jid, contact };
+        }
+      }
+    }
+
+    // 如果在内部联系人中没找到，尝试在store中查找
+    if (this.store && this.store.contacts) {
+      for (const [jid, contact] of Object.entries(this.store.contacts)) {
+        if (contact.notify === username || contact.name === username || contact.pushName === username) {
+          return { jid, contact };
+        }
+      }
+    }
+
+    // 如果仍没找到，尝试从群组成员中查找
+    for (const [groupId, groupData] of this.groupChats.entries()) {
+      if (groupData.participants && Array.isArray(groupData.participants)) {
+        for (const participant of groupData.participants) {
+          if (participant.notify === username || participant.name === username || participant.pushname === username) {
+            return { jid: participant.id, contact: participant };
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
   // 更新群组活跃度
   updateGroupActivity(groupId) {
     if (!this.groupChats.has(groupId)) {
@@ -454,7 +599,19 @@ class EnhancedWhatsAppService {
   async loadGroupChats() {
     try {
       const chats = await this.sock.groupFetchAllParticipating();
-      console.log(`📚 加载了 ${chats.length} 个群组`);
+      console.log(`📚 加载了 ${Object.keys(chats).length} 个群组`);
+
+      // 将群组数据存储到this.groupChats中，以便getContacts方法可以使用
+      for (const [groupId, groupData] of Object.entries(chats)) {
+        this.groupChats.set(groupId, {
+          id: groupData.id,
+          name: groupData.subject,
+          participants: groupData.participants,
+          participantCount: groupData.participants?.length || 0,
+          isActive: this.isGroupActive(groupData.id),
+          lastActivity: this.getGroupLastActivity(groupData.id)
+        });
+      }
     } catch (error) {
       console.error('加载群组失败:', error);
     }
@@ -494,13 +651,69 @@ class EnhancedWhatsAppService {
     return groupInfo?.lastActivity || null;
   }
 
+  // 从数据库加载用户关联信息
+  async loadUserMappingsFromDatabase() {
+    try {
+      console.log('🔄 从数据库加载用户关联信息...');
+      const allUsers = await db.getUsers();
+
+      // 清空当前的内存映射
+      this.userMapping.clear();
+      this.usernameToJidMap.clear(); // 清空用户名到JID的映射
+
+      // 只加载有whatsapp_contact_id的用户
+      const mappedUsers = allUsers.filter(user => user.whatsapp_contact_id);
+
+      for (const user of mappedUsers) {
+        this.userMapping.set(user.id, {
+          whatsappId: user.whatsapp_contact_id,
+          linkedAt: new Date()
+        });
+
+        // 同时建立用户名到JID的映射，用于mentions功能
+        if (user.name) {
+          this.usernameToJidMap.set(user.name, user.whatsapp_contact_id);
+        }
+
+        console.log(`✅ 已加载用户 ${user.id} 与 WhatsApp ${user.whatsapp_contact_id} 的关联`);
+      }
+
+      console.log(`📊 总共加载了 ${mappedUsers.length} 个用户关联`);
+    } catch (error) {
+      console.error('❌ 从数据库加载用户关联信息失败:', error);
+    }
+  }
+
   // 关联读经用户
-  linkReadingUser(readingUserId, whatsappContactId) {
+  async linkReadingUser(readingUserId, whatsappContactId) {
+    // 从数据库获取用户信息以获取用户名
+    const user = await db.getUserById(readingUserId);
+
     this.userMapping.set(readingUserId, {
       whatsappId: whatsappContactId,
       linkedAt: new Date()
     });
+
+    // 如果获取到用户信息，同时更新用户名到JID的映射
+    if (user && user.name) {
+      this.usernameToJidMap.set(user.name, whatsappContactId);
+    }
+
     console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${whatsappContactId}`);
+  }
+
+  // 取消关联读经用户
+  unlinkReadingUser(readingUserId) {
+    // 从用户映射中获取当前的WhatsApp ID，以便从用户名映射中移除
+    const mapping = this.userMapping.get(readingUserId);
+    if (mapping) {
+      // 需要从数据库获取用户信息以获取用户名
+      // 由于这是同步方法，我们无法异步获取用户信息
+      // 因此我们暂时只移除ID映射，用户名映射的清理可能需要其他机制
+      this.userMapping.delete(readingUserId);
+    }
+
+    console.log(`.unlink 读经用户 ${readingUserId} 的WhatsApp关联已取消`);
   }
 
   // 获取统计报告
@@ -613,9 +826,9 @@ class EnhancedWhatsAppService {
   }
 
   // 发送消息
-  async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000) {
+  async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
     console.log('🔥🔥🔥 调用增强版 sendMessage 方法 🔥🔥🔥');
-    console.log('参数:', { to, message, maxRetries, timeoutMs });
+    console.log('参数:', { to, message, maxRetries, timeoutMs, mentionedJids });
 
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
@@ -638,7 +851,18 @@ class EnhancedWhatsAppService {
           setTimeout(() => reject(new Error('发送消息超时')), timeoutMs);
         });
 
-        const sendPromise = this.sock.sendMessage(formattedNumber, { text: cleanMessage });
+        // 准备消息选项，支持提及用户
+        const messageOptions = {
+          text: cleanMessage
+        };
+
+        // 如果有提及的用户ID，添加到消息选项中
+        if (mentionedJids && mentionedJids.length > 0) {
+          messageOptions.mentions = mentionedJids;
+          console.log(`📝 准备提及 ${mentionedJids.length} 个用户:`, mentionedJids);
+        }
+
+        const sendPromise = this.sock.sendMessage(formattedNumber, messageOptions);
         const result = await Promise.race([sendPromise, timeoutPromise]);
 
         console.log(`✅ 消息发送成功 (尝试 ${attempt}/${maxRetries})`);

@@ -66,12 +66,52 @@ class WhatsAppShortService {
 
                 // 直接发送消息，不使用复杂的重试逻辑
                 const formattedNumber = this.formatNumber(recipient);
-                const result = await enhancedWhatsAppService.sock.sendMessage(formattedNumber, { text: message });
+
+                // 检查是否需要处理mentions
+                const { text, mentionedJids } = await this.processMentions(message, recipient);
+
+                // 准备消息选项
+                const messageOptions = { text };
+
+                // 如果有提及的用户，添加到消息选项中
+                if (mentionedJids && mentionedJids.length > 0) {
+                    messageOptions.mentions = mentionedJids;
+                    console.log(`📝 准备提及 ${mentionedJids.length} 个用户:`, mentionedJids);
+                }
+
+                const result = await enhancedWhatsAppService.sock.sendMessage(formattedNumber, messageOptions);
                 resolve(result);
             } catch (error) {
                 reject(error);
             }
         });
+    }
+
+    // 处理消息中的mentions
+    async processMentions(text, recipient) {
+        try {
+            // 识别消息中的@提及模式
+            const mentionRegex = /@([^\s]+)/g;
+            let matches = [...text.matchAll(mentionRegex)];
+            let mentionedJids = [];
+
+            for (const match of matches) {
+                const username = match[1];
+
+                // 使用增强服务中的方法查找联系人
+                const contact = enhancedWhatsAppService.findContactByUsername(username);
+
+                if (contact && contact.jid) {
+                    mentionedJids.push(contact.jid);
+                }
+            }
+
+            return { text, mentionedJids };
+        } catch (error) {
+            console.error('处理mentions失败:', error);
+            // 如果处理mentions失败，返回原始文本和空的mentions数组
+            return { text, mentionedJids: [] };
+        }
     }
 
     // 判断错误是否应该重试

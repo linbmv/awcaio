@@ -391,4 +391,91 @@ router.get('/messages/last-read/:jid', async (req, res) => {
   }
 });
 
+// 导入数据库模块
+const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
+let db;
+if (isVercel) {
+  // Vercel环境使用Edge Config
+  const dbModule = await import('../backend/db.js');
+  db = dbModule.db;
+} else {
+  // 本地开发环境使用本地数据库
+  const localDbModule = await import('../backend/local-db.js');
+  db = localDbModule.db;
+}
+
+// 关联读经用户和WhatsApp联系人
+router.post('/link-contact', async (req, res) => {
+  try {
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    const { readingUserId, whatsappId } = req.body;
+
+    if (!readingUserId || !whatsappId) {
+      return res.status(400).json({ error: '缺少readingUserId或whatsappId参数' });
+    }
+
+    // 调用增强服务中的关联方法（用于内存映射）
+    enhancedWhatsAppService.linkReadingUser(readingUserId, whatsappId);
+
+    // 同时将关联信息保存到数据库中
+    const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: whatsappId });
+
+    if (!updatedUser) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    res.json({
+      success: true,
+      message: `读经用户 ${readingUserId} 已成功关联到 WhatsApp ${whatsappId}`,
+      user: updatedUser
+    });
+  } catch (error) {
+    console.error('关联联系人失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+// 取消关联读经用户和WhatsApp联系人
+router.delete('/link-contact', async (req, res) => {
+  try {
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    const { readingUserId } = req.body;
+
+    if (!readingUserId) {
+      return res.status(400).json({ error: '缺少readingUserId参数' });
+    }
+
+    // 调用增强服务中的取消关联方法
+    enhancedWhatsAppService.unlinkReadingUser(readingUserId);
+
+    // 同时从数据库中清除关联信息
+    const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: null });
+
+    if (!updatedUser) {
+      return res.status(404).json({ error: '用户不存在' });
+    }
+
+    res.json({
+      success: true,
+      message: `读经用户 ${readingUserId} 的WhatsApp关联已取消`,
+      user: updatedUser
+    });
+  } catch (error) {
+    console.error('取消关联联系人失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
 export default router;

@@ -465,19 +465,23 @@ export default {
     const linkUser = async (userId, whatsappContactId) => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/users/${userId}/link-whatsapp`, {
+        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ whatsapp_contact_id: whatsappContactId })
+          body: JSON.stringify({
+            readingUserId: userId,
+            whatsappId: whatsappContactId
+          })
         });
 
         if (response.ok) {
+          const result = await response.json();
           const user = users.value.find(u => u.id === userId);
           if (user) {
             user.whatsapp_contact_id = whatsappContactId;
           }
           closeMappingModal();
-          alert('关联成功！');
+          alert(result.message || '关联成功！');
         }
       } catch (error) {
         console.error('关联失败:', error);
@@ -488,8 +492,12 @@ export default {
     const unlinkUser = async (userId) => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/users/${userId}/unlink-whatsapp`, {
-          method: 'POST'
+        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            readingUserId: userId
+          })
         });
 
         if (response.ok) {

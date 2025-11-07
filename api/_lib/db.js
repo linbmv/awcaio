@@ -1,7 +1,7 @@
 
 // /api/_lib/db.js - 数据存储逻辑 (使用Redis作为主数据库 + Gist作为备份 + Edge Config作为静态配置)
 
-const { createClient } = require('redis');
+import { createClient } from 'redis';
 
 // Redis客户端初始化
 let redisClient = null;
@@ -565,4 +565,5 @@ const db = {
   }
 };
 
-module.exports = { db };
+// 导出db对象以支持ES6模块导入
+export { db };
