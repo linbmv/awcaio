@@ -254,51 +254,44 @@ async function runCronJob() {
             }
         }
 
-        // 获取明天的数据，为明天的访问做准备
+        // 获取未来几天的数据，为未来几天的访问做准备
         try {
-            const tomorrow = new Date();
-            tomorrow.setDate(tomorrow.getDate() + 1);
-            const tomorrowDate = tomorrow.toISOString().split('T')[0];
-            console.log(`开始获取明天(${tomorrowDate})的读经计划和圣徒日历数据...`);
+            console.log('开始获取未来几天的读经计划和圣徒日历数据...');
 
-            // 获取明天的读经计划数据
-            const readingPlanData = await getBibleReadingPlanFromWebsite(tomorrowDate);
-            if (readingPlanData) {
-                await dbModule.saveBibleReadingPlans([readingPlanData]);
-                console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
-            }
+            // 获取今天和未来6天的数据（总共一周）
+            for (let i = 0; i < 7; i++) {
+                const futureDate = new Date();
+                futureDate.setDate(futureDate.getDate() + i);
+                const futureDateStr = futureDate.toISOString().split('T')[0];
 
-            // 获取明天的圣徒日历数据
-            const saintCalendarData = await getSaintCalendarFromWebsite(tomorrowDate);
-            if (saintCalendarData) {
-                await dbModule.saveSaintCalendar([saintCalendarData]);
-                console.log(`明天(${tomorrowDate})的圣徒日历数据获取并保存完成`);
+                console.log(`开始获取 ${futureDateStr} 的数据...`);
+
+                try {
+                    // 获取读经计划数据
+                    const readingPlanData = await getBibleReadingPlanFromWebsite(futureDateStr);
+                    if (readingPlanData) {
+                        await dbModule.saveBibleReadingPlans([readingPlanData]);
+                        console.log(`${futureDateStr} 的读经计划数据获取并保存完成`);
+                    }
+
+                    // 获取圣徒日历数据
+                    const saintCalendarData = await getSaintCalendarFromWebsite(futureDateStr);
+                    if (saintCalendarData) {
+                        await dbModule.saveSaintCalendar([saintCalendarData]);
+                        console.log(`${futureDateStr} 的圣徒日历数据获取并保存完成`);
+                    }
+
+                    // 添加延迟以避免请求过于频繁
+                    if (i < 6) { // 不在最后一次循环后延迟
+                        await new Promise(resolve => setTimeout(resolve, 200));
+                    }
+                } catch (singleDayError) {
+                    console.error(`获取 ${futureDateStr} 数据失败:`, singleDayError);
+                    // 继续获取下一天的数据
+                }
             }
         } catch (scrapeError) {
-            console.error('获取明天数据失败:', scrapeError);
-        }
-
-        // 同时也获取今天的数据，确保 today's data is also the latest
-        try {
-            const today = new Date();
-            const todayDate = today.toISOString().split('T')[0];
-            console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
-
-            // 获取今天的读经计划数据
-            const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
-            if (readingPlanDataToday) {
-                await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
-                console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
-            }
-
-            // 获取今天的圣徒日历数据
-            const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
-            if (saintCalendarDataToday) {
-                await dbModule.saveSaintCalendar([saintCalendarDataToday]);
-                console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
-            }
-        } catch (scrapeError) {
-            console.error('获取今天数据失败:', scrapeError);
+            console.error('获取未来数据失败:', scrapeError);
         }
 
         // 每周获取一次本周的读经计划数据 (执行于每周一凌晨00:15)
@@ -484,6 +477,36 @@ app.post('/api/admin/content', async (req, res) => {
         res.status(400).json({ error: '无效的请求' });
     } catch (error) {
         console.error('管理员内容管理错误:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+// 管理员获取一周读经计划并保存到数据库
+app.post('/api/admin/week-plan', async (req, res) => {
+    // 验证管理员权限
+    const authHeader = req.headers['authorization'];
+    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
+    if (authHeader !== `Bearer ${adminSecret}`) {
+        return res.status(401).json({ error: '未授权的访问' });
+    }
+
+    try {
+        const { startDate } = req.body;
+        if (!startDate) {
+            return res.status(400).json({ error: '缺少开始日期参数' });
+        }
+
+        console.log(`开始获取从 ${startDate} 开始的一周读经计划...`);
+        const plans = await scraperModule.getBibleReadingPlanForWeek(startDate);
+
+        // 确保将获取到的一周计划保存到数据库中
+        if (plans && plans.length > 0) {
+            await dbModule.saveBibleReadingPlans(plans);
+        }
+
+        res.status(200).json({ message: `从 ${startDate} 开始的一周读经计划获取并保存完成`, count: plans.length });
+    } catch (error) {
+        console.error('获取一周读经计划失败:', error);
         res.status(500).json({ error: '服务器错误' });
     }
 });
