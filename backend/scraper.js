@@ -1,8 +1,7 @@
-// /backend/scraper.js - 从灵命日粮官网获取读经计划（精简版）
+// /backend/scraper.js - 从灵命日粮官网获取读经计划（仅使用Puppeteer方法）
 const puppeteer = require('puppeteer');
 const fs = require('fs').promises;
 const path = require('path');
-const { getBibleReadingPlanFromAPI } = require('./odb_api');
 
 const CHINESE_WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
@@ -68,7 +67,12 @@ async function getBibleReadingPlanFromTodayPage() {
     await page.waitForSelector('ul.verse-list', { timeout: 30_000 });
 
     // 添加等待时间确保动态内容加载完成
-    await page.waitForTimeout(2000);
+    try {
+      await page.waitForTimeout(2000);
+    } catch (error) {
+      // 如果waitForTimeout不可用，使用替代方法
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
 
     // 获取读经计划内容
     const plan = await page.evaluate(() => {
@@ -107,63 +111,55 @@ async function getBibleReadingPlanFromTodayPage() {
 }
 
 /**
- * 从灵命日粮官网获取指定日期的读经计划（精简版）
+ * 从灵命日粮官网获取指定日期的读经计划（仅使用Puppeteer方法）
  * @param {string} dateStr - 日期字符串，格式：YYYY-MM-DD
  * @returns {Promise<Object>} 读经计划对象
  */
 async function getBibleReadingPlanFromWebsite(dateStr) {
-  // 优先使用 Puppeteer /today 页面方法
-  try {
-    const todayPlan = await getBibleReadingPlanFromTodayPage();
-    if (todayPlan && todayPlan.length > 0) {
-      const date = new Date(dateStr);
-      const year = date.getFullYear();
-      const month = date.getMonth() + 1;
-      const day = date.getDate();
-      const weekday = date.getDay();
+  // 只使用 Puppeteer /today 页面方法，持续重试直到成功
+  let attempts = 0;
+  const maxAttempts = 5;
 
-      return {
-        id: `${month}-${day}`,
-        date: `${month}-${day}`,
-        month,
-        day,
-        chapters: todayPlan,
-        content: `❤️{YEAR}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${todayPlan.join('\n')}`,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        source: 'puppeteer-today'
-      };
+  while (attempts < maxAttempts) {
+    try {
+      console.log(`尝试获取读经计划 (第 ${attempts + 1}/${maxAttempts} 次): ${dateStr}`);
+      const todayPlan = await getBibleReadingPlanFromTodayPage();
+
+      if (todayPlan && todayPlan.length > 0) {
+        const date = new Date(dateStr);
+        const year = date.getFullYear();
+        const month = date.getMonth() + 1;
+        const day = date.getDate();
+        const weekday = date.getDay();
+
+        console.log(`成功获取读经计划: ${todayPlan.join(', ')}`);
+
+        return {
+          id: `${month}-${day}`,
+          date: `${month}-${day}`,
+          month,
+          day,
+          chapters: todayPlan,
+          content: `❤️{YEAR}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${todayPlan.join('\n')}`,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+          source: 'puppeteer-today'
+        };
+      } else {
+        console.log(`第 ${attempts + 1} 次尝试未获取到有效数据，准备重试...`);
+      }
+    } catch (e) {
+      console.error(`第 ${attempts + 1} 次尝试失败:`, e?.message || e);
     }
-  } catch (e) {
-    console.warn('Puppeteer方法失败，尝试API：', e?.message || e);
+
+    attempts++;
+    if (attempts < maxAttempts) {
+      // 等待一段时间后重试
+      await new Promise(resolve => setTimeout(resolve, 5000 * attempts)); // 递增等待时间
+    }
   }
 
-  // 回退到API方法
-  try {
-    const apiResult = await getBibleReadingPlanFromAPI(dateStr);
-    if (apiResult && apiResult.chapters?.length) {
-      const date = new Date(dateStr);
-      const year = date.getFullYear();
-      const month = date.getMonth() + 1;
-      const day = date.getDate();
-      const weekday = date.getDay();
-
-      return {
-        id: `${month}-${day}`,
-        date: `${month}-${day}`,
-        month,
-        day,
-        chapters: apiResult.chapters,
-        content: `❤️{YEAR}读经计划❤️\n${String(month).padStart(2,'0')}月${String(day).padStart(2,'0')}日 (${CHINESE_WEEKDAYS[weekday]})\n${apiResult.chapters.join('\n')}`,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        source: 'wp-json'
-      };
-    }
-  } catch (e) {
-    console.warn('API方法失败：', e?.message || e);
-  }
-
+  console.error(`已达到最大重试次数 (${maxAttempts})，获取读经计划失败`);
   // 最终回退到备用数据
   return generateFallbackReadingPlan(dateStr);
 }

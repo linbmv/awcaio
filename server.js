@@ -313,11 +313,11 @@ async function runCronJob() {
 
 // 只在非 Vercel 环境中启动本地定时任务（避免重复执行）
 if (!process.env.VERCEL_ENV) {
-    // 每天凌晨0点执行（午夜）
-    cron.schedule('0 0 * * *', runCronJob, {
+    // 每天凌晨00:15执行
+    cron.schedule('15 0 * * *', runCronJob, {
         timezone: process.env.TIMEZONE || 'Asia/Shanghai'
     });
-    console.log('Local cron job scheduled for 00:00 daily (midnight)');
+    console.log('Local cron job scheduled for 00:15 daily (00:15)');
 } else {
     console.log('Running on Vercel, using Vercel Cron instead of local cron');
 }
