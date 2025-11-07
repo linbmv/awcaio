@@ -212,7 +212,7 @@ app.post('/api/verify-password', async (req, res) => {
 });
 
 // --- 定时任务 ---
-const { getBibleReadingPlanForYear, getBibleReadingPlanFromWebsite, getSaintCalendarFromWebsite } = scraperModule;
+const { getBibleReadingPlanForWeek, getBibleReadingPlanForYear, getBibleReadingPlanFromWebsite, getSaintCalendarFromWebsite } = scraperModule;
 
 async function runCronJob() {
     try {
@@ -299,6 +299,27 @@ async function runCronJob() {
             }
         } catch (scrapeError) {
             console.error('获取今天数据失败:', scrapeError);
+        }
+
+        // 每周获取一次本周的读经计划数据 (执行于每周一凌晨00:15)
+        const dayOfWeek = new Date().getDay(); // 0 = Sunday, 1 = Monday, etc.
+        if (dayOfWeek === 1) { // Monday
+            try {
+                const today = new Date();
+                // Set to beginning of today to ensure we get the correct week
+                today.setHours(0, 0, 0, 0);
+                const weekStartDate = today.toISOString().split('T')[0];
+                console.log(`开始获取本周(${weekStartDate}开始)的读经计划数据...`);
+
+                // 获取本周的读经计划数据
+                const weeklyReadingPlans = await scraperModule.getBibleReadingPlanForWeek(weekStartDate);
+                if (weeklyReadingPlans && weeklyReadingPlans.length > 0) {
+                    await dbModule.saveBibleReadingPlans(weeklyReadingPlans);
+                    console.log(`本周(${weekStartDate}开始)的读经计划数据获取并保存完成，共${weeklyReadingPlans.length}条`);
+                }
+            } catch (weeklyScrapeError) {
+                console.error('获取本周数据失败:', weeklyScrapeError);
+            }
         }
 
         await dbModule.updateLastResetTime();
@@ -463,6 +484,36 @@ app.post('/api/admin/content', async (req, res) => {
         res.status(400).json({ error: '无效的请求' });
     } catch (error) {
         console.error('管理员内容管理错误:', error);
+        res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+// 管理员获取一周读经计划并保存到数据库
+app.post('/api/admin/week-plan', async (req, res) => {
+    // 验证管理员权限
+    const authHeader = req.headers['authorization'];
+    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
+    if (authHeader !== `Bearer ${adminSecret}`) {
+        return res.status(401).json({ error: '未授权的访问' });
+    }
+
+    try {
+        const { startDate } = req.body;
+        if (!startDate) {
+            return res.status(400).json({ error: '缺少开始日期参数' });
+        }
+
+        console.log(`开始获取从 ${startDate} 开始的一周读经计划...`);
+        const plans = await scraperModule.getBibleReadingPlanForWeek(startDate);
+
+        // 确保将获取到的一周计划保存到数据库中
+        if (plans && plans.length > 0) {
+            await dbModule.saveBibleReadingPlans(plans);
+        }
+
+        res.status(200).json({ message: `从 ${startDate} 开始的一周读经计划获取并保存完成`, count: plans.length });
+    } catch (error) {
+        console.error('获取一周读经计划失败:', error);
         res.status(500).json({ error: '服务器错误' });
     }
 });

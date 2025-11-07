@@ -68,7 +68,8 @@
       "Bash(wmic process where \"ProcessId=35136\" call terminate)",
       "Bash(PORT=3002 node server.js)",
       "Bash(killall node)",
-      "Bash(PORT=3000 pnpm run dev)"
+      "Bash(PORT=3000 pnpm run dev)",
+      "Bash(npx kill-port:*)"
     ],
     "deny": [],
     "ask": []

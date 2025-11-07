@@ -165,6 +165,58 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
 }
 
 /**
+ * 批量获取一周的读经计划并保存到本地
+ * @param {string} startDateStr - 开始日期字符串，格式：YYYY-MM-DD
+ * @returns {Promise<Array>} 读经计划数组
+ */
+async function getBibleReadingPlanForWeek(startDateStr) {
+  console.log(`开始获取从 ${startDateStr} 开始的一周读经计划...`);
+
+  const plans = [];
+  const startDate = new Date(startDateStr);
+  const endDate = new Date(startDate);
+  endDate.setDate(endDate.getDate() + 6); // 一周7天，包括开始日期
+
+  const totalDays = 7;
+  let processedDays = 0;
+
+  let currentDate = new Date(startDate);
+
+  while (currentDate <= endDate) {
+    const dateStr = currentDate.toISOString().split('T')[0];
+
+    try {
+      console.log(`正在获取 ${dateStr} 的读经计划... (${++processedDays}/${totalDays})`);
+      const plan = await getBibleReadingPlanFromWebsite(dateStr);
+      plans.push(plan);
+
+      // 添加延迟以避免请求过于频繁
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } catch (error) {
+      console.error(`获取 ${dateStr} 的读经计划失败:`, error);
+      const fallbackPlan = generateFallbackReadingPlan(dateStr);
+      plans.push(fallbackPlan);
+    }
+
+    currentDate.setDate(currentDate.getDate() + 1);
+  }
+
+  console.log(`一周读经计划获取完成，共${plans.length}条记录`);
+
+  const tempDir = path.join(__dirname, '..', 'temp');
+  await fs.mkdir(tempDir, { recursive: true });
+
+  // 保存到以开始日期命名的文件中
+  const startDateFormatted = startDateStr.replace(/-/g, '');
+  const filePath = path.join(tempDir, `reading-plans-${startDateFormatted}-week.json`);
+  await fs.writeFile(filePath, JSON.stringify(plans, null, 2), 'utf8');
+
+  console.log(`数据已保存到: ${filePath}`);
+
+  return plans;
+}
+
+/**
  * 批量获取一年的读经计划并保存到本地
  * @param {number} year - 年份
  * @returns {Promise<Array>} 读经计划数组
@@ -377,6 +429,7 @@ function generateFallbackReadingPlan(dateStr) {
 
 module.exports = {
   getBibleReadingPlanFromWebsite,
+  getBibleReadingPlanForWeek,
   getBibleReadingPlanForYear,
   getSaintCalendarFromWebsite
 };

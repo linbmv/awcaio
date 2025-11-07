@@ -141,7 +141,15 @@ const db = {
       console.log('正在从数据库获取读经计划，日期:', date);
 
       // 直接从数据库文件读取，不使用缓存
-      const year = new Date(date).getFullYear();
+      // 检查日期格式，如果是 MM-DD 格式，使用当前年份
+      let year;
+      if (date.includes('-') && date.split('-').length === 2) {
+        // MM-DD 格式，使用当前年份
+        year = new Date().getFullYear();
+      } else {
+        // 完整日期格式 YYYY-MM-DD
+        year = new Date(date).getFullYear();
+      }
       const tempDir = path.join(__dirname, '..', 'temp');
       const filePath = path.join(tempDir, `reading-plans-${year}.json`);
 
@@ -149,29 +157,35 @@ const db = {
         console.log(`从数据库文件读取${year}年数据`);
         const content = await fs.readFile(filePath, 'utf8');
         const plans = JSON.parse(content);
-        // 查找特定日期的计划
-        const plan = plans.find(p => p.date === date || p.id === date);
+        // 查找特定日期的计划 - 处理不同格式的日期匹配
+        const plan = plans.find(p => {
+          // 检查是否为相同格式的匹配
+          if (p.date === date || p.id === date) return true;
+
+          // 处理 YYYY-MM-DD 与 MM-DD 格式的匹配
+          if (date.includes('-') && date.split('-').length === 3) {
+            // date是YYYY-MM-DD格式，p.date可能是MM-DD格式
+            const [year, month, day] = date.split('-');
+            const expectedDate = `${parseInt(month)}-${parseInt(day)}`; // 去除前导零
+            return p.date === expectedDate || p.id === expectedDate;
+          } else if (date.includes('-') && date.split('-').length === 2) {
+            // date是MM-DD格式，p.date可能是YYYY-MM-DD格式
+            const [month, day] = date.split('-');
+            const expectedDate = `${new Date().getFullYear()}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+            return p.date === expectedDate || p.id === expectedDate;
+          }
+
+          return false;
+        });
         if (plan) {
           console.log('从数据库找到读经计划');
           return plan;
         }
       }
 
-      // 如果数据库中没有找到，尝试从网站获取
-      console.log('数据库中未找到，从官网获取数据');
-      const planFromWebsite = await getBibleReadingPlanFromWebsite(date);
-      if (planFromWebsite) {
-        console.log('成功从官网获取读经计划');
-
-        // 保存到数据库
-        await this.saveBibleReadingPlans([planFromWebsite]);
-        console.log('已保存读经计划到数据库');
-
-        return planFromWebsite;
-      }
-
-      // 如果从网站获取失败，返回生成的示例数据
-      console.log('未找到数据，返回示例数据');
+      // 如果数据库中没有找到，只返回生成的示例数据（不访问外部网站）
+      // 数据应通过定时任务或其他管理接口预先获取
+      console.log('数据库中未找到读经计划，返回示例数据');
       return this._generateSampleReadingPlan(date);
     } catch (error) {
       console.error('获取读经计划失败:', error);
@@ -185,7 +199,15 @@ const db = {
       console.log('正在从数据库获取圣徒日历，日期:', date);
 
       // 直接从数据库文件读取
-      const year = new Date(date).getFullYear();
+      // 检查日期格式，如果是 MM-DD 格式，使用当前年份
+      let year;
+      if (date.includes('-') && date.split('-').length === 2) {
+        // MM-DD 格式，使用当前年份
+        year = new Date().getFullYear();
+      } else {
+        // 完整日期格式 YYYY-MM-DD
+        year = new Date(date).getFullYear();
+      }
       const tempDir = path.join(__dirname, '..', 'temp');
       const filePath = path.join(tempDir, `saint-calendar-${year}.json`);
 
@@ -193,31 +215,35 @@ const db = {
         console.log(`从数据库文件读取${year}年圣徒日历数据`);
         const content = await fs.readFile(filePath, 'utf8');
         const calendars = JSON.parse(content);
-        // 查找特定日期的日历
-        const calendar = calendars.find(c => c.date === date || c.id === date);
+        // 查找特定日期的日历 - 处理不同格式的日期匹配
+        const calendar = calendars.find(c => {
+          // 检查是否为相同格式的匹配
+          if (c.date === date || c.id === date) return true;
+
+          // 处理 YYYY-MM-DD 与 MM-DD 格式的匹配
+          if (date.includes('-') && date.split('-').length === 3) {
+            // date是YYYY-MM-DD格式，c.date可能是MM-DD格式
+            const [year, month, day] = date.split('-');
+            const expectedDate = `${parseInt(month)}-${parseInt(day)}`; // 去除前导零
+            return c.date === expectedDate || c.id === expectedDate;
+          } else if (date.includes('-') && date.split('-').length === 2) {
+            // date是MM-DD格式，c.date可能是YYYY-MM-DD格式
+            const [month, day] = date.split('-');
+            const expectedDate = `${new Date().getFullYear()}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+            return c.date === expectedDate || c.id === expectedDate;
+          }
+
+          return false;
+        });
         if (calendar) {
           console.log('从数据库找到圣徒日历');
           return calendar;
         }
       }
 
-      // 如果数据库中没有找到，尝试从网站获取
-      console.log('数据库中未找到圣徒日历，尝试从官网获取');
-      const { getSaintCalendarFromWebsite } = require('./scraper');
-      try {
-        const calendarFromWebsite = await getSaintCalendarFromWebsite(date);
-        if (calendarFromWebsite) {
-          console.log('成功从官网获取圣徒日历');
-          // 保存到数据库
-          await this.saveSaintCalendar([calendarFromWebsite]);
-          console.log('已保存圣徒日历到数据库');
-          return calendarFromWebsite;
-        }
-      } catch (err) {
-        console.error('从官网获取圣徒日历失败:', err);
-      }
-
-      // 返回null表示没有找到数据
+      // 如果数据库中没有找到，返回null（不访问外部网站）
+      // 数据应通过定时任务或其他管理接口预先获取
+      console.log('数据库中未找到圣徒日历');
       return null;
     } catch (error) {
       console.error('从数据库获取圣徒日历失败:', error);
@@ -272,7 +298,15 @@ const db = {
       // 如果数据数组不为空，根据第一条记录的年份来确定文件名
       let fileName = 'reading-plans.json';
       if (plansArray && plansArray.length > 0 && plansArray[0].date) {
-        const year = new Date(plansArray[0].date).getFullYear();
+        let year;
+        // 检查日期格式，如果是 MM-DD 格式，使用当前年份
+        if (plansArray[0].date.includes('-') && plansArray[0].date.split('-').length === 2) {
+          // MM-DD 格式，使用当前年份
+          year = new Date().getFullYear();
+        } else {
+          // 完整日期格式 YYYY-MM-DD
+          year = new Date(plansArray[0].date).getFullYear();
+        }
         fileName = `reading-plans-${year}.json`;
       }
 

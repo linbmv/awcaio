@@ -314,6 +314,39 @@ export default {
       }
     };
 
+    // 自动刷新二维码（如果需要）
+    const autoRefreshQRCode = async () => {
+      // 只有在未连接且需要显示二维码时才刷新
+      if (showQRCode.value && !isConnected.value) {
+        console.log('🔄 自动刷新二维码...');
+        await loadQRCode();
+      } else {
+        // 如果已经连接但仍在显示二维码，隐藏它并停止刷新
+        if (isConnected.value && showQRCode.value) {
+          showQRCode.value = false;
+          stopQRCodeRefresh();
+        }
+      }
+    };
+
+    // 设置二维码自动刷新定时器（例如每分钟刷新一次）
+    let qrRefreshInterval = null;
+    const startQRCodeRefresh = () => {
+      if (qrRefreshInterval) {
+        clearInterval(qrRefreshInterval);
+      }
+      // 每60秒自动刷新一次二维码，防止过期
+      qrRefreshInterval = setInterval(autoRefreshQRCode, 60000);
+    };
+
+    // 停止二维码刷新定时器
+    const stopQRCodeRefresh = () => {
+      if (qrRefreshInterval) {
+        clearInterval(qrRefreshInterval);
+        qrRefreshInterval = null;
+      }
+    };
+
     const loadGroups = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
@@ -545,15 +578,17 @@ export default {
                 loadUsers(),
                 loadStatistics()
               ]);
-              // 停止定时检查
+              // 停止定时检查和二维码刷新
               if (statusCheckInterval) {
                 clearInterval(statusCheckInterval);
                 statusCheckInterval = null;
               }
+              stopQRCodeRefresh(); // 停止二维码刷新
             } else {
               // 连接断开，显示二维码
               showQRCode.value = true;
               await loadQRCode();
+              startQRCodeRefresh(); // 开始二维码刷新
             }
           }
         } catch (error) {
@@ -591,6 +626,7 @@ export default {
           isConnected.value = false;
           showQRCode.value = true;
           await loadQRCode(); // 重要：获取二维码数据
+          startQRCodeRefresh(); // 开始二维码自动刷新
           // 开始定时检查
           startStatusCheck();
         }
@@ -598,6 +634,7 @@ export default {
         console.error('初始化失败:', error);
         // API请求失败时显示二维码
         showQRCode.value = true;
+        startQRCodeRefresh(); // 开始二维码自动刷新
         startStatusCheck();
       }
     });
@@ -605,6 +642,7 @@ export default {
     // 组件卸载时清理定时器
     onUnmounted(() => {
       stopStatusCheck();
+      stopQRCodeRefresh(); // 同时停止二维码刷新定时器
     });
 
     return {
