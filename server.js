@@ -589,7 +589,7 @@ const handler = (req, res) => {
 
 // 只在非 Vercel 环境中启动服务器
 if (!process.env.VERCEL) {
-  const PORT = 3001; // 固定端口为3001
+  const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
   app.listen(PORT, () => {
     console.log(`Server is running on port ${PORT}`);
   });

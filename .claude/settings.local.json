@@ -3,8 +3,6 @@
     "allow": [
       "Bash(git add:*)",
       "Bash(git commit:*)",
-      "Bash(git push)",
-      "Bash(git push:*)",
       "Bash(npm run build)",
       "Bash(npm install)",
       "Bash(npm run dev)",
@@ -69,7 +67,14 @@
       "Bash(PORT=3002 node server.js)",
       "Bash(killall node)",
       "Bash(PORT=3000 pnpm run dev)",
-      "Bash(npx kill-port:*)"
+      "Bash(npx kill-port:*)",
+      "Bash(PORT=3003 node:*)",
+      "Bash(PORT=4000 node:*)",
+      "Bash(PORT=5000 node:*)",
+      "Bash(PORT=6000 node:*)",
+      "Bash(PORT=7000 node:*)",
+      "Bash(PORT=8000 node:*)",
+      "Bash(PORT=9000 node:*)"
     ],
     "deny": [],
     "ask": []

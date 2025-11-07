@@ -15,6 +15,9 @@ const {
   getContentType
 } = baileys;
 
+// 尝试从baileys的默认导出中获取makeInMemoryStore
+const makeInMemoryStore = baileys.default?.makeInMemoryStore || baileys.makeInMemoryStore;
+
 // 扩展的WhatsApp服务类
 class EnhancedWhatsAppService {
   constructor() {
@@ -48,6 +51,15 @@ class EnhancedWhatsAppService {
     this.authState = state;
     this.saveCreds = saveCreds;
 
+    // 创建内存存储实例（如果函数存在）
+    if (typeof makeInMemoryStore === 'function') {
+      this.store = makeInMemoryStore({ logger: baileys.logger });
+    } else {
+      console.warn('⚠️ makeInMemoryStore 函数不可用，跳过store初始化');
+      // 在Baileys v7中，可能需要直接从sock访问联系人数据
+      this.store = null;
+    }
+
     this.sock = makeWASocket({
       auth: state,
       browser: Browsers.baileys('Desktop'), // 使用Baileys推荐的桌面浏览器标识
@@ -76,6 +88,12 @@ class EnhancedWhatsAppService {
         return message;
       }
     });
+
+    // 将store绑定到socket
+    if (this.store) {
+      this.store.bind(this.sock.ev);
+      console.log('✅ 内存存储已绑定到socket');
+    }
 
     // 设置事件监听器
     this.setupEventListeners();
@@ -145,6 +163,29 @@ class EnhancedWhatsAppService {
       // 凭据更新
       if (events['creds.update']) {
         await this.saveCreds();
+      }
+
+      // 联系人更新 - 获取所有联系人信息
+      if (events['contacts.set']) {
+        const contacts = events['contacts.set'];
+        console.log(`📞 联系人数据已更新，共 ${contacts.length} 个联系人`);
+
+        // 如果store存在，数据会自动存储在store中
+        // 如果store不存在，我们仍然需要处理contacts数据
+        if (!this.store && contacts && Array.isArray(contacts)) {
+          console.log('📞 Store不可用，但收到联系人数据，尝试保存到内部变量');
+          // 为兼容性考虑，保存联系人数据到内部变量
+          if (!this.internalContacts) {
+            this.internalContacts = new Map();
+          }
+
+          for (const contact of contacts) {
+            if (contact && contact.id) {
+              const id = contact.id._serialized || contact.id;
+              this.internalContacts.set(id, contact);
+            }
+          }
+        }
       }
 
       // 消息接收
@@ -719,30 +760,138 @@ class EnhancedWhatsAppService {
     }
 
     try {
-      // 从群组中提取联系人信息
-      const contacts = new Map();
+      // 首先尝试从store获取所有联系人
+      let allContacts = [];
 
-      // 遍历所有群组，提取参与者信息
-      for (const [groupId, groupData] of this.groupChats.entries()) {
-        if (groupData.participants && Array.isArray(groupData.participants)) {
-          for (const participant of groupData.participants) {
-            const contactId = participant.id;
-            if (!contacts.has(contactId)) {
-              contacts.set(contactId, {
-                jid: contactId,
-                notify: participant.notify || participant.name || contactId.split('@')[0],
-                pushname: participant.pushname || participant.notify || '',
-                waid: contactId.split('@')[0]
+      if (this.store && this.store.contacts) {
+        // 从store中获取所有联系人
+        const storeContacts = this.store.contacts;
+        allContacts = Object.values(storeContacts)
+          .filter(contact => contact && contact.id) // 确保联系人数据有效
+          .map(contact => {
+            const id = contact.id._serialized || contact.id;
+            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            return {
+              jid: id,
+              id: id,
+              notify: contact.notify || contact.name || contact.pushName || number,
+              name: contact.name || contact.pushName || contact.notify || number,
+              pushname: contact.pushName || contact.name || contact.notify || number,
+              waid: number,
+              verifiedName: contact.verifiedName || null,
+              imgUrl: contact.imgUrl || null
+            };
+          });
+
+        console.log(`📞 从store获取了 ${allContacts.length} 个联系人`);
+      } else {
+        // 如果store不可用，尝试从socket直接获取联系人
+        console.log('📞 Store不可用，尝试从socket获取联系人');
+        try {
+          // 在Baileys v7中，联系人可能存储在socket的其他位置
+          if (this.sock && this.sock.contacts) {
+            const socketContacts = this.sock.contacts;
+            allContacts = Object.values(socketContacts)
+              .filter(contact => contact && contact.id) // 确保联系人数据有效
+              .map(contact => {
+                const id = contact.id._serialized || contact.id;
+                const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+                return {
+                  jid: id,
+                  id: id,
+                  notify: contact.notify || contact.name || contact.pushName || number,
+                  name: contact.name || contact.pushName || contact.notify || number,
+                  pushname: contact.pushName || contact.name || contact.notify || number,
+                  waid: number,
+                  verifiedName: contact.verifiedName || null,
+                  imgUrl: contact.imgUrl || null
+                };
               });
-            }
+
+            console.log(`📞 从socket获取了 ${allContacts.length} 个联系人`);
           }
+        } catch (error) {
+          console.warn('从socket获取联系人失败:', error.message);
         }
       }
 
-      return Array.from(contacts.values());
+      // 如果仍然没有联系人，尝试从内部存储获取（从contacts.set事件收集的）
+      if (allContacts.length === 0 && this.internalContacts && this.internalContacts.size > 0) {
+        console.log('📞 尝试从内部联系人存储获取联系人');
+        allContacts = Array.from(this.internalContacts.values())
+          .filter(contact => contact && contact.id) // 确保联系人数据有效
+          .map(contact => {
+            const id = contact.id._serialized || contact.id;
+            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            return {
+              jid: id,
+              id: id,
+              notify: contact.notify || contact.name || contact.pushName || number,
+              name: contact.name || contact.pushName || contact.notify || number,
+              pushname: contact.pushName || contact.name || contact.notify || number,
+              waid: number,
+              verifiedName: contact.verifiedName || null,
+              imgUrl: contact.imgUrl || null
+            };
+          });
+
+        console.log(`📞 从内部存储获取了 ${allContacts.length} 个联系人`);
+      }
+
+      // 如果仍然没有联系人，回退到从群组获取
+      if (allContacts.length === 0) {
+        console.log('📞 从socket和内部存储也未获取到联系人，回退到从群组获取');
+        const contacts = new Map();
+
+        // 遍历所有群组，提取参与者信息
+        for (const [groupId, groupData] of this.groupChats.entries()) {
+          if (groupData.participants && Array.isArray(groupData.participants)) {
+            for (const participant of groupData.participants) {
+              const contactId = participant.id;
+              if (!contacts.has(contactId)) {
+                contacts.set(contactId, {
+                  jid: contactId,
+                  notify: participant.notify || participant.name || contactId.split('@')[0],
+                  pushname: participant.pushname || participant.notify || '',
+                  waid: contactId.split('@')[0]
+                });
+              }
+            }
+          }
+        }
+
+        allContacts = Array.from(contacts.values());
+      }
+
+      return allContacts;
     } catch (error) {
       console.error('获取联系人失败:', error);
-      throw error;
+      // 发生错误时，回退到从群组获取
+      try {
+        const contacts = new Map();
+
+        // 遍历所有群组，提取参与者信息
+        for (const [groupId, groupData] of this.groupChats.entries()) {
+          if (groupData.participants && Array.isArray(groupData.participants)) {
+            for (const participant of groupData.participants) {
+              const contactId = participant.id;
+              if (!contacts.has(contactId)) {
+                contacts.set(contactId, {
+                  jid: contactId,
+                  notify: participant.notify || participant.name || contactId.split('@')[0],
+                  pushname: participant.pushname || participant.notify || '',
+                  waid: contactId.split('@')[0]
+                });
+              }
+            }
+          }
+        }
+
+        return Array.from(contacts.values());
+      } catch (fallbackError) {
+        console.error('回退获取联系人也失败:', fallbackError);
+        return []; // 最终回退到空数组
+      }
     }
   }
 
