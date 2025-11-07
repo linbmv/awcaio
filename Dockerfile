@@ -1,0 +1,36 @@
+FROM node:20-alpine
+
+WORKDIR /app
+
+# 安装运行 Puppeteer 所需的最小依赖集合
+RUN apk add --no-cache \
+    chromium \
+    nss \
+    freetype \
+    harfbuzz \
+    ca-certificates \
+    ttf-freefont
+
+# 设置 Puppeteer 使用的 Chromium 路径
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+
+# 复制 package 文件并安装生产依赖
+COPY package*.json ./
+RUN npm ci --only=production --quiet && npm cache clean --force
+
+# 创建非 root 用户
+RUN addgroup -g 1001 -S nodejs &&\
+    adduser -S nextjs -u 1001
+
+# 复制应用代码
+COPY --chown=nextjs:nodejs . .
+
+# 切换到非 root 用户
+USER nextjs
+
+# 暴露端口
+EXPOSE 3001
+
+# 启动应用
+CMD ["npm", "start"]

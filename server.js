@@ -254,47 +254,7 @@ async function runCronJob() {
             }
         }
 
-        // 获取未来几天的数据，为未来几天的访问做准备
-        try {
-            console.log('开始获取未来几天的读经计划和圣徒日历数据...');
-
-            // 获取今天和未来6天的数据（总共一周）
-            for (let i = 0; i < 7; i++) {
-                const futureDate = new Date();
-                futureDate.setDate(futureDate.getDate() + i);
-                const futureDateStr = futureDate.toISOString().split('T')[0];
-
-                console.log(`开始获取 ${futureDateStr} 的数据...`);
-
-                try {
-                    // 获取读经计划数据
-                    const readingPlanData = await getBibleReadingPlanFromWebsite(futureDateStr);
-                    if (readingPlanData) {
-                        await dbModule.saveBibleReadingPlans([readingPlanData]);
-                        console.log(`${futureDateStr} 的读经计划数据获取并保存完成`);
-                    }
-
-                    // 获取圣徒日历数据
-                    const saintCalendarData = await getSaintCalendarFromWebsite(futureDateStr);
-                    if (saintCalendarData) {
-                        await dbModule.saveSaintCalendar([saintCalendarData]);
-                        console.log(`${futureDateStr} 的圣徒日历数据获取并保存完成`);
-                    }
-
-                    // 添加延迟以避免请求过于频繁
-                    if (i < 6) { // 不在最后一次循环后延迟
-                        await new Promise(resolve => setTimeout(resolve, 200));
-                    }
-                } catch (singleDayError) {
-                    console.error(`获取 ${futureDateStr} 数据失败:`, singleDayError);
-                    // 继续获取下一天的数据
-                }
-            }
-        } catch (scrapeError) {
-            console.error('获取未来数据失败:', scrapeError);
-        }
-
-        // 每周获取一次本周的读经计划数据 (执行于每周一凌晨00:15)
+        // 每周获取一次本周的读经计划数据 (执行于每周一凌晨00:15) - 保持原有逻辑
         const dayOfWeek = new Date().getDay(); // 0 = Sunday, 1 = Monday, etc.
         if (dayOfWeek === 1) { // Monday
             try {
@@ -327,11 +287,53 @@ async function runCronJob() {
 
 // 只在非 Vercel 环境中启动本地定时任务（避免重复执行）
 if (!process.env.VERCEL_ENV) {
-    // 每天凌晨00:15执行
-    cron.schedule('15 0 * * *', runCronJob, {
+    // 每天凌晨4点01分执行 - 重置用户状态和发送读经计划/圣徒日历
+    cron.schedule('1 4 * * *', runCronJob, {
         timezone: process.env.TIMEZONE || 'Asia/Shanghai'
     });
-    console.log('Local cron job scheduled for 00:15 daily (00:15)');
+    console.log('Local cron job scheduled for 04:01 daily (04:01)');
+
+    // 每天凌晨00:15获取当日与明日的读经计划和当日的圣徒日历
+    cron.schedule('15 0 * * *', async () => {
+        console.log('开始执行数据获取定时任务 at', new Date().toISOString());
+        try {
+            // 获取今天的数据
+            const today = new Date();
+            const todayDate = today.toISOString().split('T')[0];
+            console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
+
+            // 获取今天的读经计划数据
+            const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
+            if (readingPlanDataToday) {
+                await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
+                console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
+            }
+
+            // 获取明天的读经计划数据
+            const tomorrow = new Date();
+            tomorrow.setDate(tomorrow.getDate() + 1);
+            const tomorrowDate = tomorrow.toISOString().split('T')[0];
+            console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
+
+            const readingPlanDataTomorrow = await getBibleReadingPlanFromWebsite(tomorrowDate);
+            if (readingPlanDataTomorrow) {
+                await dbModule.saveBibleReadingPlans([readingPlanDataTomorrow]);
+                console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
+            }
+
+            // 获取今天的圣徒日历数据（仅获取今天的圣徒日历）
+            const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
+            if (saintCalendarDataToday) {
+                await dbModule.saveSaintCalendar([saintCalendarDataToday]);
+                console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
+            }
+        } catch (error) {
+            console.error('数据获取定时任务执行失败:', error);
+        }
+    }, {
+        timezone: process.env.TIMEZONE || 'Asia/Shanghai'
+    });
+    console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 } else {
     console.log('Running on Vercel, using Vercel Cron instead of local cron');
 }
