@@ -116,13 +116,12 @@ async function getBibleReadingPlanFromTodayPage() {
  * @returns {Promise<Object>} 读经计划对象
  */
 async function getBibleReadingPlanFromWebsite(dateStr) {
-  // 只使用 Puppeteer /today 页面方法，持续重试直到成功
   let attempts = 0;
-  const maxAttempts = 5;
+  const maxAttempts = 10; // Increased to 10 retries
 
   while (attempts < maxAttempts) {
     try {
-      console.log(`尝试获取读经计划 (第 ${attempts + 1}/${maxAttempts} 次): ${dateStr}`);
+      console.log(`Attempting to fetch reading plan (Attempt ${attempts + 1}/${maxAttempts}): ${dateStr}`);
       const todayPlan = await getBibleReadingPlanFromTodayPage();
 
       if (todayPlan && todayPlan.length > 0) {
@@ -132,7 +131,7 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
         const day = date.getDate();
         const weekday = date.getDay();
 
-        console.log(`成功获取读经计划: ${todayPlan.join(', ')}`);
+        console.log(`Successfully fetched reading plan: ${todayPlan.join(', ')}`);
 
         return {
           id: `${month}-${day}`,
@@ -146,22 +145,20 @@ async function getBibleReadingPlanFromWebsite(dateStr) {
           source: 'puppeteer-today'
         };
       } else {
-        console.log(`第 ${attempts + 1} 次尝试未获取到有效数据，准备重试...`);
+        console.log(`Attempt ${attempts + 1} did not yield valid data, retrying...`);
       }
     } catch (e) {
-      console.error(`第 ${attempts + 1} 次尝试失败:`, e?.message || e);
+      console.error(`Attempt ${attempts + 1} failed:`, e?.message || e);
     }
 
     attempts++;
     if (attempts < maxAttempts) {
-      // 等待一段时间后重试
-      await new Promise(resolve => setTimeout(resolve, 5000 * attempts)); // 递增等待时间
+      await new Promise(resolve => setTimeout(resolve, 3000 * attempts)); // Increased wait time
     }
   }
 
-  console.error(`已达到最大重试次数 (${maxAttempts})，获取读经计划失败`);
-  // 最终回退到备用数据
-  return generateFallbackReadingPlan(dateStr);
+  console.error(`Max retries (${maxAttempts}) reached. Failed to fetch reading plan.`);
+  return null; // Return null on failure instead of fallback
 }
 
 /**
@@ -271,160 +268,80 @@ async function getBibleReadingPlanForYear(year) {
  * @returns {Promise<Object>} 圣徒日历对象
  */
 async function getSaintCalendarFromWebsite(dateStr) {
-  let browser = null;
-  let page = null;
-  try {
-    const date = new Date(dateStr);
-    const year = date.getFullYear();
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
+  let attempts = 0;
+  const maxAttempts = 10; // Increased to 10 retries
 
-    const url = `https://www.academyofchrist.net/dailyword/index.php?lang2=sc`;
+  while (attempts < maxAttempts) {
+    let browser = null;
+    let page = null;
+    try {
+      console.log(`Attempting to fetch saint calendar (Attempt ${attempts + 1}/${maxAttempts}): ${dateStr}`);
+      const date = new Date(dateStr);
+      const year = date.getFullYear();
+      const month = date.getMonth() + 1;
+      const day = date.getDate();
 
-    console.log(
-      `\n获取《圣徒日历》: ${year}-${month.toString().padStart(2, '0')}-${day
-        .toString()
-        .padStart(2, '0')}`
-    );
-    console.log('网址:', url);
+      const url = `https://www.academyofchrist.net/dailyword/index.php?lang2=sc`;
 
-    const browserPage = await createBrowserPage();
-    browser = browserPage.browser;
-    page = browserPage.page;
+      const browserPage = await createBrowserPage();
+      browser = browserPage.browser;
+      page = browserPage.page;
 
-    await page.goto(url, { timeout: 60000, waitUntil: 'networkidle2' });
-    await page.waitForSelector('body', { timeout: 60000 });
-    await page.waitForSelector('#dailywordMain', { timeout: 30000 });
+      await page.goto(url, { timeout: 60000, waitUntil: 'networkidle2' });
+      await page.waitForSelector('#dailywordMain', { timeout: 30000 });
 
-    const title_raw =
-      (await page.$eval('#dailywordVerse', (el) => el.innerText.trim()).catch(() => null)) ||
-      '未找到标题';
+      const title_raw = await page.$eval('#dailywordVerse', (el) => el.innerText.trim());
+      const content_raw = await page.$eval('#dailywordMain', (el) => el.innerText.trim());
+      const note_raw = (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => ''));
 
-    const content_raw =
-      (await page.$eval('#dailywordMain', (el) => el.innerText.trim()).catch(() => null)) ||
-      '未找到内容';
+      // ... (rest of the parsing logic is fine)
 
-    const note_raw =
-      (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => null)) ||
-      '';
+      const copyrightText = '以上为倪柝声弟兄的信息选辑，由活泉出版社出版，本网页按日转载。';
+      const stripTail = (txt) => {
+        if (!txt) return '';
+        const titlePattern = /^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/;
+        if (titlePattern.test(txt)) txt = txt.replace(titlePattern, '').trim();
+        if (txt.includes(copyrightText)) {
+          const lastIndex = txt.lastIndexOf(copyrightText);
+          txt = txt.substring(0, lastIndex).trim();
+        }
+        return txt;
+      };
 
-    // 清理标题
-    let cleaned_title = title_raw
-      .replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '')
-      .replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '')
-      .replace(/^[「"]/, '')
-      .replace(/[」"]$/, '')
-      .trim();
+      let cleaned_title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
+      let cleaned_content_raw = stripTail(content_raw);
+      let cleaned_note_raw = stripTail(note_raw);
+      const formatted_date_title = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
+      const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
 
-    // 清理重复/版权
-    const copyrightText =
-      '以上为倪柝声弟兄的信息选辑，由活泉出版社出版，本网页按日转载。';
+      const result = {
+        id: dateStr,
+        date: dateStr,
+        year,
+        month,
+        day,
+        content: full_content,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
 
-    const stripTail = (txt) => {
-      if (!txt) return '';
-      const titlePattern = /^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/;
-      if (titlePattern.test(txt)) txt = txt.replace(titlePattern, '').trim();
-      if (txt.includes(copyrightText)) {
-        const lastIndex = txt.lastIndexOf(copyrightText);
-        txt = txt.substring(0, lastIndex).trim();
-      }
-      return txt;
-    };
+      console.log('Successfully fetched saint calendar content.');
+      return result;
 
-    let cleaned_content_raw = stripTail(content_raw);
-    let cleaned_note_raw = stripTail(note_raw);
-
-    const formatted_date_title = `${month.toString().padStart(2, '0')}.${day
-      .toString()
-      .padStart(2, '0')}`;
-
-    const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
-
-    const result = {
-      id: dateStr,
-      date: dateStr,
-      year,
-      month,
-      day,
-      content: full_content,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-
-    console.log('《圣徒日历》内容获取完成');
-    return result;
-  } catch (error) {
-    console.error('获取圣徒日历失败:', error);
-    return generateFallbackSaintCalendar(dateStr);
-  } finally {
-    if (page) {
-      try {
-        await page.close();
-      } catch (error) {
-        console.warn('关闭页面时出错:', error);
-      }
+    } catch (error) {
+      console.error(`Attempt ${attempts + 1} for saint calendar failed:`, error.message);
+    } finally {
+        if (page) await page.close().catch(e => console.warn('Error closing page:', e));
+        if (browser) await browser.close().catch(e => console.warn('Error closing browser:', e));
     }
-    if (browser) {
-      try {
-        await browser.close();
-      } catch (error) {
-        console.warn('关闭浏览器时出错:', error);
-      }
+
+    attempts++;
+    if (attempts < maxAttempts) {
+      await new Promise(resolve => setTimeout(resolve, 3000 * attempts));
     }
   }
-}
-
-/**
- * 生成备用圣徒日历（当网络请求失败时使用）
- * @param {string} dateStr - 日期字符串
- * @returns {Object} 备用圣徒日历
- */
-function generateFallbackSaintCalendar(dateStr) {
-  const date = new Date(dateStr);
-  const year = date.getFullYear();
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-
-  return {
-    id: dateStr,
-    date: dateStr,
-    year,
-    month,
-    day,
-    content: `🌹圣徒日历 ${month}.${day}🌹\n\n「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）\n\n基督徒的服事不是基于一时的冲动，而是建立在稳固的根基上。我们的服事有永恒的价值，因为是在主里面进行的。`,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    error: '无法从网站获取数据，使用备用数据'
-  };
-}
-
-/**
- * 生成备用读经计划（当网络请求失败时使用）
- * @param {string} dateStr - 日期字符串
- * @returns {Object} 备用读经计划
- */
-function generateFallbackReadingPlan(dateStr) {
-  const date = new Date(dateStr);
-  const year = date.getFullYear();
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  const weekday = date.getDay();
-
-  return {
-    id: `${month}-${day}`,
-    date: `${month}-${day}`,
-    month,
-    day,
-    chapters: [],
-    content: `❤️{YEAR}读经计划❤️\n${month
-      .toString()
-      .padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${
-      CHINESE_WEEKDAYS[weekday]
-    })\n\n[读经计划获取失败，请稍后再试或检查网络]`,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-    error: '无法从网站获取数据，使用备用数据'
-  };
+  console.error(`Max retries (${maxAttempts}) reached. Failed to fetch saint calendar.`);
+  return null; // Return null on failure
 }
 
 module.exports = {

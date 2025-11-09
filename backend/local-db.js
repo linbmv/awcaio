@@ -2,7 +2,40 @@
 const fs = require('fs').promises;
 const path = require('path');
 const fsSync = require('fs'); // 同步版本用于检查目录是否存在
-const { getBibleReadingPlanFromWebsite } = require('./scraper');
+const scraper = require('./scraper');
+const fetch = require('node-fetch');
+
+// --- Network Data Source ---
+const BIBLE_PLAN_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt';
+const SAINT_CALENDAR_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
+
+let readingPlanCache = null;
+let saintCalendarCache = null;
+let lastReadingPlanFetch = 0;
+let lastSaintCalendarFetch = 0;
+const CACHE_TTL = 1000 * 60 * 30; // 30-minute cache
+
+async function fetchWithRetry(url, retries = 3, delay = 1000) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      console.log(`Attempting to fetch data from: ${url} (Attempt ${i + 1})`);
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      const data = await response.json();
+      console.log(`Successfully fetched data from: ${url}`);
+      return data;
+    } catch (error) {
+      console.error(`Attempt ${i + 1} for ${url} failed: ${error.message}`);
+      if (i < retries - 1) {
+        await new Promise(res => setTimeout(res, delay));
+      } else {
+        console.error(`Failed to fetch from ${url} after ${retries} attempts.`);
+        return null;
+      }
+    }
+  }
+}
+
 
 // 数据文件路径
 const DATA_FILE = path.join(__dirname, '..', 'data', 'local-data.json');
@@ -135,120 +168,96 @@ const db = {
     }
   },
 
-  // 读取读经计划 - 直接从数据库读取，去掉缓存机制
+  // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
+    console.log(`Fetching bible reading plan for ${date}.`);
+
+    // 1. Primary Source: Local JSON file
     try {
-      console.log('正在从数据库获取读经计划，日期:', date);
+      const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
+      console.log('Checking local file:', localDataPath);
+      // Check if file exists using fsSync.existsSync
+      if (fsSync.existsSync(localDataPath)) {
+        const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
+        // Handle both array format and object with 'data' property format
+        const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
+        console.log('Local file loaded, total records:', localData ? localData.length : 0);
+        // 查找匹配日期的数据 (支持多种日期格式: 11-9, 11-09, 2025-11-09)
+        const dateFormats = [
+          date,
+          date.replace(/^(\d{4})-(\d{1,2})-(\d{1,2})$/, '$2-$3'),
+          date.replace(/^(\d{4})-0?(\d{1})-0?(\d{1})$/, '$2-$3'),
+          date.replace(/^(\d{4})-0?(\d{1})-(\d{2})$/, '$2-$3'),
+          date.replace(/^(\d{4})-(\d{2})-0?(\d{1})$/, '$2-$3')
+        ];
+        console.log('Trying date formats:', dateFormats);
 
-      // 直接从数据库文件读取，不使用缓存
-      // 检查日期格式，如果是 MM-DD 格式，使用当前年份
-      let year;
-      if (date.includes('-') && date.split('-').length === 2) {
-        // MM-DD 格式，使用当前年份
-        year = new Date().getFullYear();
-      } else {
-        // 完整日期格式 YYYY-MM-DD
-        year = new Date(date).getFullYear();
-      }
-      const tempDir = path.join(__dirname, '..', 'temp');
-      const filePath = path.join(tempDir, `reading-plans-${year}.json`);
-
-      if (fsSync.existsSync(filePath)) {
-        console.log(`从数据库文件读取${year}年数据`);
-        const content = await fs.readFile(filePath, 'utf8');
-        const plans = JSON.parse(content);
-        // 查找特定日期的计划 - 处理不同格式的日期匹配
-        const plan = plans.find(p => {
-          // 检查是否为相同格式的匹配
-          if (p.date === date || p.id === date) return true;
-
-          // 处理 YYYY-MM-DD 与 MM-DD 格式的匹配
-          if (date.includes('-') && date.split('-').length === 3) {
-            // date是YYYY-MM-DD格式，p.date可能是MM-DD格式
-            const [year, month, day] = date.split('-');
-            const expectedDate = `${parseInt(month)}-${parseInt(day)}`; // 去除前导零
-            return p.date === expectedDate || p.id === expectedDate;
-          } else if (date.includes('-') && date.split('-').length === 2) {
-            // date是MM-DD格式，p.date可能是YYYY-MM-DD格式
-            const [month, day] = date.split('-');
-            const expectedDate = `${new Date().getFullYear()}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
-            return p.date === expectedDate || p.id === expectedDate;
+        for (const dateFormat of dateFormats) {
+          const localPlan = localData.find(p => p.id === dateFormat || p.date === dateFormat);
+          if (localPlan) {
+            console.log('Found matching plan for format:', dateFormat);
+            console.log('Successfully fetched plan from local file.');
+            return localPlan;
           }
-
-          return false;
-        });
-        if (plan) {
-          console.log('从数据库找到读经计划');
-          return plan;
         }
+        console.log('No matching plan found in local file for date:', date);
+      } else {
+        console.log('Local file does not exist at path:', localDataPath);
       }
-
-      // 如果数据库中没有找到，只返回生成的示例数据（不访问外部网站）
-      // 数据应通过定时任务或其他管理接口预先获取
-      console.log('数据库中未找到读经计划，返回示例数据');
-      return this._generateSampleReadingPlan(date);
     } catch (error) {
-      console.error('获取读经计划失败:', error);
-      return this._generateSampleReadingPlan(date);
+      console.warn('Failed to read from local file:', error.message, error.stack);
     }
+
+    // 2. Fallback Source: Live Scraper with Retries
+    console.log('Falling back to live scraper...');
+    let plan = await scraper.getBibleReadingPlanFromWebsite(date);
+
+    if (plan) {
+      console.log('Successfully fetched plan from live website.');
+      return plan;
+    }
+
+    // 3. Fallback Source: Gist URL with Retries
+    console.warn('Live scraper failed. Falling back to Gist URL.');
+    const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
+
+    if (gistData) {
+      const gistPlan = gistData.find(p => p.date === date || p.id === date);
+      if (gistPlan) {
+        console.log('Successfully fetched plan from Gist fallback.');
+        return gistPlan;
+      }
+    }
+
+    console.error('All data sources failed for bible reading plan.');
+    return null;
   },
 
-  // 读取圣徒日历 - 直接从数据库读取，去掉缓存机制
   async getSaintCalendar(date) {
-    try {
-      console.log('正在从数据库获取圣徒日历，日期:', date);
+    console.log(`Fetching saint calendar for ${date}.`);
 
-      // 直接从数据库文件读取
-      // 检查日期格式，如果是 MM-DD 格式，使用当前年份
-      let year;
-      if (date.includes('-') && date.split('-').length === 2) {
-        // MM-DD 格式，使用当前年份
-        year = new Date().getFullYear();
-      } else {
-        // 完整日期格式 YYYY-MM-DD
-        year = new Date(date).getFullYear();
-      }
-      const tempDir = path.join(__dirname, '..', 'temp');
-      const filePath = path.join(tempDir, `saint-calendar-${year}.json`);
+    // 1. Primary Source: Live Scraper with Retries
+    let calendar = await scraper.getSaintCalendarFromWebsite(date);
 
-      if (fsSync.existsSync(filePath)) {
-        console.log(`从数据库文件读取${year}年圣徒日历数据`);
-        const content = await fs.readFile(filePath, 'utf8');
-        const calendars = JSON.parse(content);
-        // 查找特定日期的日历 - 处理不同格式的日期匹配
-        const calendar = calendars.find(c => {
-          // 检查是否为相同格式的匹配
-          if (c.date === date || c.id === date) return true;
-
-          // 处理 YYYY-MM-DD 与 MM-DD 格式的匹配
-          if (date.includes('-') && date.split('-').length === 3) {
-            // date是YYYY-MM-DD格式，c.date可能是MM-DD格式
-            const [year, month, day] = date.split('-');
-            const expectedDate = `${parseInt(month)}-${parseInt(day)}`; // 去除前导零
-            return c.date === expectedDate || c.id === expectedDate;
-          } else if (date.includes('-') && date.split('-').length === 2) {
-            // date是MM-DD格式，c.date可能是YYYY-MM-DD格式
-            const [month, day] = date.split('-');
-            const expectedDate = `${new Date().getFullYear()}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
-            return c.date === expectedDate || c.id === expectedDate;
-          }
-
-          return false;
-        });
-        if (calendar) {
-          console.log('从数据库找到圣徒日历');
-          return calendar;
-        }
-      }
-
-      // 如果数据库中没有找到，返回null（不访问外部网站）
-      // 数据应通过定时任务或其他管理接口预先获取
-      console.log('数据库中未找到圣徒日历');
-      return null;
-    } catch (error) {
-      console.error('从数据库获取圣徒日历失败:', error);
-      return null;
+    if (calendar) {
+      console.log('Successfully fetched calendar from live website.');
+      return calendar;
     }
+
+    // 2. Fallback Source: Gist URL with Retries
+    console.warn('Live scraper failed. Falling back to Gist URL.');
+    const gistData = await fetchWithRetry(SAINT_CALENDAR_URL);
+
+    if (gistData) {
+      const gistCalendar = gistData.find(c => c.date === date || c.id === date);
+      if (gistCalendar) {
+        console.log('Successfully fetched calendar from Gist fallback.');
+        return gistCalendar;
+      }
+    }
+
+    console.error('All data sources failed for saint calendar.');
+    return null;
   },
 
   // 更新用户读经状态
@@ -281,167 +290,6 @@ const db = {
     } catch (error) {
       console.error('获取用户读经状态失败:', error);
       return null;
-    }
-  },
-
-  // 批量保存一年的读经计划 - 合并新数据而不是覆盖
-  async saveBibleReadingPlans(plans) {
-    try {
-      console.log('接收到的计划数据:', plans.length, '条');
-
-      // 如果传入的是包装对象，则提取 data 数组
-      let plansArray = plans;
-      if (plans.data && Array.isArray(plans.data)) {
-        plansArray = plans.data;
-      }
-
-      // 如果数据数组不为空，根据第一条记录的年份来确定文件名
-      let fileName = 'reading-plans.json';
-      if (plansArray && plansArray.length > 0 && plansArray[0].date) {
-        let year;
-        // 检查日期格式，如果是 MM-DD 格式，使用当前年份
-        if (plansArray[0].date.includes('-') && plansArray[0].date.split('-').length === 2) {
-          // MM-DD 格式，使用当前年份
-          year = new Date().getFullYear();
-        } else {
-          // 完整日期格式 YYYY-MM-DD
-          year = new Date(plansArray[0].date).getFullYear();
-        }
-        fileName = `reading-plans-${year}.json`;
-      }
-
-      const tempDir = path.join(__dirname, '..', 'temp');
-      const filePath = path.join(tempDir, fileName);
-
-      // 读取现有数据
-      let existingPlans = [];
-      if (fsSync.existsSync(filePath)) {
-        const content = await fs.readFile(filePath, 'utf8');
-        existingPlans = JSON.parse(content);
-        console.log('读取现有数据:', existingPlans.length, '条');
-      }
-
-      // 合并数据，避免重复
-      const mergedPlans = [...existingPlans];
-      for (const newPlan of plansArray) {
-        const existingIndex = mergedPlans.findIndex(p => p.date === newPlan.date);
-        if (existingIndex !== -1) {
-          // 更新现有记录
-          mergedPlans[existingIndex] = newPlan;
-          console.log('更新已有记录:', newPlan.date);
-        } else {
-          // 添加新记录
-          mergedPlans.push(newPlan);
-          console.log('添加新记录:', newPlan.date);
-        }
-      }
-
-      console.log('保存合并后的计划数据:', mergedPlans.length, '条 到文件:', fileName);
-      await fs.writeFile(filePath, JSON.stringify(mergedPlans, null, 2), 'utf8');
-      return { success: true, count: mergedPlans.length };
-    } catch (error) {
-      console.error('保存读经计划失败:', error);
-      throw error;
-    }
-  },
-
-  // 批量保存一年的圣徒日历
-  async saveSaintCalendar(calendar) {
-    try {
-      console.log('接收到的日历数据:', calendar.length, '条');
-      // 简化实现：写入临时目录
-      const tempDir = path.join(__dirname, '..', 'temp');
-      if (!fsSync.existsSync(tempDir)) {
-        fsSync.mkdirSync(tempDir, { recursive: true });
-      }
-
-      // 如果传入的是包装对象，则提取 data 数组
-      let calendarArray = calendar;
-      if (calendar.data && Array.isArray(calendar.data)) {
-        calendarArray = calendar.data;
-      }
-
-      // 如果数据数组不为空，根据第一条记录的年份来确定文件名
-      let fileName = 'saint-calendar.json';
-      if (calendarArray && calendarArray.length > 0 && calendarArray[0].date) {
-        const year = new Date(calendarArray[0].date).getFullYear();
-        fileName = `saint-calendar-${year}.json`;
-      }
-
-      console.log('保存日历数据:', calendarArray.length, '条 到文件:', fileName);
-      await fs.writeFile(
-        path.join(tempDir, fileName),
-        JSON.stringify(calendarArray, null, 2),
-        'utf8'
-      );
-      return { success: true, count: calendarArray.length };
-    } catch (error) {
-      console.error('保存圣徒日历失败:', error);
-      throw error;
-    }
-  },
-
-  // 内部辅助函数
-  _generateSampleReadingPlan(date) {
-    const d = new Date(date);
-    const year = d.getFullYear();
-    const month = d.getMonth() + 1;
-    const day = d.getDate();
-    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-    const weekday = weekdays[d.getDay()];
-
-    const chapters = ['以西结书 24-26章', '彼得前书 2章'];
-    const content = `❤️${year}读经计划❤️\n${month.toString().padStart(2, '0')}月${day.toString().padStart(2, '0')}日 (${weekday})\n${chapters.join('\n')}`;
-
-    return {
-      id: date,
-      date: date,
-      year: year,
-      month: month,
-      day: day,
-      weekday: weekday,
-      chapters: chapters,
-      content: content,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-  },
-
-  _generateSampleSaintCalendar(date) {
-    const d = new Date(date);
-    const month = d.getMonth() + 1;
-    const day = d.getDate();
-    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-    const weekday = weekdays[d.getDay()];
-
-    return {
-      id: date,
-      date: date,
-      verse: '「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）',
-      content: `🌹圣徒日历 ${month}.${day}🌹\n\n「只是在你们中间，不可这样；你们中间谁愿为大，就必作你们的用人；」（太二十26）\n\n基督徒的服事不是基于一时的冲动，而是建立在稳固的根基上。我们的服事有永恒的价值，因为是在主里面进行的。`,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
-  },
-
-  async _writeToFile(key, content) {
-    try {
-      const tempDir = path.join(__dirname, '..', 'temp');
-      console.log('创建temp目录:', tempDir);
-      if (!fsSync.existsSync(tempDir)) {
-        console.log('目录不存在，正在创建...');
-        fsSync.mkdirSync(tempDir, { recursive: true, mode: 0o777 });
-        console.log('目录创建成功');
-      } else {
-        console.log('目录已存在');
-      }
-      const filePath = path.join(tempDir, `${key}.json`);
-      console.log('写入文件路径:', filePath);
-      await fs.writeFile(filePath, content, 'utf8');
-      console.log('文件写入成功');
-    } catch (error) {
-      console.error('写入文件失败:', error);
-      throw error;
     }
   },
 

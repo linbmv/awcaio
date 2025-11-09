@@ -10,38 +10,18 @@ import fs from 'fs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// 导入模块（使用动态导入）
-const getDbModule = async () => {
-  const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
-  if (isVercel) {
-    // Vercel环境使用Edge Config
-    const dbModuleObj = await import('./backend/db.js');
-    return dbModuleObj.db;
-  } else {
-    // 本地开发环境使用本地数据库
-    const localDbModuleObj = await import('./backend/local-db.js');
-    return localDbModuleObj.db;
-  }
-};
-
+// 导入模块
+import { db as dbModule } from './backend/local-db.js';
 const getUtilsModule = async () => await import('./backend/utils.js');
-
 const getWhatsAppRoutes = async () => {
   const whatsappRoutesModule = await import('./api/whatsapp-api.js');
   return whatsappRoutesModule.default;
 };
-
-// 导入scraper模块
 const getScraperModule = async () => await import('./backend/scraper.js');
-
-// 导入whatsapp-enhanced模块
 const getWhatsAppEnhancedModule = async () => {
   const whatsappModule = await import('./api/whatsapp-enhanced.js');
   return whatsappModule.default || whatsappModule;
 };
-
-// 根据环境选择数据库实现
-const dbModule = await getDbModule();
 const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
 const whatsappRoutes = await getWhatsAppRoutes();
@@ -63,8 +43,8 @@ const getNotificationModule = async () => {
 const notificationHandler = await getNotificationModule();
 app.use('/api/notification', notificationHandler);
 
-// 根据环境服务构建后的静态文件
-const staticDir = process.env.VERCEL ? 'dist' : 'frontend/dist';
+// 本地环境服务构建后的静态文件
+const staticDir = 'frontend/dist';
 const staticPath = path.join(__dirname, staticDir);
 if (fs.existsSync(staticPath)) {
   app.use(express.static(staticPath));
@@ -285,58 +265,54 @@ async function runCronJob() {
     }
 }
 
-// 只在非 Vercel 环境中启动本地定时任务（避免重复执行）
-if (!process.env.VERCEL_ENV) {
-    // 每天凌晨4点01分执行 - 重置用户状态和发送读经计划/圣徒日历
-    cron.schedule('1 4 * * *', runCronJob, {
-        timezone: process.env.TIMEZONE || 'Asia/Shanghai'
-    });
-    console.log('Local cron job scheduled for 04:01 daily (04:01)');
+// 启动本地定时任务
+// 每天凌晨4点01分执行 - 重置用户状态和发送读经计划/圣徒日历
+cron.schedule('1 4 * * *', runCronJob, {
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai'
+});
+console.log('Local cron job scheduled for 04:01 daily (04:01)');
 
-    // 每天凌晨00:15获取当日与明日的读经计划和当日的圣徒日历
-    cron.schedule('15 0 * * *', async () => {
-        console.log('开始执行数据获取定时任务 at', new Date().toISOString());
-        try {
-            // 获取今天的数据
-            const today = new Date();
-            const todayDate = today.toISOString().split('T')[0];
-            console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
+// 每天凌晨00:15获取当日与明日的读经计划和当日的圣徒日历
+cron.schedule('15 0 * * *', async () => {
+    console.log('开始执行数据获取定时任务 at', new Date().toISOString());
+    try {
+        // 获取今天的数据
+        const today = new Date();
+        const todayDate = today.toISOString().split('T')[0];
+        console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
 
-            // 获取今天的读经计划数据
-            const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
-            if (readingPlanDataToday) {
-                await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
-                console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
-            }
-
-            // 获取明天的读经计划数据
-            const tomorrow = new Date();
-            tomorrow.setDate(tomorrow.getDate() + 1);
-            const tomorrowDate = tomorrow.toISOString().split('T')[0];
-            console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
-
-            const readingPlanDataTomorrow = await getBibleReadingPlanFromWebsite(tomorrowDate);
-            if (readingPlanDataTomorrow) {
-                await dbModule.saveBibleReadingPlans([readingPlanDataTomorrow]);
-                console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
-            }
-
-            // 获取今天的圣徒日历数据（仅获取今天的圣徒日历）
-            const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
-            if (saintCalendarDataToday) {
-                await dbModule.saveSaintCalendar([saintCalendarDataToday]);
-                console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
-            }
-        } catch (error) {
-            console.error('数据获取定时任务执行失败:', error);
+        // 获取今天的读经计划数据
+        const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
+        if (readingPlanDataToday) {
+            await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
+            console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
         }
-    }, {
-        timezone: process.env.TIMEZONE || 'Asia/Shanghai'
-    });
-    console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
-} else {
-    console.log('Running on Vercel, using Vercel Cron instead of local cron');
-}
+
+        // 获取明天的读经计划数据
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        const tomorrowDate = tomorrow.toISOString().split('T')[0];
+        console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
+
+        const readingPlanDataTomorrow = await getBibleReadingPlanFromWebsite(tomorrowDate);
+        if (readingPlanDataTomorrow) {
+            await dbModule.saveBibleReadingPlans([readingPlanDataTomorrow]);
+            console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
+        }
+
+        // 获取今天的圣徒日历数据（仅获取今天的圣徒日历）
+        const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
+        if (saintCalendarDataToday) {
+            await dbModule.saveSaintCalendar([saintCalendarDataToday]);
+            console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
+        }
+    } catch (error) {
+        console.error('数据获取定时任务执行失败:', error);
+    }
+}, {
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai'
+});
+console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 
 // 全局WhatsApp服务实例（确保单例）
 let whatsappServiceInstance = null;
@@ -602,24 +578,14 @@ app.get('/api/admin/content', async (req, res) => {
 });
 
 // SPA路由 - 在所有API路由之后
-app.get('*', (req, res) => {
+app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
     res.sendFile(path.join(__dirname, 'frontend/dist', 'index.html'));
 });
 
-// Vercel 兼容的处理函数
-const handler = (req, res) => {
-  // 代理请求到 Express 应用
-  app(req, res);
-};
+const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
+app.listen(PORT, () => {
+  console.log(`Server is running on port ${PORT}`);
+});
 
-// 只在非 Vercel 环境中启动服务器
-if (!process.env.VERCEL) {
-  const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
-  app.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
-  });
-}
-
-// 导出 app 用于本地开发和 Vercel 环境
+// 导出 app 用于测试或本地模块化使用
 export default app;
-export { handler };

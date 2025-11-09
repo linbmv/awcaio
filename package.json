@@ -14,7 +14,6 @@
     "test": "echo \"No tests specified\" && exit 0"
   },
   "dependencies": {
-    "@vercel/edge-config": "^1.0.1",
     "axios": "^1.13.1",
     "baileys": "^7.0.0-rc.6",
     "cors": "^2.8.5",

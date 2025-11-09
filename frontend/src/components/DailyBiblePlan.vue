@@ -33,14 +33,14 @@ export default {
       return new Date().getFullYear()
     })
 
-    // 计算属性：格式化日期
+    // 计算属性：格式化日期 - 使用当前系统日期，不依赖API返回的日期字符串
     const formatDate = (dateStr) => {
-      if (!dateStr) return ''
-      const date = new Date(dateStr)
-      const month = date.getMonth() + 1
-      const day = date.getDate()
+      // 直接使用当前系统日期计算星期，避免API返回的日期格式解析问题
+      const now = new Date()
+      const month = now.getMonth() + 1
+      const day = now.getDate()
       const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-      const weekday = weekdays[date.getDay()]
+      const weekday = weekdays[now.getDay()]
       return `${month}月${day}日 (${weekday})`
     }
 
@@ -64,53 +64,20 @@ export default {
         if (cachedPlan) {
           try {
             readingPlan.value = JSON.parse(cachedPlan)
-            // 如果有缓存数据，立即停止加载状态，不再等待服务器响应
+            // 如果有缓存数据，立即停止加载状态
             loading.value = false
           } catch (e) {
             console.log('缓存数据解析失败:', e)
           }
         }
 
-        // 异步更新数据，但不阻塞UI
-        const updateFromServer = async () => {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
+        // 检查缓存时间，如果缓存不超过5分钟，则不重新请求
+        const CACHE_MAX_AGE = 5 * 60 * 1000 // 5分钟
+        const cacheTimestamp = localStorage.getItem(`daily-plan-${dateStr}-timestamp`)
+        const isCacheValid = cacheTimestamp && (Date.now() - parseInt(cacheTimestamp)) < CACHE_MAX_AGE
 
-          try {
-            const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-            const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
-              signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            if (planResponse.ok) {
-              const freshPlan = await planResponse.json()
-
-              // 只有当返回的数据与缓存不同时才更新
-              const cached = localStorage.getItem(`daily-plan-${dateStr}`);
-              const cachedData = cached ? JSON.stringify(JSON.parse(cached)) : '';
-              const newData = JSON.stringify(freshPlan);
-
-              if (cachedData !== newData) {
-                readingPlan.value = freshPlan
-                localStorage.setItem(`daily-plan-${dateStr}`, newData)
-                console.log('数据已从服务器更新')
-              }
-            }
-          } catch (error) {
-            if (error.name !== 'AbortError') {
-              console.log('更新数据失败:', error.message)
-            }
-          }
-        };
-
-        // 不等待更新完成，立即继续
-        updateFromServer()
-
-        // 如果没有缓存数据，则继续等待服务器响应
-        if (!readingPlan.value) {
-          // 继续等待服务器响应
+        // 如果没有缓存或缓存已过期，则从服务器获取
+        if (!readingPlan.value || !isCacheValid) {
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
 
@@ -125,7 +92,10 @@ export default {
             if (planResponse.ok) {
               const freshPlan = await planResponse.json()
               readingPlan.value = freshPlan
+              // 保存数据和时间戳
               localStorage.setItem(`daily-plan-${dateStr}`, JSON.stringify(freshPlan))
+              localStorage.setItem(`daily-plan-${dateStr}-timestamp`, Date.now().toString())
+              console.log('数据已从服务器更新')
             }
           } catch (error) {
             if (error.name !== 'AbortError') {
@@ -134,15 +104,12 @@ export default {
           } finally {
             loading.value = false
           }
+        } else {
+          // 缓存有效，不需要请求服务器
+          loading.value = false
         }
       } catch (error) {
-        if (error.name === 'AbortError') {
-          console.error('获取读经计划超时:', error)
-          // 超时错误我们静默处理，因为缓存数据可能已经显示
-        } else {
-          console.error('加载读经计划失败:', error)
-          // 对于其他错误，可以考虑显示用户友好的提示
-        }
+        console.error('加载读经计划失败:', error)
         loading.value = false
       }
     }
