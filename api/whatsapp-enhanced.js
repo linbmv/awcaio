@@ -142,6 +142,8 @@ class EnhancedWhatsAppService {
           this.qrCode = null; // 连接成功后清除二维码
           this.retryCount = 0; // 重置重连计数
           await this.loadGroupChats();
+          // 保存联系人和群组信息到本地
+          await this.saveContactsAndGroups();
           // 启动保活机制
           this.startKeepAlive();
         } else if (connection === 'close') {
@@ -393,6 +395,7 @@ class EnhancedWhatsAppService {
       const userId = msg.from.id;
       if (!userActivity[userId]) {
         userActivity[userId] = {
+          id: userId, // 保存用户JID用于mentions
           name: msg.from.name,
           messageCount: 0,
           mentionCount: 0
@@ -468,12 +471,12 @@ class EnhancedWhatsAppService {
       .slice(0, 5);
 
     message += `🏆 *活跃用户TOP5:*\n`;
-    topUsers.forEach(([,user], index) => {
-      // 检查user.id是否是有效的JID格式（包含@）
-      if (user.id && user.id.includes('@')) {
-        mentionedJids.push(user.id);
-        // 在消息中使用特殊格式，以便Baileys能正确识别提及
-        message += `${index + 1}. @${user.id.split('@')[0]} - ${user.messageCount}条消息\n`;
+    topUsers.forEach(([userId, user], index) => {
+      // 使用normalizeJid规范化JID
+      const jid = this.normalizeJid(userId);
+      if (jid) {
+        mentionedJids.push(jid);
+        message += `${index + 1}. @${jid.split('@')[0]} - ${user.messageCount}条消息\n`;
       } else {
         message += `${index + 1}. ${user.name} - ${user.messageCount}条消息\n`;
       }
@@ -668,17 +671,24 @@ class EnhancedWhatsAppService {
       const mappedUsers = allUsers.filter(user => user.whatsapp_contact_id);
 
       for (const user of mappedUsers) {
+        // 规范化JID，过滤无效的whatsapp_contact_id（如包含@lid等）
+        const jid = this.normalizeJid(user.whatsapp_contact_id);
+        if (!jid) {
+          console.warn(`⚠️ 用户 ${user.id} 的 whatsapp_contact_id 无效: ${user.whatsapp_contact_id}`);
+          continue;
+        }
+
         this.userMapping.set(user.id, {
-          whatsappId: user.whatsapp_contact_id,
+          whatsappId: jid,
           linkedAt: new Date()
         });
 
         // 同时建立用户名到JID的映射，用于mentions功能
         if (user.name) {
-          this.usernameToJidMap.set(user.name, user.whatsapp_contact_id);
+          this.usernameToJidMap.set(user.name, jid);
         }
 
-        console.log(`✅ 已加载用户 ${user.id} 与 WhatsApp ${user.whatsapp_contact_id} 的关联`);
+        console.log(`✅ 已加载用户 ${user.id} 与 WhatsApp ${jid} 的关联`);
       }
 
       console.log(`📊 总共加载了 ${mappedUsers.length} 个用户关联`);
@@ -692,17 +702,24 @@ class EnhancedWhatsAppService {
     // 从数据库获取用户信息以获取用户名
     const user = await db.getUserById(readingUserId);
 
+    // 规范化JID
+    const jid = this.normalizeJid(whatsappContactId);
+    if (!jid) {
+      console.error(`❌ 无效的 whatsappContactId: ${whatsappContactId}`);
+      return;
+    }
+
     this.userMapping.set(readingUserId, {
-      whatsappId: whatsappContactId,
+      whatsappId: jid,
       linkedAt: new Date()
     });
 
     // 如果获取到用户信息，同时更新用户名到JID的映射
     if (user && user.name) {
-      this.usernameToJidMap.set(user.name, whatsappContactId);
+      this.usernameToJidMap.set(user.name, jid);
     }
 
-    console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${whatsappContactId}`);
+    console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${jid}`);
   }
 
   // 取消关联读经用户
@@ -980,6 +997,81 @@ class EnhancedWhatsAppService {
     }
   }
 
+  // 保存联系人和群组信息到本地
+  async saveContactsAndGroups() {
+    try {
+      const fs = await import('fs/promises');
+      const path = await import('path');
+
+      const dataDir = path.join(process.cwd(), 'data');
+      const contactsFile = path.join(dataDir, 'whatsapp-contacts.json');
+
+      // 确保目录存在
+      await fs.mkdir(dataDir, { recursive: true });
+
+      // 获取所有群组
+      const groups = Array.from(this.groupChats.values()).map(g => ({
+        id: g.id,
+        name: g.name || g.subject,
+        participants: g.participants?.length || 0
+      }));
+
+      // 收集联系人（优先级：store > internalContacts > 群组参与者）
+      let contacts = [];
+      if (this.store && this.store.contacts) {
+        contacts = Object.values(this.store.contacts)
+          .filter(c => c && c.id)
+          .map(c => {
+            const id = c.id._serialized || c.id;
+            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            return {
+              jid: id,
+              id,
+              name: c.name || c.pushName || c.notify || number,
+              waid: number
+            };
+          });
+      } else if (this.internalContacts && this.internalContacts.size) {
+        contacts = Array.from(this.internalContacts.entries()).map(([id, c]) => {
+          const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+          return {
+            jid: id,
+            id,
+            name: c.name || c.pushName || c.notify || number,
+            waid: number
+          };
+        });
+      } else if (this.groupChats.size) {
+        const map = new Map();
+        for (const g of this.groupChats.values()) {
+          for (const p of g.participants || []) {
+            if (!map.has(p.id)) {
+              const num = p.id.split('@')[0];
+              map.set(p.id, {
+                jid: p.id,
+                id: p.id,
+                name: p.notify || p.name || num,
+                waid: num
+              });
+            }
+          }
+        }
+        contacts = [...map.values()];
+      }
+
+      // 保存到文件
+      await fs.writeFile(contactsFile, JSON.stringify({
+        groups,
+        contacts,
+        lastUpdate: new Date().toISOString()
+      }, null, 2));
+
+      console.log(`✅ 已保存 ${groups.length} 个群组和 ${contacts.length} 个联系人到本地`);
+    } catch (error) {
+      console.error('保存联系人信息失败:', error);
+    }
+  }
+
   // 辅助方法：延迟
   sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -1001,13 +1093,31 @@ class EnhancedWhatsAppService {
     }
   }
 
+  // 规范化JID（用户/群组）
+  normalizeJid(input) {
+    if (!input) return null;
+    const v = String(input).trim();
+    // 如果已经是完整JID（包含@g.us或@s.whatsapp.net），直接返回
+    if (v.includes('@g.us') || v.includes('@s.whatsapp.net')) return v;
+    // 提取纯数字
+    const digits = v.replace(/\D/g, '');
+    return digits ? `${digits}@s.whatsapp.net` : null;
+  }
+
   // 格式化电话号码
   formatPhoneNumber(phoneNumber) {
-    const cleanNumber = phoneNumber.replace(/\\D/g, '');
-    if (cleanNumber.startsWith('0')) {
-      return cleanNumber.replace(/^0/, '86') + '@s.whatsapp.net';
-    }
-    return cleanNumber + '@s.whatsapp.net';
+    const v = String(phoneNumber || '').trim();
+    if (!v) throw new Error('Invalid recipient');
+    // 如果已经包含@符号，说明是完整的JID（可能是群组@g.us或个人@s.whatsapp.net），直接返回
+    if (v.includes('@')) return v;
+    // 否则按照原逻辑处理纯数字
+    const cleanNumber = v.replace(/\D/g, '');
+    if (!cleanNumber) throw new Error('Invalid recipient');
+    // 处理国内号码：0开头转换为86
+    const withCc = cleanNumber.startsWith('0')
+      ? cleanNumber.replace(/^0/, '86')
+      : cleanNumber;
+    return `${withCc}@s.whatsapp.net`;
   }
 
   // 获取联系人列表

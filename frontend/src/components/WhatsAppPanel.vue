@@ -32,7 +32,7 @@
     </div>
 
     <!-- 主要功能区域 -->
-    <div v-if="isConnected" class="main-content">
+    <div class="main-content">
 
       <!-- 群组管理 -->
       <div class="section">
@@ -263,28 +263,28 @@ export default {
         const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
 
+        isConnected.value = result.connected;
+
         if (result.connected) {
-          isConnected.value = true;
+          // 已连接：加载最新数据
           await loadGroups();
           await loadUsers();
           await loadStatistics();
           showQRCode.value = false;
           qrCodeDataURL.value = '';
-          // 停止定时检查
           stopStatusCheck();
         } else {
-          // 如果未连接，显示二维码并启动定时检查
-          isConnected.value = false;
-          showQRCode.value = true;
-          await loadQRCode();
-          startStatusCheck();
+          // 未连接：从本地加载群组（离线可用）
+          await loadGroups();
+          // 不显示二维码，允许用户使用设置
+          showQRCode.value = false;
         }
       } catch (error) {
         console.error('连接检查失败:', error);
-        // 如果API请求失败，也显示二维码让用户扫码
+        // API失败：仍然尝试加载本地数据
         isConnected.value = false;
-        showQRCode.value = true;
-        startStatusCheck();
+        await loadGroups();
+        showQRCode.value = false;
       }
     };
 
@@ -350,11 +350,12 @@ export default {
     const loadGroups = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/whatsapp/groups`);
+        const response = await fetch(`${baseURL}/whatsapp/contacts`);
         const result = await response.json();
         groups.value = result.groups || [];
       } catch (error) {
         console.error('加载群组失败:', error);
+        groups.value = [];
       }
     };
 
