@@ -48,6 +48,8 @@ class EnhancedWhatsAppService {
     this.qrCode = null; // 存储二维码
     this.keepAliveInterval = null; // 保活定时器
     this.retryCount = 0; // 重连次数
+    this.sendQueue = []; // 发送队列
+    this.isProcessingQueue = false; // 队列处理标志
   }
 
   // 初始化连接
@@ -264,33 +266,34 @@ class EnhancedWhatsAppService {
       if (message.fromMe || message.isStatus) continue;
 
       try {
-        const chat = this.sock.chat.readFromJid ? this.sock.chat.readFromJid(message.key.remoteJid) : null;
-        if (!chat) continue;
+        const jid = message.key.remoteJid;
+        const isGroup = jid.endsWith('@g.us');
+        const senderId = isGroup ? message.key.participant : jid;
 
         // 获取发消息的用户信息
-        const sender = await message.getContact();
         const senderInfo = {
-          id: sender.id._serialized,
-          name: sender.notify || sender.pushname || sender.wid.user,
-          number: sender.wid.user
+          id: senderId,
+          name: message.pushName || senderId.split('@')[0],
+          number: senderId.split('@')[0]
         };
 
         // 保存消息信息
         const messageInfo = {
           id: message.key.id,
           from: senderInfo,
-          chatId: chat.id._serialized,
-          chatName: chat.name || '私聊',
-          isGroup: chat.isGroup,
+          chatId: jid,
+          chatName: isGroup ? '群组' : '私聊',
+          isGroup: isGroup,
           message: message.message?.conversation || message.message?.extendedTextMessage?.text || '',
           timestamp: new Date(),
-          mentionedUsers: await this.extractMentions(message)
+          mentionedUsers: message.message?.extendedTextMessage?.contextInfo?.mentionedJid || []
         };
 
         this.messageHistory.push(messageInfo);
+        if (this.messageHistory.length > 1000) this.messageHistory.shift();
 
         // 如果是群组消息，进行特殊处理
-        if (chat.isGroup) {
+        if (isGroup) {
           await this.processGroupMessage(messageInfo);
         }
 
@@ -825,20 +828,50 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 发送消息
+  // 队列处理器
+  async processQueue() {
+    if (this.isProcessingQueue || this.sendQueue.length === 0) return;
+
+    this.isProcessingQueue = true;
+    while (this.sendQueue.length > 0) {
+      const task = this.sendQueue.shift();
+      try {
+        const result = await this._sendMessageDirect(task.to, task.message, task.maxRetries, task.timeoutMs, task.mentionedJids);
+        task.resolve(result);
+      } catch (error) {
+        task.reject(error);
+      }
+      await this.sleep(2000 + Math.random() * 1000); // 限速：2-3秒/条
+    }
+    this.isProcessingQueue = false;
+  }
+
+  // 发送消息（入队，自动唤醒）
   async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
-    console.log('🔥🔥🔥 调用增强版 sendMessage 方法 🔥🔥🔥');
-    console.log('参数:', { to, message, maxRetries, timeoutMs, mentionedJids });
+    // 如果未连接，自动连接
+    if (!this.isConnected()) {
+      console.log('⚠️ WhatsApp 未连接，正在自动连接...');
+      try {
+        await this.connect();
+        console.log('✅ 自动连接成功');
+      } catch (error) {
+        console.error('❌ 自动连接失败:', error);
+        throw new Error('WhatsApp 自动连接失败，请稍后重试');
+      }
+    }
+
+    return new Promise((resolve, reject) => {
+      this.sendQueue.push({ to, message, maxRetries, timeoutMs, mentionedJids, resolve, reject });
+      this.processQueue();
+    });
+  }
+
+  // 直接发送消息（内部方法）
+  async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
+    console.log('🔥 发送消息:', { to, message });
 
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
-    }
-
-    // 在发送消息前检查连接健康状态
-    const isHealthy = await this.isConnectionHealthy();
-    if (!isHealthy) {
-      console.warn('连接不健康，尝试重新连接...');
-      throw new Error('WhatsApp连接不稳定，请稍后重试');
     }
 
     const formattedNumber = this.formatPhoneNumber(to);
@@ -935,7 +968,7 @@ class EnhancedWhatsAppService {
       await this.sleep(2000);
 
       // 重新创建连接
-      await this.init();
+      await this.connect();
 
       // 等待连接稳定
       await this.sleep(3000);

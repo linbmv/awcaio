@@ -236,7 +236,30 @@ const db = {
   async getSaintCalendar(date) {
     console.log(`Fetching saint calendar for ${date}.`);
 
-    // 1. Primary Source: Live Scraper with Retries
+    // 1. Primary Source: Local JSON file
+    try {
+      const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
+      if (fsSync.existsSync(localDataPath)) {
+        const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
+        const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
+        const dateFormats = [
+          date,
+          date.replace(/^(\d{4})-(\d{1,2})-(\d{1,2})$/, '$2-$3')
+        ];
+        for (const dateFormat of dateFormats) {
+          const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
+          if (localCalendar) {
+            console.log('Successfully fetched calendar from local file.');
+            return localCalendar;
+          }
+        }
+      }
+    } catch (error) {
+      console.warn('Failed to read from local file:', error.message);
+    }
+
+    // 2. Fallback Source: Live Scraper with Retries
+    console.log('Falling back to live scraper...');
     let calendar = await scraper.getSaintCalendarFromWebsite(date);
 
     if (calendar) {
@@ -244,7 +267,7 @@ const db = {
       return calendar;
     }
 
-    // 2. Fallback Source: Gist URL with Retries
+    // 3. Fallback Source: Gist URL with Retries
     console.warn('Live scraper failed. Falling back to Gist URL.');
     const gistData = await fetchWithRetry(SAINT_CALENDAR_URL);
 
@@ -258,6 +281,64 @@ const db = {
 
     console.error('All data sources failed for saint calendar.');
     return null;
+  },
+
+  async saveBibleReadingPlans(plans = []) {
+    try {
+      const filePath = path.join(__dirname, '..', 'data', 'reading-plans-2025.json');
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      let existing = { data: [] };
+      if (fsSync.existsSync(filePath)) {
+        const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+        existing = Array.isArray(raw) ? { data: raw } : raw;
+      }
+
+      const idSet = new Set(existing.data.map(x => x.id || x.date));
+      const toAdd = plans.filter(p => !idSet.has(p.id || p.date));
+
+      if (toAdd.length > 0) {
+        existing.data = [...existing.data, ...toAdd].sort((a, b) =>
+          (a.id || a.date).localeCompare(b.id || b.date)
+        );
+        existing.total_count = existing.data.length;
+        await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
+      }
+
+      return { added: toAdd.length, total: existing.data.length };
+    } catch (error) {
+      console.error('保存读经计划失败:', error);
+      throw error;
+    }
+  },
+
+  async saveSaintCalendar(items = []) {
+    try {
+      const filePath = path.join(__dirname, '..', 'data', 'saint-calendar-2025.json');
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+
+      let existing = { data: [] };
+      if (fsSync.existsSync(filePath)) {
+        const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+        existing = Array.isArray(raw) ? { data: raw } : raw;
+      }
+
+      const idSet = new Set(existing.data.map(x => x.id || x.date));
+      const toAdd = items.filter(p => !idSet.has(p.id || p.date));
+
+      if (toAdd.length > 0) {
+        existing.data = [...existing.data, ...toAdd].sort((a, b) =>
+          (a.id || a.date).localeCompare(b.id || b.date)
+        );
+        existing.total_count = existing.data.length;
+        await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
+      }
+
+      return { added: toAdd.length, total: existing.data.length };
+    } catch (error) {
+      console.error('保存圣徒日历失败:', error);
+      throw error;
+    }
   },
 
   // 更新用户读经状态

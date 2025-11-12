@@ -265,12 +265,42 @@ async function runCronJob() {
     }
 }
 
-// 启动本地定时任务
-// 每天凌晨4点01分执行 - 重置用户状态和发送读经计划/圣徒日历
-cron.schedule('1 4 * * *', runCronJob, {
+// 04:01 发送读经计划和圣徒日历到群组
+cron.schedule('1 4 * * *', async () => {
+    console.log('⏰ [04:01] 发送每日读经计划和圣徒日历...');
+    try {
+        const service = await initWhatsAppService();
+        if (!service.isConnected()) {
+            console.log('WhatsApp 未连接，跳过发送');
+            return;
+        }
+
+        const today = new Date().toISOString().split('T')[0];
+        const data = await dbModule.getBibleReadingPlan(today);
+        const calendar = await dbModule.getSaintCalendar(today);
+
+        const groups = [
+            process.env.WHATSAPP_GROUP_1,
+            process.env.WHATSAPP_GROUP_2,
+            process.env.WHATSAPP_GROUP_3
+        ].filter(Boolean);
+
+        const message = `${data?.content || ''}\n\n${calendar?.content || ''}`;
+
+        for (const groupId of groups) {
+            await service.sendMessage(groupId, message);
+            console.log(`✅ 已发送到群组: ${groupId}`);
+        }
+    } catch (error) {
+        console.error('发送失败:', error);
+    }
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+// 04:05 重置用户状态
+cron.schedule('5 4 * * *', runCronJob, {
     timezone: process.env.TIMEZONE || 'Asia/Shanghai'
 });
-console.log('Local cron job scheduled for 04:01 daily (04:01)');
+console.log('定时任务已配置: 04:01 发送消息, 04:05 重置用户状态');
 
 // 每天凌晨00:15获取当日与明日的读经计划和当日的圣徒日历
 cron.schedule('15 0 * * *', async () => {
@@ -317,29 +347,73 @@ console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 // 全局WhatsApp服务实例（确保单例）
 let whatsappServiceInstance = null;
 
-// 初始化WhatsApp服务
-if (process.env.WHATSAPP_BAILEYS_ENABLED === 'true') {
-    console.log('正在初始化WhatsApp Baileys服务...');
-    try {
-        // 导入并获取WhatsApp服务单例
+// 初始化WhatsApp服务（按需模式）
+const initWhatsAppService = async () => {
+    if (!whatsappServiceInstance) {
         const whatsappModule = await import('./api/whatsapp-enhanced.js');
         whatsappServiceInstance = whatsappModule.default || whatsappModule;
-
-        if (whatsappServiceInstance && typeof whatsappServiceInstance.connect === 'function') {
-            // 检查是否已经连接
-            if (!whatsappServiceInstance.isConnected()) {
-                whatsappServiceInstance.connect().catch(error => {
-                    console.error('WhatsApp Baileys服务连接失败:', error);
-                });
-            }
-            console.log('WhatsApp Baileys服务初始化完成');
-        } else {
-            console.error('WhatsApp服务模块未正确导出connect方法');
-        }
-    } catch (error) {
-        console.error('导入WhatsApp服务失败:', error);
     }
-}
+    return whatsappServiceInstance;
+};
+
+// 定时连接 WhatsApp（三个时间段）
+// 时间段1: 03:50-04:10
+cron.schedule('50 3 * * *', async () => {
+    console.log('⏰ [03:50] 连接 WhatsApp...');
+    const service = await initWhatsAppService();
+    if (!service.isConnected()) await service.connect();
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+cron.schedule('10 4 * * *', async () => {
+    console.log('⏰ [04:10] 断开 WhatsApp...');
+    if (whatsappServiceInstance?.isConnected()) {
+        await whatsappServiceInstance.sock?.end();
+    }
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+// 时间段2: 09:50-10:20
+cron.schedule('50 9 * * *', async () => {
+    console.log('⏰ [09:50] 连接 WhatsApp...');
+    const service = await initWhatsAppService();
+    if (!service.isConnected()) await service.connect();
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+cron.schedule('20 10 * * *', async () => {
+    console.log('⏰ [10:20] 断开 WhatsApp...');
+    if (whatsappServiceInstance?.isConnected()) {
+        await whatsappServiceInstance.sock?.end();
+    }
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+// 时间段3: 22:20-23:10
+cron.schedule('20 22 * * *', async () => {
+    console.log('⏰ [22:20] 连接 WhatsApp...');
+    const service = await initWhatsAppService();
+    if (!service.isConnected()) await service.connect();
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+cron.schedule('10 23 * * *', async () => {
+    console.log('⏰ [23:10] 断开 WhatsApp...');
+    if (whatsappServiceInstance?.isConnected()) {
+        await whatsappServiceInstance.sock?.end();
+    }
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+
+console.log('WhatsApp 定时连接任务已配置:');
+console.log('  - 03:50-04:10 (20分钟)');
+console.log('  - 09:50-10:20 (30分钟)');
+console.log('  - 22:20-23:10 (50分钟)');
+
+// 每天 02:00 备份认证文件
+cron.schedule('0 2 * * *', async () => {
+    console.log('⏰ [02:00] 备份 WhatsApp 认证文件...');
+    const { exec } = await import('child_process');
+    exec('node scripts/backup-whatsapp-auth.js', (error, stdout, stderr) => {
+        if (error) console.error('备份失败:', error);
+        else console.log(stdout);
+    });
+}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+console.log('WhatsApp 认证文件每日备份任务已配置 (02:00)');
 
 // Test endpoint to manually trigger cron job for testing
 app.post('/api/test-cron', async (req, res) => {
@@ -546,6 +620,35 @@ app.post('/api/admin/full-year-plan', async (req, res) => {
     } catch (error) {
         console.error('获取全年读经计划失败:', error);
         res.status(500).json({ error: '服务器错误' });
+    }
+});
+
+// 手动发送今日读经计划到群组（自动唤醒 WhatsApp）
+app.post('/api/send-daily-plan', async (req, res) => {
+    try {
+        const service = await initWhatsAppService();
+        const today = new Date().toISOString().split('T')[0];
+        const data = await dbModule.getBibleReadingPlan(today);
+        const calendar = await dbModule.getSaintCalendar(today);
+
+        const groups = [
+            process.env.WHATSAPP_GROUP_1,
+            process.env.WHATSAPP_GROUP_2,
+            process.env.WHATSAPP_GROUP_3
+        ].filter(Boolean);
+
+        const message = `${data?.content || ''}\n\n${calendar?.content || ''}`;
+        const results = [];
+
+        for (const groupId of groups) {
+            await service.sendMessage(groupId, message);
+            results.push({ groupId, status: 'success' });
+        }
+
+        res.json({ success: true, results });
+    } catch (error) {
+        console.error('发送失败:', error);
+        res.status(500).json({ error: error.message });
     }
 });
 
