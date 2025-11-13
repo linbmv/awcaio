@@ -110,78 +110,6 @@
         </div>
       </div>
 
-      <!-- 定时任务监控 -->
-      <div class="section">
-        <h3>⏰ 定时任务监控</h3>
-        <div class="section-description">
-          <p><strong>功能说明：</strong>监控系统定时任务的执行状态和结果。</p>
-          <p><strong>任务调度：</strong></p>
-          <ul>
-            <li><strong>每日凌晨4点01分：</strong>重置用户状态</li>
-            <li><strong>每日凌晨4点01分：</strong>发送"每日读经计划"和"圣徒日历"</li>
-            <li><strong>每日晚间10点31分：</strong>发送统计报告（可配置启用/禁用）</li>
-            <li><strong>异常监控：</strong>WhatsApp断线或其他错误通过Bark通知</li>
-          </ul>
-        </div>
-
-        <div class="statistics-summary">
-          <div class="summary-card">
-            <h4>任务状态</h4>
-            <div class="summary-stats">
-              <div class="stat">
-                <span class="label">重置任务</span>
-                <span class="value">{{ taskStatus.resetTask ? '✅' : '❌' }}</span>
-              </div>
-              <div class="stat">
-                <span class="label">计划发送</span>
-                <span class="value">{{ taskStatus.planSend ? '✅' : '❌' }}</span>
-              </div>
-              <div class="stat">
-                <span class="label">统计发送</span>
-                <span class="value">{{ taskStatus.statsSend ? '✅' : '❌' }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="task-schedule-section">
-          <h4>任务配置</h4>
-          <div class="schedule-controls">
-            <label>
-              <input type="checkbox" v-model="enableStatsReport" @change="toggleStatsReport" />
-              启用晚间统计报告发送
-            </label>
-            <p class="hint">开启后，每日晚上10点31分将自动发送统计报告到指定群组</p>
-
-            <div class="group-selection">
-              <label>选择发送群组：</label>
-              <select v-model="selectedStatsGroupId" class="group-select">
-                <option value="">请选择群组</option>
-                <option v-for="group in groups" :key="group.id" :value="group.id">
-                  {{ group.name }}
-                </option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        <div class="task-execution-log">
-          <h4>任务执行日志</h4>
-          <div v-if="taskExecutionLogs.length === 0" class="empty-state">
-            暂无任务执行记录
-          </div>
-          <div v-else class="log-list">
-            <div v-for="log in taskExecutionLogs" :key="log.id" class="log-item">
-              <span class="log-time">{{ formatTime(log.timestamp) }}</span>
-              <span class="log-task">{{ log.taskName }}</span>
-              <span class="log-status" :class="{ 'success': log.success, 'error': !log.success }">
-                {{ log.success ? '✅ 成功' : '❌ 失败' }}
-              </span>
-              <span class="log-message">{{ log.message }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
 
     </div>
 
@@ -233,15 +161,6 @@ export default {
     const selectedGroupId = ref('');
     const messageToSend = ref('');
 
-    // 定时任务状态
-    const taskStatus = ref({
-      resetTask: false,
-      planSend: false,
-      statsSend: false
-    });
-    const enableStatsReport = ref(false);
-    const selectedStatsGroupId = ref('');
-    const taskExecutionLogs = ref([]);
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -412,33 +331,6 @@ export default {
       }
     };
 
-    // 切换统计报告发送
-    const toggleStatsReport = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
-        const response = await fetch(`${baseURL}/whatsapp/stats-report`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            enabled: enableStatsReport.value,
-            groupId: selectedStatsGroupId.value
-          })
-        });
-
-        if (response.ok) {
-          taskExecutionLogs.value.unshift({
-            id: Date.now(),
-            timestamp: new Date(),
-            taskName: '晚间统计报告',
-            success: true,
-            message: enableStatsReport.value ? '已启用晚间统计报告发送' : '已禁用晚间统计报告发送'
-          });
-        }
-      } catch (error) {
-        console.error('切换统计报告失败:', error);
-        enableStatsReport.value = !enableStatsReport.value; // 回滚
-      }
-    };
 
     const openMappingModal = (user) => {
       selectedUser.value = user;
@@ -560,10 +452,6 @@ export default {
       return new Date(date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
     };
 
-    const formatTime = (date) => {
-      if (!date) return '未知';
-      return new Date(date).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    };
 
     // 定时器引用
     let statusCheckInterval = null;

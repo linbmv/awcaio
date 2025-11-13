@@ -54,32 +54,9 @@
           <button class="close-btn" @click="showAdminPanel = false">&times;</button>
         </div>
 
-        <!-- 选项卡导航 -->
-        <div class="tab-nav">
-          <button
-            :class="['tab-btn', { active: activeTab === 'basic' }]"
-            @click="activeTab = 'basic'"
-          >
-            📝 基础管理
-          </button>
-          <button
-            :class="['tab-btn', { active: activeTab === 'whatsapp' }]"
-            @click="activeTab = 'whatsapp'"
-          >
-            📱 WhatsApp
-          </button>
-        </div>
-
         <div class="modal-body">
-          <!-- 基础管理面板 -->
-          <div v-if="activeTab === 'basic'">
-            <AdminPanel />
-          </div>
-
           <!-- WhatsApp管理面板 -->
-          <div v-if="activeTab === 'whatsapp'">
-            <WhatsAppPanel />
-          </div>
+          <WhatsAppPanel />
         </div>
       </div>
     </div>
@@ -115,7 +92,6 @@ import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
-import AdminPanel from './components/AdminPanel.vue'
 import WhatsAppPanel from './components/WhatsAppPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
@@ -129,7 +105,6 @@ const isAuthenticated = ref(false)
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const showAdminPanel = ref(false)
-const activeTab = ref('basic')
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
