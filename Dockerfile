@@ -1,3 +1,12 @@
+# 阶段1: 构建前端
+FROM node:20-alpine AS frontend-builder
+WORKDIR /app/frontend
+COPY frontend/package*.json ./
+RUN npm ci --prefer-offline --no-audit
+COPY frontend/ ./
+RUN npm run build
+
+# 阶段2: 运行时镜像
 FROM node:20-alpine
 
 WORKDIR /app
@@ -28,6 +37,9 @@ RUN addgroup -g 1001 -S nodejs &&\
 
 # 复制应用代码
 COPY --chown=nextjs:nodejs . .
+
+# 从构建阶段复制前端构建产物
+COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
 
 # 切换到非 root 用户
 USER nextjs
