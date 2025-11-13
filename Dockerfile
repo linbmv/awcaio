@@ -9,7 +9,8 @@ RUN apk add --no-cache \
     freetype \
     harfbuzz \
     ca-certificates \
-    ttf-freefont
+    ttf-freefont \
+    && rm -rf /var/cache/apk/*
 
 # 设置 Puppeteer 使用的 Chromium 路径
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
@@ -17,7 +18,9 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
 COPY package*.json ./
-RUN npm ci --only=production --omit=dev --prefer-offline --no-audit && npm cache clean --force
+RUN npm ci --only=production --omit=dev --prefer-offline --no-audit \
+    && npm cache clean --force \
+    && rm -rf /tmp/* /root/.npm
 
 # 创建非 root 用户
 RUN addgroup -g 1001 -S nodejs &&\
