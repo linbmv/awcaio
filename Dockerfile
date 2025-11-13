@@ -27,7 +27,7 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
 COPY package*.json ./
-RUN npm ci --only=production --omit=dev --prefer-offline --no-audit \
+RUN npm install --production --no-optional --legacy-peer-deps \
     && npm cache clean --force \
     && rm -rf /tmp/* /root/.npm
 
