@@ -2,9 +2,9 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install --no-optional --legacy-peer-deps
+RUN npm install --legacy-peer-deps
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build && rm -rf node_modules
 
 # 阶段2: 运行时镜像
 FROM node:20-alpine
