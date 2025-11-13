@@ -13,7 +13,21 @@
       "created_at": "2025-11-12T03:25:12.346Z",
       "updated_at": "2025-11-12T03:25:12.346Z",
       "source": "puppeteer-today"
+    },
+    {
+      "id": "11-13",
+      "date": "11-13",
+      "month": 11,
+      "day": 13,
+      "chapters": [
+        "耶利米哀歌1-2章",
+        "希伯来书10章1-18节"
+      ],
+      "content": "❤️{YEAR}读经计划❤️\n11月13日 (星期四)\n耶利米哀歌1-2章\n希伯来书10章1-18节",
+      "created_at": "2025-11-12T16:15:27.032Z",
+      "updated_at": "2025-11-12T16:15:27.032Z",
+      "source": "puppeteer-today"
     }
   ],
-  "total_count": 1
+  "total_count": 2
 }

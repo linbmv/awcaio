@@ -1,0 +1,69 @@
+import fs from 'fs/promises';
+import path from 'path';
+
+const configPath = path.join(process.cwd(), 'data', 'reading-report-config.json');
+
+// 身份验证
+function isAdmin(req) {
+  const secret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD;
+  const authHeader = req.headers['authorization'];
+
+  if (!authHeader) return false;
+
+  const token = authHeader.replace('Bearer ', '');
+  return token === secret;
+}
+
+// 读取配置
+async function loadConfig() {
+  try {
+    const content = await fs.readFile(configPath, 'utf8');
+    return JSON.parse(content);
+  } catch (error) {
+    return {
+      enabled: false,
+      monitoredGroups: [],
+      keywords: ['读经完成']
+    };
+  }
+}
+
+// 保存配置
+async function saveConfig(config) {
+  await fs.writeFile(configPath, JSON.stringify(config, null, 2), 'utf8');
+}
+
+export default async (req, res) => {
+  const { method } = req;
+
+  // 身份验证
+  if (!isAdmin(req)) {
+    return res.status(401).json({ error: '未授权的访问' });
+  }
+
+  try {
+    // GET - 获取配置
+    if (method === 'GET') {
+      const config = await loadConfig();
+      return res.json(config);
+    }
+
+    // PUT - 更新配置
+    if (method === 'PUT') {
+      const newConfig = req.body;
+      await saveConfig(newConfig);
+
+      // 重新加载解析器配置
+      if (global.readingReportParser) {
+        await global.readingReportParser.loadConfig();
+      }
+
+      return res.json({ success: true, config: newConfig });
+    }
+
+    return res.status(405).json({ error: '方法不允许' });
+  } catch (error) {
+    console.error('API 错误:', error);
+    return res.status(500).json({ error: error.message });
+  }
+};

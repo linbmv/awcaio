@@ -55,8 +55,36 @@
         </div>
 
         <div class="modal-body">
+          <!-- 选项卡导航 -->
+          <div class="tab-nav">
+            <button
+              :class="['tab-btn', { active: activeTab === 'whatsapp' }]"
+              @click="activeTab = 'whatsapp'"
+            >
+              WhatsApp
+            </button>
+            <button
+              :class="['tab-btn', { active: activeTab === 'scheduled' }]"
+              @click="activeTab = 'scheduled'"
+            >
+              定期消息
+            </button>
+            <button
+              :class="['tab-btn', { active: activeTab === 'reading' }]"
+              @click="activeTab = 'reading'"
+            >
+              读经报告
+            </button>
+          </div>
+
           <!-- WhatsApp管理面板 -->
-          <WhatsAppPanel />
+          <WhatsAppPanel v-show="activeTab === 'whatsapp'" />
+
+          <!-- 定期消息管理面板 -->
+          <ScheduledMessagesPanel v-show="activeTab === 'scheduled'" :adminSecret="storedPassword" />
+
+          <!-- 读经报告管理面板 -->
+          <ReadingReportPanel v-show="activeTab === 'reading'" :adminSecret="storedPassword" />
         </div>
       </div>
     </div>
@@ -93,6 +121,8 @@ import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import WhatsAppPanel from './components/WhatsAppPanel.vue'
+import ScheduledMessagesPanel from './components/ScheduledMessagesPanel.vue'
+import ReadingReportPanel from './components/ReadingReportPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
@@ -100,11 +130,13 @@ const userStore = useUserStore()
 
 // Authentication state
 const isAuthenticated = ref(false)
+const storedPassword = ref(localStorage.getItem('appPassword') || '')
 
 // 状态
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const showAdminPanel = ref(false)
+const activeTab = ref('whatsapp')
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')

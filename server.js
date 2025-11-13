@@ -22,6 +22,14 @@ const getWhatsAppEnhancedModule = async () => {
   const whatsappModule = await import('./api/whatsapp-enhanced.js');
   return whatsappModule.default || whatsappModule;
 };
+const getMessageSchedulerModule = async () => {
+  const schedulerModule = await import('./backend/scheduler.js');
+  return schedulerModule.default;
+};
+const getReadingReportParserModule = async () => {
+  const parserModule = await import('./backend/reading-report-parser.js');
+  return parserModule.default;
+};
 const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
 const whatsappRoutes = await getWhatsAppRoutes();
@@ -750,14 +758,81 @@ app.get('/api/admin/content', async (req, res) => {
     }
 });
 
+// 定期消息管理 API
+const scheduledMessagesHandler = await import('./api/scheduled-messages.js');
+app.get('/api/scheduled-messages', scheduledMessagesHandler.default);
+app.post('/api/scheduled-messages', scheduledMessagesHandler.default);
+app.put('/api/scheduled-messages', scheduledMessagesHandler.default);
+app.delete('/api/scheduled-messages', scheduledMessagesHandler.default);
+
+// 手动触发消息 API
+const triggerMessageHandler = await import('./api/trigger-message.js');
+app.post('/api/trigger-message', triggerMessageHandler.default);
+
+// 读经报告配置 API
+const readingReportConfigHandler = await import('./api/reading-report-config.js');
+app.get('/api/reading-report-config', readingReportConfigHandler.default);
+app.put('/api/reading-report-config', readingReportConfigHandler.default);
+
 // SPA路由 - 在所有API路由之后
 app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
     res.sendFile(path.join(__dirname, 'frontend/dist', 'index.html'));
 });
 
 const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
-app.listen(PORT, () => {
+
+// 初始化所有组件
+async function initializeComponents() {
+  console.log('🚀 初始化系统组件...');
+
+  // 1. 初始化读经报告解析器
+  try {
+    const ReadingReportParser = await getReadingReportParserModule();
+    const readingReportParser = new ReadingReportParser(dbModule);
+    await readingReportParser.loadConfig();
+    global.readingReportParser = readingReportParser;
+    console.log('✅ 读经报告解析器已初始化');
+  } catch (error) {
+    console.error('❌ 初始化读经报告解析器失败:', error);
+  }
+
+  // 2. 初始化定期消息调度器
+  try {
+    const MessageScheduler = await getMessageSchedulerModule();
+    const messageScheduler = MessageScheduler.getInstance();
+
+    // 设置依赖
+    const service = await initWhatsAppService();
+    messageScheduler.setDependencies(service, dbModule);
+
+    // 加载配置并启动
+    const configPath = path.join(process.cwd(), 'data', 'scheduled-messages.json');
+    await messageScheduler.loadConfig(configPath);
+    await messageScheduler.start();
+
+    global.messageScheduler = messageScheduler;
+    console.log('✅ 定期消息调度器已启动');
+  } catch (error) {
+    console.error('❌ 初始化定期消息调度器失败:', error);
+  }
+
+  // 3. 将解析器注入到 WhatsApp 服务
+  try {
+    const service = await initWhatsAppService();
+    if (service && global.readingReportParser) {
+      service.readingReportParser = global.readingReportParser;
+      console.log('✅ 读经报告解析器已注入到 WhatsApp 服务');
+    }
+  } catch (error) {
+    console.error('❌ 注入读经报告解析器失败:', error);
+  }
+
+  console.log('✅ 系统组件初始化完成');
+}
+
+app.listen(PORT, async () => {
   console.log(`Server is running on port ${PORT}`);
+  await initializeComponents();
 });
 
 // 导出 app 用于测试或本地模块化使用

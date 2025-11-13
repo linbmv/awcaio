@@ -567,8 +567,7 @@ export default {
       unlinkUser,
       refreshUserMapping,
       formatDate,
-      formatShortDate,
-      formatTime
+      formatShortDate
     };
   }
 };

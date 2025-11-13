@@ -44,12 +44,14 @@ class EnhancedWhatsAppService {
     this.userMentionCounts = new Map(); // 存储@用户统计
     this.userMapping = new Map(); // 存储读经用户ID与WhatsApp用户关联
     this.usernameToJidMap = new Map(); // 存储用户名到WhatsApp JID的映射
+    this.jidToUserIdMap = new Map(); // 存储WhatsApp JID到用户ID的映射
     this.messageHistory = []; // 存储消息历史用于分析
     this.qrCode = null; // 存储二维码
     this.keepAliveInterval = null; // 保活定时器
     this.retryCount = 0; // 重连次数
     this.sendQueue = []; // 发送队列
     this.isProcessingQueue = false; // 队列处理标志
+    this.readingReportParser = null; // 读经报告解析器
   }
 
   // 初始化连接
@@ -345,7 +347,7 @@ class EnhancedWhatsAppService {
 
   // 处理群组消息
   async processGroupMessage(messageInfo) {
-    const { chatId, mentionedUsers, from } = messageInfo;
+    const { chatId, mentionedUsers, from, message } = messageInfo;
 
     // 更新群组活跃度统计
     this.updateGroupActivity(chatId);
@@ -358,6 +360,27 @@ class EnhancedWhatsAppService {
     // 检查是否包含统计触发关键词
     if (this.isStatisticTrigger(messageInfo.message)) {
       await this.generateAndSendStatistic(chatId, messageInfo.from);
+    }
+
+    // 处理读经报告
+    if (this.readingReportParser) {
+      try {
+        const senderJid = from.id;
+        const senderName = from.name || from.id;
+        const result = await this.readingReportParser.processReport(
+          chatId,
+          senderJid,
+          senderName,
+          message,
+          this.jidToUserIdMap
+        );
+
+        if (result && result.success) {
+          console.log(`✅ 读经报告处理成功: ${result.userName}, ${result.days}天`);
+        }
+      } catch (error) {
+        console.error('处理读经报告失败:', error);
+      }
     }
   }
 
@@ -666,6 +689,7 @@ class EnhancedWhatsAppService {
       // 清空当前的内存映射
       this.userMapping.clear();
       this.usernameToJidMap.clear(); // 清空用户名到JID的映射
+      this.jidToUserIdMap.clear(); // 清空JID到用户ID的映射
 
       // 只加载有whatsapp_contact_id的用户
       const mappedUsers = allUsers.filter(user => user.whatsapp_contact_id);
@@ -687,6 +711,9 @@ class EnhancedWhatsAppService {
         if (user.name) {
           this.usernameToJidMap.set(user.name, jid);
         }
+
+        // 建立JID到用户ID的反向映射，用于读经报告识别
+        this.jidToUserIdMap.set(jid, user.id);
 
         console.log(`✅ 已加载用户 ${user.id} 与 WhatsApp ${jid} 的关联`);
       }

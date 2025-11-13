@@ -24,6 +24,11 @@
         <button @click="logout" class="logout-btn">退出登录</button>
       </div>
 
+      <!-- 定期消息管理 -->
+      <div class="content-section">
+        <ScheduledMessagesPanel :adminSecret="adminSecret" />
+      </div>
+
       <!-- 圣徒日历查询 -->
       <div class="content-section">
         <h3>圣徒日历查询</h3>
@@ -70,9 +75,13 @@
 
 <script>
 import { ref } from 'vue';
+import ScheduledMessagesPanel from './ScheduledMessagesPanel.vue';
 
 export default {
   name: 'AdminPanel',
+  components: {
+    ScheduledMessagesPanel
+  },
   setup() {
     // 登录状态
     const isLoggedIn = ref(false);
