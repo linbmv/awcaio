@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Shanghai
+      - APP_PASSWORD=admin123
+      - TIMEZONE=Asia/Shanghai
+      - MAX_UNREAD_DAYS=7
+      - WHATSAPP_BAILEYS_ENABLED=true
+      - WHATSAPP_BAILEYS_AUTO_INIT=false
+      - WHATSAPP_BAILEYS_RECIPIENT_PHONE=120363402186536633@g.us
+      - WHATSAPP_ON_DEMAND=true
+      - WHATSAPP_GROUP_1=120363402186536633@g.us
+    volumes:
+      - ./data:/app/data
+      - ./whatsapp_auth:/app/whatsapp_auth
+    restart: unless-stopped
