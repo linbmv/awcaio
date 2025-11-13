@@ -27,10 +27,65 @@ const { generateStatisticsText, validateUser } = utilsModule;
 const whatsappRoutes = await getWhatsAppRoutes();
 const scraperModule = await getScraperModule();
 
+// 全局WhatsApp服务实例（确保单例）
+let whatsappServiceInstance = null;
+
+// 初始化WhatsApp服务（按需模式）
+const initWhatsAppService = async () => {
+    if (!whatsappServiceInstance) {
+        const whatsappModule = await import('./api/whatsapp-enhanced.js');
+        whatsappServiceInstance = whatsappModule.default || whatsappModule;
+    }
+    return whatsappServiceInstance;
+};
+
 const app = express();
 app.use(cors());
 // 显式设置UTF-8编码以支持中文
 app.use(express.json({ encoding: 'utf-8' }));
+
+// WhatsApp 状态和联系人 API（必须在 whatsappRoutes 之前）
+app.get('/api/whatsapp/status', async (req, res) => {
+    try {
+        const service = await initWhatsAppService();
+        res.json({
+            connected: service.isConnected(),
+            queueLength: service.sendQueue?.length || 0
+        });
+    } catch (error) {
+        res.json({ connected: false, error: error.message });
+    }
+});
+
+app.get('/api/whatsapp/contacts', async (req, res) => {
+    try {
+        const fs = await import('fs/promises');
+        const path = await import('path');
+        const contactsFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
+
+        try {
+            const data = await fs.readFile(contactsFile, 'utf-8');
+            res.json(JSON.parse(data));
+        } catch (error) {
+            res.json({ groups: [], lastUpdate: null, message: '暂无数据，请先连接 WhatsApp' });
+        }
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+app.post('/api/whatsapp/connect', async (req, res) => {
+    try {
+        const service = await initWhatsAppService();
+        if (service.isConnected()) {
+            return res.json({ success: true, message: '已经连接' });
+        }
+        await service.connect();
+        res.json({ success: true, message: '连接成功' });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
 
 // 使用WhatsApp API路由
 app.use('/api/whatsapp', whatsappRoutes);
@@ -275,9 +330,33 @@ cron.schedule('1 4 * * *', async () => {
             return;
         }
 
-        const today = new Date().toISOString().split('T')[0];
-        const data = await dbModule.getBibleReadingPlan(today);
-        const calendar = await dbModule.getSaintCalendar(today);
+        const now = new Date();
+        const today = now.toISOString().split('T')[0];
+        const year = now.getFullYear();
+
+        console.log(`📅 当前日期: ${today}, 年份: ${year}`);
+
+        let data = await dbModule.getBibleReadingPlan(today);
+        let calendar = await dbModule.getSaintCalendar(today);
+
+        // 如果数据库中没有今天的数据，尝试从网站获取
+        if (!data) {
+            console.log(`⚠️ 数据库中没有 ${today} 的读经计划，尝试从网站获取...`);
+            data = await getBibleReadingPlanFromWebsite(today);
+            if (data) {
+                await dbModule.saveBibleReadingPlans([data]);
+                console.log(`✅ 已从网站获取并保存 ${today} 的读经计划`);
+            }
+        }
+
+        if (!calendar) {
+            console.log(`⚠️ 数据库中没有 ${today} 的圣徒日历，尝试从网站获取...`);
+            calendar = await getSaintCalendarFromWebsite(today);
+            if (calendar) {
+                await dbModule.saveSaintCalendar([calendar]);
+                console.log(`✅ 已从网站获取并保存 ${today} 的圣徒日历`);
+            }
+        }
 
         const groups = [
             process.env.WHATSAPP_GROUP_1,
@@ -285,7 +364,10 @@ cron.schedule('1 4 * * *', async () => {
             process.env.WHATSAPP_GROUP_3
         ].filter(Boolean);
 
-        const message = `${data?.content || ''}\n\n${calendar?.content || ''}`;
+        const planContent = data?.content?.replace('{YEAR}', year) || '';
+        const message = `${planContent}\n\n${calendar?.content || ''}`;
+
+        console.log(`📝 准备发送消息到 ${groups.length} 个群组`);
 
         for (const groupId of groups) {
             await service.sendMessage(groupId, message);
@@ -343,18 +425,6 @@ cron.schedule('15 0 * * *', async () => {
     timezone: process.env.TIMEZONE || 'Asia/Shanghai'
 });
 console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
-
-// 全局WhatsApp服务实例（确保单例）
-let whatsappServiceInstance = null;
-
-// 初始化WhatsApp服务（按需模式）
-const initWhatsAppService = async () => {
-    if (!whatsappServiceInstance) {
-        const whatsappModule = await import('./api/whatsapp-enhanced.js');
-        whatsappServiceInstance = whatsappModule.default || whatsappModule;
-    }
-    return whatsappServiceInstance;
-};
 
 // 定时连接 WhatsApp（三个时间段）
 // 时间段1: 03:50-04:10
