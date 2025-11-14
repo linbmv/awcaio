@@ -339,8 +339,12 @@ cron.schedule('1 4 * * *', async () => {
         }
 
         const now = new Date();
-        const today = now.toISOString().split('T')[0];
-        const year = now.getFullYear();
+        // 使用北京时区的日期（避免UTC时区问题）
+        const beijingDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Shanghai' }));
+        const year = beijingDate.getFullYear();
+        const month = String(beijingDate.getMonth() + 1).padStart(2, '0');
+        const day = String(beijingDate.getDate()).padStart(2, '0');
+        const today = `${year}-${month}-${day}`;
 
         console.log(`📅 当前日期: ${today}, 年份: ${year}`);
 
@@ -373,13 +377,23 @@ cron.schedule('1 4 * * *', async () => {
         ].filter(Boolean);
 
         const planContent = data?.content?.replace('{YEAR}', year) || '';
-        const message = `${planContent}\n\n${calendar?.content || ''}`;
+        const calendarContent = calendar?.content || '';
 
         console.log(`📝 准备发送消息到 ${groups.length} 个群组`);
 
         for (const groupId of groups) {
-            await service.sendMessage(groupId, message);
-            console.log(`✅ 已发送到群组: ${groupId}`);
+            // 发送读经计划
+            if (planContent) {
+                await service.sendMessage(groupId, planContent);
+                console.log(`✅ 已发送读经计划到群组: ${groupId}`);
+                await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
+            }
+
+            // 发送圣徒日历
+            if (calendarContent) {
+                await service.sendMessage(groupId, calendarContent);
+                console.log(`✅ 已发送圣徒日历到群组: ${groupId}`);
+            }
         }
     } catch (error) {
         console.error('发送失败:', error);
