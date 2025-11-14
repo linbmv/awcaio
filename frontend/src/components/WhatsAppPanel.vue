@@ -63,10 +63,17 @@
           <!-- 消息模板 -->
           <div class="template-selector">
             <label>消息模板：</label>
-            <select v-model="selectedTemplate" @change="applyTemplate" class="template-select">
-              <option value="">自定义消息</option>
-              <option value="weekly">每周聚会通知</option>
-            </select>
+            <div class="template-controls">
+              <select v-model="selectedTemplate" @change="applyTemplate" class="template-select">
+                <option value="">自定义消息</option>
+                <option v-for="template in templates" :key="template.id" :value="template.id">
+                  {{ template.name }}
+                </option>
+              </select>
+              <button @click="showTemplateManager = !showTemplateManager" class="manage-btn">
+                {{ showTemplateManager ? '收起' : '管理模板' }}
+              </button>
+            </div>
           </div>
 
           <!-- 消息输入 -->
@@ -134,6 +141,30 @@
         </div>
       </div>
 
+      <!-- 模板管理（可折叠） -->
+      <div v-if="showTemplateManager" class="section">
+        <h3>📝 模板管理</h3>
+        <div class="template-manager">
+          <button @click="openTemplateEditor()" class="add-template-btn">+ 新建模板</button>
+
+          <div v-if="templates.length === 0" class="empty-state">
+            暂无模板，点击上方按钮创建
+          </div>
+          <div v-else class="template-list">
+            <div v-for="template in templates" :key="template.id" class="template-item">
+              <div class="template-info">
+                <h4>{{ template.name }}</h4>
+                <p class="template-preview">{{ template.content.substring(0, 50) }}...</p>
+              </div>
+              <div class="template-actions">
+                <button @click="openTemplateEditor(template)" class="edit-btn">编辑</button>
+                <button @click="deleteTemplate(template.id)" class="delete-btn">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 消息记录查看 -->
       <div class="section">
         <h3>💬 群组消息记录</h3>
@@ -195,6 +226,40 @@
         <button @click="closeMappingModal" class="close-btn">关闭</button>
       </div>
     </div>
+
+    <!-- 模板编辑模态框 -->
+    <div v-if="showTemplateModal" class="modal-overlay" @click="showTemplateModal = false">
+      <div class="modal-content template-modal" @click.stop>
+        <h3>{{ editingTemplate ? '编辑模板' : '新建模板' }}</h3>
+
+        <div class="form-group">
+          <label>模板名称：</label>
+          <input v-model="templateForm.name" placeholder="例如：每周聚会通知" class="form-input" />
+        </div>
+
+        <div class="form-group">
+          <label>消息内容（支持变量）：</label>
+          <textarea v-model="templateForm.content" placeholder="可用变量：{date} {weekday} {book} {chapter}" class="form-textarea" rows="6"></textarea>
+          <p class="hint">变量说明：{date}=日期 {weekday}=星期 {book}=书卷 {chapter}=章节</p>
+        </div>
+
+        <div class="form-group">
+          <label>每周配置：</label>
+          <div class="weekly-schedule">
+            <div v-for="(schedule, index) in templateForm.weeklySchedule" :key="index" class="schedule-row">
+              <span class="day-label">{{ ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][schedule.day] }}</span>
+              <input v-model="schedule.book" placeholder="书卷" class="schedule-input" />
+              <input v-model.number="schedule.chapter" type="number" placeholder="章节" class="schedule-input-small" />
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button @click="saveTemplate" class="save-btn">保存</button>
+          <button @click="showTemplateModal = false" class="cancel-btn">取消</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -230,7 +295,21 @@ export default {
     // 折叠状态
     const showGroupList = ref(false);
     const showUserMapping = ref(false);
+    const showTemplateManager = ref(false);
 
+    // 模板管理
+    const templates = ref([]);
+    const showTemplateModal = ref(false);
+    const editingTemplate = ref(null);
+    const templateForm = ref({
+      name: '',
+      content: '',
+      weeklySchedule: Array.from({ length: 7 }, (_, i) => ({
+        day: i === 6 ? 0 : i + 1,
+        book: '出埃及记',
+        chapter: 24 + i
+      }))
+    });
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -378,29 +457,82 @@ export default {
       }
     };
 
+    // 加载模板
+    const loadTemplates = () => {
+      const saved = localStorage.getItem('whatsapp_templates');
+      templates.value = saved ? JSON.parse(saved) : [];
+    };
+
+    // 保存模板
+    const saveTemplates = () => {
+      localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+    };
+
     // 应用消息模板
     const applyTemplate = () => {
-      if (selectedTemplate.value === 'weekly') {
-        const today = new Date();
-        const nextFriday = new Date(today);
-        nextFriday.setDate(today.getDate() + ((5 - today.getDay() + 7) % 7 || 7));
+      if (!selectedTemplate.value) return;
 
-        const month = nextFriday.getMonth() + 1;
-        const day = nextFriday.getDate();
+      const template = templates.value.find(t => t.id === selectedTemplate.value);
+      if (!template) return;
 
-        // 计算章节（简单示例，实际可能需要更复杂的逻辑）
-        const weekOfYear = Math.ceil((nextFriday - new Date(nextFriday.getFullYear(), 0, 1)) / 604800000);
-        const chapter = 24 + (weekOfYear % 10);
+      const today = new Date();
+      const dayOfWeek = today.getDay();
+      const schedule = template.weeklySchedule.find(s => s.day === dayOfWeek);
 
-        messageToSend.value = `亲爱的弟兄姐妹们，
+      let content = template.content;
+      content = content.replace(/\{date\}/g, `${today.getMonth() + 1}月${today.getDate()}日`);
+      content = content.replace(/\{book\}/g, schedule?.book || '');
+      content = content.replace(/\{chapter\}/g, schedule?.chapter || '');
+      content = content.replace(/\{weekday\}/g, ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dayOfWeek]);
 
-${month}月${day}日周五晚上，我们将在泛亚会所分组交通分享，《出埃及记》第${chapter}章，请大家及早准备预读，默想神的话。
+      messageToSend.value = content;
+    };
 
-周五晚聚会的时间如下：
-
-7.00 晚餐
-8.00 查经聚会`;
+    // 打开模板编辑器
+    const openTemplateEditor = (template = null) => {
+      if (template) {
+        editingTemplate.value = template.id;
+        templateForm.value = JSON.parse(JSON.stringify(template));
+      } else {
+        editingTemplate.value = null;
+        templateForm.value = {
+          name: '',
+          content: '',
+          weeklySchedule: Array.from({ length: 7 }, (_, i) => ({
+            day: i === 6 ? 0 : i + 1,
+            book: '出埃及记',
+            chapter: 24 + i
+          }))
+        };
       }
+      showTemplateModal.value = true;
+    };
+
+    // 保存模板
+    const saveTemplate = () => {
+      if (!templateForm.value.name.trim() || !templateForm.value.content.trim()) {
+        alert('请填写模板名称和内容');
+        return;
+      }
+
+      if (editingTemplate.value) {
+        const index = templates.value.findIndex(t => t.id === editingTemplate.value);
+        if (index !== -1) {
+          templates.value[index] = { ...templateForm.value, id: editingTemplate.value };
+        }
+      } else {
+        templates.value.push({ ...templateForm.value, id: Date.now().toString() });
+      }
+
+      saveTemplates();
+      showTemplateModal.value = false;
+    };
+
+    // 删除模板
+    const deleteTemplate = (id) => {
+      if (!confirm('确定要删除这个模板吗？')) return;
+      templates.value = templates.value.filter(t => t.id !== id);
+      saveTemplates();
     };
 
     // 发送消息到多个群组
@@ -679,6 +811,8 @@ ${month}月${day}日周五晚上，我们将在泛亚会所分组交通分享，
 
     // 初始化
     onMounted(async () => {
+      loadTemplates();
+
       // 检查连接状态
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
@@ -735,6 +869,11 @@ ${month}月${day}日周五晚上，我们将在泛亚会所分组交通分享，
       selectedHistoryGroupId,
       showGroupList,
       showUserMapping,
+      showTemplateManager,
+      templates,
+      showTemplateModal,
+      editingTemplate,
+      templateForm,
       connectionStatus,
       connectionText,
       filteredContacts,
@@ -749,6 +888,9 @@ ${month}月${day}日周五晚上，我们将在泛亚会所分组交通分享，
       unlinkUser,
       refreshUserMapping,
       loadMessageHistory,
+      openTemplateEditor,
+      saveTemplate,
+      deleteTemplate,
       formatDate,
       formatShortDate,
       formatPhoneNumber
@@ -1711,6 +1853,211 @@ h2 {
 }
 
 .close-btn:hover {
+  background: #5a6268;
+}
+
+/* 模板管理 */
+.template-controls {
+  display: flex;
+  gap: 10px;
+}
+
+.template-controls .template-select {
+  flex: 1;
+}
+
+.manage-btn {
+  padding: 10px 15px;
+  background: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.manage-btn:hover {
+  background: #5a6268;
+}
+
+.template-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.add-template-btn {
+  padding: 10px 20px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.add-template-btn:hover {
+  background: #218838;
+}
+
+.template-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.template-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px;
+  background: #f8f9fa;
+  border-radius: 6px;
+  border-left: 3px solid #007bff;
+}
+
+.template-info h4 {
+  margin: 0 0 5px 0;
+  color: #2c3e50;
+}
+
+.template-preview {
+  margin: 0;
+  font-size: 12px;
+  color: #666;
+}
+
+.template-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.edit-btn, .delete-btn {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.edit-btn {
+  background: #007bff;
+  color: white;
+}
+
+.edit-btn:hover {
+  background: #0056b3;
+}
+
+.delete-btn {
+  background: #dc3545;
+  color: white;
+}
+
+.delete-btn:hover {
+  background: #c82333;
+}
+
+/* 模板编辑模态框 */
+.template-modal {
+  max-width: 700px;
+}
+
+.form-group {
+  margin-bottom: 20px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.form-input, .form-textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+  font-family: Arial, sans-serif;
+}
+
+.form-textarea {
+  resize: vertical;
+}
+
+.hint {
+  margin: 5px 0 0 0;
+  font-size: 12px;
+  color: #666;
+  font-style: italic;
+}
+
+.weekly-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.schedule-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.day-label {
+  min-width: 50px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.schedule-input {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.schedule-input-small {
+  width: 80px;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+
+.save-btn, .cancel-btn {
+  padding: 10px 20px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.save-btn {
+  background: #28a745;
+  color: white;
+}
+
+.save-btn:hover {
+  background: #218838;
+}
+
+.cancel-btn {
+  background: #6c757d;
+  color: white;
+}
+
+.cancel-btn:hover {
   background: #5a6268;
 }
 
