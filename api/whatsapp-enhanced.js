@@ -301,6 +301,15 @@ class EnhancedWhatsAppService {
         this.messageHistory.push(messageInfo);
         if (this.messageHistory.length > 1000) this.messageHistory.shift();
 
+        // 输出消息到日志
+        console.log('📨 收到消息:');
+        console.log(`  来自: ${senderInfo.name} (${senderId})`);
+        console.log(`  ${isGroup ? '群组' : '私聊'}: ${jid}`);
+        console.log(`  内容: ${messageInfo.message}`);
+        if (messageInfo.mentionedUsers.length > 0) {
+          console.log(`  @提及: ${messageInfo.mentionedUsers.join(', ')}`);
+        }
+
         // 如果是群组消息，进行特殊处理
         if (isGroup) {
           await this.processGroupMessage(messageInfo);
