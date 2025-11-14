@@ -2,9 +2,9 @@
 FROM node:20-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install --legacy-peer-deps
+RUN npm ci --legacy-peer-deps && npm cache clean --force
 COPY frontend/ ./
-RUN npm run build && rm -rf node_modules
+RUN rm -rf dist && npm run build && rm -rf node_modules
 
 # 阶段2: 运行时镜像
 FROM node:20-alpine
