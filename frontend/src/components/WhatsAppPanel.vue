@@ -474,34 +474,38 @@ export default {
       const cleaned = waid.replace(/\D/g, '');
       if (cleaned.length < 8) return waid;
 
-      // 常见国家代码长度：1-3位
+      // 识别国家代码
       let countryCode = '';
       let number = '';
 
-      if (cleaned.startsWith('1') && cleaned.length === 11) {
-        // 美国/加拿大 +1
-        countryCode = '1';
-        number = cleaned.slice(1);
-      } else if (cleaned.startsWith('86') && cleaned.length === 13) {
-        // 中国 +86
-        countryCode = '86';
-        number = cleaned.slice(2);
-      } else if (cleaned.startsWith('65') && cleaned.length === 10) {
-        // 新加坡 +65
+      if (cleaned.startsWith('65') && cleaned.length >= 10) {
+        // 新加坡 +65 XXXX XXXX
         countryCode = '65';
         number = cleaned.slice(2);
+        const formatted = number.slice(0, 4) + ' ' + number.slice(4);
+        return `+${countryCode} ${formatted}`;
+      } else if (cleaned.startsWith('86') && cleaned.length >= 13) {
+        // 中国 +86 XXX XXXX XXXX
+        countryCode = '86';
+        number = cleaned.slice(2);
+        const formatted = number.slice(0, 3) + ' ' + number.slice(3, 7) + ' ' + number.slice(7);
+        return `+${countryCode} ${formatted}`;
+      } else if (cleaned.startsWith('1') && cleaned.length === 11) {
+        // 美国/加拿大 +1 XXX XXX XXXX
+        countryCode = '1';
+        number = cleaned.slice(1);
+        const formatted = number.slice(0, 3) + ' ' + number.slice(3, 6) + ' ' + number.slice(6);
+        return `+${countryCode} ${formatted}`;
       } else if (cleaned.length > 10) {
         // 其他国家，假设2位国家代码
         countryCode = cleaned.slice(0, 2);
         number = cleaned.slice(2);
-      } else {
-        // 无国家代码
-        number = cleaned;
+        const formatted = number.slice(0, 4) + ' ' + number.slice(4);
+        return `+${countryCode} ${formatted}`;
       }
 
-      // 格式化号码：每4位加空格
-      const formatted = number.match(/.{1,4}/g)?.join(' ') || number;
-      return countryCode ? `+${countryCode} ${formatted}` : formatted;
+      // 无国家代码，按4位分组
+      return number.slice(0, 4) + ' ' + number.slice(4);
     };
 
 
