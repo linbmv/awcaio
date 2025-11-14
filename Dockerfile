@@ -1,10 +1,11 @@
 # 阶段1: 构建前端
 FROM node:20-alpine AS frontend-builder
+RUN npm install -g pnpm
 WORKDIR /app/frontend
-COPY frontend/package*.json ./
-RUN npm install --legacy-peer-deps
+COPY frontend/package.json frontend/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
-RUN rm -rf dist && npm run build && rm -rf node_modules
+RUN rm -rf dist && pnpm run build && rm -rf node_modules
 
 # 阶段2: 运行时镜像
 FROM node:20-alpine
