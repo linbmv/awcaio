@@ -42,56 +42,72 @@
     <!-- 主要功能区域 -->
     <div class="main-content">
 
-      <!-- 群组管理 -->
+      <!-- 发送消息到群组 -->
       <div class="section">
-        <h3>👥 群组管理</h3>
-        <div class="group-message-section">
+        <h3>📤 发送消息到群组</h3>
+        <div v-if="groups.length === 0" class="empty-state">
+          暂无群组数据
+        </div>
+        <div v-else class="message-sender-section">
+          <!-- 群组多选 -->
+          <div class="group-selector">
+            <label>选择群组（可多选）：</label>
+            <div class="group-checkboxes">
+              <label v-for="group in groups" :key="group.id" class="group-checkbox">
+                <input type="checkbox" :value="group.id" v-model="selectedGroupIds" />
+                <span>{{ group.name }}</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 消息模板 -->
+          <div class="template-selector">
+            <label>消息模板：</label>
+            <select v-model="selectedTemplate" @change="applyTemplate" class="template-select">
+              <option value="">自定义消息</option>
+              <option value="weekly">每周聚会通知</option>
+            </select>
+          </div>
+
+          <!-- 消息输入 -->
+          <div class="message-input-area">
+            <textarea
+              v-model="messageToSend"
+              placeholder="输入要发送的消息..."
+              class="message-input"
+              rows="8"
+            ></textarea>
+            <button @click="sendMessageToGroups" class="send-btn" :disabled="selectedGroupIds.length === 0 || !messageToSend.trim()">
+              发送到 {{ selectedGroupIds.length }} 个群组
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 群组管理（可折叠） -->
+      <div class="section collapsible">
+        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
+          👥 群组管理 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showGroupList" class="groups-list">
           <div v-if="groups.length === 0" class="empty-state">
             暂无群组数据
           </div>
-          <div v-else>
-            <!-- 群组列表 -->
-            <div class="groups-list">
-              <div class="group-item" v-for="group in groups" :key="group.id">
-                <div class="group-info">
-                  <h4 class="group-name">{{ group.name }}</h4>
-                  <span class="group-id">{{ group.id }}</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 消息发送区域 -->
-            <div class="message-sender">
-              <div class="sender-controls">
-                <label>选择群组：</label>
-                <select v-model="selectedGroupId" class="group-select">
-                  <option value="">请选择群组</option>
-                  <option v-for="group in groups" :key="group.id" :value="group.id">
-                    {{ group.name }}
-                  </option>
-                </select>
-              </div>
-              <div class="message-input-area">
-                <textarea
-                  v-model="messageToSend"
-                  placeholder="输入要发送到群组的消息..."
-                  class="message-input"
-                  rows="4"
-                ></textarea>
-                <button @click="sendMessageToGroup" class="send-btn" :disabled="!selectedGroupId || !messageToSend.trim()">
-                  发送
-                </button>
-              </div>
+          <div v-else class="group-item" v-for="group in groups" :key="group.id">
+            <div class="group-info">
+              <h4 class="group-name">{{ group.name }}</h4>
+              <span class="group-id">{{ group.id }}</span>
             </div>
           </div>
         </div>
       </div>
 
-
-      <!-- 用户关联管理 -->
-      <div class="section">
-        <h3>🔗 读经用户关联</h3>
-        <div class="user-mapping">
+      <!-- 用户关联管理（可折叠） -->
+      <div class="section collapsible">
+        <h3 @click="showUserMapping = !showUserMapping" class="collapsible-header">
+          🔗 读经用户关联 <span class="toggle-icon">{{ showUserMapping ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showUserMapping" class="user-mapping">
           <div class="mapping-controls">
             <button @click="refreshUserMapping" class="refresh-btn">
               🔄 刷新关联状态
@@ -203,12 +219,17 @@ export default {
     const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
 
     // 群组消息发送状态
-    const selectedGroupId = ref('');
+    const selectedGroupIds = ref([]);
     const messageToSend = ref('');
+    const selectedTemplate = ref('');
 
     // 消息历史记录
     const messageHistory = ref([]);
     const selectedHistoryGroupId = ref('');
+
+    // 折叠状态
+    const showGroupList = ref(false);
+    const showUserMapping = ref(false);
 
 
     // 计算属性
@@ -357,30 +378,72 @@ export default {
       }
     };
 
-    // 发送消息到群组
-    const sendMessageToGroup = async () => {
+    // 应用消息模板
+    const applyTemplate = () => {
+      if (selectedTemplate.value === 'weekly') {
+        const today = new Date();
+        const nextFriday = new Date(today);
+        nextFriday.setDate(today.getDate() + ((5 - today.getDay() + 7) % 7 || 7));
+
+        const month = nextFriday.getMonth() + 1;
+        const day = nextFriday.getDate();
+
+        // 计算章节（简单示例，实际可能需要更复杂的逻辑）
+        const weekOfYear = Math.ceil((nextFriday - new Date(nextFriday.getFullYear(), 0, 1)) / 604800000);
+        const chapter = 24 + (weekOfYear % 10);
+
+        messageToSend.value = `亲爱的弟兄姐妹们，
+
+${month}月${day}日周五晚上，我们将在泛亚会所分组交通分享，《出埃及记》第${chapter}章，请大家及早准备预读，默想神的话。
+
+周五晚聚会的时间如下：
+
+7.00 晚餐
+8.00 查经聚会`;
+      }
+    };
+
+    // 发送消息到多个群组
+    const sendMessageToGroups = async () => {
       try {
-        if (!selectedGroupId.value || !messageToSend.value.trim()) {
+        if (selectedGroupIds.value.length === 0 || !messageToSend.value.trim()) {
           alert('请选择群组并输入消息内容');
           return;
         }
 
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/send`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            to: selectedGroupId.value,
-            message: messageToSend.value
-          })
-        });
+        let successCount = 0;
+        let failCount = 0;
 
-        if (response.ok) {
-          alert('消息发送成功！');
+        for (const groupId of selectedGroupIds.value) {
+          try {
+            const response = await fetch(`${baseURL}/whatsapp/send`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                to: groupId,
+                message: messageToSend.value
+              })
+            });
+
+            if (response.ok) {
+              successCount++;
+            } else {
+              failCount++;
+            }
+
+            // 每条消息之间延迟1秒，避免被限流
+            await new Promise(resolve => setTimeout(resolve, 1000));
+          } catch (error) {
+            failCount++;
+          }
+        }
+
+        alert(`发送完成！\n成功: ${successCount} 个群组\n失败: ${failCount} 个群组`);
+        if (successCount > 0) {
           messageToSend.value = '';
-        } else {
-          const error = await response.json();
-          alert('发送失败：' + (error.error || '未知错误'));
+          selectedGroupIds.value = [];
+          selectedTemplate.value = '';
         }
       } catch (error) {
         console.error('发送消息失败:', error);
@@ -665,17 +728,21 @@ export default {
       showQRCode,
       qrCodeDataURL,
       cacheInfo,
-      selectedGroupId,
+      selectedGroupIds,
       messageToSend,
+      selectedTemplate,
       messageHistory,
       selectedHistoryGroupId,
+      showGroupList,
+      showUserMapping,
       connectionStatus,
       connectionText,
       filteredContacts,
       connectWhatsApp,
       refreshConnection,
       resetAndReconnect,
-      sendMessageToGroup,
+      applyTemplate,
+      sendMessageToGroups,
       openMappingModal,
       closeMappingModal,
       linkUser,
@@ -1029,6 +1096,79 @@ h2 {
 
 .log-message {
   color: #555;
+}
+
+/* 可折叠区域 */
+.collapsible-header {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  transition: color 0.2s;
+}
+
+.collapsible-header:hover {
+  color: #007bff;
+}
+
+.toggle-icon {
+  font-size: 14px;
+  color: #666;
+}
+
+/* 群组多选 */
+.message-sender-section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.group-selector label {
+  display: block;
+  margin-bottom: 10px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.group-checkboxes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  background: #f8f9fa;
+  border-radius: 6px;
+}
+
+.group-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.group-checkbox input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+/* 消息模板 */
+.template-selector label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.template-select {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+  background: white;
+  cursor: pointer;
 }
 
 /* 群组列表 */
