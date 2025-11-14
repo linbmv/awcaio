@@ -42,55 +42,6 @@
     <!-- 主要功能区域 -->
     <div class="main-content">
 
-      <!-- 发送消息到群组 -->
-      <div class="section">
-        <h3>📤 发送消息到群组</h3>
-        <div v-if="groups.length === 0" class="empty-state">
-          暂无群组数据
-        </div>
-        <div v-else class="message-sender-section">
-          <!-- 群组多选 -->
-          <div class="group-selector">
-            <label>选择群组（可多选）：</label>
-            <div class="group-checkboxes">
-              <label v-for="group in groups" :key="group.id" class="group-checkbox">
-                <input type="checkbox" :value="group.id" v-model="selectedGroupIds" />
-                <span>{{ group.name }}</span>
-              </label>
-            </div>
-          </div>
-
-          <!-- 消息模板 -->
-          <div class="template-selector">
-            <label>消息模板：</label>
-            <div class="template-controls">
-              <select v-model="selectedTemplate" @change="applyTemplate" class="template-select">
-                <option value="">自定义消息</option>
-                <option v-for="template in templates" :key="template.id" :value="template.id">
-                  {{ template.name }}
-                </option>
-              </select>
-              <button @click="showTemplateManager = !showTemplateManager" class="manage-btn">
-                {{ showTemplateManager ? '收起' : '管理模板' }}
-              </button>
-            </div>
-          </div>
-
-          <!-- 消息输入 -->
-          <div class="message-input-area">
-            <textarea
-              v-model="messageToSend"
-              placeholder="输入要发送的消息..."
-              class="message-input"
-              rows="8"
-            ></textarea>
-            <button @click="sendMessageToGroups" class="send-btn" :disabled="selectedGroupIds.length === 0 || !messageToSend.trim()">
-              发送到 {{ selectedGroupIds.length }} 个群组
-            </button>
-          </div>
-        </div>
-      </div>
-
       <!-- 群组管理（可折叠） -->
       <div class="section collapsible">
         <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
@@ -141,67 +92,6 @@
         </div>
       </div>
 
-      <!-- 模板管理（可折叠） -->
-      <div v-if="showTemplateManager" class="section">
-        <h3>📝 模板管理</h3>
-        <div class="template-manager">
-          <button @click="openTemplateEditor()" class="add-template-btn">+ 新建模板</button>
-
-          <div v-if="templates.length === 0" class="empty-state">
-            暂无模板，点击上方按钮创建
-          </div>
-          <div v-else class="template-list">
-            <div v-for="template in templates" :key="template.id" class="template-item">
-              <div class="template-info">
-                <h4>{{ template.name }}</h4>
-                <p class="template-preview">{{ template.content.substring(0, 50) }}...</p>
-              </div>
-              <div class="template-actions">
-                <button @click="openTemplateEditor(template)" class="edit-btn">编辑</button>
-                <button @click="deleteTemplate(template.id)" class="delete-btn">删除</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 消息记录查看 -->
-      <div class="section">
-        <h3>💬 群组消息记录</h3>
-        <div class="message-history">
-          <div class="history-controls">
-            <select v-model="selectedHistoryGroupId" class="group-select">
-              <option value="">全部群组</option>
-              <option v-for="group in groups" :key="group.id" :value="group.id">
-                {{ group.name }}
-              </option>
-            </select>
-            <button @click="loadMessageHistory" class="refresh-btn">
-              🔄 刷新消息
-            </button>
-          </div>
-
-          <div class="message-list">
-            <div v-if="messageHistory.length === 0" class="empty-state">
-              暂无消息记录
-            </div>
-            <div v-else class="messages">
-              <div v-for="msg in messageHistory" :key="msg.id" class="message-item">
-                <div class="message-header">
-                  <span class="sender-name">{{ msg.from.name }}</span>
-                  <span class="sender-jid">{{ msg.from.id }}</span>
-                  <span class="message-time">{{ formatDate(msg.timestamp) }}</span>
-                </div>
-                <div class="message-content">{{ msg.message }}</div>
-                <div v-if="msg.mentionedUsers.length > 0" class="message-mentions">
-                  @提及: {{ msg.mentionedUsers.join(', ') }}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
     </div>
 
     <!-- 用户关联模态框 -->
@@ -227,39 +117,6 @@
       </div>
     </div>
 
-    <!-- 模板编辑模态框 -->
-    <div v-if="showTemplateModal" class="modal-overlay" @click="showTemplateModal = false">
-      <div class="modal-content template-modal" @click.stop>
-        <h3>{{ editingTemplate ? '编辑模板' : '新建模板' }}</h3>
-
-        <div class="form-group">
-          <label>模板名称：</label>
-          <input v-model="templateForm.name" placeholder="例如：每周聚会通知" class="form-input" />
-        </div>
-
-        <div class="form-group">
-          <label>消息内容（支持变量）：</label>
-          <textarea v-model="templateForm.content" placeholder="可用变量：{date} {weekday} {book} {chapter}" class="form-textarea" rows="6"></textarea>
-          <p class="hint">变量说明：{date}=日期 {weekday}=星期 {book}=书卷 {chapter}=章节</p>
-        </div>
-
-        <div class="form-group">
-          <label>每周配置：</label>
-          <div class="weekly-schedule">
-            <div v-for="(schedule, index) in templateForm.weeklySchedule" :key="index" class="schedule-row">
-              <span class="day-label">{{ ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][schedule.day] }}</span>
-              <input v-model="schedule.book" placeholder="书卷" class="schedule-input" />
-              <input v-model.number="schedule.chapter" type="number" placeholder="章节" class="schedule-input-small" />
-            </div>
-          </div>
-        </div>
-
-        <div class="modal-actions">
-          <button @click="saveTemplate" class="save-btn">保存</button>
-          <button @click="showTemplateModal = false" class="cancel-btn">取消</button>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
