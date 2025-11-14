@@ -841,6 +841,19 @@ async function initializeComponents() {
     console.error('❌ 注入读经报告解析器失败:', error);
   }
 
+  // 4. 根据环境变量自动连接 WhatsApp
+  if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
+    try {
+      console.log('🔗 自动连接 WhatsApp...');
+      const service = await initWhatsAppService();
+      if (!service.isConnected()) {
+        await service.connect();
+      }
+    } catch (error) {
+      console.error('❌ 自动连接 WhatsApp 失败:', error);
+    }
+  }
+
   console.log('✅ 系统组件初始化完成');
 }
 
