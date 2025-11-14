@@ -544,4 +544,174 @@ router.delete('/link-contact', async (req, res) => {
   }
 });
 
+// ===== 自动打卡功能 =====
+
+// 获取自动打卡配置
+router.get('/auto-checkin/config', async (req, res) => {
+  try {
+    const config = await db.getAutoCheckinConfig();
+    res.json({ success: true, config });
+  } catch (error) {
+    console.error('获取自动打卡配置失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 更新自动打卡配置
+router.post('/auto-checkin/config', async (req, res) => {
+  try {
+    const config = req.body;
+    await db.saveAutoCheckinConfig(config);
+    res.json({ success: true, message: '配置已保存' });
+  } catch (error) {
+    console.error('保存自动打卡配置失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 手动触发拉取消息
+router.post('/auto-checkin/fetch-messages', async (req, res) => {
+  try {
+    const { groupId } = req.body;
+
+    if (!groupId) {
+      return res.status(400).json({ error: '缺少groupId参数' });
+    }
+
+    // 拉取消息（这里需要使用enhancedWhatsAppService）
+    const messages = await enhancedWhatsAppService.fetchMessages(groupId, 100);
+
+    if (!messages || messages.length === 0) {
+      return res.json({ success: true, saved: 0, message: '没有新消息' });
+    }
+
+    // 保存到数据库
+    const result = await db.saveWhatsAppMessages(messages);
+
+    res.json({
+      success: true,
+      saved: result.saved,
+      total: result.total,
+      message: `成功保存 ${result.saved} 条新消息`
+    });
+  } catch (error) {
+    console.error('拉取消息失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 手动触发打卡检测
+router.post('/auto-checkin/detect', async (req, res) => {
+  try {
+    const config = await db.getAutoCheckinConfig();
+    const { date } = req.body;
+    const targetDate = date || new Date().toISOString().split('T')[0];
+
+    const users = await db.getUsers();
+    const userMap = new Map();
+
+    users.forEach(user => {
+      if (user.whatsapp_contact_id) {
+        userMap.set(user.whatsapp_contact_id, user);
+      }
+    });
+
+    let totalDetected = 0;
+
+    for (const groupId of config.monitoredGroups) {
+      const messages = await db.getWhatsAppMessages({
+        chatId: groupId,
+        fromDate: `${targetDate}T00:00:00.000Z`,
+        toDate: `${targetDate}T23:59:59.999Z`
+      });
+
+      for (const message of messages) {
+        const content = message.message.toLowerCase();
+        const hasKeyword = config.keywords.some(kw => content.includes(kw.toLowerCase()));
+
+        if (!hasKeyword) continue;
+
+        const whatsappId = message.from.id;
+        const user = userMap.get(whatsappId);
+
+        if (!user) continue;
+
+        const existingCheckins = await db.getCheckinRecords({
+          userId: user.id,
+          date: targetDate
+        });
+
+        if (existingCheckins.length > 0) continue;
+
+        await db.saveCheckinRecord({
+          userId: user.id,
+          whatsappId: whatsappId,
+          date: targetDate,
+          messageId: message.id,
+          content: message.message,
+          timestamp: message.timestamp,
+          autoDetected: true
+        });
+
+        await db.updateUserReadingStatus(user.id, targetDate, {
+          completed: true,
+          timestamp: message.timestamp,
+          source: 'whatsapp-auto'
+        });
+
+        totalDetected++;
+      }
+    }
+
+    res.json({
+      success: true,
+      detected: totalDetected,
+      message: `检测到 ${totalDetected} 条打卡记录`
+    });
+  } catch (error) {
+    console.error('打卡检测失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 获取打卡记录
+router.get('/auto-checkin/records', async (req, res) => {
+  try {
+    const { userId, date, fromDate, toDate } = req.query;
+
+    const filters = {};
+    if (userId) filters.userId = userId;
+    if (date) filters.date = date;
+    if (fromDate) filters.fromDate = fromDate;
+    if (toDate) filters.toDate = toDate;
+
+    const records = await db.getCheckinRecords(filters);
+
+    res.json({ success: true, records, total: records.length });
+  } catch (error) {
+    console.error('获取打卡记录失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 获取保存的消息
+router.get('/auto-checkin/messages', async (req, res) => {
+  try {
+    const { chatId, fromDate, toDate, limit } = req.query;
+
+    const filters = {};
+    if (chatId) filters.chatId = chatId;
+    if (fromDate) filters.fromDate = fromDate;
+    if (toDate) filters.toDate = toDate;
+    if (limit) filters.limit = parseInt(limit);
+
+    const messages = await db.getWhatsAppMessages(filters);
+
+    res.json({ success: true, messages, total: messages.length });
+  } catch (error) {
+    console.error('获取消息失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 export default router;

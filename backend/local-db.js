@@ -392,6 +392,214 @@ const db = {
       // 不抛出错误，而是返回null，表示文件不存在
       return null;
     }
+  },
+
+  // ===== WhatsApp消息存储 =====
+
+  // 保存WhatsApp消息
+  async saveWhatsAppMessage(message) {
+    try {
+      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      let messages = [];
+
+      if (fsSync.existsSync(messagesFile)) {
+        const content = await fs.readFile(messagesFile, 'utf-8');
+        messages = JSON.parse(content);
+      }
+
+      messages.push({
+        id: message.id || Date.now().toString(),
+        chatId: message.chatId,
+        from: message.from,
+        message: message.message,
+        timestamp: message.timestamp || new Date().toISOString(),
+        mentionedUsers: message.mentionedUsers || [],
+        raw: message.raw || null
+      });
+
+      await fs.writeFile(messagesFile, JSON.stringify(messages, null, 2), 'utf-8');
+      return { success: true, messageId: message.id };
+    } catch (error) {
+      console.error('保存WhatsApp消息失败:', error);
+      throw error;
+    }
+  },
+
+  // 批量保存WhatsApp消息
+  async saveWhatsAppMessages(messages) {
+    try {
+      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      let existingMessages = [];
+
+      if (fsSync.existsSync(messagesFile)) {
+        const content = await fs.readFile(messagesFile, 'utf-8');
+        existingMessages = JSON.parse(content);
+      }
+
+      const existingIds = new Set(existingMessages.map(m => m.id));
+      const newMessages = messages.filter(m => !existingIds.has(m.id));
+
+      if (newMessages.length > 0) {
+        existingMessages.push(...newMessages.map(m => ({
+          id: m.id || Date.now().toString(),
+          chatId: m.chatId,
+          from: m.from,
+          message: m.message,
+          timestamp: m.timestamp || new Date().toISOString(),
+          mentionedUsers: m.mentionedUsers || [],
+          raw: m.raw || null
+        })));
+
+        await fs.writeFile(messagesFile, JSON.stringify(existingMessages, null, 2), 'utf-8');
+      }
+
+      return { success: true, saved: newMessages.length, total: existingMessages.length };
+    } catch (error) {
+      console.error('批量保存WhatsApp消息失败:', error);
+      throw error;
+    }
+  },
+
+  // 获取WhatsApp消息
+  async getWhatsAppMessages(filters = {}) {
+    try {
+      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+
+      if (!fsSync.existsSync(messagesFile)) {
+        return [];
+      }
+
+      const content = await fs.readFile(messagesFile, 'utf-8');
+      let messages = JSON.parse(content);
+
+      // 应用过滤器
+      if (filters.chatId) {
+        messages = messages.filter(m => m.chatId === filters.chatId);
+      }
+
+      if (filters.fromDate) {
+        messages = messages.filter(m => new Date(m.timestamp) >= new Date(filters.fromDate));
+      }
+
+      if (filters.toDate) {
+        messages = messages.filter(m => new Date(m.timestamp) <= new Date(filters.toDate));
+      }
+
+      if (filters.limit) {
+        messages = messages.slice(-filters.limit);
+      }
+
+      return messages;
+    } catch (error) {
+      console.error('获取WhatsApp消息失败:', error);
+      return [];
+    }
+  },
+
+  // 保存打卡记录
+  async saveCheckinRecord(record) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+      let checkins = [];
+
+      if (fsSync.existsSync(checkinsFile)) {
+        const content = await fs.readFile(checkinsFile, 'utf-8');
+        checkins = JSON.parse(content);
+      }
+
+      checkins.push({
+        id: record.id || Date.now().toString(),
+        userId: record.userId,
+        whatsappId: record.whatsappId,
+        date: record.date,
+        messageId: record.messageId,
+        content: record.content,
+        timestamp: record.timestamp || new Date().toISOString(),
+        autoDetected: record.autoDetected || false
+      });
+
+      await fs.writeFile(checkinsFile, JSON.stringify(checkins, null, 2), 'utf-8');
+      return { success: true, checkinId: record.id };
+    } catch (error) {
+      console.error('保存打卡记录失败:', error);
+      throw error;
+    }
+  },
+
+  // 获取打卡记录
+  async getCheckinRecords(filters = {}) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+
+      if (!fsSync.existsSync(checkinsFile)) {
+        return [];
+      }
+
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      let checkins = JSON.parse(content);
+
+      if (filters.userId) {
+        checkins = checkins.filter(c => c.userId === filters.userId);
+      }
+
+      if (filters.date) {
+        checkins = checkins.filter(c => c.date === filters.date);
+      }
+
+      if (filters.fromDate) {
+        checkins = checkins.filter(c => c.date >= filters.fromDate);
+      }
+
+      if (filters.toDate) {
+        checkins = checkins.filter(c => c.date <= filters.toDate);
+      }
+
+      return checkins;
+    } catch (error) {
+      console.error('获取打卡记录失败:', error);
+      return [];
+    }
+  },
+
+  // 保存自动打卡配置
+  async saveAutoCheckinConfig(config) {
+    try {
+      const configFile = path.join(__dirname, '..', 'data', 'auto-checkin-config.json');
+      await fs.writeFile(configFile, JSON.stringify(config, null, 2), 'utf-8');
+      return { success: true };
+    } catch (error) {
+      console.error('保存自动打卡配置失败:', error);
+      throw error;
+    }
+  },
+
+  // 获取自动打卡配置
+  async getAutoCheckinConfig() {
+    try {
+      const configFile = path.join(__dirname, '..', 'data', 'auto-checkin-config.json');
+
+      if (!fsSync.existsSync(configFile)) {
+        return {
+          enabled: false,
+          monitoredGroups: [],
+          scheduleTime: '23:00',
+          keywords: ['打卡', '已读', '完成'],
+          lastRun: null
+        };
+      }
+
+      const content = await fs.readFile(configFile, 'utf-8');
+      return JSON.parse(content);
+    } catch (error) {
+      console.error('获取自动打卡配置失败:', error);
+      return {
+        enabled: false,
+        monitoredGroups: [],
+        scheduleTime: '23:00',
+        keywords: ['打卡', '已读', '完成'],
+        lastRun: null
+      };
+    }
   }
 };
 
