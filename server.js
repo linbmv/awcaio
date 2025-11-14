@@ -841,7 +841,19 @@ async function initializeComponents() {
     console.error('❌ 注入读经报告解析器失败:', error);
   }
 
-  // 4. 根据环境变量自动连接 WhatsApp
+  // 4. 初始化自动打卡服务
+  try {
+    const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;
+    const service = await initWhatsAppService();
+    const autoCheckinService = new AutoCheckinService(dbModule, service);
+    await autoCheckinService.start();
+    global.autoCheckinService = autoCheckinService;
+    console.log('✅ 自动打卡服务已启动');
+  } catch (error) {
+    console.error('❌ 初始化自动打卡服务失败:', error);
+  }
+
+  // 5. 根据环境变量自动连接 WhatsApp
   if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
     try {
       console.log('🔗 自动连接 WhatsApp...');

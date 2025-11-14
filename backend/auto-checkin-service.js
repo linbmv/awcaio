@@ -1,5 +1,5 @@
 // 自动打卡服务 - 定时拉取群组消息并识别打卡
-const cron = require('node-cron');
+import cron from 'node-cron';
 
 class AutoCheckinService {
   constructor(db, whatsappService) {
@@ -231,4 +231,4 @@ class AutoCheckinService {
   }
 }
 
-module.exports = AutoCheckinService;
+export default AutoCheckinService;
