@@ -189,6 +189,21 @@ class AutoCheckinService {
       // 保存到数据库
       const result = await this.db.saveWhatsAppMessages(messages);
 
+      // 保存用户 JID 记录
+      try {
+        for (const msg of messages) {
+          if (msg.from && msg.from.id) {
+            await this.db.upsertUserJid(msg.from.id, {
+              displayName: msg.from.name || msg.from.pushName || null,
+              lastSeenAt: msg.timestamp || Date.now(),
+              lastMessageId: msg.id || null
+            });
+          }
+        }
+      } catch (jidError) {
+        console.warn('⚠️  保存用户JID失败:', jidError.message);
+      }
+
       console.log(`  ✅ 保存了 ${result.saved} 条新消息`);
       return result;
     } catch (error) {

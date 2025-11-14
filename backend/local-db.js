@@ -603,4 +603,65 @@ const db = {
   }
 };
 
-module.exports = { db };
+// 用户 JID 存储（用于 WhatsApp 用户记录）
+const USER_JIDS_FILE = path.join(__dirname, '..', 'data', 'user-jids.json');
+
+async function readUserJids() {
+  try {
+    const content = await fs.readFile(USER_JIDS_FILE, 'utf8');
+    return JSON.parse(content);
+  } catch (error) {
+    return [];
+  }
+}
+
+async function writeUserJids(jids) {
+  await fs.writeFile(USER_JIDS_FILE, JSON.stringify(jids, null, 2), 'utf8');
+}
+
+/**
+ * 幂等插入/更新用户 JID
+ * @param {string} jid - WhatsApp JID
+ * @param {Object} payload - 用户信息
+ * @param {string} payload.displayName - 显示名称
+ * @param {number} payload.lastSeenAt - 最后活跃时间
+ * @param {string} payload.lastMessageId - 最后消息ID
+ */
+async function upsertUserJid(jid, payload) {
+  const jids = await readUserJids();
+  const now = Date.now();
+  const idx = jids.findIndex(x => x.jid === jid);
+
+  if (idx >= 0) {
+    // 更新现有记录
+    jids[idx] = {
+      ...jids[idx],
+      displayName: payload.displayName || jids[idx].displayName,
+      lastSeenAt: Math.max(payload.lastSeenAt || 0, jids[idx].lastSeenAt || 0),
+      lastMessageId: payload.lastMessageId || jids[idx].lastMessageId,
+      updatedAt: now
+    };
+  } else {
+    // 新增记录
+    jids.push({
+      jid,
+      displayName: payload.displayName || null,
+      lastSeenAt: payload.lastSeenAt || now,
+      lastMessageId: payload.lastMessageId || null,
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  await writeUserJids(jids);
+  return jids[idx >= 0 ? idx : jids.length - 1];
+}
+
+/**
+ * 获取所有用户 JID 记录
+ */
+async function listUserJids() {
+  return await readUserJids();
+}
+
+module.exports = { db, upsertUserJid, listUserJids };

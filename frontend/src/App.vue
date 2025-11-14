@@ -77,7 +77,7 @@
               :class="['tab-btn', { active: activeTab === 'reading' }]"
               @click="activeTab = 'reading'"
             >
-              读经报告
+              报告汇总
             </button>
           </div>
 
@@ -87,8 +87,8 @@
           <!-- 定期消息管理面板 -->
           <ScheduledMessagesPanel v-show="activeTab === 'scheduled'" :adminSecret="storedPassword" />
 
-          <!-- 读经报告管理面板 -->
-          <ReadingReportPanel v-show="activeTab === 'reading'" :adminSecret="storedPassword" />
+          <!-- 报告汇总面板 -->
+          <ReportSummaryPanel v-show="activeTab === 'reading'" />
         </div>
       </div>
     </div>
@@ -127,7 +127,7 @@ import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import WhatsAppPanel from './components/WhatsAppPanel.vue'
 import ScheduledMessagesPanel from './components/ScheduledMessagesPanel.vue'
-import ReadingReportPanel from './components/ReadingReportPanel.vue'
+import ReportSummaryPanel from './components/ReportSummaryPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
