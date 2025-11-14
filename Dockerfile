@@ -42,6 +42,11 @@ COPY --chown=nextjs:nodejs . .
 # 从构建阶段复制前端构建产物
 COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
 
+# 创建数据目录并设置权限
+RUN mkdir -p /app/data /app/whatsapp_auth && \
+    chown -R nextjs:nodejs /app/data /app/whatsapp_auth && \
+    chmod -R 755 /app/data /app/whatsapp_auth
+
 # 切换到非 root 用户
 USER nextjs
 
