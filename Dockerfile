@@ -42,16 +42,13 @@ COPY --chown=nextjs:nodejs . .
 # 从构建阶段复制前端构建产物
 COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
 
-# 创建数据目录并设置权限
-RUN mkdir -p /app/data /app/whatsapp_auth && \
-    chown -R nextjs:nodejs /app/data /app/whatsapp_auth && \
-    chmod -R 755 /app/data /app/whatsapp_auth
-
-# 切换到非 root 用户
-USER nextjs
+# 复制启动脚本
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
 # 暴露端口
 EXPOSE 3001
 
-# 启动应用
+# 使用启动脚本
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["npm", "start"]
