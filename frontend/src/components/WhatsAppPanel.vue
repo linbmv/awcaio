@@ -8,6 +8,14 @@
         <span class="status-dot"></span>
         <span class="status-text">{{ connectionText }}</span>
       </div>
+      <div v-if="cacheInfo.source" class="cache-info">
+        <span class="cache-badge" :class="cacheInfo.source">
+          {{ cacheInfo.source === 'live' ? '🟢 实时数据' : '💾 离线缓存' }}
+        </span>
+        <span v-if="cacheInfo.lastUpdate" class="cache-time">
+          更新于: {{ formatDate(cacheInfo.lastUpdate) }}
+        </span>
+      </div>
       <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
         🔗 连接 WhatsApp
       </button>
@@ -125,7 +133,7 @@
         <div class="contact-list">
           <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
             <span class="name">{{ contact.notify || contact.pushname || contact.waid }}</span>
-            <span class="number">{{ contact.waid }}</span>
+            <span class="number">{{ formatPhoneNumber(contact.waid) }}</span>
             <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
               关联此联系人
             </button>
@@ -156,6 +164,7 @@ export default {
     const contacts = ref([]);
     const showQRCode = ref(false);
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
+    const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
 
     // 群组消息发送状态
     const selectedGroupId = ref('');
@@ -272,6 +281,14 @@ export default {
         const response = await fetch(`${baseURL}/whatsapp/contacts`);
         const result = await response.json();
         groups.value = result.groups || [];
+
+        // 保存缓存信息
+        if (result.source) {
+          cacheInfo.value = {
+            source: result.source,
+            lastUpdate: result.lastUpdate || ''
+          };
+        }
       } catch (error) {
         console.error('加载群组失败:', error);
         groups.value = [];
@@ -452,6 +469,41 @@ export default {
       return new Date(date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
     };
 
+    const formatPhoneNumber = (waid) => {
+      if (!waid) return '';
+      const cleaned = waid.replace(/\D/g, '');
+      if (cleaned.length < 8) return waid;
+
+      // 常见国家代码长度：1-3位
+      let countryCode = '';
+      let number = '';
+
+      if (cleaned.startsWith('1') && cleaned.length === 11) {
+        // 美国/加拿大 +1
+        countryCode = '1';
+        number = cleaned.slice(1);
+      } else if (cleaned.startsWith('86') && cleaned.length === 13) {
+        // 中国 +86
+        countryCode = '86';
+        number = cleaned.slice(2);
+      } else if (cleaned.startsWith('65') && cleaned.length === 10) {
+        // 新加坡 +65
+        countryCode = '65';
+        number = cleaned.slice(2);
+      } else if (cleaned.length > 10) {
+        // 其他国家，假设2位国家代码
+        countryCode = cleaned.slice(0, 2);
+        number = cleaned.slice(2);
+      } else {
+        // 无国家代码
+        number = cleaned;
+      }
+
+      // 格式化号码：每4位加空格
+      const formatted = number.match(/.{1,4}/g)?.join(' ') || number;
+      return countryCode ? `+${countryCode} ${formatted}` : formatted;
+    };
+
 
     // 定时器引用
     let statusCheckInterval = null;
@@ -552,6 +604,7 @@ export default {
       contactSearch,
       showQRCode,
       qrCodeDataURL,
+      cacheInfo,
       selectedGroupId,
       messageToSend,
       connectionStatus,
@@ -567,7 +620,8 @@ export default {
       unlinkUser,
       refreshUserMapping,
       formatDate,
-      formatShortDate
+      formatShortDate,
+      formatPhoneNumber
     };
   }
 };
@@ -596,6 +650,7 @@ h2 {
   background: #f8f9fa;
   border-radius: 8px;
   margin-bottom: 30px;
+  flex-wrap: wrap;
 }
 
 .status-indicator {
@@ -1454,5 +1509,38 @@ h2 {
 
 .close-btn:hover {
   background: #5a6268;
+}
+
+/* 缓存信息 */
+.cache-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: white;
+  border-radius: 6px;
+  border: 1px solid #e0e0e0;
+}
+
+.cache-badge {
+  font-size: 12px;
+  font-weight: bold;
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+
+.cache-badge.live {
+  background: #d4edda;
+  color: #155724;
+}
+
+.cache-badge.cache {
+  background: #fff3cd;
+  color: #856404;
+}
+
+.cache-time {
+  font-size: 11px;
+  color: #666;
 }
 </style>

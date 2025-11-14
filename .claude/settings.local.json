@@ -82,7 +82,10 @@
       "Bash(PORT=3001 npm run dev:server:*)",
       "Bash(Stop-Process:*)",
       "Bash(killall node:*)",
-      "Bash(git config:*)"
+      "Bash(git config:*)",
+      "Bash(echo:*)",
+      "Bash(Get-Process:*)",
+      "Bash(Get-Date:*)"
     ],
     "deny": [],
     "ask": []

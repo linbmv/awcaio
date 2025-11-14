@@ -212,6 +212,9 @@ class EnhancedWhatsAppService {
             }
           }
         }
+
+        // 联系人更新后保存到本地缓存
+        await this.saveContactsAndGroups();
       }
 
       // 消息接收
@@ -231,6 +234,8 @@ class EnhancedWhatsAppService {
       if (events['groups.update']) {
         try {
           await this.handleGroupUpdate(events['groups.update']);
+          // 群组更新后保存到本地缓存
+          await this.saveContactsAndGroups();
         } catch (error) {
           console.error('处理群组更新时出错:', error.message);
         }
@@ -794,6 +799,9 @@ class EnhancedWhatsAppService {
     if (this.keepAliveInterval) {
       clearInterval(this.keepAliveInterval);
     }
+    if (this.cacheRefreshInterval) {
+      clearInterval(this.cacheRefreshInterval);
+    }
 
     // 每30秒检查一次连接状态（保活机制）
     this.keepAliveInterval = setInterval(async () => {
@@ -808,7 +816,20 @@ class EnhancedWhatsAppService {
       }
     }, 30000);
 
+    // 每5分钟自动保存联系人和群组到本地缓存
+    this.cacheRefreshInterval = setInterval(async () => {
+      if (this.isConnected()) {
+        try {
+          console.log('🔄 自动刷新本地缓存...');
+          await this.saveContactsAndGroups();
+        } catch (error) {
+          console.warn('自动刷新缓存失败:', error.message);
+        }
+      }
+    }, 5 * 60 * 1000); // 5分钟
+
     console.log('🚀 保活机制已启动（每30秒一次）');
+    console.log('🚀 缓存自动刷新已启动（每5分钟一次）');
   }
 
   // 停止保活机制
@@ -817,6 +838,11 @@ class EnhancedWhatsAppService {
       clearInterval(this.keepAliveInterval);
       this.keepAliveInterval = null;
       console.log('⏹️ 保活机制已停止');
+    }
+    if (this.cacheRefreshInterval) {
+      clearInterval(this.cacheRefreshInterval);
+      this.cacheRefreshInterval = null;
+      console.log('⏹️ 缓存自动刷新已停止');
     }
   }
 

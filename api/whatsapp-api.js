@@ -80,15 +80,35 @@ router.post('/reset', async (req, res) => {
   }
 });
 
-// 获取群组列表
+// 获取群组列表（支持离线模式）
 router.get('/groups', async (req, res) => {
   try {
-    if (!enhancedWhatsAppService.isConnected()) {
-      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    // 在线模式：获取实时群组
+    if (enhancedWhatsAppService.isConnected()) {
+      const groups = await enhancedWhatsAppService.getAllGroups();
+      return res.json({ groups, source: 'live' });
     }
 
-    const groups = await enhancedWhatsAppService.getAllGroups();
-    res.json({ groups });
+    // 离线模式：从本地缓存读取
+    try {
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      const cacheFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
+      const cacheData = await fs.readFile(cacheFile, 'utf-8');
+      const cache = JSON.parse(cacheData);
+
+      res.json({
+        groups: cache.groups || [],
+        source: 'cache',
+        lastUpdate: cache.lastUpdate
+      });
+    } catch (cacheError) {
+      console.error('读取缓存失败:', cacheError);
+      res.status(503).json({
+        error: 'WhatsApp服务未连接且无可用缓存',
+        details: cacheError.message
+      });
+    }
   } catch (error) {
     console.error('获取群组列表失败:', error);
     res.status(500).json({ error: error.message });
@@ -209,17 +229,35 @@ router.post('/send', async (req, res) => {
   }
 });
 
-// 获取联系人列表
+// 获取联系人列表（支持离线模式）
 router.get('/contacts', async (req, res) => {
   try {
-    if (!enhancedWhatsAppService.isConnected()) {
-      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    // 在线模式：获取实时联系人
+    if (enhancedWhatsAppService.isConnected()) {
+      const contacts = await enhancedWhatsAppService.getContacts();
+      return res.json({ contacts, source: 'live' });
     }
 
-    // 从WhatsApp Baileys服务获取真实联系人数据
-    const contacts = await enhancedWhatsAppService.getContacts();
+    // 离线模式：从本地缓存读取
+    try {
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      const cacheFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
+      const cacheData = await fs.readFile(cacheFile, 'utf-8');
+      const cache = JSON.parse(cacheData);
 
-    res.json({ contacts });
+      res.json({
+        contacts: cache.contacts || [],
+        source: 'cache',
+        lastUpdate: cache.lastUpdate
+      });
+    } catch (cacheError) {
+      console.error('读取缓存失败:', cacheError);
+      res.status(503).json({
+        error: 'WhatsApp服务未连接且无可用缓存',
+        details: cacheError.message
+      });
+    }
   } catch (error) {
     console.error('获取联系人失败:', error);
     res.status(500).json({ error: error.message });
@@ -404,33 +442,32 @@ if (isVercel) {
   db = localDbModule.db;
 }
 
-// 关联读经用户和WhatsApp联系人
+// 关联读经用户和WhatsApp联系人（支持离线模式）
 router.post('/link-contact', async (req, res) => {
   try {
-    if (!enhancedWhatsAppService.isConnected()) {
-      return res.status(503).json({ error: 'WhatsApp服务未连接' });
-    }
-
     const { readingUserId, whatsappId } = req.body;
 
     if (!readingUserId || !whatsappId) {
       return res.status(400).json({ error: '缺少readingUserId或whatsappId参数' });
     }
 
-    // 调用增强服务中的关联方法（用于内存映射）
-    enhancedWhatsAppService.linkReadingUser(readingUserId, whatsappId);
-
-    // 同时将关联信息保存到数据库中
+    // 始终保存到数据库（离线也可以关联）
     const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: whatsappId });
 
     if (!updatedUser) {
       return res.status(404).json({ error: '用户不存在' });
     }
 
+    // 如果在线，同时更新内存映射
+    if (enhancedWhatsAppService.isConnected()) {
+      enhancedWhatsAppService.linkReadingUser(readingUserId, whatsappId);
+    }
+
     res.json({
       success: true,
       message: `读经用户 ${readingUserId} 已成功关联到 WhatsApp ${whatsappId}`,
-      user: updatedUser
+      user: updatedUser,
+      mode: enhancedWhatsAppService.isConnected() ? 'online' : 'offline'
     });
   } catch (error) {
     console.error('关联联系人失败:', error);
@@ -441,33 +478,32 @@ router.post('/link-contact', async (req, res) => {
   }
 });
 
-// 取消关联读经用户和WhatsApp联系人
+// 取消关联读经用户和WhatsApp联系人（支持离线模式）
 router.delete('/link-contact', async (req, res) => {
   try {
-    if (!enhancedWhatsAppService.isConnected()) {
-      return res.status(503).json({ error: 'WhatsApp服务未连接' });
-    }
-
     const { readingUserId } = req.body;
 
     if (!readingUserId) {
       return res.status(400).json({ error: '缺少readingUserId参数' });
     }
 
-    // 调用增强服务中的取消关联方法
-    enhancedWhatsAppService.unlinkReadingUser(readingUserId);
-
-    // 同时从数据库中清除关联信息
+    // 始终从数据库中清除关联信息（离线也可以取消关联）
     const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: null });
 
     if (!updatedUser) {
       return res.status(404).json({ error: '用户不存在' });
     }
 
+    // 如果在线，同时更新内存映射
+    if (enhancedWhatsAppService.isConnected()) {
+      enhancedWhatsAppService.unlinkReadingUser(readingUserId);
+    }
+
     res.json({
       success: true,
       message: `读经用户 ${readingUserId} 的WhatsApp关联已取消`,
-      user: updatedUser
+      user: updatedUser,
+      mode: enhancedWhatsAppService.isConnected() ? 'online' : 'offline'
     });
   } catch (error) {
     console.error('取消关联联系人失败:', error);
