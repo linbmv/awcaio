@@ -429,6 +429,36 @@ router.get('/messages/last-read/:jid', async (req, res) => {
   }
 });
 
+// 获取消息历史记录
+router.get('/message-history', async (req, res) => {
+  try {
+    const { limit = 100, groupId } = req.query;
+
+    const history = enhancedWhatsAppService.messageHistory || [];
+    let filtered = history;
+
+    // 如果指定了群组ID，只返回该群组的消息
+    if (groupId) {
+      filtered = history.filter(msg => msg.chatId === groupId);
+    }
+
+    // 返回最新的N条消息
+    const messages = filtered.slice(-parseInt(limit)).reverse();
+
+    res.json({
+      success: true,
+      total: filtered.length,
+      messages: messages
+    });
+  } catch (error) {
+    console.error('获取消息历史失败:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
 // 导入数据库模块
 const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
 let db;

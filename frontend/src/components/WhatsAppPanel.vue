@@ -118,6 +118,42 @@
         </div>
       </div>
 
+      <!-- 消息记录查看 -->
+      <div class="section">
+        <h3>💬 群组消息记录</h3>
+        <div class="message-history">
+          <div class="history-controls">
+            <select v-model="selectedHistoryGroupId" class="group-select">
+              <option value="">全部群组</option>
+              <option v-for="group in groups" :key="group.id" :value="group.id">
+                {{ group.name }}
+              </option>
+            </select>
+            <button @click="loadMessageHistory" class="refresh-btn">
+              🔄 刷新消息
+            </button>
+          </div>
+
+          <div class="message-list">
+            <div v-if="messageHistory.length === 0" class="empty-state">
+              暂无消息记录
+            </div>
+            <div v-else class="messages">
+              <div v-for="msg in messageHistory" :key="msg.id" class="message-item">
+                <div class="message-header">
+                  <span class="sender-name">{{ msg.from.name }}</span>
+                  <span class="sender-jid">{{ msg.from.id }}</span>
+                  <span class="message-time">{{ formatDate(msg.timestamp) }}</span>
+                </div>
+                <div class="message-content">{{ msg.message }}</div>
+                <div v-if="msg.mentionedUsers.length > 0" class="message-mentions">
+                  @提及: {{ msg.mentionedUsers.join(', ') }}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
     </div>
 
@@ -169,6 +205,10 @@ export default {
     // 群组消息发送状态
     const selectedGroupId = ref('');
     const messageToSend = ref('');
+
+    // 消息历史记录
+    const messageHistory = ref([]);
+    const selectedHistoryGroupId = ref('');
 
 
     // 计算属性
@@ -427,6 +467,22 @@ export default {
       await loadStatistics();
     };
 
+    const loadMessageHistory = async () => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const params = new URLSearchParams({ limit: 100 });
+        if (selectedHistoryGroupId.value) {
+          params.append('groupId', selectedHistoryGroupId.value);
+        }
+        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`);
+        const result = await response.json();
+        messageHistory.value = result.messages || [];
+      } catch (error) {
+        console.error('加载消息历史失败:', error);
+        messageHistory.value = [];
+      }
+    };
+
     const refreshConnection = async () => {
       await connectWhatsApp();
     };
@@ -611,6 +667,8 @@ export default {
       cacheInfo,
       selectedGroupId,
       messageToSend,
+      messageHistory,
+      selectedHistoryGroupId,
       connectionStatus,
       connectionText,
       filteredContacts,
@@ -623,6 +681,7 @@ export default {
       linkUser,
       unlinkUser,
       refreshUserMapping,
+      loadMessageHistory,
       formatDate,
       formatShortDate,
       formatPhoneNumber
@@ -1546,5 +1605,81 @@ h2 {
 .cache-time {
   font-size: 11px;
   color: #666;
+}
+
+/* 消息历史记录 */
+.message-history {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.history-controls {
+  display: flex;
+  gap: 15px;
+  align-items: center;
+}
+
+.message-list {
+  max-height: 500px;
+  overflow-y: auto;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.messages {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+}
+
+.message-item {
+  background: white;
+  padding: 12px;
+  border-radius: 6px;
+  border-left: 3px solid #3498db;
+}
+
+.message-header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.sender-name {
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.sender-jid {
+  font-size: 11px;
+  color: #666;
+  font-family: monospace;
+  background: #f0f0f0;
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.message-time {
+  font-size: 11px;
+  color: #999;
+  margin-left: auto;
+}
+
+.message-content {
+  color: #333;
+  line-height: 1.5;
+  word-wrap: break-word;
+}
+
+.message-mentions {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #666;
+  font-style: italic;
 }
 </style>
