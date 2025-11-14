@@ -132,8 +132,8 @@
 
         <div class="contact-list">
           <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
-            <span class="name">{{ contact.notify || contact.pushname || contact.waid }}</span>
-            <span class="number">{{ formatPhoneNumber(contact.waid) }}</span>
+            <span class="name">{{ contact.notify || contact.pushname || contact.name || contact.waid }}</span>
+            <span class="number">{{ contact.jid }}</span>
             <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
               关联此联系人
             </button>
