@@ -3,7 +3,7 @@ import axios from 'axios'
 // 创建axios实例
 // 使用环境变量中的API基础URL
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE || 'http://localhost:3001/api',
+  baseURL: import.meta.env.VITE_API_BASE || '/api',
   timeout: 65000, // 增加到65秒，匹配后端60秒超时
   headers: {
     'Content-Type': 'application/json'

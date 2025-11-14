@@ -82,7 +82,7 @@ export default {
           const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
 
           try {
-            const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+            const baseURL = import.meta.env.VITE_API_BASE || '/api';
             const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
               signal: controller.signal
             });

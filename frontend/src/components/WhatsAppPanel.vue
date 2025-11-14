@@ -178,7 +178,7 @@ export default {
     const connectWhatsApp = async () => {
       try {
         // 检查服务连接状态
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
 
@@ -210,7 +210,7 @@ export default {
     // 获取并生成二维码
     const loadQRCode = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/qr`);
         const result = await response.json();
 
@@ -268,7 +268,7 @@ export default {
 
     const loadGroups = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/contacts`);
         const result = await response.json();
         groups.value = result.groups || [];
@@ -280,7 +280,7 @@ export default {
 
     const loadUsers = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/users`);
         const result = await response.json();
         users.value = result;
@@ -291,7 +291,7 @@ export default {
 
     const loadStatistics = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/statistics`);
         const result = await response.json();
         statistics.value = result;
@@ -308,7 +308,7 @@ export default {
           return;
         }
 
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/send`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -346,7 +346,7 @@ export default {
 
     const loadContacts = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/contacts`);
         const result = await response.json();
         contacts.value = result.contacts || [];
@@ -357,7 +357,7 @@ export default {
 
     const linkUser = async (userId, whatsappContactId) => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -384,7 +384,7 @@ export default {
 
     const unlinkUser = async (userId) => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
@@ -420,7 +420,7 @@ export default {
         const confirmed = confirm('确定要重新扫码吗？这将清除当前的连接状态。');
         if (!confirmed) return;
 
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/reset`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' }
@@ -461,7 +461,7 @@ export default {
       if (statusCheckInterval) return;
       statusCheckInterval = setInterval(async () => {
         try {
-          const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+          const baseURL = import.meta.env.VITE_API_BASE || '/api';
           const response = await fetch(`${baseURL}/whatsapp/status`);
           const result = await response.json();
 
@@ -506,7 +506,7 @@ export default {
     onMounted(async () => {
       // 检查连接状态
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/status`);
         const result = await response.json();
 

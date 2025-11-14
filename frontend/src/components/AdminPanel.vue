@@ -166,7 +166,7 @@ export default {
           return;
         }
 
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/daily-plan?type=calendar&date=${queryDate.value}`);
 
         if (response.ok) {
@@ -231,7 +231,7 @@ export default {
           });
         }
 
-        const baseURL = import.meta.env.VITE_API_BASE || 'http://localhost:3001/api';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/admin/content`, {
           method: 'POST',
           headers: getAuthHeader(),
