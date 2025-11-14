@@ -1,12 +1,16 @@
 <template>
+  <!-- Route-only pages (e.g., Message Sender) -->
+  <router-view v-if="isMessageSender" />
+
   <!-- Login modal - shown first if not authenticated -->
   <LoginModal
+    v-if="!isMessageSender"
     :show="!isAuthenticated"
     @login="handleLogin"
   />
 
   <!-- Main app - shown only after authentication -->
-  <div v-if="isAuthenticated" class="container">
+  <div v-if="isAuthenticated && !isMessageSender" class="container">
     <!-- 头部 -->
     <header>
       <button class="admin-btn header-btn" @click="showAdminPanel = true" title="管理">
@@ -114,6 +118,7 @@
 
 <script setup>
 import { ref, onMounted, computed } from 'vue'
+import { useRoute } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
@@ -129,6 +134,9 @@ import apiService from './services/api'
 const userStore = useUserStore()
 
 // Authentication state
+const route = useRoute()
+const isMessageSender = computed(() => route.name === 'message-sender')
+
 const isAuthenticated = ref(false)
 const storedPassword = ref(localStorage.getItem('appPassword') || '')
 

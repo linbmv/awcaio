@@ -16,6 +16,7 @@
           更新于: {{ formatDate(cacheInfo.lastUpdate) }}
         </span>
       </div>
+      <router-link to="/message-sender" class="goto-sender-btn">✉️ 消息发送</router-link>
       <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
         🔗 连接 WhatsApp
       </button>
@@ -802,6 +803,20 @@ h2 {
 
 .status-indicator.disconnected .status-dot {
   background: #dc3545;
+}
+
+.goto-sender-btn {
+  padding: 10px 16px;
+  background: #17a2b8;
+  color: white;
+  border-radius: 5px;
+  text-decoration: none;
+  font-weight: bold;
+  transition: background 0.2s;
+}
+
+.goto-sender-btn:hover {
+  background: #138496;
 }
 
 .connect-btn {

@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import './styles/main.css'
+import router from './router'
 
 // 添加调试信息
 console.log('前端应用开始初始化');
@@ -11,6 +12,7 @@ try {
   const pinia = createPinia()
 
   app.use(pinia)
+  app.use(router)
 
   // 添加错误处理
   app.config.errorHandler = (err, instance, info) => {
