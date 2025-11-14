@@ -1150,8 +1150,8 @@ class EnhancedWhatsAppService {
   normalizeJid(input) {
     if (!input) return null;
     const v = String(input).trim();
-    // 如果已经是完整JID（包含@g.us或@s.whatsapp.net），直接返回
-    if (v.includes('@g.us') || v.includes('@s.whatsapp.net')) return v;
+    // 如果已经是完整JID（包含@g.us、@s.whatsapp.net或@lid），直接返回
+    if (v.includes('@g.us') || v.includes('@s.whatsapp.net') || v.includes('@lid')) return v;
     // 提取纯数字
     const digits = v.replace(/\D/g, '');
     return digits ? `${digits}@s.whatsapp.net` : null;
