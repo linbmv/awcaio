@@ -168,9 +168,9 @@ const saveAsScheduled = async () => {
       alert('请填写定时消息名称');
       return;
     }
-    const adminSecret = localStorage.getItem('adminSecret');
+    const adminSecret = localStorage.getItem('appPassword');
     if (!adminSecret) {
-      alert('未登录管理员，无法保存为定时消息');
+      alert('未登录，无法保存为定时消息');
       return;
     }
     const payload = {
