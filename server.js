@@ -210,27 +210,34 @@ app.post('/api/send-statistics', async (req, res) => {
     }
 });
 
-// 通过特定渠道发送统计信息
+// 通过特定渠道发送统计信息 (已更新为使用 EnhancedWhatsAppService)
 app.post('/api/statistics-to-channel', async (req, res) => {
     try {
-        const { customStats, channel } = req.body;
+        const { channel = 'whatsapp_baileys', groupId } = req.body; // 添加默认值
 
-        if (!customStats || !channel) {
-            return res.status(400).json({ error: '缺少customStats或channel参数' });
+        if (channel !== 'whatsapp_baileys' || !groupId) {
+            return res.status(400).json({ error: '目前仅支持 whatsapp_baileys 渠道，且必须提供 groupId' });
         }
 
-        // 导入notification模块并创建服务实例
-        const notificationModule = await import('./api/notification.js');
-        const NotificationService = notificationModule.NotificationService;
-        const notificationService = new NotificationService();
+        console.log(`[API] 收到请求: 发送统计到群组 ${groupId}`);
 
-        await notificationService.send(channel, customStats);
+        // 初始化并获取增强的 WhatsApp 服务
+        const whatsappService = await initWhatsAppService();
+
+        if (!whatsappService.isConnected()) {
+            console.warn('[API] WhatsApp 未连接，无法发送统计。');
+            return res.status(503).json({ error: 'WhatsApp 服务未连接，请稍后重试' });
+        }
+
+        // 调用我们新的、包含批量处理的统计函数
+        // 注意：这里是异步触发，函数会在后台执行，不会阻塞API响应
+        whatsappService.generateAndSendStatistic(groupId, 'api-request');
 
         res.json({
             success: true,
-            message: `统计信息已发送到 ${channel}`,
-            channel
+            message: `已触发向群组 ${groupId} 发送统计报告的任务。请在WhatsApp中查看结果。`
         });
+
     } catch (error) {
         console.error('发送统计信息失败:', error);
         res.status(500).json({ error: error.message });

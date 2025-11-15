@@ -309,9 +309,7 @@ class EnhancedWhatsAppService {
 
         // 保存到数据库
         try {
-          if (this.dbModule && this.dbModule.saveWhatsAppMessage) {
-            await this.dbModule.saveWhatsAppMessage(messageInfo);
-          }
+          await db.saveWhatsAppMessages([messageInfo]);
         } catch (dbError) {
           console.warn('保存消息到数据库失败:', dbError.message);
         }
@@ -329,6 +327,9 @@ class EnhancedWhatsAppService {
         if (isGroup) {
           await this.processGroupMessage(messageInfo);
         }
+
+        // 实时处理自动打卡
+        await this.processAutoCheckin(messageInfo);
 
       } catch (error) {
         console.error('处理消息时出错:', error);
@@ -413,26 +414,242 @@ class EnhancedWhatsAppService {
     }
   }
 
+  // 核心打卡分析与创建函数 (可重用)
+  async analyzeAndCreateCheckin(messageInfo, source = '实时') {
+    try {
+      const config = await db.getAutoCheckinConfig();
+      if (!config || !config.enabled) return;
+
+      const { chatId, from, message, id: messageId, timestamp } = messageInfo;
+      const senderId = from.id;
+
+      // 规则: 忽略管理员的消息
+      if (config.adminJid && senderId === config.adminJid) {
+        return;
+      }
+
+      const content = message.toLowerCase();
+      const isMonitored = !config.monitoredGroups || config.monitoredGroups.length === 0 || config.monitoredGroups.includes(chatId);
+      if (!isMonitored) return;
+
+      const hasKeyword = config.keywords.some(kw => content.includes(kw.toLowerCase()));
+      if (!hasKeyword) return;
+
+      console.log(`[自动打卡分析 - ${source}] 在群组 ${chatId} 中检测到关键字`);
+
+      const targetDate = new Date(timestamp).toISOString().split('T')[0];
+      let extractedUserName = null;
+      let isProxy = false;
+
+      const proxyMatch = content.match(new RegExp(config.patterns.proxyReport, 'i'));
+      if (proxyMatch && proxyMatch[1]) {
+        extractedUserName = proxyMatch[1].trim();
+        isProxy = true;
+        if (extractedUserName === '我') {
+          isProxy = false;
+          extractedUserName = null;
+        }
+      } else {
+        const selfMatch = content.match(new RegExp(config.patterns.selfReport, 'i'));
+        if (selfMatch && selfMatch[1]) {
+          extractedUserName = selfMatch[1].trim();
+        }
+      }
+
+      let user = null;
+      if (extractedUserName) {
+        user = await db.getUserByName(extractedUserName);
+      }
+
+      if (!user && !isProxy) {
+        const userId = this.jidToUserIdMap.get(senderId);
+        if (userId) {
+          user = await db.getUserById(userId);
+        }
+      }
+
+      if (!user) {
+        if (source === '实时') { // 只在实时处理时警告，避免批量处理时刷屏
+           console.warn(`[自动打卡分析] 无法为消息关联用户。发信人JID: ${senderId}, 提取到的用户名: ${extractedUserName || '无'}`);
+        }
+        return;
+      }
+
+      const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: targetDate });
+      if (existingCheckins.length > 0) {
+        return;
+      }
+
+      const record = {
+        userId: user.id,
+        userName: user.name,
+        whatsappId: senderId,
+        date: targetDate,
+        messageId: messageId,
+        content: message,
+        timestamp: timestamp,
+        autoDetected: true,
+        source: source
+      };
+      await db.saveCheckinRecord(record);
+      await db.updateUserReadingStatus(user.id, targetDate, { completed: true, timestamp, source: `whatsapp-auto-${source}` });
+
+      console.log(`[自动打卡分析 - ${source}] 成功为用户 ${user.name} (${user.id}) 创建了 ${targetDate} 的打卡记录`);
+
+    } catch (error) {
+      console.error(`❌ [自动打卡分析 - ${source}] 处理失败:`, error);
+    }
+  }
+
+  // 实时自动打卡处理
+  async processAutoCheckin(messageInfo) {
+    await this.analyzeAndCreateCheckin(messageInfo, '实时');
+  }
+
   // 检查是否为统计触发消息
   isStatisticTrigger(message) {
     const triggers = ['@统计', '@读经', '@admin', '@管理', '@状态'];
     return triggers.some(trigger => message.includes(trigger));
   }
 
+  // 批量补录打卡记录
+  async processBatchCheckins(groupId, endTimestamp) {
+    console.log(`[批量处理] 开始为群组 ${groupId} 进行打卡记录补录...`);
+    try {
+      // 1. 获取上次处理的状态
+      const state = await db.getBatchProcessState();
+      const startTimestamp = state.lastReportTimestamp || (Date.now() - 24 * 3600 * 1000); // 默认追溯24小时
+
+      // 2. 从数据库获取此时间段内的所有消息
+      const messages = await db.getWhatsAppMessages({
+        chatId: groupId,
+        fromTimestamp: startTimestamp,
+        toTimestamp: endTimestamp
+      });
+
+      if (!messages || messages.length === 0) {
+        console.log('[批量处理] 在指定时间范围内没有需要处理的消息。');
+        return;
+      }
+
+      console.log(`[批量处理] 找到 ${messages.length} 条消息进行分析...`);
+
+      // 3. 遍历消息并进行分析
+      for (const msg of messages) {
+        await this.analyzeAndCreateCheckin(msg, '批量');
+      }
+
+      console.log(`[批量处理] 群组 ${groupId} 的打卡记录补录完成。`);
+
+    } catch (error) {
+      console.error('❌ [批量处理] 执行过程中发生错误:', error);
+    }
+  }
+
+  // 构建带@提及的用户名列表（仅对群内成员进行@）
+  buildNamesAndMentionsForUsers(users, groupId) {
+    const names = [];
+    const mentioned = new Set();
+
+    // 群成员JID集合，用于过滤只能@群成员
+    const group = this.groupChats?.get(groupId);
+    const participantJids = new Set(
+      (group?.participants || []).map(p => p.id)
+    );
+
+    for (const u of users) {
+      let jid = null;
+      const mapping = this.userMapping?.get(u.id);
+      if (mapping?.whatsappId) {
+        jid = this.normalizeJid(mapping.whatsappId);
+      } else if (u.whatsapp_contact_id) {
+        jid = this.normalizeJid(u.whatsapp_contact_id);
+      } else if (u.name && this.usernameToJidMap?.has(u.name)) {
+        jid = this.normalizeJid(this.usernameToJidMap.get(u.name));
+      }
+
+      // 仅当是群成员时才进行真实@mention
+      if (jid && participantJids.has(jid)) {
+        names.push(`@${jid.split('@')[0]}`);
+        mentioned.add(jid);
+      } else {
+        names.push(u.name);
+      }
+    }
+
+    return {
+      text: names.join(', ') || '暂无',
+      mentionedJids: Array.from(mentioned)
+    };
+  }
+
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法');
+    console.log('📊 调用 generateAndSendStatistic 方法 (按未读天数分组)');
     try {
-      const statistic = await this.generateGroupStatistic(groupId);
-      const { message: formattedMessage, mentionedJids } = this.formatStatisticMessageWithMentions(statistic);
-      console.log('📝 格式化统计消息完成，长度:', formattedMessage.length);
+      // 1. 核心流程: 先执行批量补录
+      await this.processBatchCheckins(groupId, Date.now());
 
-      // 使用增强的sendMessage方法（支持重试和超时，以及提及用户）
-      await this.sendMessage(groupId, formattedMessage, 3, 60000, mentionedJids);
-      console.log('✅ 群组统计已发送');
+      // 2. 获取所有用户
+      const users = await db.getUsers();
+      const today = new Date().toISOString().split('T')[0];
+
+      // 3. 获取今日已打卡ID
+      const todaysCheckins = await db.getCheckinRecords({ date: today });
+      const checkedInUserIds = new Set(todaysCheckins.map(r => r.userId));
+
+      // 4. 筛选出所有未读且未冻结的用户
+      const unreadUsers = users.filter(u => !u.frozen && !checkedInUserIds.has(u.id));
+
+      // 5. 按未读天数对用户进行分组
+      const unreadByDays = unreadUsers.reduce((acc, user) => {
+        const days = user.unreadDays || 1;
+        if (!acc[days]) {
+          acc[days] = [];
+        }
+        acc[days].push(user);
+        return acc;
+      }, {});
+
+      let message = '';
+      const allMentionedJids = new Set();
+      let hasContent = false;
+
+      // 6. 按天数从大到小排序并生成报告
+      const sortedDays = Object.keys(unreadByDays).sort((a, b) => a - b);
+
+      for (const days of sortedDays) {
+        const usersInGroup = unreadByDays[days];
+        if (usersInGroup.length > 0) {
+          hasContent = true;
+          const { text, mentionedJids } = this.buildNamesAndMentionsForUsers(usersInGroup, groupId);
+          message += `${text}\n${days}日未读\n\n`;
+          mentionedJids.forEach(jid => allMentionedJids.add(jid));
+        }
+      }
+
+      if (!hasContent) {
+          message = '🎉 所有人都已完成今日读经！';
+      }
+
+      // 7. 发送消息
+      const finalJids = [...allMentionedJids];
+      const sentMessage = await this.sendMessage(groupId, message.trim(), 3, 60000, finalJids);
+      console.log(`✅ 群组统计 (按天数分组, 携带 ${finalJids.length} 个@mention) 已发送`);
+
+      // 8. 更新批量处理状态
+      if (sentMessage && sentMessage.key) {
+        const newTimestamp = sentMessage.messageTimestamp ? parseInt(sentMessage.messageTimestamp) * 1000 : Date.now();
+        await db.updateBatchProcessState({
+          lastReportMessageId: sentMessage.key.id,
+          lastReportTimestamp: newTimestamp
+        });
+        console.log('[批量处理] 已更新处理状态锚点。');
+      }
+
     } catch (error) {
       console.error('发送统计失败:', error);
-      throw error; // 重新抛出错误，让上层处理
+      throw error;
     }
   }
 
@@ -774,6 +991,9 @@ class EnhancedWhatsAppService {
     if (user && user.name) {
       this.usernameToJidMap.set(user.name, jid);
     }
+
+    // **立即更新JID到用户ID的反向映射**
+    this.jidToUserIdMap.set(jid, readingUserId);
 
     console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${jid}`);
   }
@@ -1348,7 +1568,7 @@ class EnhancedWhatsAppService {
     try {
       console.log(`📨 开始获取聊天记录: ${jid}, 限制: ${limit}`);
 
-      const history = await this.sock.fetchMessageHistory(limit, jid, sinceMessageId);
+      const history = await this.sock.fetchMessageHistory(jid, limit, sinceMessageId);
 
       if (!history || !history.messages) {
         console.log('⚠️ 未获取到消息历史');
@@ -1370,7 +1590,11 @@ class EnhancedWhatsAppService {
       }));
 
       console.log(`✅ 成功获取 ${messagesArray.length} 条消息`);
-      await this.markMessagesAsRead(jid, `fetch_${Date.now()}`);
+
+      const lastMessage = history.messages[history.messages.length - 1];
+      if (lastMessage && lastMessage.key && lastMessage.key.id) {
+          await this.markMessagesAsRead(jid, lastMessage.key.id);
+      }
 
       return messagesArray;
     } catch (error) {

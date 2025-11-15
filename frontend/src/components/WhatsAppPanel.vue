@@ -16,7 +16,6 @@
           更新于: {{ formatDate(cacheInfo.lastUpdate) }}
         </span>
       </div>
-      <router-link to="/message-sender" class="goto-sender-btn">✉️ 消息发送</router-link>
       <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
         🔗 连接 WhatsApp
       </button>
@@ -36,6 +35,7 @@
         </div>
       </div>
       <div class="qr-code-actions">
+        <button @click="resetAndReconnect" class="reset-btn">- 重置连接</button>
         <button @click="refreshConnection" class="refresh-btn">🔄 刷新连接状态</button>
       </div>
     </div>
@@ -43,21 +43,23 @@
     <!-- 主要功能区域 -->
     <div class="main-content">
 
-      <!-- 群组管理（可折叠） -->
+      <!-- 消息发送（可折叠） -->
       <div class="section collapsible">
-        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
-          👥 群组管理 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
+        <h3 @click="showMessageSender = !showMessageSender" class="collapsible-header">
+          ✉️ 消息发送 <span class="toggle-icon">{{ showMessageSender ? '▼' : '▶' }}</span>
         </h3>
-        <div v-show="showGroupList" class="groups-list">
-          <div v-if="groups.length === 0" class="empty-state">
-            暂无群组数据
-          </div>
-          <div v-else class="group-item" v-for="group in groups" :key="group.id">
-            <div class="group-info">
-              <h4 class="group-name">{{ group.name }}</h4>
-              <span class="group-id">{{ group.id }}</span>
-            </div>
-          </div>
+        <div v-show="showMessageSender">
+          <MessageSender />
+        </div>
+      </div>
+
+      <!-- 报告汇总（可折叠） -->
+      <div class="section collapsible">
+        <h3 @click="showReportSummary = !showReportSummary" class="collapsible-header">
+          📊 报告汇总 <span class="toggle-icon">{{ showReportSummary ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showReportSummary">
+          <ReportSummaryPanel />
         </div>
       </div>
 
@@ -124,9 +126,15 @@
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
+import MessageSender from '../views/MessageSender.vue';
+import ReportSummaryPanel from './ReportSummaryPanel.vue';
 
 export default {
   name: 'WhatsAppPanel',
+  components: {
+    MessageSender,
+    ReportSummaryPanel
+  },
   setup() {
     // 状态
     const isConnected = ref(false);
@@ -154,6 +162,8 @@ export default {
     const showGroupList = ref(false);
     const showUserMapping = ref(false);
     const showTemplateManager = ref(false);
+    const showMessageSender = ref(true);
+    const showReportSummary = ref(true);
 
     // 模板管理
     const templates = ref([]);
@@ -736,6 +746,8 @@ export default {
       showGroupList,
       showUserMapping,
       showTemplateManager,
+      showMessageSender,
+      showReportSummary,
       templates,
       showTemplateModal,
       editingTemplate,

@@ -104,6 +104,17 @@ const db = {
     }
   },
 
+  async getUserByName(name) {
+    try {
+      const data = await readData();
+      // 使用精确但大小写不敏感的比较
+      return data.users.find(u => u.name && u.name.toLowerCase() === name.toLowerCase()) || null;
+    } catch (error) {
+      console.error('通过名称获取用户失败:', error);
+      return null;
+    }
+  },
+
   async updateUser(userId, updates) {
     try {
       const data = await readData();
@@ -639,6 +650,20 @@ const db = {
         lastRun: null
       };
     }
+  },
+
+  async getBatchProcessState() {
+    const filePath = path.join(__dirname, '..', 'data', 'batch-process-state.json');
+    if (!fsSync.existsSync(filePath)) {
+      return { lastReportMessageId: null, lastReportTimestamp: null };
+    }
+    const content = await fs.readFile(filePath, 'utf-8');
+    return JSON.parse(content);
+  },
+
+  async updateBatchProcessState(state) {
+    const filePath = path.join(__dirname, '..', 'data', 'batch-process-state.json');
+    await fs.writeFile(filePath, JSON.stringify(state, null, 2), 'utf-8');
   }
 };
 

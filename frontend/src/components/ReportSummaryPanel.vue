@@ -22,13 +22,12 @@
         <label>结束日期</label>
         <input type="date" v-model="toDate" />
       </div>
-      <button :disabled="!canQuery" @click="onFetchMessages" class="btn-primary">
-        拉取消息
-      </button>
-      <button :disabled="!canQuery" @click="refreshAll" class="btn-secondary">
-        刷新显示
+      <button :disabled="!canQuery || statisticsLoading" @click="refreshAll" class="btn-primary">
+        {{ statisticsLoading ? '正在统计...' : '统计并刷新' }}
       </button>
     </section>
+
+    <div v-if="statisticsError" class="error" style="margin-bottom: 20px;">{{ statisticsError }}</div>
 
     <main class="content">
       <section class="messages-section">
@@ -100,6 +99,8 @@ const messagesLoading = ref(false);
 const recordsLoading = ref(false);
 const messagesError = ref('');
 const recordsError = ref('');
+const statisticsLoading = ref(false);
+const statisticsError = ref('');
 
 const canQuery = computed(() => !!selectedGroupId.value && !!fromDate.value && !!toDate.value);
 
@@ -136,26 +137,6 @@ async function loadGroups() {
   }
 }
 
-// 拉取消息
-async function onFetchMessages() {
-  if (!canQuery.value) return;
-  try {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/fetch-messages`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        groupId: selectedGroupId.value,
-        mode: 'new',
-        limit: 200
-      })
-    });
-    if (!res.ok) throw new Error('拉取失败');
-    alert('消息拉取成功');
-    await refreshAll();
-  } catch (e) {
-    alert('拉取消息失败: ' + e.message);
-  }
-}
 
 // 加载消息列表
 async function loadMessages() {
@@ -184,7 +165,9 @@ async function loadRecords() {
   recordsLoading.value = true;
   try {
     const params = new URLSearchParams({
-      date: fromDate.value
+      chatId: selectedGroupId.value,
+      fromDate: fromDate.value,
+      toDate: toDate.value
     });
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params}`);
     if (!res.ok) throw new Error('加载失败');
@@ -197,9 +180,42 @@ async function loadRecords() {
   }
 }
 
+// 触发统计分析
+async function triggerStatistics() {
+  statisticsError.value = '';
+  statisticsLoading.value = true;
+  try {
+    const res = await fetch(`${baseURL}/statistics-to-channel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ groupId: selectedGroupId.value })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || '统计请求失败');
+    }
+    // 可选：在这里显示一个成功提示
+  } catch (e) {
+    statisticsError.value = e.message || '执行统计时出错';
+  } finally {
+    statisticsLoading.value = false;
+  }
+}
+
 // 刷新所有数据
 async function refreshAll() {
   if (!canQuery.value) return;
+
+  // 1. 先触发批量统计
+  await triggerStatistics();
+
+  // 2. 如果统计出错，可以选择不继续刷新
+  if (statisticsError.value) {
+    // 这里也可以选择即使统计出错也继续刷新列表
+    // return;
+  }
+
+  // 3. 然后刷新两个列表
   await Promise.all([loadMessages(), loadRecords()]);
 }
 
