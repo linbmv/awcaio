@@ -9,11 +9,7 @@ const fetch = require('node-fetch');
 const BIBLE_PLAN_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt';
 const SAINT_CALENDAR_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
 
-let readingPlanCache = null;
-let saintCalendarCache = null;
-let lastReadingPlanFetch = 0;
-let lastSaintCalendarFetch = 0;
-const CACHE_TTL = 1000 * 60 * 30; // 30-minute cache
+// 移除缓存机制，直接从数据库读取
 
 async function fetchWithRetry(url, retries = 3, delay = 1000) {
   for (let i = 0; i < retries; i++) {

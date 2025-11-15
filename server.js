@@ -297,25 +297,21 @@ async function runCronJob() {
             }
         }
 
-        // 每周获取一次本周的读经计划数据 (执行于每周一凌晨00:15) - 保持原有逻辑
-        const dayOfWeek = new Date().getDay(); // 0 = Sunday, 1 = Monday, etc.
-        if (dayOfWeek === 1) { // Monday
-            try {
-                const today = new Date();
-                // Set to beginning of today to ensure we get the correct week
-                today.setHours(0, 0, 0, 0);
-                const weekStartDate = today.toISOString().split('T')[0];
-                console.log(`开始获取本周(${weekStartDate}开始)的读经计划数据...`);
+        // 每天获取今日读经计划数据并存入数据库
+        try {
+            const today = new Date();
+            const todayStr = today.toISOString().split('T')[0];
+            console.log(`开始获取今日(${todayStr})的读经计划数据...`);
 
-                // 获取本周的读经计划数据
-                const weeklyReadingPlans = await scraperModule.getBibleReadingPlanForWeek(weekStartDate);
-                if (weeklyReadingPlans && weeklyReadingPlans.length > 0) {
-                    await dbModule.saveBibleReadingPlans(weeklyReadingPlans);
-                    console.log(`本周(${weekStartDate}开始)的读经计划数据获取并保存完成，共${weeklyReadingPlans.length}条`);
-                }
-            } catch (weeklyScrapeError) {
-                console.error('获取本周数据失败:', weeklyScrapeError);
+            const todayPlan = await scraperModule.getBibleReadingPlanFromWebsite(todayStr);
+            if (todayPlan) {
+                await dbModule.saveBibleReadingPlans([todayPlan]);
+                console.log(`今日(${todayStr})读经计划数据获取并保存完成`);
+            } else {
+                console.warn(`今日(${todayStr})读经计划数据获取失败`);
             }
+        } catch (dailyScrapeError) {
+            console.error('获取今日读经计划失败:', dailyScrapeError);
         }
 
         await dbModule.updateLastResetTime();
