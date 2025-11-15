@@ -1,5 +1,6 @@
 // 自动打卡服务 - 定时拉取群组消息并识别打卡
 import cron from 'node-cron';
+import checkinDetector from './checkin-detector.js';
 
 class AutoCheckinService {
   constructor(db, whatsappService) {
@@ -58,11 +59,26 @@ class AutoCheckinService {
       const config = await this.db.getAutoCheckinConfig();
       const today = new Date().toISOString().split('T')[0];
 
-      // 获取所有用户
+      // 步骤1：先拉取所有监控群组的最新消息
+      if (this.whatsappService && this.whatsappService.isConnected()) {
+        console.log('📥 拉取最新消息...');
+        for (const groupId of config.monitoredGroups) {
+          try {
+            await this.fetchAndSaveMessages(groupId, 50);
+            // 每个群组之间延迟500ms，避免频率限制
+            await new Promise(resolve => setTimeout(resolve, 500));
+          } catch (error) {
+            console.warn(`⚠️  拉取群组 ${groupId} 消息失败:`, error.message);
+          }
+        }
+      } else {
+        console.log('⚠️  WhatsApp未连接，跳过消息拉取，使用本地缓存消息');
+      }
+
+      // 步骤2：获取所有用户并建立映射
       const users = await this.db.getUsers();
       const userMap = new Map();
 
-      // 建立WhatsApp ID到用户的映射
       users.forEach(user => {
         if (user.whatsapp_contact_id) {
           userMap.set(user.whatsapp_contact_id, user);
@@ -70,25 +86,34 @@ class AutoCheckinService {
       });
 
       let totalDetected = 0;
+      let totalSkipped = 0;
 
-      // 遍历监控的群组
+      // 步骤3：遍历监控的群组，检测打卡
       for (const groupId of config.monitoredGroups) {
         console.log(`📱 检查群组: ${groupId}`);
 
-        // 获取今天的消息
+        // 获取今天的消息（使用时间戳范围）
+        const todayStart = new Date(`${today}T00:00:00.000Z`).getTime();
+        const todayEnd = new Date(`${today}T23:59:59.999Z`).getTime();
+
         const messages = await this.db.getWhatsAppMessages({
           chatId: groupId,
-          fromDate: `${today}T00:00:00.000Z`,
-          toDate: `${today}T23:59:59.999Z`
+          fromTimestamp: todayStart,
+          toTimestamp: todayEnd
         });
 
         console.log(`  找到 ${messages.length} 条消息`);
 
-        // 分析每条消息
+        // 使用统一检测引擎分析每条消息
         for (const message of messages) {
-          const detected = await this.detectCheckin(message, config.keywords, userMap, today);
-          if (detected) {
-            totalDetected++;
+          const result = await checkinDetector.detectAndSave(message, config, this.db, userMap);
+
+          if (result.success) {
+            totalDetected += result.saved || 0;
+            totalSkipped += result.skipped || 0;
+            console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 天`);
+          } else if (result.reason === 'user_not_found') {
+            console.log(`  ⚠️  未找到用户: ${result.extractedName || result.senderJid}`);
           }
         }
       }
@@ -97,68 +122,11 @@ class AutoCheckinService {
       config.lastRun = new Date().toISOString();
       await this.db.saveAutoCheckinConfig(config);
 
-      console.log(`✅ 打卡检测完成，共识别 ${totalDetected} 条打卡记录`);
+      console.log(`✅ 打卡检测完成，共识别 ${totalDetected} 条打卡记录，跳过 ${totalSkipped} 条已存在记录`);
     } catch (error) {
       console.error('❌ 打卡检测失败:', error);
     } finally {
       this.isRunning = false;
-    }
-  }
-
-  // 检测单条消息是否为打卡
-  async detectCheckin(message, keywords, userMap, date) {
-    try {
-      // 检查消息内容是否包含关键词
-      const content = message.message.toLowerCase();
-      const hasKeyword = keywords.some(keyword => content.includes(keyword.toLowerCase()));
-
-      if (!hasKeyword) {
-        return false;
-      }
-
-      // 获取发送者的WhatsApp ID
-      const whatsappId = message.from.id;
-      const user = userMap.get(whatsappId);
-
-      if (!user) {
-        console.log(`  ⚠️  未找到关联用户: ${whatsappId}`);
-        return false;
-      }
-
-      // 检查今天是否已经打卡
-      const existingCheckins = await this.db.getCheckinRecords({
-        userId: user.id,
-        date: date
-      });
-
-      if (existingCheckins.length > 0) {
-        console.log(`  ℹ️  用户 ${user.name} 今天已打卡，跳过`);
-        return false;
-      }
-
-      // 保存打卡记录
-      await this.db.saveCheckinRecord({
-        userId: user.id,
-        whatsappId: whatsappId,
-        date: date,
-        messageId: message.id,
-        content: message.message,
-        timestamp: message.timestamp,
-        autoDetected: true
-      });
-
-      // 更新用户的读经状态
-      await this.db.updateUserReadingStatus(user.id, date, {
-        completed: true,
-        timestamp: message.timestamp,
-        source: 'whatsapp-auto'
-      });
-
-      console.log(`  ✅ 检测到打卡: ${user.name} (${whatsappId})`);
-      return true;
-    } catch (error) {
-      console.error('  ❌ 检测打卡失败:', error);
-      return false;
     }
   }
 

@@ -67,6 +67,24 @@ async function writeData(users, config) {
   }
 }
 
+/**
+ * 统一时间戳标准化函数
+ * 将各种时间戳格式转换为数字毫秒
+ * @param {number|string|Date} ts - 时间戳
+ * @returns {number|null} 毫秒数或null
+ */
+function normalizeTimestamp(ts) {
+  if (ts === null || ts === undefined) return null;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'string') {
+    const num = Number(ts);
+    if (!Number.isNaN(num) && Number.isFinite(num)) return num;
+  }
+  const date = new Date(ts);
+  const ms = date.getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
 const db = {
   async getUsers() {
     try {
@@ -428,7 +446,7 @@ const db = {
         chatId: message.chatId,
         from: message.from,
         message: message.message,
-        timestamp: message.timestamp || new Date().toISOString(),
+        timestamp: normalizeTimestamp(message.timestamp) ?? Date.now(),
         mentionedUsers: message.mentionedUsers || [],
         raw: message.raw || null
       });
@@ -461,7 +479,7 @@ const db = {
           chatId: m.chatId,
           from: m.from,
           message: m.message,
-          timestamp: m.timestamp || new Date().toISOString(),
+          timestamp: normalizeTimestamp(m.timestamp) ?? Date.now(),
           mentionedUsers: m.mentionedUsers || [],
           raw: m.raw || null
         })));
@@ -488,26 +506,54 @@ const db = {
       const content = await fs.readFile(messagesFile, 'utf-8');
       let messages = JSON.parse(content);
 
+      // 标准化所有消息的时间戳为数字毫秒
+      messages = messages.map(m => ({
+        ...m,
+        timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
+      }));
+
       // 自动过滤24小时外的消息
       const now = Date.now();
       const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      messages = messages.filter(m => m.timestamp >= oneDayAgo);
+      messages = messages.filter(m =>
+        typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
+      );
 
-      // 应用过滤器
+      // 应用过滤器：chatId
       if (filters.chatId) {
         messages = messages.filter(m => m.chatId === filters.chatId);
       }
 
-      if (filters.fromDate) {
-        messages = messages.filter(m => new Date(m.timestamp) >= new Date(filters.fromDate));
+      // 支持时间范围过滤（兼容fromDate/toDate和fromTimestamp/toTimestamp）
+      let fromMs = null;
+      let toMs = null;
+
+      if (filters.fromTimestamp !== undefined) {
+        fromMs = normalizeTimestamp(filters.fromTimestamp);
+      } else if (filters.fromDate) {
+        fromMs = normalizeTimestamp(filters.fromDate);
       }
 
-      if (filters.toDate) {
-        messages = messages.filter(m => new Date(m.timestamp) <= new Date(filters.toDate));
+      if (filters.toTimestamp !== undefined) {
+        toMs = normalizeTimestamp(filters.toTimestamp);
+      } else if (filters.toDate) {
+        toMs = normalizeTimestamp(filters.toDate);
       }
 
+      if (fromMs !== null) {
+        messages = messages.filter(m => m.timestamp >= fromMs);
+      }
+
+      if (toMs !== null) {
+        messages = messages.filter(m => m.timestamp <= toMs);
+      }
+
+      // 限制返回数量（返回最新的N条）
       if (filters.limit) {
-        messages = messages.slice(-filters.limit);
+        const limit = parseInt(filters.limit, 10);
+        if (Number.isFinite(limit) && limit > 0) {
+          messages = messages.slice(-limit);
+        }
       }
 
       return messages;
@@ -527,12 +573,22 @@ const db = {
       }
 
       const content = await fs.readFile(messagesFile, 'utf-8');
-      const messages = JSON.parse(content);
-      const originalCount = messages.length;
+      const rawMessages = JSON.parse(content);
 
+      // 标准化时间戳
+      const messages = rawMessages.map(m => ({
+        ...m,
+        timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
+      }));
+
+      const originalCount = messages.length;
       const now = Date.now();
       const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      const recentMessages = messages.filter(m => m.timestamp >= oneDayAgo);
+
+      // 过滤保留24小时内的消息
+      const recentMessages = messages.filter(m =>
+        typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
+      );
 
       await fs.writeFile(messagesFile, JSON.stringify(recentMessages, null, 2), 'utf-8');
 
