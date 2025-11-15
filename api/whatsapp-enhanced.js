@@ -1324,23 +1324,32 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 按需获取聊天记录（简化版 - 暂时返回空数组）
+  // 按需获取聊天记录
   async fetchMessages(jid, limit = 50, sinceMessageId = null) {
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
     }
 
     try {
-      console.log(`📨 开始按需获取聊天记录: ${jid}, 限制: ${limit}, 起始ID: ${sinceMessageId || '最新'}`);
+      console.log(`📨 开始获取聊天记录: ${jid}, 限制: ${limit}`);
 
-      // 注意：在Baileys v7中，Store API已变更
-      // 当前实现为简化版本，返回空数组
-      // 后续可以根据需要集成实时消息收集功能
-      const messagesArray = [];
+      const messages = await this.sock.fetchMessagesFromWA(jid, limit);
 
-      console.log(`✅ 当前为简化版实现，未收集实时消息，返回 ${messagesArray.length} 条消息`);
+      const messagesArray = messages.map(msg => ({
+        id: msg.key.id,
+        from: {
+          id: msg.key.participant || msg.key.remoteJid,
+          name: msg.pushName || '',
+          pushName: msg.pushName || ''
+        },
+        message: msg.message?.conversation ||
+                 msg.message?.extendedTextMessage?.text ||
+                 '[媒体消息]',
+        timestamp: msg.messageTimestamp ? parseInt(msg.messageTimestamp) * 1000 : Date.now(),
+        chatId: jid
+      }));
 
-      // 记录最后一次获取时间
+      console.log(`✅ 成功获取 ${messagesArray.length} 条消息`);
       await this.markMessagesAsRead(jid, `fetch_${Date.now()}`);
 
       return messagesArray;
