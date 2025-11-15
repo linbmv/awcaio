@@ -1335,6 +1335,11 @@ class EnhancedWhatsAppService {
 
       const history = await this.sock.fetchMessageHistory(limit, jid, sinceMessageId);
 
+      if (!history || !history.messages) {
+        console.log('⚠️ 未获取到消息历史');
+        return [];
+      }
+
       const messagesArray = history.messages.map(msg => ({
         id: msg.key.id,
         from: {
