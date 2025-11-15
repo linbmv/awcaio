@@ -468,6 +468,11 @@ const db = {
       const content = await fs.readFile(messagesFile, 'utf-8');
       let messages = JSON.parse(content);
 
+      // 自动过滤24小时外的消息
+      const now = Date.now();
+      const oneDayAgo = now - 24 * 60 * 60 * 1000;
+      messages = messages.filter(m => m.timestamp >= oneDayAgo);
+
       // 应用过滤器
       if (filters.chatId) {
         messages = messages.filter(m => m.chatId === filters.chatId);
@@ -489,6 +494,35 @@ const db = {
     } catch (error) {
       console.error('获取WhatsApp消息失败:', error);
       return [];
+    }
+  },
+
+  // 清理24小时外的消息
+  async cleanupOldMessages() {
+    try {
+      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+
+      if (!fsSync.existsSync(messagesFile)) {
+        return { success: true, deletedCount: 0 };
+      }
+
+      const content = await fs.readFile(messagesFile, 'utf-8');
+      const messages = JSON.parse(content);
+      const originalCount = messages.length;
+
+      const now = Date.now();
+      const oneDayAgo = now - 24 * 60 * 60 * 1000;
+      const recentMessages = messages.filter(m => m.timestamp >= oneDayAgo);
+
+      await fs.writeFile(messagesFile, JSON.stringify(recentMessages, null, 2), 'utf-8');
+
+      const deletedCount = originalCount - recentMessages.length;
+      console.log(`🗑️ 清理了 ${deletedCount} 条超过24小时的消息`);
+
+      return { success: true, deletedCount };
+    } catch (error) {
+      console.error('清理旧消息失败:', error);
+      return { success: false, error: error.message };
     }
   },
 

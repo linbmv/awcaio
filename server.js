@@ -314,6 +314,13 @@ async function runCronJob() {
             console.error('获取今日读经计划失败:', dailyScrapeError);
         }
 
+        // 清理24小时外的消息
+        try {
+            await dbModule.cleanupOldMessages();
+        } catch (cleanupError) {
+            console.error('清理旧消息失败:', cleanupError);
+        }
+
         await dbModule.updateLastResetTime();
         console.log(`定时任务完成。处理了 ${processedUsers} 个用户，总共 ${users.length} 个用户。`);
 

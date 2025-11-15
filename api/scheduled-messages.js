@@ -38,6 +38,18 @@ export default async (req, res) => {
   }
 
   try {
+    // 仅更新模板（不影响messages）
+    if (method === 'PUT' && req.query?.scope === 'templates') {
+      const config = await loadConfig();
+      const { templates } = req.body || {};
+      if (!Array.isArray(templates)) {
+        return res.status(400).json({ error: 'templates 必须是数组' });
+      }
+      config.templates = templates;
+      await saveConfig(config);
+      return res.json({ success: true, templates: config.templates });
+    }
+
     // GET - 获取所有定期消息和模板
     if (method === 'GET') {
       const config = await loadConfig();

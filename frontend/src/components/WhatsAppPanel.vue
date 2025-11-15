@@ -467,6 +467,14 @@ export default {
 
     const linkUser = async (userId, whatsappContactId) => {
       try {
+        // 简单JID校验以改善用户体验（后端仍会再次校验）
+        const valid = /^[0-9]{6,20}@s\.whatsapp\.net$/.test(whatsappContactId) ||
+                      /^[0-9]{6,20}@c\.us$/.test(whatsappContactId) ||
+                      /^[0-9-]{6,30}@g\.us$/.test(whatsappContactId);
+        if (!valid) {
+          alert('无效的WhatsApp JID格式，请检查（示例：1234567890@s.whatsapp.net 或 1234567890@c.us 或 xxx@g.us）');
+          return;
+        }
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
           method: 'POST',

@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { getAuthHeaders } from '../services/api';
 
 export function useMessageSender() {
   const groups = ref([]);
@@ -33,12 +34,47 @@ export function useMessageSender() {
   };
 
   const loadTemplatesLocal = () => {
-    const saved = localStorage.getItem('whatsapp_templates');
-    templates.value = saved ? JSON.parse(saved) : [];
+    // 从服务端加载共享模板，失败时回退localStorage
+    (async () => {
+      try {
+        const res = await fetch(`${baseURL}/scheduled-messages`, { headers: { ...getAuthHeaders() } });
+        if (res.ok) {
+          const data = await res.json();
+          templates.value = Array.isArray(data.templates) ? data.templates : [];
+          // 同步一份到本地，便于离线回退
+          localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+          return;
+        }
+        // 非200，回退本地
+        const saved = localStorage.getItem('whatsapp_templates');
+        templates.value = saved ? JSON.parse(saved) : [];
+      } catch {
+        const saved = localStorage.getItem('whatsapp_templates');
+        templates.value = saved ? JSON.parse(saved) : [];
+      }
+    })();
   };
 
   const saveTemplatesLocal = () => {
-    localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+    // 同步到服务端（需要管理员凭证），失败则仍保证本地可用
+    (async () => {
+      try {
+        const resp = await fetch(`${baseURL}/scheduled-messages?scope=templates`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          body: JSON.stringify({ templates: templates.value })
+        });
+        if (!resp.ok) {
+          // 无权限或失败，回退到localStorage
+          localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+          return;
+        }
+        // 成功也同步一份本地
+        localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+      } catch {
+        localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+      }
+    })();
   };
 
   const applyTemplate = () => {

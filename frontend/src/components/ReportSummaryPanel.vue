@@ -145,8 +145,8 @@ async function onFetchMessages() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         groupId: selectedGroupId.value,
-        from: fromDate.value,
-        to: toDate.value
+        mode: 'new',
+        limit: 200
       })
     });
     if (!res.ok) throw new Error('拉取失败');
@@ -170,7 +170,7 @@ async function loadMessages() {
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/messages?${params}`);
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
-    messages.value = Array.isArray(data) ? data : [];
+    messages.value = Array.isArray(data?.messages) ? data.messages : [];
   } catch (e) {
     messagesError.value = e.message || '加载消息失败';
   } finally {
@@ -189,7 +189,7 @@ async function loadRecords() {
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params}`);
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
-    records.value = Array.isArray(data) ? data : [];
+    records.value = Array.isArray(data?.records) ? data.records : [];
   } catch (e) {
     recordsError.value = e.message || '加载记录失败';
   } finally {

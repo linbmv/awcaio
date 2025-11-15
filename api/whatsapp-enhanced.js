@@ -286,6 +286,12 @@ class EnhancedWhatsAppService {
           number: senderId.split('@')[0]
         };
 
+        // 提取文本消息
+        const textContent = message.message?.conversation || message.message?.extendedTextMessage?.text || '';
+
+        // 只处理文本消息
+        if (!textContent) continue;
+
         // 保存消息信息
         const messageInfo = {
           id: message.key.id,
@@ -293,13 +299,22 @@ class EnhancedWhatsAppService {
           chatId: jid,
           chatName: isGroup ? '群组' : '私聊',
           isGroup: isGroup,
-          message: message.message?.conversation || message.message?.extendedTextMessage?.text || '',
-          timestamp: new Date(),
+          message: textContent,
+          timestamp: message.messageTimestamp ? parseInt(message.messageTimestamp) * 1000 : Date.now(),
           mentionedUsers: message.message?.extendedTextMessage?.contextInfo?.mentionedJid || []
         };
 
         this.messageHistory.push(messageInfo);
         if (this.messageHistory.length > 1000) this.messageHistory.shift();
+
+        // 保存到数据库
+        try {
+          if (this.dbModule && this.dbModule.saveWhatsAppMessage) {
+            await this.dbModule.saveWhatsAppMessage(messageInfo);
+          }
+        } catch (dbError) {
+          console.warn('保存消息到数据库失败:', dbError.message);
+        }
 
         // 输出消息到日志
         console.log('📨 收到消息:');

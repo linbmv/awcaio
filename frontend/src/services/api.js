@@ -75,4 +75,15 @@ export const apiService = {
   }
 }
 
+// 统一获取鉴权头
+export function getAuthHeaders() {
+  try {
+    const token = localStorage.getItem('appPassword');
+    if (!token) return {};
+    return { Authorization: `Bearer ${token}` };
+  } catch {
+    return {};
+  }
+}
+
 export default apiService

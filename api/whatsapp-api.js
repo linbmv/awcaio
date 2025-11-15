@@ -11,6 +11,15 @@ import whatsappShortService from './whatsapp-short.js';
 // 创建路由器
 const router = express.Router();
 
+// 简单JID校验（最小化安全）
+function isValidJid(jid) {
+  if (typeof jid !== 'string') return false;
+  const individual = /^[0-9]{6,20}@s\.whatsapp\.net$/; // 纯数字@s.whatsapp.net
+  const individualAlt = /^[0-9]{6,20}@c\.us$/;         // 旧格式@c.us
+  const group = /^[0-9-]{6,30}@g\.us$/;                // 群组@g.us（含连字符）
+  return individual.test(jid) || individualAlt.test(jid) || group.test(jid);
+}
+
 // 检查WhatsApp连接状态（增强服务）
 router.get('/status', async (req, res) => {
   try {
@@ -481,6 +490,11 @@ router.post('/link-contact', async (req, res) => {
       return res.status(400).json({ error: '缺少readingUserId或whatsappId参数' });
     }
 
+    // 校验JID格式（最小化防护）
+    if (!isValidJid(whatsappId)) {
+      return res.status(400).json({ error: '无效的WhatsApp JID格式' });
+    }
+
     // 始终保存到数据库（离线也可以关联）
     const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: whatsappId });
 
@@ -572,14 +586,25 @@ router.post('/auto-checkin/config', async (req, res) => {
 // 手动触发拉取消息
 router.post('/auto-checkin/fetch-messages', async (req, res) => {
   try {
-    const { groupId } = req.body;
+    const { groupId, mode = 'new', limit } = req.body;
 
     if (!groupId) {
       return res.status(400).json({ error: '缺少groupId参数' });
     }
 
-    // 拉取消息（这里需要使用enhancedWhatsAppService）
-    const messages = await enhancedWhatsAppService.fetchMessages(groupId, 100);
+    // 检查连接状态
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ success: false, error: 'WhatsApp服务未连接' });
+    }
+
+    // 拉取消息：支持增量模式（默认new），提升实时性与性能
+    let messages = [];
+    const pageSize = Math.min(parseInt(limit || 200, 10) || 200, 500);
+    if (mode === 'new') {
+      messages = await enhancedWhatsAppService.fetchNewMessages(groupId, pageSize);
+    } else {
+      messages = await enhancedWhatsAppService.fetchMessages(groupId, pageSize);
+    }
 
     if (!messages || messages.length === 0) {
       return res.json({ success: true, saved: 0, message: '没有新消息' });
@@ -592,7 +617,8 @@ router.post('/auto-checkin/fetch-messages', async (req, res) => {
       success: true,
       saved: result.saved,
       total: result.total,
-      message: `成功保存 ${result.saved} 条新消息`
+      message: `成功保存 ${result.saved} 条消息`,
+      mode: mode
     });
   } catch (error) {
     console.error('拉取消息失败:', error);
