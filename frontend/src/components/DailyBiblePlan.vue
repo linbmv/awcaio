@@ -57,66 +57,28 @@ export default {
       try {
         const today = new Date()
         const dateStr = today.toISOString().split('T')[0]
+        currentDate.value = dateStr
 
-        // 清理旧日期的缓存
-        if (currentDate.value && currentDate.value !== dateStr) {
-          const oldCacheKey = `daily-plan-${currentDate.value}`
-          const oldTimestampKey = `daily-plan-${currentDate.value}-timestamp`
-          localStorage.removeItem(oldCacheKey)
-          localStorage.removeItem(oldTimestampKey)
-          console.log('已清理旧日期缓存:', currentDate.value)
-        }
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 30000);
 
-        currentDate.value = dateStr // 更新当前日期
+        try {
+          const baseURL = import.meta.env.VITE_API_BASE || '/api';
+          const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
+            signal: controller.signal
+          });
 
-        // 优先从本地缓存读取，立即显示
-        const cachedPlan = localStorage.getItem(`daily-plan-${dateStr}`)
-        if (cachedPlan) {
-          try {
-            readingPlan.value = JSON.parse(cachedPlan)
-            // 如果有缓存数据，立即停止加载状态
-            loading.value = false
-          } catch (e) {
-            console.log('缓存数据解析失败:', e)
+          clearTimeout(timeoutId);
+
+          if (planResponse.ok) {
+            readingPlan.value = await planResponse.json()
+            console.log('读经计划已更新:', dateStr)
           }
-        }
-
-        // 检查缓存时间，如果缓存不超过1小时，则不重新请求
-        const CACHE_MAX_AGE = 60 * 60 * 1000 // 1小时
-        const cacheTimestamp = localStorage.getItem(`daily-plan-${dateStr}-timestamp`)
-        const isCacheValid = cacheTimestamp && (Date.now() - parseInt(cacheTimestamp)) < CACHE_MAX_AGE
-
-        // 如果没有缓存或缓存已过期，则从服务器获取
-        if (!readingPlan.value || !isCacheValid) {
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 30000); // 30秒超时
-
-          try {
-            const baseURL = import.meta.env.VITE_API_BASE || '/api';
-            const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
-              signal: controller.signal
-            });
-
-            clearTimeout(timeoutId);
-
-            if (planResponse.ok) {
-              const freshPlan = await planResponse.json()
-              readingPlan.value = freshPlan
-              // 保存数据和时间戳
-              localStorage.setItem(`daily-plan-${dateStr}`, JSON.stringify(freshPlan))
-              localStorage.setItem(`daily-plan-${dateStr}-timestamp`, Date.now().toString())
-              console.log('数据已从服务器更新:', dateStr)
-            }
-          } catch (error) {
-            if (error.name !== 'AbortError') {
-              console.log('获取数据失败:', error.message)
-            }
-          } finally {
-            loading.value = false
+        } catch (error) {
+          if (error.name !== 'AbortError') {
+            console.error('获取读经计划失败:', error.message)
           }
-        } else {
-          // 缓存有效，不需要请求服务器
-          console.log('使用缓存数据:', dateStr)
+        } finally {
           loading.value = false
         }
       } catch (error) {
