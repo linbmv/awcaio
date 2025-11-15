@@ -200,10 +200,10 @@ export default {
           qrCodeDataURL.value = '';
           stopStatusCheck();
         } else {
-          // 未连接：从本地加载群组（离线可用）
-          await loadGroups();
-          // 不显示二维码，允许用户使用设置
-          showQRCode.value = false;
+          // 未连接：显示二维码并启动连接
+          showQRCode.value = true;
+          await loadQRCode();
+          startStatusCheck();
         }
       } catch (error) {
         console.error('连接检查失败:', error);

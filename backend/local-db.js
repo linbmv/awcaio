@@ -166,19 +166,14 @@ const db = {
 
   // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
-    console.log(`Fetching bible reading plan for ${date}.`);
+    const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
 
-    // 1. Primary Source: Local JSON file
+    // 1. 优先从本地JSON文件读取
     try {
-      const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
-      console.log('Checking local file:', localDataPath);
-      // Check if file exists using fsSync.existsSync
       if (fsSync.existsSync(localDataPath)) {
         const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        // Handle both array format and object with 'data' property format
         const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
-        console.log('Local file loaded, total records:', localData ? localData.length : 0);
-        // 查找匹配日期的数据 (支持多种日期格式: 11-9, 11-09, 2025-11-09)
+
         const dateFormats = [
           date,
           date.replace(/^(\d{4})-(\d{1,2})-(\d{1,2})$/, '$2-$3'),
@@ -186,55 +181,59 @@ const db = {
           date.replace(/^(\d{4})-0?(\d{1})-(\d{2})$/, '$2-$3'),
           date.replace(/^(\d{4})-(\d{2})-0?(\d{1})$/, '$2-$3')
         ];
-        console.log('Trying date formats:', dateFormats);
 
         for (const dateFormat of dateFormats) {
           const localPlan = localData.find(p => p.id === dateFormat || p.date === dateFormat);
           if (localPlan) {
-            console.log('Found matching plan for format:', dateFormat);
-            console.log('Successfully fetched plan from local file.');
             return localPlan;
           }
         }
-        console.log('No matching plan found in local file for date:', date);
-      } else {
-        console.log('Local file does not exist at path:', localDataPath);
       }
     } catch (error) {
-      console.warn('Failed to read from local file:', error.message, error.stack);
+      console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. Fallback Source: Live Scraper with Retries
-    console.log('Falling back to live scraper...');
+    // 2. 本地无数据，从网络获取
+    console.log('本地无数据，从网络获取...');
     let plan = await scraper.getBibleReadingPlanFromWebsite(date);
 
+    if (!plan) {
+      const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
+      if (gistData) {
+        plan = gistData.find(p => p.date === date || p.id === date);
+      }
+    }
+
+    // 3. 获取成功后保存到JSON文件
     if (plan) {
-      console.log('Successfully fetched plan from live website.');
+      try {
+        let allPlans = [];
+        if (fsSync.existsSync(localDataPath)) {
+          const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
+          allPlans = Array.isArray(existing) ? existing : existing.data || [];
+        }
+
+        const exists = allPlans.some(p => (p.id && p.id === plan.id) || (p.date && p.date === plan.date));
+        if (!exists) {
+          allPlans.push(plan);
+          await fs.writeFile(localDataPath, JSON.stringify(allPlans, null, 2), 'utf-8');
+          console.log('✅ 读经计划已保存到本地文件');
+        }
+      } catch (error) {
+        console.error('保存读经计划失败:', error.message);
+      }
       return plan;
     }
 
-    // 3. Fallback Source: Gist URL with Retries
-    console.warn('Live scraper failed. Falling back to Gist URL.');
-    const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
-
-    if (gistData) {
-      const gistPlan = gistData.find(p => p.date === date || p.id === date);
-      if (gistPlan) {
-        console.log('Successfully fetched plan from Gist fallback.');
-        return gistPlan;
-      }
-    }
-
-    console.error('All data sources failed for bible reading plan.');
+    console.error('所有数据源均失败');
     return null;
   },
 
   async getSaintCalendar(date) {
-    console.log(`Fetching saint calendar for ${date}.`);
+    const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
 
-    // 1. Primary Source: Local JSON file
+    // 1. 优先从本地JSON文件读取
     try {
-      const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
       if (fsSync.existsSync(localDataPath)) {
         const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
         const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
@@ -245,37 +244,47 @@ const db = {
         for (const dateFormat of dateFormats) {
           const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
           if (localCalendar) {
-            console.log('Successfully fetched calendar from local file.');
             return localCalendar;
           }
         }
       }
     } catch (error) {
-      console.warn('Failed to read from local file:', error.message);
+      console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. Fallback Source: Live Scraper with Retries
-    console.log('Falling back to live scraper...');
+    // 2. 本地无数据，从网络获取
+    console.log('本地无数据，从网络获取...');
     let calendar = await scraper.getSaintCalendarFromWebsite(date);
 
-    if (calendar) {
-      console.log('Successfully fetched calendar from live website.');
-      return calendar;
-    }
-
-    // 3. Fallback Source: Gist URL with Retries
-    console.warn('Live scraper failed. Falling back to Gist URL.');
-    const gistData = await fetchWithRetry(SAINT_CALENDAR_URL);
-
-    if (gistData) {
-      const gistCalendar = gistData.find(c => c.date === date || c.id === date);
-      if (gistCalendar) {
-        console.log('Successfully fetched calendar from Gist fallback.');
-        return gistCalendar;
+    if (!calendar) {
+      const gistData = await fetchWithRetry(SAINT_CALENDAR_URL);
+      if (gistData) {
+        calendar = gistData.find(c => c.date === date || c.id === date);
       }
     }
 
-    console.error('All data sources failed for saint calendar.');
+    // 3. 获取成功后保存到JSON文件
+    if (calendar) {
+      try {
+        let allCalendars = [];
+        if (fsSync.existsSync(localDataPath)) {
+          const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
+          allCalendars = Array.isArray(existing) ? existing : existing.data || [];
+        }
+
+        const exists = allCalendars.some(c => (c.id && c.id === calendar.id) || (c.date && c.date === calendar.date));
+        if (!exists) {
+          allCalendars.push(calendar);
+          await fs.writeFile(localDataPath, JSON.stringify(allCalendars, null, 2), 'utf-8');
+          console.log('✅ 圣徒日历已保存到本地文件');
+        }
+      } catch (error) {
+        console.error('保存圣徒日历失败:', error.message);
+      }
+      return calendar;
+    }
+
+    console.error('所有数据源均失败');
     return null;
   },
 
