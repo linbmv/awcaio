@@ -1333,9 +1333,9 @@ class EnhancedWhatsAppService {
     try {
       console.log(`📨 开始获取聊天记录: ${jid}, 限制: ${limit}`);
 
-      const messages = await this.sock.fetchMessagesFromWA(jid, limit);
+      const history = await this.sock.fetchMessageHistory(limit, jid, sinceMessageId);
 
-      const messagesArray = messages.map(msg => ({
+      const messagesArray = history.messages.map(msg => ({
         id: msg.key.id,
         from: {
           id: msg.key.participant || msg.key.remoteJid,
