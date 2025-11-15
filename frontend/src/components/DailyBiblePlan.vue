@@ -57,6 +57,16 @@ export default {
       try {
         const today = new Date()
         const dateStr = today.toISOString().split('T')[0]
+
+        // 清理旧日期的缓存
+        if (currentDate.value && currentDate.value !== dateStr) {
+          const oldCacheKey = `daily-plan-${currentDate.value}`
+          const oldTimestampKey = `daily-plan-${currentDate.value}-timestamp`
+          localStorage.removeItem(oldCacheKey)
+          localStorage.removeItem(oldTimestampKey)
+          console.log('已清理旧日期缓存:', currentDate.value)
+        }
+
         currentDate.value = dateStr // 更新当前日期
 
         // 优先从本地缓存读取，立即显示
@@ -71,8 +81,8 @@ export default {
           }
         }
 
-        // 检查缓存时间，如果缓存不超过5分钟，则不重新请求
-        const CACHE_MAX_AGE = 5 * 60 * 1000 // 5分钟
+        // 检查缓存时间，如果缓存不超过1小时，则不重新请求
+        const CACHE_MAX_AGE = 60 * 60 * 1000 // 1小时
         const cacheTimestamp = localStorage.getItem(`daily-plan-${dateStr}-timestamp`)
         const isCacheValid = cacheTimestamp && (Date.now() - parseInt(cacheTimestamp)) < CACHE_MAX_AGE
 
@@ -95,7 +105,7 @@ export default {
               // 保存数据和时间戳
               localStorage.setItem(`daily-plan-${dateStr}`, JSON.stringify(freshPlan))
               localStorage.setItem(`daily-plan-${dateStr}-timestamp`, Date.now().toString())
-              console.log('数据已从服务器更新')
+              console.log('数据已从服务器更新:', dateStr)
             }
           } catch (error) {
             if (error.name !== 'AbortError') {
@@ -106,6 +116,7 @@ export default {
           }
         } else {
           // 缓存有效，不需要请求服务器
+          console.log('使用缓存数据:', dateStr)
           loading.value = false
         }
       } catch (error) {
