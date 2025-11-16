@@ -164,9 +164,10 @@ function parseMessage(message, config = {}) {
  * @param {string} senderJid - 发送者JID
  * @param {string} extractedName - 提取的用户名
  * @param {Map} userMap - 用户映射（JID -> user）
+ * @param {Object} db - 数据库对象 (可选，用于模糊匹配)
  * @returns {Object} { user, mode }
  */
-function resolveUser(senderJid, extractedName, userMap) {
+async function resolveUser(senderJid, extractedName, userMap, db = null) {
   const normalizedSender = normalizeJid(senderJid);
   let found = null;
   let mode = 'self';
@@ -174,11 +175,36 @@ function resolveUser(senderJid, extractedName, userMap) {
   if (extractedName) {
     // 代打卡模式：按姓名查找
     mode = 'proxy';
+
+    // 首先尝试精确匹配
     for (const user of userMap.values()) {
       const candidates = [user.name, user.username, user.nickname].filter(Boolean);
       if (candidates.some(n => String(n).trim() === String(extractedName).trim())) {
         found = user;
         break;
+      }
+    }
+
+    // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配
+    if (!found && db) {
+      try {
+        const allUsers = await db.getUsers();
+        for (const user of allUsers) {
+          if (user.name && user.name.length >= 2) {
+            // 检查extractedName是否是user.name的子串（至少2个连续字符）
+            if (user.name.toLowerCase().includes(extractedName.toLowerCase())) {
+              found = user;
+              break;
+            }
+            // 检查user.name是否是extractedName的子串（至少2个连续字符）
+            if (extractedName.toLowerCase().includes(user.name.toLowerCase())) {
+              found = user;
+              break;
+            }
+          }
+        }
+      } catch (error) {
+        console.warn('模糊匹配用户失败:', error.message);
       }
     }
   } else {
@@ -232,7 +258,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
     }
 
     // 解析用户
-    const { user, mode } = resolveUser(messageObj.from.id, parsed.userName, userMap);
+    const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
     if (!user) {
       return {
         success: false,

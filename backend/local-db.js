@@ -125,8 +125,30 @@ const db = {
   async getUserByName(name) {
     try {
       const data = await readData();
-      // 使用精确但大小写不敏感的比较
-      return data.users.find(u => u.name && u.name.toLowerCase() === name.toLowerCase()) || null;
+
+      // 首先尝试精确匹配（大小写不敏感）
+      const exactMatch = data.users.find(u => u.name && u.name.toLowerCase() === name.toLowerCase());
+      if (exactMatch) {
+        return exactMatch;
+      }
+
+      // 如果精确匹配失败，尝试模糊匹配（至少2个连续字符匹配）
+      if (name && name.length >= 2) {
+        for (const user of data.users) {
+          if (user.name && user.name.length >= 2) {
+            // 检查name是否是user.name的子串（至少2个连续字符）
+            if (user.name.toLowerCase().includes(name.toLowerCase())) {
+              return user;
+            }
+            // 检查user.name是否是name的子串（至少2个连续字符）
+            if (name.toLowerCase().includes(user.name.toLowerCase())) {
+              return user;
+            }
+          }
+        }
+      }
+
+      return null;
     } catch (error) {
       console.error('通过名称获取用户失败:', error);
       return null;
@@ -405,6 +427,22 @@ const db = {
     } catch (error) {
       console.error('获取用户读经状态失败:', error);
       return null;
+    }
+  },
+
+  async _writeToFile(key, content) {
+    try {
+      const tempDir = path.join(__dirname, '..', 'temp');
+      if (!fsSync.existsSync(tempDir)) {
+        fsSync.mkdirSync(tempDir, { recursive: true });
+      }
+      const filePath = path.join(tempDir, `${key}.json`);
+      await fs.writeFile(filePath, content, 'utf8');
+      console.log('文件写入成功:', filePath);
+      return true;
+    } catch (error) {
+      console.error('写入文件失败:', error);
+      return false;
     }
   },
 

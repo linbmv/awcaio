@@ -185,8 +185,8 @@ class ReadingReportParser {
       return result;
     }
 
-    // 检查是否包含天数
-    const daysMatch = prefix.match(/([0-9零一二三四五六七八九十]+)日$/);
+    // 检查是否包含天数（支持"日"和"天"结尾）
+    const daysMatch = prefix.match(/([0-9零一二三四五六七八九十]+)[天日]$/);
     if (daysMatch) {
       const daysStr = daysMatch[1];
       const days = /^\d+$/.test(daysStr) ? parseInt(daysStr) : this.chineseToNumber(daysStr);
@@ -195,7 +195,7 @@ class ReadingReportParser {
       }
 
       // 提取用户名（去掉天数部分）
-      const userName = prefix.replace(/[0-9零一二三四五六七八九十]+日$/, '').trim();
+      const userName = prefix.replace(/[0-9零一二三四五六七八九十]+[天日]$/, '').trim();
       if (userName) {
         result.userName = userName;
         result.isProxy = true;
