@@ -87,7 +87,15 @@
       "Bash(Get-Process:*)",
       "Bash(Get-Date:*)",
       "Bash(Select-Object Id, ProcessName)",
-      "Bash(pnpm run build-frontend)"
+      "Bash(pnpm run build-frontend)",
+      "Bash(Start-Sleep -Seconds 3)",
+      "Bash(Select-String:*)",
+      "Bash(temp_old.vue)",
+      "Bash(python:*)",
+      "Bash(Select-Object Id,ProcessName,StartTime)",
+      "Bash($null)",
+      "Bash(Start-Sleep -Seconds 2)",
+      "Bash(Test-Path:*)"
     ],
     "deny": [],
     "ask": []

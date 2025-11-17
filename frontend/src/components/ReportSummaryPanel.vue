@@ -271,9 +271,23 @@ async function loadUsers() {
 
 // 获取用户名称（从用户关联信息中获取前端用户名称）
 function getUserName(record) {
-  // 通过userId直接查找用户
-  const user = users.value.find(u => u.id === record.userId);
-  return user ? user.name : '未知用户';
+  // 调试：检查users数组和record
+  if (users.value.length === 0) {
+    console.warn('[getUserName] users数组为空');
+  }
+
+  // 通过userId直接查找用户（处理字符串和数字类型不匹配）
+  const user = users.value.find(u => String(u.id) === String(record.userId));
+
+  if (!user) {
+    console.warn('[getUserName] 找不到用户:', {
+      userId: record.userId,
+      usersCount: users.value.length,
+      firstUserId: users.value[0]?.id
+    });
+  }
+
+  return user ? user.name : `未知用户(${record.userId})`;
 }
 
 

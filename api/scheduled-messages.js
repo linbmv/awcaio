@@ -33,8 +33,8 @@ async function saveConfig(config) {
 export default async (req, res) => {
   const { method } = req;
 
-  // 身份验证
-  if (!isAdmin(req)) {
+  // 身份验证（GET请求不需要验证，方便前端读取）
+  if (method !== 'GET' && !isAdmin(req)) {
     return res.status(401).json({ error: '未授权的访问' });
   }
 
@@ -57,8 +57,28 @@ export default async (req, res) => {
       return res.json(config);
     }
 
-    // POST - 创建新消息
+    // POST - 创建新消息或触发任务
     if (method === 'POST') {
+      // 触发任务
+      if (req.query?.action === 'trigger') {
+        const { id } = req.query;
+        if (!id) {
+          return res.status(400).json({ error: '缺少任务ID' });
+        }
+
+        if (global.messageScheduler) {
+          try {
+            await global.messageScheduler.triggerJob(id);
+            return res.json({ success: true, message: '任务已触发' });
+          } catch (error) {
+            return res.status(500).json({ error: error.message });
+          }
+        } else {
+          return res.status(503).json({ error: '调度器未初始化' });
+        }
+      }
+
+      // 创建新消息
       const config = await loadConfig();
       const newMessage = req.body;
 

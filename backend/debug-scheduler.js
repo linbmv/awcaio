@@ -82,9 +82,8 @@ class DebugScheduler {
    * 启动调试器调度
    */
   start() {
-    if (!this.silent) {
-      console.log('🔍 智能调试器调度服务已启动（静默模式）');
-    }
+    // 总是输出启动信息（即使静默模式）
+    console.log('✅ 智能调试器已启动（自动模式）');
 
     // 立即检查一次
     this.checkAndToggleDebug();

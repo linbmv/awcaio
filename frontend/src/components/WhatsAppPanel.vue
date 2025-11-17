@@ -44,6 +44,60 @@
     <div class="main-content">
 
 
+      <!-- 定时任务管理（可折叠） -->
+      <div class="section collapsible">
+        <h3 @click="showScheduledTasks = !showScheduledTasks" class="collapsible-header">
+          ⏰ 定时任务管理 <span class="toggle-icon">{{ showScheduledTasks ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showScheduledTasks" class="scheduled-tasks">
+          <div class="task-controls">
+            <button @click="loadScheduledTasks" class="refresh-btn">
+              🔄 刷新任务列表
+            </button>
+            <button @click="openTaskModal()" class="add-task-btn">
+              + 添加定时任务
+            </button>
+          </div>
+
+          <div class="task-list">
+            <div v-for="task in scheduledTasks" :key="task.id" class="task-item">
+              <div class="task-header">
+                <h4>{{ task.name }}</h4>
+                <div class="task-actions">
+                  <button @click="toggleTask(task)" :class="task.enabled ? 'btn-disable' : 'btn-enable'">
+                    {{ task.enabled ? '禁用' : '启用' }}
+                  </button>
+                  <button @click="openTaskModal(task)" class="btn-edit">编辑</button>
+                  <button @click="triggerTask(task)" class="btn-trigger">立即执行</button>
+                  <button @click="deleteTask(task)" class="btn-delete">删除</button>
+                </div>
+              </div>
+              <div class="task-info">
+                <p><strong>执行时间：</strong>每周{{ weekdayName(task.weekday) }} {{ task.time }}</p>
+                <p><strong>目标群组：</strong>{{ task.recipients?.length || 0 }} 个</p>
+                <p><strong>状态：</strong><span :class="task.enabled ? 'status-enabled' : 'status-disabled'">{{ task.enabled ? '已启用' : '已禁用' }}</span></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 群组ID列表（可折叠） -->
+      <div class="section collapsible">
+        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
+          📋 WhatsApp 群组列表 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showGroupList" class="groups-list">
+          <div v-for="group in groups" :key="group.jid || group.id" class="group-item">
+            <div class="group-info">
+              <h4 class="group-name">{{ group.name || group.subject || '未命名群组' }}</h4>
+              <span class="group-id">{{ group.jid || group.id }}</span>
+            </div>
+            <button @click="copyToClipboard(group.jid || group.id)" class="copy-btn">📋 复制ID</button>
+          </div>
+        </div>
+      </div>
+
       <!-- 用户关联管理（可折叠） -->
       <div class="section collapsible">
         <h3 @click="showUserMapping = !showUserMapping" class="collapsible-header">
@@ -76,6 +130,62 @@
         </div>
       </div>
 
+    </div>
+
+    <!-- 任务编辑模态框 -->
+    <div v-if="showTaskModal" class="modal-overlay" @click="closeTaskModal">
+      <div class="modal-content" @click.stop>
+        <h3>{{ editingTask ? '编辑任务' : '添加新任务' }}</h3>
+
+        <div class="form-group">
+          <label>任务名称：</label>
+          <input v-model="taskForm.name" type="text" placeholder="例如：每日读经计划" class="form-input" />
+        </div>
+
+        <div class="form-group">
+          <label>执行时间：</label>
+          <div class="time-selector">
+            <select v-model="taskForm.weekday" class="form-input">
+              <option :value="'*'">每天</option>
+              <option :value="0">周日</option>
+              <option :value="1">周一</option>
+              <option :value="2">周二</option>
+              <option :value="3">周三</option>
+              <option :value="4">周四</option>
+              <option :value="5">周五</option>
+              <option :value="6">周六</option>
+            </select>
+            <input v-model="taskForm.time" type="time" class="form-input" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>目标群组：</label>
+          <div class="recipients-input">
+            <div v-for="(recipient, index) in taskForm.recipients" :key="index" class="recipient-row">
+              <select v-model="taskForm.recipients[index]" class="group-select">
+                <option value="">选择群组</option>
+                <option v-for="group in groups" :key="group.jid || group.id" :value="group.jid || group.id">
+                  {{ group.name || group.subject || group.jid || group.id }}
+                </option>
+              </select>
+              <button @click="removeRecipient(index)" class="btn-remove" v-if="taskForm.recipients.length > 1">-</button>
+            </div>
+            <button @click="addRecipient" class="btn-small">+ 添加群组</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>消息模板：</label>
+          <textarea v-model="taskForm.template" rows="8" placeholder="输入消息内容" class="form-textarea"></textarea>
+          <p class="hint">支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR}</p>
+        </div>
+
+        <div class="modal-actions">
+          <button @click="saveTask" class="save-btn">保存</button>
+          <button @click="closeTaskModal" class="cancel-btn">取消</button>
+        </div>
+      </div>
     </div>
 
     <!-- 用户关联模态框 -->
@@ -134,6 +244,20 @@ export default {
     const showGroupList = ref(false);
     const showUserMapping = ref(false);
     const showTemplateManager = ref(false);
+    const showScheduledTasks = ref(false);
+
+    // 定时任务相关
+    const scheduledTasks = ref([]);
+    const showTaskModal = ref(false);
+    const editingTask = ref(null);
+    const taskForm = ref({
+      name: '',
+      weekday: '*',
+      time: '09:00',
+      recipients: [''],
+      template: '',
+      enabled: true
+    });
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -242,7 +366,7 @@ export default {
     const loadGroups = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/contacts`);
+        const response = await fetch(`${baseURL}/whatsapp/groups`);
         const result = await response.json();
         groups.value = result.groups || [];
 
@@ -466,6 +590,169 @@ export default {
       return number.slice(0, 4) + ' ' + number.slice(4);
     };
 
+    // 定时任务管理方法
+    const loadScheduledTasks = async () => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/scheduled-messages`);
+        const result = await response.json();
+        scheduledTasks.value = result.messages || [];
+      } catch (error) {
+        console.error('加载定时任务失败:', error);
+        scheduledTasks.value = [];
+      }
+    };
+
+    const openTaskModal = (task = null) => {
+      if (task) {
+        editingTask.value = task;
+        taskForm.value = {
+          name: task.name,
+          weekday: task.weekday,
+          time: task.time,
+          recipients: [...task.recipients],
+          template: task.template,
+          enabled: task.enabled
+        };
+      } else {
+        editingTask.value = null;
+        taskForm.value = {
+          name: '',
+          weekday: '*',
+          time: '09:00',
+          recipients: [''],
+          template: '',
+          enabled: true
+        };
+      }
+      showTaskModal.value = true;
+    };
+
+    const closeTaskModal = () => {
+      showTaskModal.value = false;
+      editingTask.value = null;
+    };
+
+    const saveTask = async () => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const method = editingTask.value ? 'PUT' : 'POST';
+        const url = editingTask.value
+          ? `${baseURL}/scheduled-messages?id=${editingTask.value.id}`
+          : `${baseURL}/scheduled-messages`;
+        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+
+        const response = await fetch(url, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify(taskForm.value)
+        });
+
+        if (response.ok) {
+          await loadScheduledTasks();
+          closeTaskModal();
+          alert(editingTask.value ? '任务已更新' : '任务已创建');
+        }
+      } catch (error) {
+        console.error('保存任务失败:', error);
+        alert('保存任务失败');
+      }
+    };
+
+    const toggleTask = async (task) => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+          },
+          body: JSON.stringify({ ...task, enabled: !task.enabled })
+        });
+
+        if (response.ok) {
+          await loadScheduledTasks();
+        }
+      } catch (error) {
+        console.error('切换任务状态失败:', error);
+      }
+    };
+
+    const triggerTask = async (task) => {
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+        const response = await fetch(`${baseURL}/scheduled-messages?action=trigger&id=${task.id}`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+
+        if (response.ok) {
+          alert('任务已触发执行');
+        } else {
+          const error = await response.json();
+          alert('触发任务失败: ' + (error.error || '未知错误'));
+        }
+      } catch (error) {
+        console.error('触发任务失败:', error);
+        alert('触发任务失败');
+      }
+    };
+
+    const deleteTask = async (task) => {
+      if (!confirm(`确定要删除任务"${task.name}"吗？`)) return;
+
+      try {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
+          method: 'DELETE',
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        });
+
+        if (response.ok) {
+          await loadScheduledTasks();
+          alert('任务已删除');
+        }
+      } catch (error) {
+        console.error('删除任务失败:', error);
+        alert('删除任务失败');
+      }
+    };
+
+    const addRecipient = () => {
+      taskForm.value.recipients.push('');
+    };
+
+    const removeRecipient = (index) => {
+      taskForm.value.recipients.splice(index, 1);
+    };
+
+    const weekdayName = (weekday) => {
+      if (weekday === '*') return '天';
+      const names = ['日', '一', '二', '三', '四', '五', '六'];
+      return names[weekday] || '';
+    };
+
+    const copyToClipboard = async (text) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        alert('已复制到剪贴板');
+      } catch (error) {
+        console.error('复制失败:', error);
+        alert('复制失败');
+      }
+    };
+
 
     // 定时器引用
     let statusCheckInterval = null;
@@ -530,7 +817,8 @@ export default {
           await Promise.all([
             loadGroups(),
             loadUsers(),
-            loadStatistics()
+            loadStatistics(),
+            loadScheduledTasks()
           ]);
           showQRCode.value = false;
         } else {
@@ -538,6 +826,7 @@ export default {
           isConnected.value = false;
           showQRCode.value = true;
           await loadQRCode(); // 重要：获取二维码数据
+          await loadScheduledTasks(); // 加载定时任务（离线也可以管理）
           startQRCodeRefresh(); // 开始二维码自动刷新
           // 开始定时检查
           startStatusCheck();
@@ -573,6 +862,11 @@ export default {
       showGroupList,
       showUserMapping,
       showTemplateManager,
+      showScheduledTasks,
+      scheduledTasks,
+      showTaskModal,
+      editingTask,
+      taskForm,
       connectionStatus,
       connectionText,
       filteredContacts,
@@ -587,7 +881,18 @@ export default {
       loadMessageHistory,
       formatDate,
       formatShortDate,
-      formatPhoneNumber
+      formatPhoneNumber,
+      loadScheduledTasks,
+      openTaskModal,
+      closeTaskModal,
+      saveTask,
+      toggleTask,
+      triggerTask,
+      deleteTask,
+      addRecipient,
+      removeRecipient,
+      weekdayName,
+      copyToClipboard
     };
   }
 };
@@ -1800,6 +2105,160 @@ h2 {
 .cache-time {
   font-size: 11px;
   color: #666;
+}
+
+/* 定时任务管理 */
+.scheduled-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.task-controls {
+  display: flex;
+  gap: 15px;
+}
+
+.add-task-btn {
+  padding: 10px 15px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.add-task-btn:hover {
+  background: #218838;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.task-item {
+  background: #f8f9fa;
+  padding: 15px;
+  border-radius: 8px;
+  border-left: 4px solid #007bff;
+}
+
+.task-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.task-header h4 {
+  margin: 0;
+  color: #2c3e50;
+}
+
+.task-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-disable, .btn-enable, .btn-edit, .btn-trigger, .btn-delete {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.btn-disable {
+  background: #ffc107;
+  color: #000;
+}
+
+.btn-enable {
+  background: #28a745;
+  color: white;
+}
+
+.btn-edit {
+  background: #007bff;
+  color: white;
+}
+
+.btn-trigger {
+  background: #17a2b8;
+  color: white;
+}
+
+.btn-delete {
+  background: #dc3545;
+  color: white;
+}
+
+.task-info p {
+  margin: 5px 0;
+  font-size: 14px;
+  color: #555;
+}
+
+.status-enabled {
+  color: #28a745;
+  font-weight: bold;
+}
+
+.status-disabled {
+  color: #dc3545;
+  font-weight: bold;
+}
+
+.time-selector {
+  display: flex;
+  gap: 10px;
+}
+
+.recipients-input {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recipient-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.btn-remove {
+  padding: 6px 12px;
+  background: #dc3545;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.btn-small {
+  padding: 6px 12px;
+  background: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.copy-btn {
+  padding: 8px 12px;
+  background: #17a2b8;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.copy-btn:hover {
+  background: #138496;
 }
 
 /* 消息历史记录 */

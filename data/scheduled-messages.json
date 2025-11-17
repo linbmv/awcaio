@@ -1,6 +1,36 @@
 {
   "messages": [
     {
+      "id": "daily-reading-plan",
+      "enabled": false,
+      "name": "每日读经计划",
+      "weekday": "*",
+      "time": "04:01",
+      "timezone": "Asia/Shanghai",
+      "recipients": [
+        "120363402186536633@g.us"
+      ],
+      "template": "{READING}",
+      "variables": {
+        "includeDailyPlan": true
+      }
+    },
+    {
+      "id": "daily-saint-calendar",
+      "enabled": false,
+      "name": "圣徒日历",
+      "weekday": "*",
+      "time": "04:02",
+      "timezone": "Asia/Shanghai",
+      "recipients": [
+        "120363402186536633@g.us"
+      ],
+      "template": "{SAINT}",
+      "variables": {
+        "includeDailyPlan": true
+      }
+    },
+    {
       "id": "weekly-meeting",
       "enabled": false,
       "name": "每周查经聚会通知",
@@ -8,14 +38,12 @@
       "time": "10:00",
       "timezone": "Asia/Shanghai",
       "recipients": [
-        "${WHATSAPP_GROUP_1}",
-        "${WHATSAPP_GROUP_2}",
-        "${WHATSAPP_GROUP_3}"
+        "120363402186536633@g.us"
       ],
       "template": "亲爱的弟兄姐妹们，\n\n{DATE}周{WEEKDAY}晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
       "variables": {
-        "startDate": "2025-01-13",
         "startChapter": 24,
+        "sentCount": 0,
         "meetingDay": "五"
       }
     }

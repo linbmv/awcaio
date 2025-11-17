@@ -104,12 +104,14 @@ class MessageScheduler {
   }
 
   // 替换模板变量
-  async replaceTemplateVariables(template, variables = {}) {
-    const weeksFromStart = variables.startDate ?
-      this.calculateWeeksFromStart(variables.startDate) : 0;
-    const nextDate = variables.startDate ?
-      this.calculateNextDate(variables.startDate, weeksFromStart + 1) : new Date();
-    const currentChapter = (variables.startChapter || 1) + weeksFromStart;
+  async replaceTemplateVariables(template, variables = {}, messageId = null) {
+    const sentCount = variables.sentCount || 0;
+    const currentChapter = (variables.startChapter || 1) + sentCount;
+
+    // 计算下次发送日期（基于当前日期）
+    const now = new Date();
+    const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    const nextDate = new Date(beijingTime);
 
     let result = template;
     result = result.replace(/{DATE}/g, this.formatDateChinese(nextDate));
@@ -119,9 +121,33 @@ class MessageScheduler {
 
     // 支持读经计划和圣徒日历
     if (variables.includeDailyPlan && this.dbModule) {
-      const today = new Date().toISOString().split('T')[0];
-      const reading = await this.dbModule.getBibleReadingPlan(today);
-      const calendar = await this.dbModule.getSaintCalendar(today);
+      // 使用北京时间（UTC+8）
+      const now = new Date();
+      const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+      const today = beijingTime.toISOString().split('T')[0];
+
+      // 检查数据库是否有当天数据
+      let reading = await this.dbModule.getBibleReadingPlan(today);
+      let calendar = await this.dbModule.getSaintCalendar(today);
+
+      // 如果数据不存在或日期不匹配，触发数据获取
+      if (!reading || !calendar || reading.date !== today || calendar.date !== today) {
+        console.log(`⚠️ 数据库缺少 ${today} 的数据，正在获取最新数据...`);
+        try {
+          const fetch = (await import('node-fetch')).default;
+          const response = await fetch('http://localhost:3001/api/test-cron', { method: 'POST' });
+          if (response.ok) {
+            console.log(`✅ 已成功获取并存储 ${today} 的数据`);
+            // 重新查询数据库
+            reading = await this.dbModule.getBibleReadingPlan(today);
+            calendar = await this.dbModule.getSaintCalendar(today);
+          } else {
+            console.error(`❌ 获取数据失败: ${response.status}`);
+          }
+        } catch (error) {
+          console.error(`❌ 触发数据获取失败:`, error.message);
+        }
+      }
 
       result = result.replace(/{READING}/g, reading?.content?.replace('{YEAR}', new Date().getFullYear()) || '');
       result = result.replace(/{SAINT}/g, calendar?.content || '');
@@ -213,6 +239,13 @@ class MessageScheduler {
             console.error(`❌ 发送失败 (${groupId}):`, error.message);
           }
         }
+      }
+
+      // 发送成功后更新 sentCount
+      if (variables.startChapter !== undefined) {
+        variables.sentCount = (variables.sentCount || 0) + 1;
+        await this.saveConfig(this.config);
+        console.log(`📊 已更新发送次数: ${variables.sentCount}`);
       }
     } catch (error) {
       console.error(`❌ 执行定时任务失败 (${message.id}):`, error.message);
