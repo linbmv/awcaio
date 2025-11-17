@@ -480,21 +480,53 @@ class EnhancedWhatsAppService {
         return;
       }
 
-      const record = {
-        userId: user.id,
-        userName: user.name,
-        whatsappId: senderId,
-        date: targetDate,
-        messageId: messageId,
-        content: message,
-        timestamp: timestamp,
-        autoDetected: true,
-        source: source
-      };
-      await db.saveCheckinRecord(record);
-      await db.updateUserReadingStatus(user.id, targetDate, { completed: true, timestamp, source: `whatsapp-auto-${source}` });
+      // 使用 readingReportParser 解析消息以获取天数
+      let daysCount = 1; // 默认为1天
+      if (this.readingReportParser) {
+        const report = this.readingReportParser.parseMessage(message);
+        if (report && report.days) {
+          daysCount = report.days;
+        }
+      }
 
-      console.log(`[自动打卡分析 - ${source}] 成功为用户 ${user.name} (${user.id}) 创建了 ${targetDate} 的打卡记录`);
+      // 为每一天创建打卡记录（支持多天打卡）
+      for (let i = 0; i < daysCount; i++) {
+        const date = new Date(timestamp);
+        date.setDate(date.getDate() - i);
+        const dateStr = date.toISOString().split('T')[0];
+
+        // 检查是否已存在该日期的打卡记录
+        const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: dateStr });
+        if (existingCheckins.length > 0) {
+          console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 在 ${dateStr} 已有打卡记录，跳过`);
+          continue;
+        }
+
+        const record = {
+          userId: user.id,
+          userName: user.name,
+          whatsappId: senderId,
+          date: dateStr,
+          messageId: messageId,
+          content: message,
+          timestamp: timestamp,
+          autoDetected: true,
+          source: source
+        };
+        await db.saveCheckinRecord(record);
+        await db.updateUserReadingStatus(user.id, dateStr, { completed: true, timestamp, source: `whatsapp-auto-${source}` });
+
+        console.log(`[自动打卡分析 - ${source}] 为用户 ${user.name} 创建了 ${dateStr} 的打卡记录 (第${i+1}/${daysCount}天)`);
+      }
+
+      // 更新用户的 unreadDays
+      if (user.unreadDays > 0) {
+        const newUnreadDays = Math.max(0, user.unreadDays - daysCount);
+        await db.updateUser(user.id, { unreadDays: newUnreadDays, isRead: newUnreadDays === 0 });
+        console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 的未读天数从 ${user.unreadDays} 更新为 ${newUnreadDays} (处理了${daysCount}天)`);
+      }
+
+      console.log(`[自动打卡分析 - ${source}] 成功为用户 ${user.name} (${user.id}) 处理了 ${daysCount} 天打卡记录`);
 
     } catch (error) {
       console.error(`❌ [自动打卡分析 - ${source}] 处理失败:`, error);
@@ -585,70 +617,22 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法 (按未读天数分组)');
+    console.log('📊 调用 generateAndSendStatistic 方法 (仅批量分析, 不自动发送)');
     try {
-      // 1. 核心流程: 先执行批量补录
+      // 1. 核心流程: 执行批量补录
       await this.processBatchCheckins(groupId, Date.now());
 
-      // 2. 获取所有用户
-      const users = await db.getUsers();
-      const today = new Date().toISOString().split('T')[0];
+      // 2. 更新批量处理状态 (记录本次分析时间)
+      await db.updateBatchProcessState({
+        lastReportMessageId: null,
+        lastReportTimestamp: Date.now()
+      });
+      console.log('[批量处理] 已更新处理状态锚点 (仅分析, 未发送)');
 
-      // 3. 获取今日已打卡ID
-      const todaysCheckins = await db.getCheckinRecords({ date: today });
-      const checkedInUserIds = new Set(todaysCheckins.map(r => r.userId));
-
-      // 4. 筛选出所有未读且未冻结的用户
-      const unreadUsers = users.filter(u => !u.frozen && !checkedInUserIds.has(u.id));
-
-      // 5. 按未读天数对用户进行分组
-      const unreadByDays = unreadUsers.reduce((acc, user) => {
-        const days = user.unreadDays || 1;
-        if (!acc[days]) {
-          acc[days] = [];
-        }
-        acc[days].push(user);
-        return acc;
-      }, {});
-
-      let message = '';
-      const allMentionedJids = new Set();
-      let hasContent = false;
-
-      // 6. 按天数从大到小排序并生成报告
-      const sortedDays = Object.keys(unreadByDays).sort((a, b) => a - b);
-
-      for (const days of sortedDays) {
-        const usersInGroup = unreadByDays[days];
-        if (usersInGroup.length > 0) {
-          hasContent = true;
-          const { text, mentionedJids } = this.buildNamesAndMentionsForUsers(usersInGroup, groupId);
-          message += `${text}\n${days}日未读\n\n`;
-          mentionedJids.forEach(jid => allMentionedJids.add(jid));
-        }
-      }
-
-      if (!hasContent) {
-          message = '🎉 所有人都已完成今日读经！';
-      }
-
-      // 7. 发送消息
-      const finalJids = [...allMentionedJids];
-      const sentMessage = await this.sendMessage(groupId, message.trim(), 3, 60000, finalJids);
-      console.log(`✅ 群组统计 (按天数分组, 携带 ${finalJids.length} 个@mention) 已发送`);
-
-      // 8. 更新批量处理状态
-      if (sentMessage && sentMessage.key) {
-        const newTimestamp = sentMessage.messageTimestamp ? parseInt(sentMessage.messageTimestamp) * 1000 : Date.now();
-        await db.updateBatchProcessState({
-          lastReportMessageId: sentMessage.key.id,
-          lastReportTimestamp: newTimestamp
-        });
-        console.log('[批量处理] 已更新处理状态锚点。');
-      }
+      console.log('✅ 批量分析完成，数据已更新。管理员可手动发送统计报告。');
 
     } catch (error) {
-      console.error('发送统计失败:', error);
+      console.error('批量分析失败:', error);
       throw error;
     }
   }

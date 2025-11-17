@@ -1,22 +1,18 @@
 <template>
-  <!-- Route-only pages (e.g., Message Sender) -->
-  <router-view v-if="isMessageSender" />
+  <!-- Route-only pages (e.g., Message Sender, Admin) -->
+  <router-view v-if="isStandaloneRoute" />
 
   <!-- Login modal - shown first if not authenticated -->
   <LoginModal
-    v-if="!isMessageSender"
+    v-if="!isStandaloneRoute"
     :show="!isAuthenticated"
     @login="handleLogin"
   />
 
   <!-- Main app - shown only after authentication -->
-  <div v-if="isAuthenticated && !isMessageSender" class="container">
+  <div v-if="isAuthenticated && !isStandaloneRoute" class="container">
     <!-- 头部 -->
     <header>
-      <button class="admin-btn header-btn" @click="showAdminPanel = true" title="管理">
-        <i class="fas fa-cog"></i>
-        <span class="btn-text">设置</span>
-      </button>
       <h1>泛亚中文读经</h1>
     </header>
 
@@ -50,48 +46,6 @@
       </div>
     </div>
 
-    <!-- 管理面板模态框 -->
-    <div v-if="showAdminPanel" class="modal-overlay" @click="showAdminPanel = false">
-      <div class="modal-content" @click.stop>
-        <div class="modal-header">
-          <h3>管理面板</h3>
-          <button class="close-btn" @click="showAdminPanel = false">&times;</button>
-        </div>
-
-        <div class="modal-body">
-          <!-- 选项卡导航 -->
-          <div class="tab-nav">
-            <button
-              :class="['tab-btn', { active: activeTab === 'whatsapp' }]"
-              @click="activeTab = 'whatsapp'"
-            >
-              WhatsApp
-            </button>
-            <button
-              :class="['tab-btn', { active: activeTab === 'scheduled' }]"
-              @click="activeTab = 'scheduled'"
-            >
-              定期消息
-            </button>
-            <button
-              :class="['tab-btn', { active: activeTab === 'reading' }]"
-              @click="activeTab = 'reading'"
-            >
-              报告汇总
-            </button>
-          </div>
-
-          <!-- WhatsApp管理面板 -->
-          <WhatsAppPanel v-show="activeTab === 'whatsapp'" />
-
-          <!-- 定期消息管理面板 -->
-          <ScheduledMessagesPanel v-show="activeTab === 'scheduled'" :adminSecret="storedPassword" />
-
-          <!-- 报告汇总面板 -->
-          <ReportSummaryPanel v-show="activeTab === 'reading'" />
-        </div>
-      </div>
-    </div>
 
     <!-- 添加用户模态框 -->
     <AddUserModal
@@ -125,9 +79,6 @@ import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
-import WhatsAppPanel from './components/WhatsAppPanel.vue'
-import ScheduledMessagesPanel from './components/ScheduledMessagesPanel.vue'
-import ReportSummaryPanel from './components/ReportSummaryPanel.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
@@ -135,7 +86,7 @@ const userStore = useUserStore()
 
 // Authentication state
 const route = useRoute()
-const isMessageSender = computed(() => route.name === 'message-sender')
+const isStandaloneRoute = computed(() => ['message-sender', 'admin'].includes(route.name))
 
 const isAuthenticated = ref(false)
 const storedPassword = ref(localStorage.getItem('appPassword') || '')
@@ -143,8 +94,6 @@ const storedPassword = ref(localStorage.getItem('appPassword') || '')
 // 状态
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
-const showAdminPanel = ref(false)
-const activeTab = ref('whatsapp')
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
@@ -485,58 +434,5 @@ function showSuccess(message) {
   padding: 20px;
 }
 
-/* 选项卡导航 */
-.tab-nav {
-  display: flex;
-  border-bottom: 2px solid #eee;
-  margin-bottom: 20px;
-}
 
-.tab-btn {
-  flex: 1;
-  padding: 12px 20px;
-  border: none;
-  background: none;
-  color: #666;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  border-bottom: 3px solid transparent;
-}
-
-.tab-btn:hover {
-  background: #f8f9fa;
-  color: #2c3e50;
-}
-
-.tab-btn.active {
-  color: #3498db;
-  border-bottom-color: #3498db;
-  background: #f8f9fa;
-}
-
-/* 设置按钮在头部的样式 */
-.header-btn {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 10;
-  padding: 8px 12px;
-  background: rgba(255, 255, 255, 0.9);
-  border: none;
-  border-radius: 6px;
-  color: #2c3e50;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
-}
-
-.header-btn:hover {
-  background: #fff;
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.15);
-}
-
-.header-btn .btn-text {
-  margin-left: 5px;
-}
 </style>

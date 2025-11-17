@@ -10,12 +10,12 @@
         <input
           v-model="adminSecret"
           type="password"
-          placeholder="请输入管理员密钥 (默认: 123456)"
+          placeholder="请输入管理员密钥 (默认: admin123)"
           @keyup.enter="login"
         />
       </div>
       <button @click="login" class="login-btn">登录</button>
-      <p class="hint">提示: 默认管理员密钥为 123456</p>
+      <p class="hint">提示: 默认管理员密钥为 admin123</p>
     </div>
 
     <!-- 管理功能区域 -->

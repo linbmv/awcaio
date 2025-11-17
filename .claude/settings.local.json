@@ -85,7 +85,9 @@
       "Bash(git config:*)",
       "Bash(echo:*)",
       "Bash(Get-Process:*)",
-      "Bash(Get-Date:*)"
+      "Bash(Get-Date:*)",
+      "Bash(Select-Object Id, ProcessName)",
+      "Bash(pnpm run build-frontend)"
     ],
     "deny": [],
     "ask": []

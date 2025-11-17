@@ -3,15 +3,16 @@ import path from 'path';
 
 const configPath = path.join(process.cwd(), 'data', 'scheduled-messages.json');
 
-// 身份验证
+// 身份验证 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
 function isAdmin(req) {
-  const secret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD;
+  const adminSecret = process.env.ADMIN_SECRET;
+  const appPassword = process.env.APP_PASSWORD;
   const authHeader = req.headers['authorization'];
 
   if (!authHeader) return false;
 
   const token = authHeader.replace('Bearer ', '');
-  return token === secret;
+  return token === adminSecret || token === appPassword;
 }
 
 // 读取配置

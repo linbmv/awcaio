@@ -1,9 +1,12 @@
 import { db } from '../_lib/db.js';
 
 export default async function handler(req, res) {
-  // 验证管理员权限
+  // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
   const authHeader = req.headers['authorization'];
-  if (authHeader !== `Bearer ${process.env.ADMIN_SECRET}`) {
+  const adminSecret = process.env.ADMIN_SECRET;
+  const appPassword = process.env.APP_PASSWORD;
+
+  if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
     return res.status(401).json({ error: '未授权的访问' });
   }
 

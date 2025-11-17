@@ -1,6 +1,52 @@
 <template>
   <div class="scheduled-messages-panel">
-    <h3>定期消息管理</h3>
+    <h3>消息管理</h3>
+
+    <!-- 即时发送消息区域 -->
+    <div class="instant-send-section">
+      <h4>即时发送消息</h4>
+      <div class="instant-send-form">
+        <div class="form-group">
+          <label>消息内容：</label>
+          <textarea v-model="instantMessage.content" rows="6" placeholder="输入要发送的消息内容"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label>接收群组：</label>
+          <div class="recipients-input">
+            <div v-for="(recipient, index) in instantMessage.recipients" :key="index" class="recipient-row">
+              <select
+                v-model="instantMessage.recipients[index]"
+                class="group-select"
+                @change="updateRecipientType(index, 'instant')"
+              >
+                <option value="">选择群组或输入自定义ID</option>
+                <option v-for="group in groups" :key="group.jid" :value="group.jid">
+                  {{ group.name || group.subject || group.jid }}
+                </option>
+                <option value="custom">输入自定义ID或环境变量</option>
+              </select>
+              <input
+                v-if="isCustomRecipient(index, 'instant')"
+                v-model="instantMessage.recipients[index]"
+                type="text"
+                placeholder="输入群组ID或环境变量 ${WHATSAPP_GROUP_1}"
+              />
+              <button @click="removeInstantRecipient(index)" class="btn-remove" v-if="instantMessage.recipients.length > 1">-</button>
+            </div>
+            <button @click="addInstantRecipient" class="btn-small">+ 添加群组</button>
+          </div>
+          <p class="hint">支持选择群组或输入具体的群组ID、环境变量（如：${WHATSAPP_GROUP_1}）</p>
+        </div>
+
+        <button @click="sendInstantMessage" class="btn-send-instant" :disabled="!instantMessage.content || !instantMessage.recipients[0]">
+          发送即时消息
+        </button>
+      </div>
+    </div>
+
+    <!-- 分隔线 -->
+    <div class="divider"></div>
 
     <!-- 消息列表 -->
     <div class="messages-list">
@@ -25,7 +71,7 @@
     </div>
 
     <!-- 添加新消息按钮 -->
-    <button @click="showAddModal = true" class="btn-add">+ 添加新消息</button>
+    <button @click="showAddModal = true" class="btn-add">+ 添加定时消息</button>
 
     <!-- 编辑/添加消息模态框 -->
     <div v-if="showAddModal || editingMessage" class="modal-overlay" @click.self="closeModal">
@@ -56,15 +102,29 @@
         <div class="form-group">
           <label>接收群组：</label>
           <div class="recipients-input">
-            <input
-              v-for="(recipient, index) in formData.recipients"
-              :key="index"
-              v-model="formData.recipients[index]"
-              type="text"
-              placeholder="群组ID或环境变量 ${WHATSAPP_GROUP_1}"
-            />
+            <div v-for="(recipient, index) in formData.recipients" :key="index" class="recipient-row">
+              <select
+                v-model="formData.recipients[index]"
+                class="group-select"
+                @change="updateRecipientType(index, 'scheduled')"
+              >
+                <option value="">选择群组或输入自定义ID</option>
+                <option v-for="group in groups" :key="group.jid" :value="group.jid">
+                  {{ group.name || group.subject || group.jid }}
+                </option>
+                <option value="custom">输入自定义ID或环境变量</option>
+              </select>
+              <input
+                v-if="isCustomRecipient(index, 'scheduled')"
+                v-model="formData.recipients[index]"
+                type="text"
+                placeholder="输入群组ID或环境变量 ${WHATSAPP_GROUP_1}"
+              />
+              <button @click="removeRecipient(index)" class="btn-remove" v-if="formData.recipients.length > 1">-</button>
+            </div>
             <button @click="addRecipient" class="btn-small">+ 添加群组</button>
           </div>
+          <p class="hint">支持选择群组或输入具体的群组ID、环境变量（如：${WHATSAPP_GROUP_1}）</p>
         </div>
 
         <div class="form-group">
@@ -73,8 +133,23 @@
             <option value="">选择预设模板...</option>
             <option v-for="tpl in templates" :key="tpl.id" :value="tpl.id">{{ tpl.name }}</option>
           </select>
-          <textarea v-model="formData.template" rows="8" placeholder="输入消息内容，支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR}"></textarea>
-          <p class="hint">支持的变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR}</p>
+          <textarea v-model="formData.template" rows="10" placeholder="输入消息内容，支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR} {MEETING_DAY}"></textarea>
+          <div class="template-hints">
+            <p class="hint">支持的变量：</p>
+            <ul class="variable-list">
+              <li><code>{DATE}</code> - 当前日期（如：11月16日）</li>
+              <li><code>{WEEKDAY}</code> - 星期（如：周六）</li>
+              <li><code>{CHAPTER}</code> - 根据起始日期和章节自动计算的章节号</li>
+              <li><code>{YEAR}</code> - 年份（如：2025）</li>
+              <li><code>{MEETING_DAY}</code> - 聚会日（如：周五）</li>
+            </ul>
+          </div>
+          <div class="template-example">
+            <p class="hint">示例模板：</p>
+            <p class="example-text">各位弟兄姐妹平安！</p>
+            <p class="example-text">{DATE} {WEEKDAY} 读经: {CHAPTER}章</p>
+            <p class="example-text">请于周{MEETING_DAY}前完成</p>
+          </div>
         </div>
 
         <div class="form-group">
@@ -83,14 +158,17 @@
             <div class="variable-item">
               <label>起始日期：</label>
               <input v-model="formData.variables.startDate" type="date" />
+              <small class="hint">用于计算章节进度的起始日期</small>
             </div>
             <div class="variable-item">
               <label>起始章节：</label>
-              <input v-model.number="formData.variables.startChapter" type="number" />
+              <input v-model.number="formData.variables.startChapter" type="number" min="1" />
+              <small class="hint">从第几章开始计算</small>
             </div>
             <div class="variable-item">
               <label>聚会日：</label>
               <input v-model="formData.variables.meetingDay" type="text" placeholder="例如：五" />
+              <small class="hint">用于显示的聚会日（如"周五聚会"）</small>
             </div>
           </div>
         </div>
@@ -117,6 +195,7 @@ export default {
     return {
       messages: [],
       templates: [],
+      groups: [], // 添加群组列表
       showAddModal: false,
       editingMessage: null,
       selectedTemplate: '',
@@ -131,11 +210,16 @@ export default {
           startChapter: 1,
           meetingDay: '五'
         }
+      },
+      instantMessage: {
+        content: '',
+        recipients: ['']
       }
     };
   },
   mounted() {
     this.loadMessages();
+    this.loadGroups();
   },
   methods: {
     async loadMessages() {
@@ -150,6 +234,20 @@ export default {
         this.templates = data.templates || [];
       } catch (error) {
         alert('加载消息失败：' + error.message);
+      }
+    },
+    async loadGroups() {
+      try {
+        const response = await fetch('/api/whatsapp/contacts', {
+          headers: {
+            'Authorization': `Bearer ${this.adminSecret}`
+          }
+        });
+        const data = await response.json();
+        this.groups = data.groups || [];
+      } catch (error) {
+        console.error('加载群组失败：', error);
+        // 如果加载群组失败，继续运行，不影响其他功能
       }
     },
     weekdayName(day) {
@@ -229,8 +327,23 @@ export default {
     addRecipient() {
       this.formData.recipients.push('');
     },
+    removeRecipient(index) {
+      if (this.formData.recipients.length > 1) {
+        this.formData.recipients.splice(index, 1);
+      }
+    },
     async saveMessage() {
       try {
+        // 处理自定义输入的接收者，确保不会保存'custom'值
+        const processedRecipients = this.formData.recipients.map(recipient => {
+          return recipient === 'custom' ? '' : recipient;
+        }).filter(recipient => recipient.trim() !== '');
+
+        if (processedRecipients.length === 0) {
+          alert('请至少选择一个有效的接收群组');
+          return;
+        }
+
         const method = this.editingMessage ? 'PUT' : 'POST';
         const url = this.editingMessage
           ? `/api/scheduled-messages?id=${this.editingMessage.id}`
@@ -244,6 +357,7 @@ export default {
           },
           body: JSON.stringify({
             ...this.formData,
+            recipients: processedRecipients, // 使用处理后的接收者列表
             enabled: this.editingMessage ? this.editingMessage.enabled : false,
             timezone: 'Asia/Shanghai'
           })
@@ -257,6 +371,79 @@ export default {
       } catch (error) {
         alert('保存失败：' + error.message);
       }
+    },
+    addInstantRecipient() {
+      this.instantMessage.recipients.push('');
+    },
+    removeInstantRecipient(index) {
+      if (this.instantMessage.recipients.length > 1) {
+        this.instantMessage.recipients.splice(index, 1);
+      }
+    },
+    async sendInstantMessage() {
+      if (!this.instantMessage.content || !this.instantMessage.recipients[0]) {
+        alert('请填写消息内容和接收群组');
+        return;
+      }
+
+      // 处理自定义输入的接收者，确保不会发送'custom'值
+      const processedRecipients = this.instantMessage.recipients.map(recipient => {
+        return recipient === 'custom' ? '' : recipient;
+      }).filter(recipient => recipient.trim() !== '');
+
+      if (processedRecipients.length === 0) {
+        alert('请至少选择一个有效的接收群组');
+        return;
+      }
+
+      try {
+        const response = await fetch('/api/instant-message/send-instant-message', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${this.adminSecret}`
+          },
+          body: JSON.stringify({
+            content: this.instantMessage.content,
+            recipients: processedRecipients
+          })
+        });
+
+        if (response.ok) {
+          alert('消息已发送');
+          // 清空输入
+          this.instantMessage.content = '';
+          this.instantMessage.recipients = [''];
+        } else {
+          const result = await response.json();
+          alert('发送失败：' + (result.error || '未知错误'));
+        }
+      } catch (error) {
+        alert('发送失败：' + error.message);
+      }
+    },
+    updateRecipientType(index, type) {
+      if (type === 'instant') {
+        if (this.instantMessage.recipients[index] === 'custom') {
+          // 如果选择了"自定义"，临时设置为空字符串，稍后用户会输入
+          this.instantMessage.recipients[index] = '';
+        }
+      } else if (type === 'scheduled') {
+        if (this.formData.recipients[index] === 'custom') {
+          // 如果选择了"自定义"，临时设置为空字符串，稍后用户会输入
+          this.formData.recipients[index] = '';
+        }
+      }
+    },
+    isCustomRecipient(index, type) {
+      if (type === 'instant') {
+        return this.instantMessage.recipients[index] === '' ||
+               !this.groups.some(group => group.jid === this.instantMessage.recipients[index]);
+      } else if (type === 'scheduled') {
+        return this.formData.recipients[index] === '' ||
+               !this.groups.some(group => group.jid === this.formData.recipients[index]);
+      }
+      return false;
     },
     closeModal() {
       this.showAddModal = false;
@@ -282,6 +469,144 @@ export default {
 <style scoped>
 .scheduled-messages-panel {
   padding: 20px;
+}
+
+.instant-send-section {
+  background: #f8f9fa;
+  border: 1px solid #e9ecef;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 30px;
+}
+
+.instant-send-section h4 {
+  margin-top: 0;
+  margin-bottom: 15px;
+  color: #2c3e50;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.instant-send-form {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.btn-send-instant {
+  padding: 12px 20px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+  align-self: flex-start;
+  transition: background-color 0.2s;
+}
+
+.btn-send-instant:hover:not(:disabled) {
+  background: #218838;
+}
+
+.btn-send-instant:disabled {
+  background: #6c757d;
+  cursor: not-allowed;
+}
+
+.divider {
+  height: 1px;
+  background: #e9ecef;
+  margin: 30px 0;
+}
+
+.recipients-input {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recipient-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.recipient-row input {
+  flex: 1;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.group-select {
+  flex: 1;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  background: white;
+  cursor: pointer;
+}
+
+.btn-remove {
+  padding: 8px 10px;
+  background: #f44336;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  min-width: 30px;
+}
+
+.btn-remove:hover {
+  background: #d32f2f;
+}
+
+.btn-small {
+  padding: 8px 12px;
+  background: #2196F3;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  align-self: flex-start;
+}
+
+.btn-small:hover {
+  background: #1976D2;
+}
+
+.hint {
+  font-size: 12px;
+  color: #666;
+  margin-top: 5px;
+  margin-bottom: 10px;
+}
+
+.form-group {
+  margin-bottom: 15px;
+}
+
+.form-group label {
+  display: block;
+  margin-bottom: 8px;
+  font-weight: bold;
+  color: #2c3e50;
+}
+
+.form-group textarea {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  font-family: Arial, sans-serif;
+  resize: vertical;
 }
 
 .messages-list {
@@ -369,19 +694,8 @@ export default {
   overflow-y: auto;
 }
 
-.form-group {
-  margin-bottom: 20px;
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: 8px;
-  font-weight: bold;
-}
-
 .form-group input,
-.form-group select,
-.form-group textarea {
+.form-group select {
   width: 100%;
   padding: 10px;
   border: 1px solid #ddd;
@@ -397,16 +711,6 @@ export default {
 .time-selector select,
 .time-selector input {
   flex: 1;
-}
-
-.recipients-input {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.template-selector {
-  margin-bottom: 10px;
 }
 
 .variables-config {
@@ -425,10 +729,42 @@ export default {
   margin: 0;
 }
 
-.hint {
+.template-hints {
+  margin-top: 10px;
+}
+
+.variable-list {
+  margin: 5px 0 10px 20px;
+  padding: 0;
   font-size: 12px;
-  color: #666;
-  margin-top: 5px;
+  color: #555;
+}
+
+.variable-list li {
+  margin-bottom: 5px;
+  line-height: 1.4;
+}
+
+.variable-list code {
+  background: #f0f0f0;
+  padding: 2px 4px;
+  border-radius: 3px;
+  font-family: monospace;
+}
+
+.template-example {
+  margin-top: 10px;
+  padding: 10px;
+  background: #f9f9f9;
+  border-left: 3px solid #2196F3;
+  border-radius: 4px;
+}
+
+.example-text {
+  margin: 3px 0;
+  font-size: 13px;
+  color: #444;
+  font-style: italic;
 }
 
 .modal-actions {
@@ -455,15 +791,5 @@ export default {
   border: none;
   border-radius: 4px;
   cursor: pointer;
-}
-
-.btn-small {
-  padding: 8px 12px;
-  background: #2196F3;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
 }
 </style>

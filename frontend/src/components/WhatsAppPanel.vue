@@ -43,25 +43,6 @@
     <!-- 主要功能区域 -->
     <div class="main-content">
 
-      <!-- 消息发送（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showMessageSender = !showMessageSender" class="collapsible-header">
-          ✉️ 消息发送 <span class="toggle-icon">{{ showMessageSender ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showMessageSender">
-          <MessageSender />
-        </div>
-      </div>
-
-      <!-- 报告汇总（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showReportSummary = !showReportSummary" class="collapsible-header">
-          📊 报告汇总 <span class="toggle-icon">{{ showReportSummary ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showReportSummary">
-          <ReportSummaryPanel />
-        </div>
-      </div>
 
       <!-- 用户关联管理（可折叠） -->
       <div class="section collapsible">
@@ -126,14 +107,10 @@
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
-import MessageSender from '../views/MessageSender.vue';
-import ReportSummaryPanel from './ReportSummaryPanel.vue';
 
 export default {
   name: 'WhatsAppPanel',
   components: {
-    MessageSender,
-    ReportSummaryPanel
   },
   setup() {
     // 状态
@@ -149,11 +126,6 @@ export default {
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
     const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
 
-    // 群组消息发送状态
-    const selectedGroupIds = ref([]);
-    const messageToSend = ref('');
-    const selectedTemplate = ref('');
-
     // 消息历史记录
     const messageHistory = ref([]);
     const selectedHistoryGroupId = ref('');
@@ -162,22 +134,6 @@ export default {
     const showGroupList = ref(false);
     const showUserMapping = ref(false);
     const showTemplateManager = ref(false);
-    const showMessageSender = ref(true);
-    const showReportSummary = ref(true);
-
-    // 模板管理
-    const templates = ref([]);
-    const showTemplateModal = ref(false);
-    const editingTemplate = ref(null);
-    const templateForm = ref({
-      name: '',
-      content: '',
-      weeklySchedule: Array.from({ length: 7 }, (_, i) => ({
-        day: i === 6 ? 0 : i + 1,
-        book: '出埃及记',
-        chapter: 24 + i
-      }))
-    });
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -325,131 +281,6 @@ export default {
       }
     };
 
-    // 加载模板
-    const loadTemplates = () => {
-      const saved = localStorage.getItem('whatsapp_templates');
-      templates.value = saved ? JSON.parse(saved) : [];
-    };
-
-    // 保存模板
-    const saveTemplates = () => {
-      localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
-    };
-
-    // 应用消息模板
-    const applyTemplate = () => {
-      if (!selectedTemplate.value) return;
-
-      const template = templates.value.find(t => t.id === selectedTemplate.value);
-      if (!template) return;
-
-      const today = new Date();
-      const dayOfWeek = today.getDay();
-      const schedule = template.weeklySchedule.find(s => s.day === dayOfWeek);
-
-      let content = template.content;
-      content = content.replace(/\{date\}/g, `${today.getMonth() + 1}月${today.getDate()}日`);
-      content = content.replace(/\{book\}/g, schedule?.book || '');
-      content = content.replace(/\{chapter\}/g, schedule?.chapter || '');
-      content = content.replace(/\{weekday\}/g, ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dayOfWeek]);
-
-      messageToSend.value = content;
-    };
-
-    // 打开模板编辑器
-    const openTemplateEditor = (template = null) => {
-      if (template) {
-        editingTemplate.value = template.id;
-        templateForm.value = JSON.parse(JSON.stringify(template));
-      } else {
-        editingTemplate.value = null;
-        templateForm.value = {
-          name: '',
-          content: '',
-          weeklySchedule: Array.from({ length: 7 }, (_, i) => ({
-            day: i === 6 ? 0 : i + 1,
-            book: '出埃及记',
-            chapter: 24 + i
-          }))
-        };
-      }
-      showTemplateModal.value = true;
-    };
-
-    // 保存模板
-    const saveTemplate = () => {
-      if (!templateForm.value.name.trim() || !templateForm.value.content.trim()) {
-        alert('请填写模板名称和内容');
-        return;
-      }
-
-      if (editingTemplate.value) {
-        const index = templates.value.findIndex(t => t.id === editingTemplate.value);
-        if (index !== -1) {
-          templates.value[index] = { ...templateForm.value, id: editingTemplate.value };
-        }
-      } else {
-        templates.value.push({ ...templateForm.value, id: Date.now().toString() });
-      }
-
-      saveTemplates();
-      showTemplateModal.value = false;
-    };
-
-    // 删除模板
-    const deleteTemplate = (id) => {
-      if (!confirm('确定要删除这个模板吗？')) return;
-      templates.value = templates.value.filter(t => t.id !== id);
-      saveTemplates();
-    };
-
-    // 发送消息到多个群组
-    const sendMessageToGroups = async () => {
-      try {
-        if (selectedGroupIds.value.length === 0 || !messageToSend.value.trim()) {
-          alert('请选择群组并输入消息内容');
-          return;
-        }
-
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        let successCount = 0;
-        let failCount = 0;
-
-        for (const groupId of selectedGroupIds.value) {
-          try {
-            const response = await fetch(`${baseURL}/whatsapp/send`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                to: groupId,
-                message: messageToSend.value
-              })
-            });
-
-            if (response.ok) {
-              successCount++;
-            } else {
-              failCount++;
-            }
-
-            // 每条消息之间延迟1秒，避免被限流
-            await new Promise(resolve => setTimeout(resolve, 1000));
-          } catch (error) {
-            failCount++;
-          }
-        }
-
-        alert(`发送完成！\n成功: ${successCount} 个群组\n失败: ${failCount} 个群组`);
-        if (successCount > 0) {
-          messageToSend.value = '';
-          selectedGroupIds.value = [];
-          selectedTemplate.value = '';
-        }
-      } catch (error) {
-        console.error('发送消息失败:', error);
-        alert('发送失败，请检查网络连接');
-      }
-    };
 
 
     const openMappingModal = (user) => {
@@ -687,7 +518,6 @@ export default {
 
     // 初始化
     onMounted(async () => {
-      loadTemplates();
 
       // 检查连接状态
       try {
@@ -738,37 +568,23 @@ export default {
       showQRCode,
       qrCodeDataURL,
       cacheInfo,
-      selectedGroupIds,
-      messageToSend,
-      selectedTemplate,
       messageHistory,
       selectedHistoryGroupId,
       showGroupList,
       showUserMapping,
       showTemplateManager,
-      showMessageSender,
-      showReportSummary,
-      templates,
-      showTemplateModal,
-      editingTemplate,
-      templateForm,
       connectionStatus,
       connectionText,
       filteredContacts,
       connectWhatsApp,
       refreshConnection,
       resetAndReconnect,
-      applyTemplate,
-      sendMessageToGroups,
       openMappingModal,
       closeMappingModal,
       linkUser,
       unlinkUser,
       refreshUserMapping,
       loadMessageHistory,
-      openTemplateEditor,
-      saveTemplate,
-      deleteTemplate,
       formatDate,
       formatShortDate,
       formatPhoneNumber

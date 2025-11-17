@@ -81,7 +81,7 @@ function normalizeJid(input) {
 function hasKeyword(text, config) {
   const keywords = Array.isArray(config?.keywords) && config.keywords.length > 0
     ? config.keywords
-    : ['读经完成', '打卡', '已读'];  // 移除过于宽泛的"完成"
+    : ['读经完成', '补读完成', '打卡', '已读'];
   const lower = text.toLowerCase();
   return keywords.some(k => lower.includes(String(k).toLowerCase()));
 }
@@ -119,10 +119,10 @@ function parseMessage(message, config = {}) {
     }
   }
 
-  // 提取"读经完成"前的内容
-  const match = text.match(/^(.+?)读经完成/);
+  // 提取"读经完成"或"补读完成"前的内容
+  const match = text.match(/^(.+?)(读经完成|补读完成)/);
   if (!match) {
-    return result; // 只有"读经完成"，自己当天
+    return result; // 只有"读经完成"或"补读完成"，自己当天
   }
 
   let prefix = match[1].trim();
@@ -259,14 +259,6 @@ async function detectAndSave(messageObj, config, db, userMap) {
 
     // 解析用户
     const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
-    if (!user) {
-      return {
-        success: false,
-        reason: 'user_not_found',
-        extractedName: parsed.userName,
-        senderJid: messageObj.from.id
-      };
-    }
 
     // 确定基准日期
     const baseDate = parsed.date || toISODate(messageObj.timestamp || Date.now());
@@ -282,18 +274,23 @@ async function detectAndSave(messageObj, config, db, userMap) {
       date.setDate(date.getDate() - i);
       const dateStr = date.toISOString().split('T')[0];
 
-      // 检查是否已存在打卡记录
-      const existing = await db.getCheckinRecords({ userId: user.id, date: dateStr });
-      if (existing && existing.length > 0) {
-        skipped++;
-        results.push({ date: dateStr, saved: false, reason: 'exists' });
-        continue;
+      // 如果找到了用户，检查是否已存在打卡记录
+      if (user) {
+        const existing = await db.getCheckinRecords({ userId: user.id, date: dateStr });
+        if (existing && existing.length > 0) {
+          skipped++;
+          results.push({ date: dateStr, saved: false, reason: 'exists' });
+          continue;
+        }
       }
 
-      // 保存打卡记录
+      // 保存打卡记录（即使用户未关联也保存）
       await db.saveCheckinRecord({
-        userId: user.id,
-        whatsappId: messageObj.from.id,
+        userId: user?.id || null,
+        userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null, // 使用WhatsApp显示名称作为后备
+        // 规范化保存JID，避免大小写/格式差异造成重复
+        whatsappId: normalizeJid(messageObj.from.id),
+        chatId: messageObj.chatId || null,
         date: dateStr,
         messageId: messageObj.id,
         content: messageObj.message,
@@ -302,12 +299,14 @@ async function detectAndSave(messageObj, config, db, userMap) {
         source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
       });
 
-      // 更新读经状态（使用 is_read 字段保持一致性）
-      await db.updateUserReadingStatus(user.id, dateStr, {
-        is_read: true,
-        read_time: new Date(normalizeTimestamp(messageObj.timestamp) ?? Date.now()).toISOString(),
-        source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
-      });
+      // 只有找到用户时才更新读经状态
+      if (user) {
+        await db.updateUserReadingStatus(user.id, dateStr, {
+          completed: true,
+          timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+          source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
+        });
+      }
 
       saved++;
       results.push({ date: dateStr, saved: true });
@@ -315,8 +314,8 @@ async function detectAndSave(messageObj, config, db, userMap) {
 
     return {
       success: true,
-      userId: user.id,
-      userName: user.name,
+      userId: user?.id || null,
+      userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null,
       mode,
       days,
       saved,

@@ -14,10 +14,11 @@ const router = express.Router();
 // 简单JID校验（最小化安全）
 function isValidJid(jid) {
   if (typeof jid !== 'string') return false;
-  const individual = /^[0-9]{6,20}@s\.whatsapp\.net$/; // 纯数字@s.whatsapp.net
-  const individualAlt = /^[0-9]{6,20}@c\.us$/;         // 旧格式@c.us
-  const group = /^[0-9-]{6,30}@g\.us$/;                // 群组@g.us（含连字符）
-  return individual.test(jid) || individualAlt.test(jid) || group.test(jid);
+  const individual = /^[0-9]{6,20}@s\.whatsapp\.net$/;
+  const individualAlt = /^[0-9]{6,20}@c\.us$/;
+  const group = /^[0-9-]{6,30}@g\.us$/;
+  const lid = /^[0-9-]{6,30}@lid$/; // 添加对 @lid 的支持
+  return individual.test(jid) || individualAlt.test(jid) || group.test(jid) || lid.test(jid);
 }
 
 // 检查WhatsApp连接状态（增强服务）
@@ -216,6 +217,10 @@ router.post('/send', async (req, res) => {
 
     if (!to || !message) {
       return res.status(400).json({ error: '缺少to或message参数' });
+    }
+
+    if (!isValidJid(to)) {
+      return res.status(400).json({ error: '无效的WhatsApp JID格式' });
     }
 
     console.log('📤 API收到发送请求:', { to, messageLength: message.length });
@@ -671,7 +676,8 @@ router.post('/auto-checkin/detect', async (req, res) => {
 
         await db.saveCheckinRecord({
           userId: user.id,
-          whatsappId: whatsappId,
+          userName: user.name,
+          whatsappId: normalizeJid(whatsappId),
           date: targetDate,
           messageId: message.id,
           content: message.message,
@@ -703,13 +709,16 @@ router.post('/auto-checkin/detect', async (req, res) => {
 // 获取打卡记录
 router.get('/auto-checkin/records', async (req, res) => {
   try {
-    const { userId, date, fromDate, toDate } = req.query;
+    const { userId, date, fromDate, toDate, whatsappId, chatId, sourceType } = req.query;
 
     const filters = {};
     if (userId) filters.userId = userId;
     if (date) filters.date = date;
     if (fromDate) filters.fromDate = fromDate;
     if (toDate) filters.toDate = toDate;
+    if (whatsappId) filters.whatsappId = whatsappId;
+    if (chatId) filters.chatId = chatId;
+    if (sourceType) filters.sourceType = sourceType;
 
     const records = await db.getCheckinRecords(filters);
 
@@ -736,6 +745,88 @@ router.get('/auto-checkin/messages', async (req, res) => {
     res.json({ success: true, messages, total: messages.length });
   } catch (error) {
     console.error('获取消息失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 切换打卡记录锁定状态
+router.post('/auto-checkin/toggle-lock', async (req, res) => {
+  try {
+    const { groupId, whatsappId, date, locked } = req.body;
+
+    if (!whatsappId || !date || typeof locked !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        error: '缺少必需参数：whatsappId, date, locked'
+      });
+    }
+
+    // 原位更新锁定状态，避免重复写入
+    const result = await db.updateCheckinRecordLock(whatsappId, date, locked);
+    if (!result.success) {
+      const status = result.error === 'no_records' ? 404 : 500;
+      return res.status(status).json({ success: false, error: result.error || '更新失败' });
+    }
+    res.json({ success: true, message: `打卡记录锁定状态已${locked ? '设置' : '取消'}`, updated: result.updated });
+  } catch (error) {
+    console.error('切换打卡记录锁定状态失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 更新打卡记录（将自动统计结果写入最终统计报告）
+router.post('/auto-checkin/update-records', async (req, res) => {
+  try {
+    const { groupId, fromDate, toDate, records } = req.body;
+
+    if (!groupId || !fromDate || !toDate || !Array.isArray(records)) {
+      return res.status(400).json({
+        success: false,
+        error: '缺少必需参数：groupId, fromDate, toDate, records'
+      });
+    }
+
+    // 批量保存打卡记录，跳过已锁定的记录
+    let savedCount = 0;
+    let skippedCount = 0;
+
+    for (const record of records) {
+      // 检查是否已有相同日期和whatsappId的记录，并且是否被锁定
+      const existingRecords = await db.getCheckinRecords({
+        whatsappId: record.whatsappId || null,
+        date: record.date
+      });
+
+      // 如果存在已锁定的记录，则跳过
+      if (existingRecords.length > 0 && existingRecords[0].locked) {
+        skippedCount++;
+        continue;
+      }
+
+      // 保存打卡记录到数据库
+      await db.saveCheckinRecord({
+        userId: record.userId || null,
+        userName: record.userName || null,
+        whatsappId: record.whatsappId || null,
+        date: record.date,
+        messageId: record.messageId || record.id,
+        content: record.content || null,
+        timestamp: record.timestamp,
+        autoDetected: record.autoDetected ?? false,
+        locked: existingRecords.length > 0 ? existingRecords[0].locked : false // 保留原有锁定状态
+      });
+
+      savedCount++;
+    }
+
+    res.json({
+      success: true,
+      message: `成功更新 ${savedCount} 条打卡记录，跳过 ${skippedCount} 条已锁定记录`,
+      updated: savedCount,
+      skipped: skippedCount
+    });
+  } catch (error) {
+    console.error('更新打卡记录失败:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

@@ -550,13 +550,6 @@ const db = {
         timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
       }));
 
-      // 自动过滤24小时外的消息
-      const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      messages = messages.filter(m =>
-        typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
-      );
-
       // 应用过滤器：chatId
       if (filters.chatId) {
         messages = messages.filter(m => m.chatId === filters.chatId);
@@ -578,12 +571,23 @@ const db = {
         toMs = normalizeTimestamp(filters.toDate);
       }
 
-      if (fromMs !== null) {
-        messages = messages.filter(m => m.timestamp >= fromMs);
-      }
+      // 如果指定了时间范围，则跳过24小时过滤；否则应用24小时过滤
+      if (fromMs !== null || toMs !== null) {
+        // 使用指定的时间范围过滤
+        if (fromMs !== null) {
+          messages = messages.filter(m => m.timestamp >= fromMs);
+        }
 
-      if (toMs !== null) {
-        messages = messages.filter(m => m.timestamp <= toMs);
+        if (toMs !== null) {
+          messages = messages.filter(m => m.timestamp <= toMs);
+        }
+      } else {
+        // 未指定时间范围时，应用24小时过滤
+        const now = Date.now();
+        const oneDayAgo = now - 24 * 60 * 60 * 1000;
+        messages = messages.filter(m =>
+          typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
+        );
       }
 
       // 限制返回数量（返回最新的N条）
@@ -651,19 +655,27 @@ const db = {
         checkins = JSON.parse(content);
       }
 
+      const checkinId = record.id || Date.now().toString();
       checkins.push({
-        id: record.id || Date.now().toString(),
+        id: checkinId,
         userId: record.userId,
+        // 保留当时的用户名称快照（用于后续展示，即使用户改名也能还原）
+        userName: record.userName || null,
         whatsappId: record.whatsappId,
         date: record.date,
         messageId: record.messageId,
         content: record.content,
-        timestamp: record.timestamp || new Date().toISOString(),
-        autoDetected: record.autoDetected || false
+        // 选填: 群组ID（若存在）
+        chatId: record.chatId || null,
+        timestamp: record.timestamp || Date.now(),
+        autoDetected: record.autoDetected || false,
+        // 记录来源（如 whatsapp-auto / whatsapp-auto-proxy / manual 等）
+        source: record.source || (record.autoDetected ? 'whatsapp-auto' : 'manual'),
+        locked: record.locked || false  // 添加locked字段
       });
 
       await fs.writeFile(checkinsFile, JSON.stringify(checkins, null, 2), 'utf-8');
-      return { success: true, checkinId: record.id };
+      return { success: true, checkinId };
     } catch (error) {
       console.error('保存打卡记录失败:', error);
       throw error;
@@ -686,6 +698,14 @@ const db = {
         checkins = checkins.filter(c => c.userId === filters.userId);
       }
 
+      if (filters.whatsappId) {
+        checkins = checkins.filter(c => c.whatsappId === filters.whatsappId);
+      }
+
+      if (filters.chatId) {
+        checkins = checkins.filter(c => c.chatId === filters.chatId);
+      }
+
       if (filters.date) {
         checkins = checkins.filter(c => c.date === filters.date);
       }
@@ -696,6 +716,13 @@ const db = {
 
       if (filters.toDate) {
         checkins = checkins.filter(c => c.date <= filters.toDate);
+      }
+
+      // 来源类型过滤：auto | manual
+      if (filters.sourceType === 'auto') {
+        checkins = checkins.filter(c => c.autoDetected === true || String(c.source || '').startsWith('whatsapp-auto'));
+      } else if (filters.sourceType === 'manual') {
+        checkins = checkins.filter(c => c.autoDetected !== true && !String(c.source || '').startsWith('whatsapp-auto'));
       }
 
       return checkins;
@@ -758,6 +785,72 @@ const db = {
   async updateBatchProcessState(state) {
     const filePath = path.join(__dirname, '..', 'data', 'batch-process-state.json');
     await fs.writeFile(filePath, JSON.stringify(state, null, 2), 'utf-8');
+  },
+
+  // 清除所有打卡记录的锁定状态（在每日重置时调用）
+  async clearCheckinRecordLocks() {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+
+      if (!fsSync.existsSync(checkinsFile)) {
+        return { success: true, cleared: 0 };
+      }
+
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      const checkins = JSON.parse(content);
+
+      // 重置所有记录的锁定状态
+      let updatedCount = 0;
+      const updatedCheckins = checkins.map(checkin => {
+        if (checkin.locked) {
+          updatedCount++;
+          return {
+            ...checkin,
+            locked: false
+          };
+        }
+        return checkin;
+      });
+
+      if (updatedCount > 0) {
+        await fs.writeFile(checkinsFile, JSON.stringify(updatedCheckins, null, 2), 'utf-8');
+      }
+
+      return { success: true, cleared: updatedCount };
+    } catch (error) {
+      console.error('清除打卡记录锁定状态失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  // 原位更新指定用户某日的锁定状态，避免重复写入
+  async updateCheckinRecordLock(whatsappId, date, locked) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+      if (!fsSync.existsSync(checkinsFile)) {
+        return { success: false, error: 'no_records' };
+      }
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      const checkins = JSON.parse(content);
+
+      let updated = 0;
+      const updatedCheckins = checkins.map(c => {
+        if (c.whatsappId === whatsappId && c.date === date) {
+          updated++;
+          return { ...c, locked };
+        }
+        return c;
+      });
+
+      if (updated > 0) {
+        await fs.writeFile(checkinsFile, JSON.stringify(updatedCheckins, null, 2), 'utf-8');
+      }
+
+      return { success: true, updated };
+    } catch (error) {
+      console.error('更新打卡记录锁定状态失败:', error);
+      return { success: false, error: error.message };
+    }
   }
 };
 

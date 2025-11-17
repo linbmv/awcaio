@@ -1,0 +1,8 @@
+{
+  "watch": [
+    "api",
+    "backend",
+    "server.js"
+  ],
+  "ext": "js,json,mjs"
+}

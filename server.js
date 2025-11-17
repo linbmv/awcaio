@@ -328,6 +328,8 @@ async function runCronJob() {
             console.error('清理旧消息失败:', cleanupError);
         }
 
+        // 清除所有打卡记录的锁定状态（临时锁定，仅持续到每日重置）
+        await dbModule.clearCheckinRecordLocks();
         await dbModule.updateLastResetTime();
         console.log(`定时任务完成。处理了 ${processedUsers} 个用户，总共 ${users.length} 个用户。`);
 
@@ -608,10 +610,12 @@ app.post('/api/user-reading-status', async (req, res) => {
 
 // 管理员内容管理API
 app.post('/api/admin/content', async (req, res) => {
-    // 验证管理员权限
+    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
     const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
-    if (authHeader !== `Bearer ${adminSecret}`) {
+    const adminSecret = process.env.ADMIN_SECRET;
+    const appPassword = process.env.APP_PASSWORD;
+
+    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -637,10 +641,12 @@ app.post('/api/admin/content', async (req, res) => {
 
 // 管理员获取一周读经计划并保存到数据库
 app.post('/api/admin/week-plan', async (req, res) => {
-    // 验证管理员权限
+    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
     const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
-    if (authHeader !== `Bearer ${adminSecret}`) {
+    const adminSecret = process.env.ADMIN_SECRET;
+    const appPassword = process.env.APP_PASSWORD;
+
+    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -667,10 +673,12 @@ app.post('/api/admin/week-plan', async (req, res) => {
 
 // 管理员获取一周读经计划并保存到数据库
 app.post('/api/admin/week-plan', async (req, res) => {
-    // 验证管理员权限
+    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
     const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
-    if (authHeader !== `Bearer ${adminSecret}`) {
+    const adminSecret = process.env.ADMIN_SECRET;
+    const appPassword = process.env.APP_PASSWORD;
+
+    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -697,10 +705,12 @@ app.post('/api/admin/week-plan', async (req, res) => {
 
 // 管理员获取全年读经计划并保存到数据库
 app.post('/api/admin/full-year-plan', async (req, res) => {
-    // 验证管理员权限
+    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
     const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
-    if (authHeader !== `Bearer ${adminSecret}`) {
+    const adminSecret = process.env.ADMIN_SECRET;
+    const appPassword = process.env.APP_PASSWORD;
+
+    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -739,11 +749,19 @@ app.post('/api/send-daily-plan', async (req, res) => {
             process.env.WHATSAPP_GROUP_3
         ].filter(Boolean);
 
-        const message = `${data?.content || ''}\n\n${calendar?.content || ''}`;
+        const year = new Date().getFullYear();
+        const planContent = data?.content?.replace('{YEAR}', year) || '';
+        const calendarContent = calendar?.content || '';
         const results = [];
 
         for (const groupId of groups) {
-            await service.sendMessage(groupId, message);
+            if (planContent) {
+                await service.sendMessage(groupId, planContent);
+                await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
+            }
+            if (calendarContent) {
+                await service.sendMessage(groupId, calendarContent);
+            }
             results.push({ groupId, status: 'success' });
         }
 
@@ -755,10 +773,12 @@ app.post('/api/send-daily-plan', async (req, res) => {
 });
 
 app.get('/api/admin/content', async (req, res) => {
-    // 验证管理员权限
+    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
     const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET || process.env.APP_PASSWORD || 'admin123';
-    if (authHeader !== `Bearer ${adminSecret}`) {
+    const adminSecret = process.env.ADMIN_SECRET;
+    const appPassword = process.env.APP_PASSWORD;
+
+    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
         return res.status(401).json({ error: '未授权的访问' });
     }
 
@@ -788,6 +808,10 @@ app.get('/api/scheduled-messages', scheduledMessagesHandler.default);
 app.post('/api/scheduled-messages', scheduledMessagesHandler.default);
 app.put('/api/scheduled-messages', scheduledMessagesHandler.default);
 app.delete('/api/scheduled-messages', scheduledMessagesHandler.default);
+
+// 即时消息API
+const instantMessageHandler = await import('./api/instant-message.js');
+app.use('/api/instant-message', instantMessageHandler.default);
 
 // 手动触发消息 API
 const triggerMessageHandler = await import('./api/trigger-message.js');
