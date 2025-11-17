@@ -9,7 +9,7 @@ const routes = [
     component: MessageSender,
   },
   {
-    path: '/admin',
+    path: '/lh',
     name: 'admin',
     component: AdminPage,
     meta: { requiresAuth: true, layout: 'standalone' },

@@ -93,7 +93,7 @@
               @click="selectedKey = keyFromRecord(r)"
             >
               <td>{{ getUserName(r) }}</td>
-              <td>{{ getSenderDisplayName(r.whatsappId) || r.whatsappId }}</td>
+              <td>{{ getSenderDisplayName(r.whatsappId) || r.whatsappId.split('@')[0] }}</td>
               <td>{{ r.date }}</td>
               <td>{{ formatTimestamp(r.timestamp) }}</td>
               <td>
@@ -271,13 +271,9 @@ async function loadUsers() {
 
 // 获取用户名称（从用户关联信息中获取前端用户名称）
 function getUserName(record) {
-  if (record.userName) {
-    return record.userName; // 如果记录中已经有用户名，则直接返回（优先使用保存的用户名）
-  }
-
-  // 通过whatsappId查找关联的用户信息（作为后备机制）
-  const user = users.value.find(u => u.whatsapp_contact_id === record.whatsappId);
-  return user ? user.name : (record.whatsappId || '-');
+  // 通过userId直接查找用户
+  const user = users.value.find(u => u.id === record.userId);
+  return user ? user.name : '未知用户';
 }
 
 
