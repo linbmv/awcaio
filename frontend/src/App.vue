@@ -2,15 +2,8 @@
   <!-- Route-only pages (e.g., Message Sender, Admin) -->
   <router-view v-if="isStandaloneRoute" />
 
-  <!-- Login modal - shown first if not authenticated -->
-  <LoginModal
-    v-if="!isStandaloneRoute"
-    :show="!isAuthenticated"
-    @login="handleLogin"
-  />
-
-  <!-- Main app - shown only after authentication -->
-  <div v-if="isAuthenticated && !isStandaloneRoute" class="container">
+  <!-- Main app - always shown for non-standalone routes -->
+  <div v-if="!isStandaloneRoute" class="container">
     <!-- 头部 -->
     <header>
       <h1>泛亚中文读经</h1>
@@ -78,18 +71,14 @@ import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
-import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/userStore'
 import apiService from './services/api'
 
 const userStore = useUserStore()
 
-// Authentication state
+// Route state
 const route = useRoute()
 const isStandaloneRoute = computed(() => ['message-sender', 'admin'].includes(route.name))
-
-const isAuthenticated = ref(false)
-const storedPassword = ref(localStorage.getItem('appPassword') || '')
 
 // 状态
 const showAddUserModal = ref(false)
@@ -98,29 +87,9 @@ const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
 
-// 检查本地存储的密码
+// 加载用户数据
 onMounted(async () => {
-  const storedPassword = localStorage.getItem('appPassword')
-  console.log('[认证] 检查本地密码:', storedPassword ? '已保存' : '未保存')
-
-  if (storedPassword) {
-    // 如果有存储的密码，直接验证
-    console.log('[认证] 验证本地密码...')
-    const isValid = await verifyPassword(storedPassword)
-    if (isValid) {
-      console.log('[认证] 验证成功，自动登录')
-      isAuthenticated.value = true
-      await userStore.fetchUsers()
-    } else {
-      console.warn('[认证] 验证失败，清除本地密码')
-      // 如果存储的密码无效，清除它
-      localStorage.removeItem('appPassword')
-    }
-  } else {
-    console.log('[认证] 无本地密码，显示登录界面')
-    // 如果没有存储的密码，显示登录界面
-    isAuthenticated.value = false
-  }
+  await userStore.fetchUsers()
 })
 
 // 用户列表
@@ -133,33 +102,6 @@ const sortedUsers = computed(() => {
     return a.name.localeCompare(b.name)
   })
 })
-
-// 登录处理
-async function handleLogin(inputPassword) {
-  console.log('[认证] 尝试登录...')
-  const isValid = await verifyPassword(inputPassword)
-  if (isValid) {
-    console.log('[认证] 登录成功，保存密码到 localStorage')
-    // 登录成功，保存密码到本地存储
-    localStorage.setItem('appPassword', inputPassword)
-    isAuthenticated.value = true
-    await userStore.fetchUsers()
-  } else {
-    console.warn('[认证] 登录失败，密码错误')
-    alert('密码错误，请重试')
-  }
-}
-
-// 验证密码
-async function verifyPassword(password) {
-  try {
-    const response = await apiService.verifyPassword(password)
-    return response.data.valid
-  } catch (error) {
-    console.error('密码验证失败:', error)
-    return false
-  }
-}
 
 // 用户状态变更处理
 async function handleUserStateChange(user) {

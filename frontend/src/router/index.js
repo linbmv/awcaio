@@ -21,13 +21,6 @@ const router = createRouter({
   routes,
 });
 
-// 添加全局前置守卫进行认证检查
-router.beforeEach((to, from, next) => {
-  if (to.meta.requiresAuth) {
-    const token = localStorage.getItem('appPassword');
-    if (!token) return next('/');
-  }
-  next();
-});
+// 路由守卫已移除，密码验证由 AdminPage 组件内部处理
 
 export default router;

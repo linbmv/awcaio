@@ -404,6 +404,13 @@ const db = {
       // 替换冒号为下划线以避免Windows文件系统问题
       const key = `reading-status_${userId}_${date}`;
       await this._writeToFile(key, JSON.stringify(status));
+
+      // 同时更新主用户对象的 isRead 状态
+      if (status.is_read) {
+        console.log(`[DB] 更新用户 ${userId} 的主状态为 isRead: true`);
+        await this.updateUser(userId, { isRead: true, unreadDays: 0 });
+      }
+
       return status;
     } catch (error) {
       console.error('更新用户读经状态失败:', error);
@@ -432,11 +439,11 @@ const db = {
 
   async _writeToFile(key, content) {
     try {
-      const tempDir = path.join(__dirname, '..', 'temp');
-      if (!fsSync.existsSync(tempDir)) {
-        fsSync.mkdirSync(tempDir, { recursive: true });
+      const dataDir = path.join(__dirname, '..', 'data');
+      if (!fsSync.existsSync(dataDir)) {
+        fsSync.mkdirSync(dataDir, { recursive: true });
       }
-      const filePath = path.join(tempDir, `${key}.json`);
+      const filePath = path.join(dataDir, `${key}.json`);
       await fs.writeFile(filePath, content, 'utf8');
       console.log('文件写入成功:', filePath);
       return true;
@@ -448,20 +455,15 @@ const db = {
 
   async _readFromFile(key) {
     try {
-      const tempDir = path.join(__dirname, '..', 'temp');
-      console.log('读取文件目录:', tempDir);
-      if (!fsSync.existsSync(tempDir)) {
-        console.log('目录不存在，返回null');
+      const dataDir = path.join(__dirname, '..', 'data');
+      if (!fsSync.existsSync(dataDir)) {
         return null;
       }
-      const filePath = path.join(tempDir, `${key}.json`);
-      console.log('读取文件路径:', filePath);
+      const filePath = path.join(dataDir, `${key}.json`);
       const content = await fs.readFile(filePath, 'utf8');
-      console.log('文件读取成功');
       return content;
     } catch (error) {
       console.error('读取文件失败:', error);
-      // 不抛出错误，而是返回null，表示文件不存在
       return null;
     }
   },
@@ -640,6 +642,38 @@ const db = {
       return { success: true, deletedCount };
     } catch (error) {
       console.error('清理旧消息失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  // 按群组与时间阈值清理消息
+  async cleanupMessagesBeforeTimestamp(chatId, beforeTimestamp) {
+    try {
+      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      if (!fsSync.existsSync(messagesFile)) {
+        return { success: true, deletedCount: 0 };
+      }
+      const content = await fs.readFile(messagesFile, 'utf-8');
+      const rawMessages = JSON.parse(content);
+      const threshold = normalizeTimestamp(beforeTimestamp);
+      if (threshold == null) {
+        return { success: false, error: 'invalid_timestamp' };
+      }
+      let deletedCount = 0;
+      const kept = rawMessages.filter(m => {
+        const ts = normalizeTimestamp(m.timestamp);
+        if (m.chatId === chatId && typeof ts === 'number' && ts < threshold) {
+          deletedCount++;
+          return false;
+        }
+        return true;
+      });
+      if (deletedCount > 0) {
+        await fs.writeFile(messagesFile, JSON.stringify(kept, null, 2), 'utf-8');
+      }
+      return { success: true, deletedCount };
+    } catch (error) {
+      console.error('按阈值清理消息失败:', error);
       return { success: false, error: error.message };
     }
   },
