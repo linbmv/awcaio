@@ -423,6 +423,12 @@ class EnhancedWhatsAppService {
         return;
       }
 
+      // 确保配置完整，提供默认值
+      if (!config || !config.keywords || !config.patterns) {
+        console.error(`[自动打卡分析 - ${source}] 配置不完整，无法分析`);
+        return;
+      }
+
       const { chatId, from, message, id: messageId, timestamp } = messageInfo;
       const senderId = from.id;
 
