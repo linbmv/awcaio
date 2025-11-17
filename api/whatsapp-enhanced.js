@@ -415,10 +415,13 @@ class EnhancedWhatsAppService {
   }
 
   // 核心打卡分析与创建函数 (可重用)
-  async analyzeAndCreateCheckin(messageInfo, source = '实时') {
+  async analyzeAndCreateCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
     try {
       const config = await db.getAutoCheckinConfig();
-      if (!config || !config.enabled) return;
+      if (!skipEnabledCheck && (!config || !config.enabled)) {
+        console.log(`[调试] analyzeAndCreateCheckin - 自动打卡未启用，跳过分析`);
+        return;
+      }
 
       const { chatId, from, message, id: messageId, timestamp } = messageInfo;
       const senderId = from.id;
@@ -456,24 +459,30 @@ class EnhancedWhatsAppService {
         }
       }
 
+      console.log(`[调试] analyzeAndCreateCheckin - 消息: "${message}"`);
+      console.log(`[调试] analyzeAndCreateCheckin - 提取的用户名: ${extractedUserName || '无'}, isProxy: ${isProxy}`);
+
       let user = null;
       if (extractedUserName) {
         user = await db.getUserByName(extractedUserName);
+        console.log(`[调试] analyzeAndCreateCheckin - 通过用户名查找: ${user ? '找到' : '未找到'}`);
       }
 
       if (!user && !isProxy) {
         const userId = this.jidToUserIdMap.get(senderId);
+        console.log(`[调试] analyzeAndCreateCheckin - JID映射: ${senderId} -> ${userId || '无'}`);
         if (userId) {
           user = await db.getUserById(userId);
+          console.log(`[调试] analyzeAndCreateCheckin - 通过userId查找: ${user ? '找到' : '未找到'}`);
         }
       }
 
       if (!user) {
-        if (source === '实时') { // 只在实时处理时警告，避免批量处理时刷屏
-           console.warn(`[自动打卡分析] 无法为消息关联用户。发信人JID: ${senderId}, 提取到的用户名: ${extractedUserName || '无'}`);
-        }
+        console.warn(`[自动打卡分析 - ${source}] 无法为消息关联用户。发信人JID: ${senderId}, 提取到的用户名: ${extractedUserName || '无'}`);
         return;
       }
+
+      console.log(`[调试] analyzeAndCreateCheckin - 关联到用户: ${user.name} (ID: ${user.id})`);
 
       const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: targetDate });
       if (existingCheckins.length > 0) {
@@ -578,9 +587,9 @@ class EnhancedWhatsAppService {
 
       console.log(`[批量处理] 找到 ${messages.length} 条消息进行分析...`);
 
-      // 3. 遍历消息并进行分析
+      // 3. 遍历消息并进行分析（跳过启用检查，批量处理总是执行）
       for (const msg of messages) {
-        await this.analyzeAndCreateCheckin(msg, '批量');
+        await this.analyzeAndCreateCheckin(msg, '批量', true);
       }
 
       console.log(`[批量处理] 群组 ${groupId} 的打卡记录补录完成。`);
