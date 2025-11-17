@@ -17,3 +17,12 @@ yarn-error.log*
 .idea/
 public/
 whatsapp_auth/
+
+# 运行时数据文件（每个环境不同）
+data/auto-checkin-config.json
+data/batch-process-state.json
+data/checkin-records.json
+data/local-data.json
+data/whatsapp-contacts.json
+data/whatsapp-messages.json
+data/reading-status_*.json
