@@ -45,6 +45,12 @@
                 {{ m.from?.name || m.from?.id }}
               </span>
               <span class="jid" v-if="m.from?.id" :title="m.from.id">({{ m.from.id }})</span>
+              <button
+                v-if="m.from?.id"
+                class="btn-link"
+                title="关联此发送者到读经用户"
+                @click.stop="associateSender(m)"
+              >关联</button>
               <time class="timestamp">{{ formatTimestamp(m.timestamp) }}</time>
             </div>
             <div class="msg-content">{{ m.message }}</div>
