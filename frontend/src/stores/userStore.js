@@ -82,12 +82,31 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
+  // 标记用户今天已读
+  async function markUserAsReadToday(userId) {
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      const response = await apiService.updateUserReadingStatus(userId, today);
+      // 调用成功后，也更新本地的用户主状态以立即反映在UI上
+      const user = users.value.find(u => u.id === userId);
+      if (user) {
+        user.isRead = true;
+        user.unreadDays = 0;
+      }
+      return response.data;
+    } catch (error) {
+      console.error('标记用户已读失败:', error);
+      throw error;
+    }
+  }
+
   return {
     users,
     fetchUsers,
     addUsers,
     updateUser,
     deleteUser,
-    sendStatistics
+    sendStatistics,
+    markUserAsReadToday
   }
 })

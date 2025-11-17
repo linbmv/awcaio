@@ -33,7 +33,13 @@
         <div v-if="messagesError" class="error">{{ messagesError }}</div>
         <div v-if="!messages.length && !messagesLoading" class="empty">暂无消息</div>
         <ul class="message-list">
-          <li v-for="m in messages" :key="m.id" class="message-item">
+          <li
+            v-for="m in messages"
+            :key="m.id"
+            class="message-item"
+            :class="{ highlight: selectedKey && keyFromMessage(m) === selectedKey }"
+            @click="selectedKey = keyFromMessage(m)"
+          >
             <div class="msg-header">
               <span class="sender" :title="m.from?.name || m.from?.id">
                 {{ m.from?.name || m.from?.id }}
@@ -52,200 +58,70 @@
       <section class="records-section">
         <div class="section-header">
           <h3>✅ 打卡记录</h3>
-          <small v-if="recordsLoading">加载中...</small>
+          <div class="header-actions">
+            <small v-if="recordsLoading">加载中...</small>
+            <button @click="enableAutoCheckin" class="btn-enable">启用</button>
+            <button @click="disableAutoCheckin" class="btn-disable">禁用</button>
+          </div>
         </div>
         <div v-if="recordsError" class="error">{{ recordsError }}</div>
 
-        <!-- 对比视图 -->
-        <div class="comparison-records">
-          <h4>📊 打卡记录对比</h4>
-          <div v-if="!records.length && !autoRecords.length && !recordsLoading" class="empty">暂无打卡记录</div>
-
-          <!-- 比较结果统计 -->
-          <div class="comparison-stats" v-if="records.length || autoRecords.length">
-            <div class="stat-card total">
-              <span class="label">总计</span>
-              <span class="value">{{ records.length + autoRecords.length }}</span>
-            </div>
-            <div class="stat-card matched">
-              <span class="label">匹配</span>
-              <span class="value">{{ matchedRecords.length }}</span>
-              <small class="desc">自动=手动</small>
-            </div>
-            <div class="stat-card different">
-              <span class="label">差异</span>
-              <span class="value">{{ differentRecords.length }}</span>
-              <small class="desc">内容不同</small>
-            </div>
-            <div class="stat-card only-in-auto">
-              <span class="label">仅自动</span>
-              <span class="value">{{ onlyInAutoRecords.length }}</span>
-              <small class="desc">自动有，手动无</small>
-            </div>
-            <div class="stat-card only-in-history">
-              <span class="label">仅手动</span>
-              <span class="value">{{ onlyInHistoryRecords.length }}</span>
-              <small class="desc">手动有，自动无</small>
-            </div>
-          </div>
-
-          <!-- 并排对比表格 -->
-          <div class="comparison-table-container">
-            <table class="comparison-table">
-              <thead>
-                <tr>
-                  <th>用户</th>
-                  <th>WhatsApp ID</th>
-                  <th>时间</th>
-                  <th>来源</th>
-                  <th>关联</th>
-                  <th>锁定</th>
-                </tr>
-              </thead>
-              <tbody>
-                <!-- 匹配的记录 -->
-                <tr v-for="record in matchedRecords" :key="'matched-' + (record.messageId || record.id)" class="matched-record">
-                  <td>{{ getUserName(record) || record.whatsappId || '-' }}</td>
-                  <td class="jid">
-                    {{ record.whatsappId }}
-                    <span v-if="getAssociatedUser(record)" class="associated-user" title="已关联用户">
-                      → {{ getAssociatedUser(record).name }}
-                    </span>
-                  </td>
-                  <td>{{ formatTimestamp(record.timestamp) }}</td>
-                  <td>{{ getSourceLabel(record) }}</td>
-                  <td>
-                    <button
-                      @click="associateUser(record)"
-                      :class="['associate-btn', { associated: isUserAssociated(record) }]"
-                      :title="isUserAssociated(record) ?
-                        '已关联到: ' + getAssociatedUser(record)?.name + ' (点击取消关联)' :
-                        '未关联 (点击关联读经用户)'"
-                    >
-                      {{ isUserAssociated(record) ?
-                        '✅ ' + getAssociatedUser(record)?.name :
-                        '🔗 关联' }}
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      @click="toggleRecordLock(record)"
-                      :class="['lock-btn', { locked: record.locked }]"
-                      :title="record.locked ? '已锁定 - 不参与自动统计' : '点击锁定 - 防止自动统计覆盖'"
-                    >
-                      {{ record.locked ? '🔒' : '🔓' }}
-                    </button>
-                  </td>
-                </tr>
-
-                <!-- 仅在自动统计中的记录 -->
-                <tr v-for="record in onlyInAutoRecords" :key="'auto-' + (record.messageId || record.id)" class="only-auto-record">
-                  <td>{{ getUserName(record) || record.whatsappId || '-' }}</td>
-                  <td class="jid">
-                    {{ record.whatsappId }}
-                    <span v-if="getAssociatedUser(record)" class="associated-user" title="已关联用户">
-                      → {{ getAssociatedUser(record).name }}
-                    </span>
-                  </td>
-                  <td>{{ formatTimestamp(record.timestamp) }}</td>
-                  <td>{{ getSourceLabel(record) }}</td>
-                  <td>
-                    <button
-                      @click="associateUser(record)"
-                      :class="['associate-btn', { associated: isUserAssociated(record) }]"
-                      :title="isUserAssociated(record) ?
-                        '已关联到: ' + getAssociatedUser(record)?.name + ' (点击取消关联)' :
-                        '未关联 (点击关联读经用户)'"
-                    >
-                      {{ isUserAssociated(record) ?
-                        '✅ ' + getAssociatedUser(record)?.name :
-                        '🔗 关联' }}
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      @click="toggleRecordLock(record)"
-                      :class="['lock-btn', { locked: record.locked }]"
-                      :title="record.locked ? '已锁定 - 不参与自动统计' : '点击锁定 - 防止自动统计覆盖'"
-                    >
-                      {{ record.locked ? '🔒' : '🔓' }}
-                    </button>
-                  </td>
-                </tr>
-
-                <!-- 仅在历史记录中的记录 -->
-                <tr v-for="record in onlyInHistoryRecords" :key="'history-' + (record.messageId || record.id)" class="only-history-record">
-                  <td>{{ getUserName(record) || record.whatsappId || '-' }}</td>
-                  <td class="jid">
-                    {{ record.whatsappId }}
-                    <span v-if="getAssociatedUser(record)" class="associated-user" title="已关联用户">
-                      → {{ getAssociatedUser(record).name }}
-                    </span>
-                  </td>
-                  <td>{{ formatTimestamp(record.timestamp) }}</td>
-                  <td>{{ getSourceLabel(record) }}</td>
-                  <td>
-                    <button
-                      @click="associateUser(record)"
-                      :class="['associate-btn', { associated: isUserAssociated(record) }]"
-                      :title="isUserAssociated(record) ?
-                        '已关联到: ' + getAssociatedUser(record)?.name + ' (点击取消关联)' :
-                        '未关联 (点击关联读经用户)'"
-                    >
-                      {{ isUserAssociated(record) ?
-                        '✅ ' + getAssociatedUser(record)?.name :
-                        '🔗 关联' }}
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      @click="toggleRecordLock(record)"
-                      :class="['lock-btn', { locked: record.locked }]"
-                      :title="record.locked ? '已锁定 - 不参与自动统计' : '点击锁定 - 防止自动统计覆盖'"
-                    >
-                      {{ record.locked ? '🔒' : '🔓' }}
-                    </button>
-                  </td>
-                </tr>
-
-                <!-- 有差异的记录 -->
-                <tr v-for="record in differentRecords" :key="'diff-' + (record.messageId || record.id)" class="different-record">
-                  <td>{{ getUserName(record) || record.whatsappId || '-' }}</td>
-                  <td class="jid">
-                    {{ record.whatsappId }}
-                    <span v-if="getAssociatedUser(record)" class="associated-user" title="已关联用户">
-                      → {{ getAssociatedUser(record).name }}
-                    </span>
-                  </td>
-                  <td>{{ formatTimestamp(record.timestamp) }}</td>
-                  <td>{{ getSourceLabel(record) }}</td>
-                  <td>
-                    <button
-                      @click="associateUser(record)"
-                      :class="['associate-btn', { associated: isUserAssociated(record) }]"
-                      :title="isUserAssociated(record) ?
-                        '已关联到: ' + getAssociatedUser(record)?.name + ' (点击取消关联)' :
-                        '未关联 (点击关联读经用户)'"
-                    >
-                      {{ isUserAssociated(record) ?
-                        '✅ ' + getAssociatedUser(record)?.name :
-                        '🔗 关联' }}
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      @click="toggleRecordLock(record)"
-                      :class="['lock-btn', { locked: record.locked }]"
-                      :title="record.locked ? '已锁定 - 不参与自动统计' : '点击锁定 - 防止自动统计覆盖'"
-                    >
-                      {{ record.locked ? '🔒' : '🔓' }}
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <!-- 打卡记录表格 -->
+        <div v-if="!autoRecords.length && !recordsLoading" class="empty">暂无记录</div>
+        <table class="records-table" v-if="autoRecords.length">
+          <thead>
+            <tr>
+              <th>用户</th>
+              <th>发送者</th>
+              <th>日期</th>
+              <th>时间</th>
+              <th>来源</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="r in autoRecords"
+              :key="`${r.whatsappId}-${r.date}`"
+              :class="{ highlight: selectedKey && keyFromRecord(r) === selectedKey }"
+              @click="selectedKey = keyFromRecord(r)"
+            >
+              <td>{{ getUserName(r) }}</td>
+              <td>{{ getSenderDisplayName(r.whatsappId) || r.whatsappId }}</td>
+              <td>{{ r.date }}</td>
+              <td>{{ formatTimestamp(r.timestamp) }}</td>
+              <td>
+                <span class="source-badge" :class="getSourceLabel(r).toLowerCase()">
+                  {{ getSourceLabel(r) }}
+                </span>
+              </td>
+              <td>
+                <button
+                  v-if="!isUserAssociated(r)"
+                  @click.stop="associateUser(r)"
+                  class="associate-btn"
+                >
+                  关联
+                </button>
+                <button
+                  v-else
+                  @click.stop="associateUser(r)"
+                  class="associate-btn associated"
+                >
+                  已关联
+                </button>
+                <button
+                  @click.stop="toggleRecordLock(r)"
+                  class="lock-btn"
+                  :class="{ locked: r.locked }"
+                  :title="r.locked ? '点击解锁' : '点击锁定'"
+                >
+                  {{ r.locked ? '🔒' : '🔓' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </section>
     </main>
   </div>
@@ -270,8 +146,35 @@ const statisticsLoading = ref(false);
 const statisticsError = ref('');
 const updateLoading = ref(false);
 const lastStatisticsResult = ref(null); // 最后一次统计结果
+const selectedKey = ref(''); // 联动高亮键
 
 const canQuery = computed(() => !!selectedGroupId.value);
+
+// 发送者姓名映射表（性能优化：避免重复查找）
+const senderNameMap = computed(() => {
+  const map = new Map();
+  messages.value.forEach(msg => {
+    const id = msg?.from?.id;
+    if (id && !map.has(id)) {
+      map.set(id, msg.from.name || msg.from.pushName || msg.from.notify || id);
+    }
+  });
+  return map;
+});
+
+// 唯一发送者列表
+const uniqueSenders = computed(() => {
+  const senders = new Map();
+  messages.value.forEach(msg => {
+    const id = msg?.from?.id;
+    if (id && !senders.has(id)) {
+      const displayName = msg.from.name || msg.from.pushName || msg.from.notify || id;
+      const isAssociated = users.value.some(u => u.whatsapp_contact_id === id);
+      senders.set(id, { whatsappId: id, displayName, isAssociated });
+    }
+  });
+  return Array.from(senders.values());
+});
 
 // 计算属性：比较历史记录和自动统计结果
 const matchedRecords = computed(() => {
@@ -383,6 +286,21 @@ function formatTimestamp(ts) {
   }
 }
 
+// 构造联动键
+function keyFromRecord(record) {
+  const jid = String(record?.whatsappId || '').trim();
+  const date = String(record?.date || '').trim();
+  return `${jid}-${date}`;
+}
+function keyFromMessage(m) {
+  const jid = String(m?.from?.id || '').trim();
+  try {
+    const date = new Date(m?.timestamp).toISOString().split('T')[0];
+    return `${jid}-${date}`;
+  } catch {
+    return `${jid}-`;
+  }
+}
 
 // 获取来源标签
 function getSourceLabel(record) {
@@ -409,6 +327,171 @@ function isUserAssociated(record) {
 function getAssociatedUser(record) {
   if (!record.whatsappId) return null;
   return users.value.find(u => u.whatsapp_contact_id === record.whatsappId);
+}
+
+// 从消息列表中根据 whatsappId 查找发送者真实姓名（使用 computed Map 优化性能）
+function getSenderDisplayName(whatsappId) {
+  return senderNameMap.value.get(whatsappId) || null;
+}
+
+// 快速关联
+async function quickAssociate(sender) {
+  const unassociatedUsers = users.value.filter(u => !u.whatsapp_contact_id);
+  if (unassociatedUsers.length === 0) {
+    alert('所有用户都已关联');
+    return;
+  }
+  const userName = prompt(`关联 ${sender.displayName} 到哪个用户？\n可选用户：\n${unassociatedUsers.map((u, i) => `${i + 1}. ${u.name}`).join('\n')}\n\n请输入序号：`);
+  if (!userName) return;
+  const idx = parseInt(userName) - 1;
+  if (idx < 0 || idx >= unassociatedUsers.length) {
+    alert('无效的序号');
+    return;
+  }
+  const user = unassociatedUsers[idx];
+  try {
+    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readingUserId: user.id, whatsappId: sender.whatsappId })
+    });
+    if (res.ok) {
+      await loadUsers();
+      alert(`已关联 ${sender.displayName} 到 ${user.name}`);
+    }
+  } catch (e) {
+    alert('关联失败：' + e.message);
+  }
+}
+
+// 快速取消关联
+async function quickUnlink(sender) {
+  const user = users.value.find(u => u.whatsapp_contact_id === sender.whatsappId);
+  if (!user) return;
+  if (!confirm(`确定取消 ${sender.displayName} 与 ${user.name} 的关联？`)) return;
+  try {
+    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readingUserId: user.id })
+    });
+    if (res.ok) {
+      await loadUsers();
+      alert('已取消关联');
+    }
+  } catch (e) {
+    alert('取消关联失败：' + e.message);
+  }
+}
+
+// 启用自动打卡
+async function enableAutoCheckin() {
+  try {
+    const res = await fetch('/api/auto-checkin/enable', { method: 'POST' })
+    const data = await res.json()
+    alert(data.message || '自动打卡已启用')
+  } catch (e) {
+    alert('启用失败：' + (e.message || e))
+  }
+}
+
+// 禁用自动打卡
+async function disableAutoCheckin() {
+  try {
+    const res = await fetch('/api/auto-checkin/disable', { method: 'POST' })
+    const data = await res.json()
+    alert(data.message || '自动打卡已禁用')
+  } catch (e) {
+    alert('禁用失败：' + (e.message || e))
+  }
+}
+
+// 关联消息发送者到读经用户
+async function associateSender(message) {
+  try {
+    const jid = message?.from?.id;
+    if (!jid) {
+      alert('无法获取发送者 JID');
+      return;
+    }
+
+    const unassociatedUsers = users.value.filter(u => !u.whatsapp_contact_id);
+    if (unassociatedUsers.length === 0) {
+      alert('所有用户都已关联，无法创建新的关联');
+      return;
+    }
+
+    const modalOverlay = document.createElement('div');
+    modalOverlay.className = 'modal-overlay';
+    const modalBox = document.createElement('div');
+    modalBox.className = 'user-select-modal';
+    const titleEl = document.createElement('h3');
+    titleEl.textContent = '选择要关联的用户';
+    const selectElement = document.createElement('select');
+    selectElement.className = 'modal-select';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = '请选择用户';
+    selectElement.appendChild(defaultOpt);
+    for (const u of unassociatedUsers) {
+      const opt = document.createElement('option');
+      opt.value = u.id;
+      opt.textContent = u.name;
+      selectElement.appendChild(opt);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'modal-actions';
+    const confirmBtn = document.createElement('button');
+    confirmBtn.className = 'modal-btn modal-btn-confirm';
+    confirmBtn.textContent = '确认';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'modal-btn modal-btn-cancel';
+    cancelBtn.textContent = '取消';
+    actions.appendChild(confirmBtn);
+    actions.appendChild(cancelBtn);
+    modalBox.appendChild(titleEl);
+    modalBox.appendChild(selectElement);
+    modalBox.appendChild(actions);
+    modalOverlay.appendChild(modalBox);
+    document.body.appendChild(modalOverlay);
+
+    return new Promise((resolve) => {
+      confirmBtn.onclick = async () => {
+        const userId = selectElement.value;
+        if (!userId) {
+          alert('请选择一个用户');
+          return;
+        }
+        const user = unassociatedUsers.find(u => u.id === parseInt(userId));
+        document.body.removeChild(modalOverlay);
+        try {
+          const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ readingUserId: parseInt(userId), whatsappId: jid })
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || '关联失败');
+          }
+          alert(`已将 ${user?.name || '用户'} 关联到 ${jid}`);
+          await loadUsers();
+          resolve();
+        } catch (e) {
+          console.error('关联发送者失败:', e);
+          alert('关联失败：' + (e.message || e));
+          resolve();
+        }
+      };
+      cancelBtn.onclick = () => {
+        document.body.removeChild(modalOverlay);
+        resolve();
+      };
+    });
+  } catch (e) {
+    console.error('关联发送者失败:', e);
+    alert('关联失败：' + (e.message || e));
+  }
 }
 
 // 关联用户
@@ -485,7 +568,8 @@ async function associateUser(record) {
   const modalBox = document.createElement('div');
   modalBox.className = 'user-select-modal';
   const titleEl = document.createElement('h3');
-  titleEl.textContent = '选择要关联的用户';
+  const senderName = getSenderDisplayName(record.whatsappId) || record.whatsappId;
+  titleEl.textContent = `关联发送者: ${senderName}`;
   const selectElement = document.createElement('select');
   selectElement.id = 'userSelect';
   const defaultOpt = document.createElement('option');
@@ -944,7 +1028,7 @@ button:disabled {
 .section-header {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
   margin-bottom: 12px;
   padding-bottom: 8px;
   border-bottom: 1px solid #e0e0e0;
@@ -959,6 +1043,151 @@ button:disabled {
 .section-header small {
   color: #6c757d;
   font-size: 12px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-enable, .btn-disable {
+  padding: 6px 16px;
+  border: none;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-enable {
+  background: #28a745;
+  color: white;
+}
+
+.btn-enable:hover {
+  background: #218838;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(40, 167, 69, 0.3);
+}
+
+.btn-disable {
+  background: #dc3545;
+  color: white;
+}
+
+.btn-disable:hover {
+  background: #c82333;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(220, 53, 69, 0.3);
+}
+
+/* 对话框样式 */
+.modal-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 10000;
+  animation: fadeIn 0.2s ease-out;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.user-select-modal {
+  background: white;
+  border-radius: 12px;
+  padding: 24px;
+  min-width: 400px;
+  max-width: 90vw;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+  animation: slideUp 0.3s ease-out;
+}
+
+@keyframes slideUp {
+  from {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.user-select-modal h3 {
+  margin: 0 0 20px 0;
+  color: #2c3e50;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.modal-select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  font-size: 14px;
+  margin-bottom: 20px;
+  transition: border-color 0.2s;
+}
+
+.modal-select:focus {
+  outline: none;
+  border-color: #007bff;
+  box-shadow: 0 0 0 3px rgba(0, 123, 255, 0.1);
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.modal-btn {
+  padding: 8px 20px;
+  border: none;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.modal-btn-confirm {
+  background: #007bff;
+  color: white;
+}
+
+.modal-btn-confirm:hover {
+  background: #0056b3;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(0, 123, 255, 0.3);
+}
+
+.modal-btn-cancel {
+  background: #6c757d;
+  color: white;
+}
+
+.modal-btn-cancel:hover {
+  background: #5a6268;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(108, 117, 125, 0.3);
 }
 
 .error {
@@ -993,6 +1222,18 @@ button:disabled {
   border-radius: 6px;
   padding: 10px;
   background: #fafafa;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.message-item:hover {
+  background: #f0f0f0;
+}
+
+.highlight {
+  outline: 2px solid #ff9800;
+  box-shadow: 0 0 0 2px rgba(255,152,0,0.2);
+  background: #fff8e1 !important;
 }
 
 .msg-header {
@@ -1153,13 +1394,14 @@ button:disabled {
 .associate-btn {
   background: #f8f9fa;
   border: 1px solid #dee2e6;
-  border-radius: 4px;
-  padding: 4px 8px;
+  border-radius: 3px;
+  padding: 2px 6px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 11px;
   transition: all 0.2s;
-  min-width: 60px;
+  min-width: 45px;
   text-align: center;
+  margin-right: 4px;
 }
 
 .associate-btn:hover:not(:disabled) {
@@ -1308,6 +1550,98 @@ button:disabled {
   color: white;
 }
 
+/* 发送者关联管理列表 */
+.mapping-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 15px;
+  padding: 10px;
+  background: #f8f9fa;
+  border-radius: 6px;
+}
+
+.mapping-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: white;
+  border-radius: 4px;
+  border: 1px solid #e0e0e0;
+}
+
+.user-name {
+  flex: 1;
+  font-weight: 500;
+  color: #2c3e50;
+}
+
+.mapping-status {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #fff3cd;
+  color: #856404;
+}
+
+.mapping-status.mapped {
+  background: #d4edda;
+  color: #155724;
+}
+
+.link-btn,
+.unlink-btn {
+  padding: 4px 12px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  transition: all 0.2s;
+}
+
+.link-btn {
+  background: #007bff;
+  color: white;
+}
+
+.link-btn:hover {
+  background: #0056b3;
+}
+
+.unlink-btn {
+  background: #6c757d;
+  color: white;
+}
+
+.unlink-btn:hover {
+  background: #545b62;
+}
+
+/* 来源徽章 */
+.source-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: bold;
+}
+
+.source-badge.自动 {
+  background: #e3f2fd;
+  color: #1976d2;
+}
+
+.source-badge.手动 {
+  background: #fff3e0;
+  color: #f57c00;
+}
+
+.source-badge.代报 {
+  background: #f3e5f5;
+  color: #7b1fa2;
+}
+
 /* 响应式设计 */
 @media (max-width: 768px) {
   .comparison-stats {
@@ -1321,6 +1655,10 @@ button:disabled {
   .comparison-table th,
   .comparison-table td {
     padding: 5px;
+  }
+
+  .mapping-item {
+    flex-wrap: wrap;
   }
 }
 </style>

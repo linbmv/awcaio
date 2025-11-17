@@ -101,17 +101,23 @@ const liveStatistics = ref('')
 // 检查本地存储的密码
 onMounted(async () => {
   const storedPassword = localStorage.getItem('appPassword')
+  console.log('[认证] 检查本地密码:', storedPassword ? '已保存' : '未保存')
+
   if (storedPassword) {
     // 如果有存储的密码，直接验证
+    console.log('[认证] 验证本地密码...')
     const isValid = await verifyPassword(storedPassword)
     if (isValid) {
+      console.log('[认证] 验证成功，自动登录')
       isAuthenticated.value = true
       await userStore.fetchUsers()
     } else {
+      console.warn('[认证] 验证失败，清除本地密码')
       // 如果存储的密码无效，清除它
       localStorage.removeItem('appPassword')
     }
   } else {
+    console.log('[认证] 无本地密码，显示登录界面')
     // 如果没有存储的密码，显示登录界面
     isAuthenticated.value = false
   }
@@ -130,13 +136,16 @@ const sortedUsers = computed(() => {
 
 // 登录处理
 async function handleLogin(inputPassword) {
+  console.log('[认证] 尝试登录...')
   const isValid = await verifyPassword(inputPassword)
   if (isValid) {
+    console.log('[认证] 登录成功，保存密码到 localStorage')
     // 登录成功，保存密码到本地存储
     localStorage.setItem('appPassword', inputPassword)
     isAuthenticated.value = true
     await userStore.fetchUsers()
   } else {
+    console.warn('[认证] 登录失败，密码错误')
     alert('密码错误，请重试')
   }
 }
@@ -163,10 +172,7 @@ async function handleUserStateChange(user) {
     showUnreadDaysModal.value = true
   } else {
     // 未读状态：切换为已读
-    await userStore.updateUser(user.id, {
-      isRead: true,
-      unreadDays: 0
-    })
+    await userStore.markUserAsReadToday(user.id);
   }
 }
 

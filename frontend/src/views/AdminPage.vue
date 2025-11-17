@@ -107,4 +107,24 @@ const storedPassword = ref(localStorage.getItem('appPassword') || '')
   border-bottom-color: #3498db;
   background: #f8f9fa;
 }
+
+.control-bar {
+  display: flex;
+  gap: 8px;
+  padding: 12px 0;
+  margin-bottom: 20px;
+  border-bottom: 1px solid #eee;
+}
+.ctrl-btn {
+  padding: 8px 16px;
+  border: none;
+  background: #6c757d;
+  color: #fff;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.ctrl-btn:hover {
+  background: #5a6268;
+}
 </style>
