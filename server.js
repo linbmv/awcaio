@@ -213,10 +213,14 @@ app.post('/api/send-statistics', async (req, res) => {
 // 通过特定渠道发送统计信息 (已更新为使用 EnhancedWhatsAppService)
 app.post('/api/statistics-to-channel', async (req, res) => {
     try {
-        const { channel = 'whatsapp_baileys', groupId } = req.body; // 添加默认值
+        const { channel = 'whatsapp_baileys', groupId, customStats } = req.body;
 
-        if (channel !== 'whatsapp_baileys' || !groupId) {
-            return res.status(400).json({ error: '目前仅支持 whatsapp_baileys 渠道，且必须提供 groupId' });
+        if (!groupId) {
+            return res.status(400).json({ error: '必须提供 groupId' });
+        }
+
+        if (channel && channel !== 'whatsapp_baileys') {
+            return res.status(400).json({ error: '目前仅支持 whatsapp_baileys 渠道' });
         }
 
         console.log(`[API] 收到请求: 发送统计到群组 ${groupId}`);
@@ -229,13 +233,39 @@ app.post('/api/statistics-to-channel', async (req, res) => {
             return res.status(503).json({ error: 'WhatsApp 服务未连接，请稍后重试' });
         }
 
-        // 调用我们新的、包含批量处理的统计函数
-        // 注意：这里是异步触发，函数会在后台执行，不会阻塞API响应
-        whatsappService.generateAndSendStatistic(groupId, 'api-request');
+        // 如果提供了 customStats，直接发送自定义统计内容
+        if (customStats) {
+            // 解析 @用户名 并转换成 JID，同时替换消息文本
+            const mentionedJids = [];
+            let processedMessage = customStats;
+            const mentions = customStats.match(/@([^\s\n]+)/g) || [];
+            const group = whatsappService.groupChats?.get(groupId);
+
+            for (const mention of mentions) {
+                const username = mention.substring(1);
+                // 先从 usernameToJidMap 查找
+                let jid = whatsappService.usernameToJidMap?.get(username);
+                // 如果没找到，从群组成员中按名字查找
+                if (!jid && group?.participants) {
+                    const participant = group.participants.find(p => p.name === username);
+                    if (participant) jid = participant.id;
+                }
+                if (jid) {
+                    mentionedJids.push(jid);
+                    // 将消息中的 @用户名 替换成 @数字（Baileys 要求的格式）
+                    const waid = jid.split('@')[0];
+                    processedMessage = processedMessage.replace(mention, `@${waid}`);
+                }
+            }
+            await whatsappService.sendMessage(groupId, processedMessage, 3, 60000, mentionedJids);
+        } else{
+            // 否则生成并发送自动统计
+            await whatsappService.generateAndSendStatistic(groupId, 'api-request');
+        }
 
         res.json({
             success: true,
-            message: `已触发向群组 ${groupId} 发送统计报告的任务。请在WhatsApp中查看结果。`
+            message: `统计报告已成功发送到群组 ${groupId}。请在 WhatsApp 中查看。`
         });
 
     } catch (error) {
@@ -258,6 +288,69 @@ app.post('/api/verify-password', async (req, res) => {
         }
     } catch (error) {
         res.status(500).json({ error: '密码验证失败' });
+    }
+});
+
+// 全局调度器启停
+app.post('/api/scheduler/start', async (req, res) => {
+    try {
+        const scheduler = global.messageScheduler;
+        if (!scheduler) {
+            return res.status(500).json({ success: false, error: '调度器未初始化' });
+        }
+        try { scheduler.stop(); } catch {}
+        await scheduler.start();
+        res.json({ success: true, message: '调度器已启动' });
+    } catch (error) {
+        console.error('启动调度器失败:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/scheduler/stop', async (req, res) => {
+    try {
+        const scheduler = global.messageScheduler;
+        if (!scheduler) {
+            return res.json({ success: true, message: '调度器未初始化' });
+        }
+        scheduler.stop();
+        res.json({ success: true, message: '调度器已停止' });
+    } catch (error) {
+        console.error('停止调度器失败:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+// 自动打卡启停
+app.post('/api/auto-checkin/enable', async (req, res) => {
+    try {
+        const config = await dbModule.getAutoCheckinConfig();
+        config.enabled = true;
+        await dbModule.saveAutoCheckinConfig(config);
+        const service = global.autoCheckinService;
+        if (service) {
+            await service.start();
+        }
+        res.json({ success: true, message: '自动打卡已启用' });
+    } catch (error) {
+        console.error('启用自动打卡失败:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/auto-checkin/disable', async (req, res) => {
+    try {
+        const config = await dbModule.getAutoCheckinConfig();
+        config.enabled = false;
+        await dbModule.saveAutoCheckinConfig(config);
+        const service = global.autoCheckinService;
+        if (service) {
+            service.stop();
+        }
+        res.json({ success: true, message: '自动打卡已禁用' });
+    } catch (error) {
+        console.error('禁用自动打卡失败:', error);
+        res.status(500).json({ success: false, error: error.message });
     }
 });
 

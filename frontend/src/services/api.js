@@ -60,8 +60,9 @@ export const apiService = {
   },
 
   // 通过特定渠道发送统计
-  async sendStatisticsToChannel(stats, channel) {
-    return await api.post('/statistics-to-channel', { customStats: stats, channel });
+  async sendStatisticsToChannel(stats, channel, groupId = null) {
+    const finalGroupId = groupId || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';
+    return await api.post('/statistics-to-channel', { customStats: stats, groupId: finalGroupId });
   },
 
   // 获取统计
@@ -72,6 +73,13 @@ export const apiService = {
   // 验证密码
   async verifyPassword(password) {
     return await api.post('/verify-password', { password });
+  },
+
+  // 更新用户每日读经状态
+  async updateUserReadingStatus(userId, date) {
+    return await api.post('/user-reading-status', { date }, {
+      headers: { 'user-id': userId }
+    });
   }
 }
 
