@@ -553,6 +553,9 @@ class EnhancedWhatsAppService {
       const state = await db.getBatchProcessState();
       const startTimestamp = state.lastReportTimestamp || (Date.now() - 24 * 3600 * 1000); // 默认追溯24小时
 
+      console.log(`[调试] 批量处理 - 时间范围: ${new Date(startTimestamp).toISOString()} 到 ${new Date(endTimestamp).toISOString()}`);
+      console.log(`[调试] 批量处理 - 时间戳范围: ${startTimestamp} 到 ${endTimestamp}`);
+
       // 2. 从数据库获取此时间段内的所有消息
       const messages = await db.getWhatsAppMessages({
         chatId: groupId,
@@ -560,8 +563,17 @@ class EnhancedWhatsAppService {
         toTimestamp: endTimestamp
       });
 
+      console.log(`[调试] 批量处理 - 查询到的消息数量: ${messages ? messages.length : 0}`);
+
       if (!messages || messages.length === 0) {
         console.log('[批量处理] 在指定时间范围内没有需要处理的消息。');
+        // 尝试不带时间限制查询，看看有多少消息
+        const allMessages = await db.getWhatsAppMessages({ chatId: groupId });
+        console.log(`[调试] 批量处理 - 该群组总消息数: ${allMessages.length}`);
+        if (allMessages.length > 0) {
+          console.log(`[调试] 批量处理 - 最新消息时间: ${new Date(allMessages[0].timestamp).toISOString()}`);
+          console.log(`[调试] 批量处理 - 最旧消息时间: ${new Date(allMessages[allMessages.length-1].timestamp).toISOString()}`);
+        }
         return;
       }
 
