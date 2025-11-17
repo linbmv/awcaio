@@ -1,5 +1,5 @@
 import express from 'express';
-import whatsappShortService from './whatsapp-short.js';
+import { sendText } from './_lib/message-sender.js';
 
 const router = express.Router();
 
@@ -25,12 +25,11 @@ router.post('/send-instant-message', async (req, res) => {
 
     console.log(`📤 API收到即时消息发送请求，目标: ${recipients.length}个接收者`);
 
-    // 逐个发送消息到每个接收者
+    // 逐个发送消息到每个接收者（统一增强通道）
     const results = [];
     for (const recipient of recipients) {
       try {
-        // 使用短连接服务发送消息
-        const result = await whatsappShortService.sendMessage(recipient, content, 3, 60000);
+        const result = await sendText(recipient, content);
         results.push({
           recipient: recipient,
           success: true,

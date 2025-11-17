@@ -5,8 +5,8 @@ import express from 'express';
 // 使用增强服务（获取消息等高级功能）
 import enhancedWhatsAppService from './whatsapp-enhanced.js';
 
-// 使用全新的短连接服务（真正参考用户脚本模式）
-import whatsappShortService from './whatsapp-short.js';
+// 统一发送入口
+import { sendText } from './_lib/message-sender.js';
 
 // 创建路由器
 const router = express.Router();
@@ -210,7 +210,7 @@ router.get('/statistics', async (req, res) => {
   }
 });
 
-// 发送自定义消息（使用短连接服务）
+// 发送自定义消息（统一走增强服务封装）
 router.post('/send', async (req, res) => {
   try {
     const { to, message } = req.body;
@@ -225,20 +225,20 @@ router.post('/send', async (req, res) => {
 
     console.log('📤 API收到发送请求:', { to, messageLength: message.length });
 
-    // 使用短连接服务发送消息
-    const result = await whatsappShortService.sendMessage(to, message, 3, 60000);
+    // 统一发送（自动连接 + mentions 处理 + 队列）
+    const result = await sendText(to, message);
 
     res.json({
       success: true,
-      message: '消息发送成功（短连接模式）',
+      message: '消息发送成功（增强统一通道）',
       result,
-      mode: 'short-connection'
+      mode: 'enhanced-unified'
     });
   } catch (error) {
     console.error('发送消息失败:', error);
     res.status(500).json({
       error: error.message,
-      mode: 'short-connection'
+      mode: 'enhanced-unified'
     });
   }
 });
@@ -827,6 +827,82 @@ router.post('/auto-checkin/update-records', async (req, res) => {
     });
   } catch (error) {
     console.error('更新打卡记录失败:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 统计会话起点
+router.post('/statistics-session/start', async (req, res) => {
+  try {
+    const { groupId } = req.body || {};
+    if (!groupId) {
+      return res.status(400).json({ success: false, error: '缺少 groupId 参数' });
+    }
+
+    let localDbModule = null;
+    let db;
+    {
+      const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG;
+      if (isVercel) {
+        const dbModule = await import('../backend/db.js');
+        db = dbModule.db;
+      } else {
+        localDbModule = await import('../backend/local-db.js');
+        db = localDbModule.db;
+      }
+    }
+
+    try {
+      const prev = (await db.getBatchProcessState?.()) || {};
+      if (prev.lastReportTimestamp) {
+        if (db.cleanupMessagesBeforeTimestamp) {
+          await db.cleanupMessagesBeforeTimestamp(groupId, prev.lastReportTimestamp);
+        }
+      }
+    } catch (e) {
+      console.warn('清理上一轮统计消息失败(可忽略):', e?.message || e);
+    }
+
+    const startedAt = Date.now();
+    await db.updateBatchProcessState?.({
+      lastReportMessageId: null,
+      lastReportTimestamp: startedAt,
+      groupId
+    });
+
+    let saved = 0;
+    let upserted = 0;
+    if (enhancedWhatsAppService.isConnected()) {
+      const messages = await enhancedWhatsAppService.fetchNewMessages(groupId, 200);
+      if (Array.isArray(messages) && messages.length) {
+        await db.saveWhatsAppMessages(messages);
+        saved = messages.length;
+
+        if (localDbModule?.upsertUserJid) {
+          for (const msg of messages) {
+            const jid = msg?.from?.id;
+            if (jid) {
+              await localDbModule.upsertUserJid(jid, {
+                displayName: msg?.from?.name || msg?.from?.pushName || null,
+                lastSeenAt: msg?.timestamp || Date.now(),
+                lastMessageId: msg?.id || null
+              });
+              upserted++;
+            }
+          }
+        }
+      }
+    }
+
+    res.json({
+      success: true,
+      groupId,
+      startedAt,
+      saved,
+      upserted
+    });
+  } catch (error) {
+    console.error('统计会话启动失败:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });

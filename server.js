@@ -213,14 +213,10 @@ app.post('/api/send-statistics', async (req, res) => {
 // 通过特定渠道发送统计信息 (已更新为使用 EnhancedWhatsAppService)
 app.post('/api/statistics-to-channel', async (req, res) => {
     try {
-        const { channel = 'whatsapp_baileys', groupId, customStats } = req.body;
+        const { groupId, customStats } = req.body;
 
         if (!groupId) {
             return res.status(400).json({ error: '必须提供 groupId' });
-        }
-
-        if (channel && channel !== 'whatsapp_baileys') {
-            return res.status(400).json({ error: '目前仅支持 whatsapp_baileys 渠道' });
         }
 
         console.log(`[API] 收到请求: 发送统计到群组 ${groupId}`);
@@ -233,33 +229,10 @@ app.post('/api/statistics-to-channel', async (req, res) => {
             return res.status(503).json({ error: 'WhatsApp 服务未连接，请稍后重试' });
         }
 
-        // 如果提供了 customStats，直接发送自定义统计内容
-        if (customStats) {
-            // 解析 @用户名 并转换成 JID，同时替换消息文本
-            const mentionedJids = [];
-            let processedMessage = customStats;
-            const mentions = customStats.match(/@([^\s\n]+)/g) || [];
-            const group = whatsappService.groupChats?.get(groupId);
-
-            for (const mention of mentions) {
-                const username = mention.substring(1);
-                // 先从 usernameToJidMap 查找
-                let jid = whatsappService.usernameToJidMap?.get(username);
-                // 如果没找到，从群组成员中按名字查找
-                if (!jid && group?.participants) {
-                    const participant = group.participants.find(p => p.name === username);
-                    if (participant) jid = participant.id;
-                }
-                if (jid) {
-                    mentionedJids.push(jid);
-                    // 将消息中的 @用户名 替换成 @数字（Baileys 要求的格式）
-                    const waid = jid.split('@')[0];
-                    processedMessage = processedMessage.replace(mention, `@${waid}`);
-                }
-            }
-            await whatsappService.sendMessage(groupId, processedMessage, 3, 60000, mentionedJids);
-        } else{
-            // 否则生成并发送自动统计
+        if (customStats && typeof customStats === 'string' && customStats.trim()) {
+            const { sendText } = await import('./api/_lib/message-sender.js');
+            await sendText(groupId, customStats);
+        } else {
             await whatsappService.generateAndSendStatistic(groupId, 'api-request');
         }
 

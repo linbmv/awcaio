@@ -200,11 +200,14 @@ class MessageScheduler {
 
       console.log(`📤 发送消息到 ${recipients.length} 个群组`);
 
+      // 使用统一发送工具
+      const { sendText } = await import('../api/_lib/message-sender.js');
+
       // 发送消息
       for (const groupId of recipients) {
         if (groupId) {
           try {
-            await this.whatsappService.sendMessage(groupId, content, 3, 60000);
+            await sendText(groupId, content);
             console.log(`✅ 已发送到群组: ${groupId}`);
           } catch (error) {
             console.error(`❌ 发送失败 (${groupId}):`, error.message);
