@@ -721,43 +721,76 @@ const db = {
     try {
       const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
 
+      console.log('[调试] getCheckinRecords - 文件路径:', checkinsFile);
+      console.log('[调试] getCheckinRecords - 文件是否存在:', fsSync.existsSync(checkinsFile));
+
       if (!fsSync.existsSync(checkinsFile)) {
+        console.log('[调试] getCheckinRecords - 文件不存在，返回空数组');
         return [];
       }
 
       const content = await fs.readFile(checkinsFile, 'utf-8');
       let checkins = JSON.parse(content);
 
+      console.log('[调试] getCheckinRecords - 原始记录数量:', checkins.length);
+      console.log('[调试] getCheckinRecords - 过滤条件:', filters);
+
+      const beforeFilter = checkins.length;
+
       if (filters.userId) {
         checkins = checkins.filter(c => c.userId === filters.userId);
+        console.log(`[调试] getCheckinRecords - userId 过滤后: ${beforeFilter} -> ${checkins.length}`);
       }
 
       if (filters.whatsappId) {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.whatsappId === filters.whatsappId);
+        console.log(`[调试] getCheckinRecords - whatsappId 过滤后: ${before} -> ${checkins.length}`);
       }
 
       if (filters.chatId) {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.chatId === filters.chatId);
+        console.log(`[调试] getCheckinRecords - chatId 过滤后: ${before} -> ${checkins.length}`);
+        if (checkins.length === 0 && before > 0) {
+          console.log('[调试] getCheckinRecords - chatId 过滤导致结果为空，检查原始记录的 chatId:');
+          const sample = JSON.parse(content).slice(0, 3);
+          sample.forEach((r, i) => {
+            console.log(`[调试]   记录${i+1} chatId:`, r.chatId, '查询 chatId:', filters.chatId);
+          });
+        }
       }
 
       if (filters.date) {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.date === filters.date);
+        console.log(`[调试] getCheckinRecords - date 过滤后: ${before} -> ${checkins.length}`);
       }
 
       if (filters.fromDate) {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.date >= filters.fromDate);
+        console.log(`[调试] getCheckinRecords - fromDate 过滤后: ${before} -> ${checkins.length}`);
       }
 
       if (filters.toDate) {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.date <= filters.toDate);
+        console.log(`[调试] getCheckinRecords - toDate 过滤后: ${before} -> ${checkins.length}`);
       }
 
       // 来源类型过滤：auto | manual
       if (filters.sourceType === 'auto') {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.autoDetected === true || String(c.source || '').startsWith('whatsapp-auto'));
+        console.log(`[调试] getCheckinRecords - sourceType=auto 过滤后: ${before} -> ${checkins.length}`);
       } else if (filters.sourceType === 'manual') {
+        const before = checkins.length;
         checkins = checkins.filter(c => c.autoDetected !== true && !String(c.source || '').startsWith('whatsapp-auto'));
+        console.log(`[调试] getCheckinRecords - sourceType=manual 过滤后: ${before} -> ${checkins.length}`);
       }
+
+      console.log('[调试] getCheckinRecords - 最终返回记录数量:', checkins.length);
 
       return checkins;
     } catch (error) {

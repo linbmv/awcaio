@@ -340,12 +340,17 @@ app.post('/api/scheduler/stop', async (req, res) => {
 // 自动打卡启停
 app.post('/api/auto-checkin/enable', async (req, res) => {
     try {
+        console.log('[调试] 启用自动打卡 - 开始');
         const config = await dbModule.getAutoCheckinConfig();
+        console.log('[调试] 启用自动打卡 - 当前配置:', JSON.stringify(config));
         config.enabled = true;
         await dbModule.saveAutoCheckinConfig(config);
+        console.log('[调试] 启用自动打卡 - 配置已保存');
         const service = global.autoCheckinService;
+        console.log('[调试] 启用自动打卡 - 服务实例存在:', !!service);
         if (service) {
             await service.start();
+            console.log('[调试] 启用自动打卡 - 服务已启动');
         }
         res.json({ success: true, message: '自动打卡已启用' });
     } catch (error) {

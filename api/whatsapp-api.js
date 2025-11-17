@@ -720,7 +720,15 @@ router.get('/auto-checkin/records', async (req, res) => {
     if (chatId) filters.chatId = chatId;
     if (sourceType) filters.sourceType = sourceType;
 
+    console.log('[调试] 获取打卡记录 - 查询参数:', req.query);
+    console.log('[调试] 获取打卡记录 - 过滤条件:', filters);
+
     const records = await db.getCheckinRecords(filters);
+
+    console.log('[调试] 获取打卡记录 - 结果数量:', records.length);
+    if (records.length > 0) {
+      console.log('[调试] 获取打卡记录 - 第一条记录示例:', JSON.stringify(records[0]));
+    }
 
     res.json({ success: true, records, total: records.length });
   } catch (error) {
@@ -740,7 +748,15 @@ router.get('/auto-checkin/messages', async (req, res) => {
     if (toDate) filters.toDate = toDate;
     if (limit) filters.limit = parseInt(limit);
 
+    console.log('[调试] 获取消息 - 查询参数:', req.query);
+    console.log('[调试] 获取消息 - 过滤条件:', filters);
+
     const messages = await db.getWhatsAppMessages(filters);
+
+    console.log('[调试] 获取消息 - 结果数量:', messages.length);
+    if (messages.length > 0) {
+      console.log('[调试] 获取消息 - 第一条消息示例:', JSON.stringify(messages[0]));
+    }
 
     res.json({ success: true, messages, total: messages.length });
   } catch (error) {
