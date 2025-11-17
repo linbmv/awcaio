@@ -629,28 +629,22 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法');
+    console.log('📊 调用 generateAndSendStatistic 方法（仅批量分析，不自动发送）');
     try {
       // 1. 核心流程: 执行批量补录
       await this.processBatchCheckins(groupId, Date.now());
 
-      // 2. 生成统计报告
-      const statistic = await this.generateGroupStatistic(groupId);
-      const message = this.formatStatisticMessage(statistic);
-
-      // 3. 发送统计消息到群组
-      await this.sendMessage(groupId, message);
-      console.log('✅ 统计报告已发送到群组');
-
-      // 4. 更新批量处理状态 (记录本次分析时间)
+      // 2. 更新批量处理状态 (记录本次分析时间)
       await db.updateBatchProcessState({
         lastReportMessageId: null,
         lastReportTimestamp: Date.now()
       });
-      console.log('[批量处理] 已更新处理状态锚点');
+      console.log('[批量处理] 已更新处理状态锚点（仅分析，未发送）');
+
+      console.log('✅ 批量分析完成，数据已更新。管理员可手动发送统计报告。');
 
     } catch (error) {
-      console.error('批量分析或发送失败:', error);
+      console.error('批量分析失败:', error);
       throw error;
     }
   }
