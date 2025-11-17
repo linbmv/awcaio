@@ -635,6 +635,14 @@ export default {
 
     const saveTask = async () => {
       try {
+        // 过滤空的接收者
+        const validRecipients = taskForm.value.recipients.filter(r => r && r.trim() !== '');
+
+        if (validRecipients.length === 0) {
+          alert('请至少选择一个有效的接收群组');
+          return;
+        }
+
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const method = editingTask.value ? 'PUT' : 'POST';
         const url = editingTask.value
@@ -648,13 +656,19 @@ export default {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${token}`
           },
-          body: JSON.stringify(taskForm.value)
+          body: JSON.stringify({
+            ...taskForm.value,
+            recipients: validRecipients
+          })
         });
 
         if (response.ok) {
           await loadScheduledTasks();
           closeTaskModal();
           alert(editingTask.value ? '任务已更新' : '任务已创建');
+        } else {
+          const error = await response.json();
+          alert('保存失败：' + (error.error || '未知错误'));
         }
       } catch (error) {
         console.error('保存任务失败:', error);

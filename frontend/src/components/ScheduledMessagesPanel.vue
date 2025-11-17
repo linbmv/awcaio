@@ -337,7 +337,7 @@ export default {
         // 处理自定义输入的接收者，确保不会保存'custom'值
         const processedRecipients = this.formData.recipients.map(recipient => {
           return recipient === 'custom' ? '' : recipient;
-        }).filter(recipient => recipient.trim() !== '');
+        }).filter(recipient => recipient && recipient.trim() !== '');
 
         if (processedRecipients.length === 0) {
           alert('请至少选择一个有效的接收群组');
