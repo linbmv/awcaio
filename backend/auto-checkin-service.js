@@ -31,6 +31,8 @@ class AutoCheckinService {
 
     this.scheduledTask = cron.schedule(cronExpression, async () => {
       await this.runCheckinDetection();
+    }, {
+      timezone: 'Asia/Shanghai'
     });
 
     console.log('✅ 自动打卡服务已启动');

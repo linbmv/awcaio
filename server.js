@@ -30,6 +30,10 @@ const getReadingReportParserModule = async () => {
   const parserModule = await import('./backend/reading-report-parser.js');
   return parserModule.default;
 };
+const getDebugSchedulerModule = async () => {
+  const debugModule = await import('./backend/debug-scheduler.js');
+  return debugModule.default;
+};
 const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
 const whatsappRoutes = await getWhatsAppRoutes();
@@ -207,6 +211,45 @@ app.post('/api/send-statistics', async (req, res) => {
         res.json({ success: true, message: '统计信息已发送' });
     } catch (error) {
         res.status(500).json({ error: '发送统计信息失败' });
+    }
+});
+
+// 调试器控制API
+app.get('/api/debug/status', (req, res) => {
+    try {
+        const debugScheduler = global.debugScheduler;
+        if (!debugScheduler) {
+            return res.status(503).json({ error: '调试器服务未启动' });
+        }
+
+        const next = debugScheduler.getNextSchedule();
+        res.json({
+            enabled: debugScheduler.debugEnabled,
+            currentSchedule: debugScheduler.currentSchedule,
+            nextSchedule: next
+        });
+    } catch (error) {
+        res.status(500).json({ error: '获取调试器状态失败' });
+    }
+});
+
+app.post('/api/debug/toggle', (req, res) => {
+    try {
+        const debugScheduler = global.debugScheduler;
+        if (!debugScheduler) {
+            return res.status(503).json({ error: '调试器服务未启动' });
+        }
+
+        const { enabled } = req.body;
+        if (enabled) {
+            debugScheduler.enableDebug({ reason: '手动启用', start: 'N/A', end: 'N/A', priority: 'manual' }, true);
+        } else {
+            debugScheduler.disableDebug(true);
+        }
+
+        res.json({ success: true, enabled: debugScheduler.debugEnabled, manualOverride: debugScheduler.manualOverride });
+    } catch (error) {
+        res.status(500).json({ error: '切换调试器状态失败' });
     }
 });
 
@@ -953,7 +996,16 @@ async function initializeComponents() {
     console.error('❌ 初始化自动打卡服务失败:', error);
   }
 
-  // 5. 根据环境变量自动连接 WhatsApp
+  // 5. 启动智能调试器调度服务（静默模式，自动运行）
+  try {
+    const debugScheduler = await getDebugSchedulerModule();
+    debugScheduler.start(); // 默认静默模式，自动根据时段启用/禁用调试
+    global.debugScheduler = debugScheduler;
+  } catch (error) {
+    console.error('❌ 初始化智能调试器失败:', error);
+  }
+
+  // 6. 根据环境变量自动连接 WhatsApp
   if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
     try {
       console.log('🔗 自动连接 WhatsApp...');
