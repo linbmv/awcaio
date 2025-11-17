@@ -549,9 +549,8 @@ class EnhancedWhatsAppService {
   async processBatchCheckins(groupId, endTimestamp) {
     console.log(`[批量处理] 开始为群组 ${groupId} 进行打卡记录补录...`);
     try {
-      // 1. 获取上次处理的状态
-      const state = await db.getBatchProcessState();
-      const startTimestamp = state.lastReportTimestamp || (Date.now() - 24 * 3600 * 1000); // 默认追溯24小时
+      // 1. 使用最近24小时作为时间范围（忽略 lastReportTimestamp，避免时间窗口过小）
+      const startTimestamp = Date.now() - 24 * 3600 * 1000; // 固定追溯24小时
 
       console.log(`[调试] 批量处理 - 时间范围: ${new Date(startTimestamp).toISOString()} 到 ${new Date(endTimestamp).toISOString()}`);
       console.log(`[调试] 批量处理 - 时间戳范围: ${startTimestamp} 到 ${endTimestamp}`);
