@@ -228,8 +228,13 @@ export default {
   },
   methods: {
     async loadMessages() {
+      if (!this.authToken) {
+        console.warn('未检测到认证信息，部分功能可能受限');
+        return;
+      }
       try {
-        const response = await fetch('/api/scheduled-messages', {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/scheduled-messages`, {
           headers: {
             'Authorization': `Bearer ${this.authToken}`
           }
@@ -242,8 +247,10 @@ export default {
       }
     },
     async loadGroups() {
+      if (!this.authToken) return;
       try {
-        const response = await fetch('/api/whatsapp/contacts', {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/whatsapp/contacts`, {
           headers: {
             'Authorization': `Bearer ${this.authToken}`
           }
@@ -252,7 +259,6 @@ export default {
         this.groups = data.groups || [];
       } catch (error) {
         console.error('加载群组失败：', error);
-        // 如果加载群组失败，继续运行，不影响其他功能
       }
     },
     weekdayName(day) {
@@ -260,8 +266,13 @@ export default {
       return names[day];
     },
     async toggleMessage(msg) {
+      if (!this.authToken) {
+        alert('未检测到认证信息，请重新登录');
+        return;
+      }
       try {
-        const response = await fetch(`/api/scheduled-messages?id=${msg.id}`, {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/scheduled-messages?id=${msg.id}`, {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
@@ -289,10 +300,15 @@ export default {
       };
     },
     async deleteMessage(msg) {
+      if (!this.authToken) {
+        alert('未检测到认证信息，请重新登录');
+        return;
+      }
       if (!confirm(`确定删除消息"${msg.name}"吗？`)) return;
 
       try {
-        const response = await fetch(`/api/scheduled-messages?id=${msg.id}`, {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/scheduled-messages?id=${msg.id}`, {
           method: 'DELETE',
           headers: {
             'Authorization': `Bearer ${this.authToken}`
@@ -307,10 +323,15 @@ export default {
       }
     },
     async triggerMessage(msg) {
+      if (!this.authToken) {
+        alert('未检测到认证信息，请重新登录');
+        return;
+      }
       if (!confirm(`确定立即发送消息"${msg.name}"吗？`)) return;
 
       try {
-        const response = await fetch(`/api/trigger-message?id=${msg.id}`, {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/trigger-message?id=${msg.id}`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${this.authToken}`
@@ -338,8 +359,11 @@ export default {
       }
     },
     async saveMessage() {
+      if (!this.authToken) {
+        alert('未检测到认证信息，请重新登录');
+        return;
+      }
       try {
-        // 处理自定义输入的接收者，确保不会保存'custom'值
         const processedRecipients = this.formData.recipients.map(recipient => {
           return recipient === 'custom' ? '' : recipient;
         }).filter(recipient => recipient && recipient.trim() !== '');
@@ -350,9 +374,10 @@ export default {
         }
 
         const method = this.editingMessage ? 'PUT' : 'POST';
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const url = this.editingMessage
-          ? `/api/scheduled-messages?id=${this.editingMessage.id}`
-          : '/api/scheduled-messages';
+          ? `${baseURL}/scheduled-messages?id=${this.editingMessage.id}`
+          : `${baseURL}/scheduled-messages`;
 
         const response = await fetch(url, {
           method,
@@ -362,7 +387,7 @@ export default {
           },
           body: JSON.stringify({
             ...this.formData,
-            recipients: processedRecipients, // 使用处理后的接收者列表
+            recipients: processedRecipients,
             enabled: this.editingMessage ? this.editingMessage.enabled : false,
             timezone: 'Asia/Shanghai'
           })
@@ -372,6 +397,9 @@ export default {
           await this.loadMessages();
           this.closeModal();
           alert('保存成功');
+        } else {
+            const error = await response.json();
+            alert('保存失败：' + (error.error || '未知错误'));
         }
       } catch (error) {
         alert('保存失败：' + error.message);
@@ -386,15 +414,18 @@ export default {
       }
     },
     async sendInstantMessage() {
+      if (!this.authToken) {
+        alert('未检测到认证信息，请重新登录');
+        return;
+      }
       if (!this.instantMessage.content || !this.instantMessage.recipients[0]) {
         alert('请填写消息内容和接收群组');
         return;
       }
 
-      // 处理自定义输入的接收者，确保不会发送'custom'值
       const processedRecipients = this.instantMessage.recipients.map(recipient => {
         return recipient === 'custom' ? '' : recipient;
-      }).filter(recipient => recipient.trim() !== '');
+      }).filter(recipient => recipient && recipient.trim() !== '');
 
       if (processedRecipients.length === 0) {
         alert('请至少选择一个有效的接收群组');
@@ -402,7 +433,8 @@ export default {
       }
 
       try {
-        const response = await fetch('/api/instant-message/send-instant-message', {
+        const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const response = await fetch(`${baseURL}/instant-message/send-instant-message`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -416,7 +448,6 @@ export default {
 
         if (response.ok) {
           alert('消息已发送');
-          // 清空输入
           this.instantMessage.content = '';
           this.instantMessage.recipients = [''];
         } else {

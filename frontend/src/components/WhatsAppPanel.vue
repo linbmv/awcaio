@@ -667,8 +667,13 @@ export default {
           closeTaskModal();
           alert(editingTask.value ? '任务已更新' : '任务已创建');
         } else {
-          const error = await response.json();
-          alert('保存失败：' + (error.error || '未知错误'));
+          try {
+            const error = await response.json();
+            alert('保存失败：' + (error.error || '未知错误'));
+          } catch (e) {
+            const errorText = await response.text();
+            alert('保存失败：' + (errorText || '未知服务端错误'));
+          }
         }
       } catch (error) {
         console.error('保存任务失败:', error);
