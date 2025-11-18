@@ -188,7 +188,7 @@ export default {
   props: {
     adminSecret: {
       type: String,
-      required: true
+      required: false
     }
   },
   data() {
@@ -217,6 +217,11 @@ export default {
       }
     };
   },
+  computed: {
+    authToken() {
+      return this.adminSecret || localStorage.getItem('appPassword') || localStorage.getItem('adminSecret') || '';
+    }
+  },
   mounted() {
     this.loadMessages();
     this.loadGroups();
@@ -226,7 +231,7 @@ export default {
       try {
         const response = await fetch('/api/scheduled-messages', {
           headers: {
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           }
         });
         const data = await response.json();
@@ -240,7 +245,7 @@ export default {
       try {
         const response = await fetch('/api/whatsapp/contacts', {
           headers: {
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           }
         });
         const data = await response.json();
@@ -260,7 +265,7 @@ export default {
           method: 'PUT',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           },
           body: JSON.stringify({ enabled: !msg.enabled })
         });
@@ -290,7 +295,7 @@ export default {
         const response = await fetch(`/api/scheduled-messages?id=${msg.id}`, {
           method: 'DELETE',
           headers: {
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           }
         });
         if (response.ok) {
@@ -308,7 +313,7 @@ export default {
         const response = await fetch(`/api/trigger-message?id=${msg.id}`, {
           method: 'POST',
           headers: {
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           }
         });
         if (response.ok) {
@@ -353,7 +358,7 @@ export default {
           method,
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           },
           body: JSON.stringify({
             ...this.formData,
@@ -401,7 +406,7 @@ export default {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${this.adminSecret}`
+            'Authorization': `Bearer ${this.authToken}`
           },
           body: JSON.stringify({
             content: this.instantMessage.content,
