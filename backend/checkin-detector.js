@@ -302,6 +302,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
       // 只有找到用户时才更新读经状态
       if (user) {
         await db.updateUserReadingStatus(user.id, dateStr, {
+          is_read: true,
           completed: true,
           timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
           source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'

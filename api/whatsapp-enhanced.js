@@ -530,7 +530,7 @@ class EnhancedWhatsAppService {
           source: source
         };
         await db.saveCheckinRecord(record);
-        await db.updateUserReadingStatus(user.id, dateStr, { completed: true, timestamp, source: `whatsapp-auto-${source}` });
+        await db.updateUserReadingStatus(user.id, dateStr, { is_read: true, completed: true, timestamp, source: `whatsapp-auto-${source}` });
 
         console.log(`[自动打卡分析 - ${source}] 为用户 ${user.name} 创建了 ${dateStr} 的打卡记录 (第${i+1}/${daysCount}天)`);
       }
