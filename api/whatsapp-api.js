@@ -686,6 +686,7 @@ router.post('/auto-checkin/detect', async (req, res) => {
         });
 
         await db.updateUserReadingStatus(user.id, targetDate, {
+          is_read: true,
           completed: true,
           timestamp: message.timestamp,
           source: 'whatsapp-auto'
