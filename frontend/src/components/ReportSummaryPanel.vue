@@ -765,10 +765,14 @@ async function triggerStatistics() {
   statisticsError.value = '';
   statisticsLoading.value = true;
   try {
+    const finalGroupId = selectedGroupId.value || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';
+    if (!finalGroupId) {
+      throw new Error('请先选择群组或配置默认群组ID');
+    }
     const res = await fetch(`${baseURL}/statistics-to-channel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ groupId: selectedGroupId.value })
+      body: JSON.stringify({ groupId: finalGroupId })
     });
     const data = await res.json();
     if (!res.ok || !data.success) {

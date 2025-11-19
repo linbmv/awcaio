@@ -5,6 +5,10 @@ WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
+ARG VITE_STATS_GROUP_ID
+ARG VITE_API_BASE=/api
+ENV VITE_STATS_GROUP_ID=${VITE_STATS_GROUP_ID}
+ENV VITE_API_BASE=${VITE_API_BASE}
 RUN rm -rf dist && pnpm run build && rm -rf node_modules
 
 # 阶段2: 运行时镜像
