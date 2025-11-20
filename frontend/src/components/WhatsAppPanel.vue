@@ -82,54 +82,7 @@
         </div>
       </div>
 
-      <!-- 群组ID列表（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
-          📋 WhatsApp 群组列表 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showGroupList" class="groups-list">
-          <div v-for="group in groups" :key="group.jid || group.id" class="group-item">
-            <div class="group-info">
-              <h4 class="group-name">{{ group.name || group.subject || '未命名群组' }}</h4>
-              <span class="group-id">{{ group.jid || group.id }}</span>
-            </div>
-            <button @click="copyToClipboard(group.jid || group.id)" class="copy-btn">📋 复制ID</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 用户关联管理（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showUserMapping = !showUserMapping" class="collapsible-header">
-          🔗 读经用户关联 <span class="toggle-icon">{{ showUserMapping ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showUserMapping" class="user-mapping">
-          <div class="mapping-controls">
-            <button @click="refreshUserMapping" class="refresh-btn">
-              🔄 刷新关联状态
-            </button>
-            <button @click="showMappingModal = true" class="mapping-btn">
-              + 手动关联用户
-            </button>
-          </div>
-
-          <div class="mapping-list">
-            <div v-for="user in users" :key="user.id" class="mapping-item">
-              <span class="user-name">{{ user.name }}</span>
-              <span class="mapping-status" :class="{ 'mapped': user.whatsapp_contact_id }">
-                {{ user.whatsapp_contact_id ? '✅ 已关联' : '❌ 未关联' }}
-              </span>
-              <button v-if="!user.whatsapp_contact_id" @click="openMappingModal(user)" class="link-btn">
-                关联
-              </button>
-              <button v-else @click="unlinkUser(user.id)" class="unlink-btn">
-                取消关联
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
+      
     </div>
 
     <!-- 任务编辑模态框 -->
@@ -188,29 +141,7 @@
       </div>
     </div>
 
-    <!-- 用户关联模态框 -->
-    <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
-      <div class="modal-content" @click.stop>
-        <h3>关联读经用户: {{ selectedUser?.name }}</h3>
-
-        <div class="search-section">
-          <input v-model="contactSearch" placeholder="搜索WhatsApp联系人..." class="search-input" />
-        </div>
-
-        <div class="contact-list">
-          <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
-            <span class="name">{{ contact.notify || contact.pushname || contact.name || contact.waid }}</span>
-            <span class="number">{{ contact.jid }}</span>
-            <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
-              关联此联系人
-            </button>
-          </div>
-        </div>
-
-        <button @click="closeMappingModal" class="close-btn">关闭</button>
-      </div>
-    </div>
-
+    
   </div>
 </template>
 
@@ -228,10 +159,6 @@ export default {
     const groups = ref([]);
     const users = ref([]);
     const statistics = ref({});
-    const showMappingModal = ref(false);
-    const selectedUser = ref(null);
-    const contactSearch = ref('');
-    const contacts = ref([]);
     const showQRCode = ref(false);
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
     const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
@@ -241,8 +168,6 @@ export default {
     const selectedHistoryGroupId = ref('');
 
     // 折叠状态
-    const showGroupList = ref(false);
-    const showUserMapping = ref(false);
     const showTemplateManager = ref(false);
     const showScheduledTasks = ref(false);
 
@@ -263,14 +188,7 @@ export default {
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
     const connectionText = computed(() => isConnected.value ? '已连接' : '未连接');
 
-    const filteredContacts = computed(() => {
-      if (!contactSearch.value) return contacts.value;
-      return contacts.value.filter(contact =>
-        contact.notify?.toLowerCase().includes(contactSearch.value.toLowerCase()) ||
-        contact.pushname?.toLowerCase().includes(contactSearch.value.toLowerCase())
-      );
-    });
-
+    
     // 方法
     const connectWhatsApp = async () => {
       try {
@@ -407,92 +325,7 @@ export default {
 
 
 
-    const openMappingModal = (user) => {
-      selectedUser.value = user;
-      showMappingModal.value = true;
-      loadContacts();
-    };
-
-    const closeMappingModal = () => {
-      showMappingModal.value = false;
-      selectedUser.value = null;
-      contactSearch.value = '';
-    };
-
-    const loadContacts = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/contacts`);
-        const result = await response.json();
-        contacts.value = result.contacts || [];
-      } catch (error) {
-        console.error('加载联系人失败:', error);
-      }
-    };
-
-    const linkUser = async (userId, whatsappContactId) => {
-      try {
-        // 简单JID校验以改善用户体验（后端仍会再次校验）
-        const valid = /^[0-9]{6,20}@s\.whatsapp\.net$/.test(whatsappContactId) ||
-                      /^[0-9]{6,20}@c\.us$/.test(whatsappContactId) ||
-                      /^[0-9-]{6,30}@g\.us$/.test(whatsappContactId);
-        if (!valid) {
-          alert('无效的WhatsApp JID格式，请检查（示例：1234567890@s.whatsapp.net 或 1234567890@c.us 或 xxx@g.us）');
-          return;
-        }
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            readingUserId: userId,
-            whatsappId: whatsappContactId
-          })
-        });
-
-        if (response.ok) {
-          const result = await response.json();
-          const user = users.value.find(u => u.id === userId);
-          if (user) {
-            user.whatsapp_contact_id = whatsappContactId;
-          }
-          closeMappingModal();
-          alert(result.message || '关联成功！');
-        }
-      } catch (error) {
-        console.error('关联失败:', error);
-        alert('关联失败，请重试');
-      }
-    };
-
-    const unlinkUser = async (userId) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            readingUserId: userId
-          })
-        });
-
-        if (response.ok) {
-          const user = users.value.find(u => u.id === userId);
-          if (user) {
-            user.whatsapp_contact_id = null;
-          }
-          alert('已取消关联');
-        }
-      } catch (error) {
-        console.error('取消关联失败:', error);
-      }
-    };
-
-    const refreshUserMapping = async () => {
-      await loadUsers();
-      await loadStatistics();
-    };
-
+    
     const loadMessageHistory = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
@@ -762,16 +595,7 @@ export default {
       return names[weekday] || '';
     };
 
-    const copyToClipboard = async (text) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        alert('已复制到剪贴板');
-      } catch (error) {
-        console.error('复制失败:', error);
-        alert('复制失败');
-      }
-    };
-
+    
 
     // 定时器引用
     let statusCheckInterval = null;
@@ -870,16 +694,11 @@ export default {
       groups,
       users,
       statistics,
-      showMappingModal,
-      selectedUser,
-      contactSearch,
       showQRCode,
       qrCodeDataURL,
       cacheInfo,
       messageHistory,
       selectedHistoryGroupId,
-      showGroupList,
-      showUserMapping,
       showTemplateManager,
       showScheduledTasks,
       scheduledTasks,
@@ -888,15 +707,9 @@ export default {
       taskForm,
       connectionStatus,
       connectionText,
-      filteredContacts,
       connectWhatsApp,
       refreshConnection,
       resetAndReconnect,
-      openMappingModal,
-      closeMappingModal,
-      linkUser,
-      unlinkUser,
-      refreshUserMapping,
       loadMessageHistory,
       formatDate,
       formatShortDate,
@@ -910,8 +723,7 @@ export default {
       deleteTask,
       addRecipient,
       removeRecipient,
-      weekdayName,
-      copyToClipboard
+      weekdayName
     };
   }
 };
@@ -1345,49 +1157,6 @@ h2 {
   cursor: pointer;
 }
 
-/* 群组列表 */
-.groups-list {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.group-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 15px 20px;
-  border: 1px solid #e0e0e0;
-  border-radius: 8px;
-  background: #fafafa;
-  transition: background-color 0.2s;
-}
-
-.group-item:hover {
-  background: #f0f0f0;
-}
-
-.group-info {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.group-name {
-  margin: 0;
-  color: #2c3e50;
-  font-size: 16px;
-  font-weight: bold;
-}
-
-.group-id {
-  font-size: 12px;
-  color: #666;
-  font-family: monospace;
-  background: #e0e0e0;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
 
 /* 群组消息发送区域 */
 .group-message-section {
@@ -1638,86 +1407,6 @@ h2 {
   transition: width 0.3s ease;
 }
 
-/* 用户关联 */
-.mapping-controls {
-  display: flex;
-  gap: 15px;
-  margin-bottom: 20px;
-}
-
-.refresh-btn, .mapping-btn {
-  padding: 10px 15px;
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.refresh-btn {
-  background: #6c757d;
-  color: white;
-}
-
-.mapping-btn {
-  background: #007bff;
-  color: white;
-}
-
-.mapping-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mapping-item {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  padding: 15px;
-  border: 1px solid #e0e0e0;
-  border-radius: 5px;
-}
-
-.user-name {
-  flex: 1;
-  font-weight: bold;
-}
-
-.mapping-status {
-  padding: 4px 8px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: bold;
-}
-
-.mapping-status.mapped {
-  background: #d4edda;
-  color: #155724;
-}
-
-.mapping-status:not(.mapped) {
-  background: #f8d7da;
-  color: #721c24;
-}
-
-.link-btn {
-  padding: 5px 10px;
-  background: #28a745;
-  color: white;
-  border: none;
-  border-radius: 3px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.unlink-btn {
-  padding: 5px 10px;
-  background: #dc3545;
-  color: white;
-  border: none;
-  border-radius: 3px;
-  cursor: pointer;
-  font-size: 12px;
-}
 
 /* 统计报告 */
 .statistics-summary {
@@ -1805,88 +1494,6 @@ h2 {
   min-width: 20px;
 }
 
-/* 模态框 */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: white;
-  border-radius: 10px;
-  padding: 30px;
-  max-width: 600px;
-  width: 90%;
-  max-height: 80vh;
-  overflow-y: auto;
-}
-
-.modal-content h3 {
-  margin-top: 0;
-  color: #2c3e50;
-}
-
-.search-section {
-  margin-bottom: 20px;
-}
-
-.search-input {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid #ddd;
-  border-radius: 5px;
-  font-size: 14px;
-}
-
-.contact-list {
-  max-height: 300px;
-  overflow-y: auto;
-  margin-bottom: 20px;
-}
-
-.contact-item {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  padding: 10px;
-  border-bottom: 1px solid #eee;
-}
-
-.contact-item:last-child {
-  border-bottom: none;
-}
-
-.contact-item .name {
-  flex: 1;
-  font-weight: bold;
-}
-
-.contact-item .number {
-  color: #666;
-  font-size: 12px;
-}
-
-.close-btn {
-  padding: 10px 20px;
-  background: #6c757d;
-  color: white;
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-  width: 100%;
-}
-
-.close-btn:hover {
-  background: #5a6268;
-}
 
 /* 模板管理 */
 .template-controls {
@@ -2266,19 +1873,6 @@ h2 {
   align-self: flex-start;
 }
 
-.copy-btn {
-  padding: 8px 12px;
-  background: #17a2b8;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.copy-btn:hover {
-  background: #138496;
-}
 
 /* 消息历史记录 */
 .message-history {

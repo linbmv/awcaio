@@ -17,10 +17,7 @@
       <button :disabled="!selectedGroupId || statisticsLoading" @click="checkAndRefresh" class="btn-primary">
         {{ statisticsLoading ? '正在检查...' : '检查' }}
       </button>
-      <button :disabled="!selectedGroupId || updateLoading" @click="updateStatistics" class="btn-secondary">
-        {{ updateLoading ? '正在更新...' : '更新' }}
-      </button>
-    </section>
+          </section>
 
     <div v-if="statisticsError" class="error" style="margin-bottom: 20px;">{{ statisticsError }}</div>
 
@@ -61,85 +58,73 @@
         </ul>
       </section>
 
-      <section class="records-section">
-        <div class="section-header">
-          <h3>✅ 打卡记录</h3>
-          <div class="header-actions">
-            <small v-if="recordsLoading">加载中...</small>
-            <button @click="enableAutoCheckin" class="btn-enable">启用</button>
-            <button @click="disableAutoCheckin" class="btn-disable">禁用</button>
+      <!-- WhatsApp 群组列表（可折叠） -->
+      <section class="section collapsible">
+        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
+          📋 WhatsApp 群组列表 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
+        </h3>
+        <div v-show="showGroupList" class="groups-list">
+          <div v-for="group in groups" :key="group.jid || group.id" class="group-item">
+            <div class="group-info">
+              <h4 class="group-name">{{ group.name || group.subject || '未命名群组' }}</h4>
+              <span class="group-id">{{ group.jid || group.id }}</span>
+            </div>
+            <button @click="copyToClipboard(group.jid || group.id)" class="copy-btn">📋 复制ID</button>
           </div>
         </div>
-        <div v-if="recordsError" class="error">{{ recordsError }}</div>
-
-        <!-- 打卡记录表格 -->
-        <div v-if="!autoRecords.length && !recordsLoading" class="empty">暂无记录</div>
-        <table class="records-table" v-if="autoRecords.length">
-          <thead>
-            <tr>
-              <th>用户</th>
-              <th>发送者</th>
-              <th>日期</th>
-              <th>时间</th>
-              <th>来源</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="r in autoRecords"
-              :key="`${r.whatsappId}-${r.date}`"
-              :class="{ highlight: selectedKey && keyFromRecord(r) === selectedKey }"
-              @click="selectedKey = keyFromRecord(r)"
-            >
-              <td>{{ getUserName(r) }}</td>
-              <td>{{ getSenderDisplayName(r.whatsappId) || r.whatsappId.split('@')[0] }}</td>
-              <td>{{ r.date }}</td>
-              <td>{{ formatTimestamp(r.timestamp) }}</td>
-              <td>
-                <span class="source-badge" :class="getSourceLabel(r).toLowerCase()">
-                  {{ getSourceLabel(r) }}
-                </span>
-              </td>
-              <td>
-                <button
-                  v-if="!isUserAssociated(r)"
-                  @click.stop="associateUser(r)"
-                  class="associate-btn"
-                >
-                  关联
-                </button>
-                <button
-                  v-else
-                  @click.stop="associateUser(r)"
-                  class="associate-btn associated"
-                >
-                  已关联
-                </button>
-                <button
-                  @click.stop="toggleRecordLock(r)"
-                  class="lock-btn"
-                  :class="{ locked: r.locked }"
-                  :title="r.locked ? '点击解锁' : '点击锁定'"
-                >
-                  {{ r.locked ? '🔒' : '🔓' }}
-                </button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
       </section>
+
     </main>
+
+    <!-- 用户关联模态框 -->
+    <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
+      <div class="modal-content resizable" @click.stop @keydown.esc="closeMappingModal" tabindex="-1">
+        <h3 class="modal-header" v-if="selectedUser">关联读经用户: {{ selectedUser.name }}</h3>
+        <h3 class="modal-header" v-else-if="pendingWhatsappId">选择要关联的用户</h3>
+
+        <!-- 从用户选择联系人 -->
+        <div v-if="selectedUser">
+          <div class="search-section">
+            <input v-model="contactSearch" placeholder="搜索WhatsApp联系人..." class="search-input" />
+          </div>
+
+          <div class="contact-list">
+            <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
+              <span class="name">{{ contact.notify || contact.pushname || contact.name || contact.waid }}</span>
+              <span class="number">{{ contact.jid }}</span>
+              <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
+                关联此联系人
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 从消息选择用户 -->
+        <div v-else-if="pendingWhatsappId">
+          <div class="mapping-list">
+            <div v-for="user in users.filter(u => !u.whatsapp_contact_id)" :key="user.id" class="mapping-item">
+              <span class="user-name">{{ user.name }}</span>
+              <button @click="linkUser(user.id, pendingWhatsappId)" class="link-btn">
+                关联
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button @click="closeMappingModal" class="close-btn">关闭</button>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
 const groups = ref([]);
 const selectedGroupId = ref('');
+const hasInitialized = ref(false);
 
 const messages = ref([]);
 const records = ref([]);
@@ -150,11 +135,29 @@ const messagesError = ref('');
 const recordsError = ref('');
 const statisticsLoading = ref(false);
 const statisticsError = ref('');
-const updateLoading = ref(false);
-const lastStatisticsResult = ref(null); // 最后一次统计结果
 const selectedKey = ref(''); // 联动高亮键
 
+// 联系人管理相关
+const showMappingModal = ref(false);
+const selectedUser = ref(null);
+const pendingWhatsappId = ref(null); // 待关联的WhatsApp ID
+const contactSearch = ref('');
+const contacts = ref([]);
+const showGroupList = ref(false);
+
 const canQuery = computed(() => !!selectedGroupId.value);
+
+const filteredContacts = computed(() => {
+  if (!contactSearch.value) return contacts.value;
+  const searchTerm = contactSearch.value.toLowerCase();
+  return contacts.value.filter(contact =>
+    contact.notify?.toLowerCase().includes(searchTerm) ||
+    contact.pushname?.toLowerCase().includes(searchTerm) ||
+    contact.name?.toLowerCase().includes(searchTerm) ||
+    contact.waid?.toLowerCase().includes(searchTerm) ||
+    contact.jid?.toLowerCase().includes(searchTerm)
+  );
+});
 
 // 发送者姓名映射表（性能优化：避免重复查找）
 const senderNameMap = computed(() => {
@@ -168,89 +171,7 @@ const senderNameMap = computed(() => {
   return map;
 });
 
-// 唯一发送者列表
-const uniqueSenders = computed(() => {
-  const senders = new Map();
-  messages.value.forEach(msg => {
-    const id = msg?.from?.id;
-    if (id && !senders.has(id)) {
-      const displayName = msg.from.name || msg.from.pushName || msg.from.notify || id;
-      const isAssociated = users.value.some(u => u.whatsapp_contact_id === id);
-      senders.set(id, { whatsappId: id, displayName, isAssociated });
-    }
-  });
-  return Array.from(senders.values());
-});
 
-// 计算属性：比较历史记录和自动统计结果
-const matchedRecords = computed(() => {
-  // 使用Map加速查找，避免O(n^2)复杂度
-  const autoRecordMap = new Map();
-  autoRecords.value.forEach(auto => {
-    autoRecordMap.set(`${auto.whatsappId}-${auto.date}`, auto);
-  });
-
-  const matched = [];
-  records.value.forEach(historyRecord => {
-    const key = `${historyRecord.whatsappId}-${historyRecord.date}`;
-    const autoRecord = autoRecordMap.get(key);
-    if (autoRecord) {
-      matched.push({...historyRecord, source: 'matched'});
-    }
-  });
-  return matched;
-});
-
-const onlyInAutoRecords = computed(() => {
-  // 使用Map加速查找，避免O(n^2)复杂度
-  const historyRecordMap = new Map();
-  records.value.forEach(history => {
-    historyRecordMap.set(`${history.whatsappId}-${history.date}`, history);
-  });
-
-  return autoRecords.value.filter(autoRecord => {
-    const key = `${autoRecord.whatsappId}-${autoRecord.date}`;
-    return !historyRecordMap.has(key);
-  }).map(record => ({...record, source: 'auto'}));
-});
-
-const onlyInHistoryRecords = computed(() => {
-  // 使用Map加速查找，避免O(n^2)复杂度
-  const autoRecordMap = new Map();
-  autoRecords.value.forEach(auto => {
-    autoRecordMap.set(`${auto.whatsappId}-${auto.date}`, auto);
-  });
-
-  return records.value.filter(historyRecord => {
-    const key = `${historyRecord.whatsappId}-${historyRecord.date}`;
-    return !autoRecordMap.has(key);
-  }).map(record => ({...record, source: 'history'}));
-});
-
-const differentRecords = computed(() => {
-  // 使用Map加速查找，避免O(n^2)复杂度
-  const autoRecordMap = new Map();
-  autoRecords.value.forEach(auto => {
-    autoRecordMap.set(`${auto.whatsappId}-${auto.date}`, auto);
-  });
-
-  // 找出在两个列表中都存在但内容不同的记录
-  const different = [];
-
-  records.value.forEach(historyRecord => {
-    const key = `${historyRecord.whatsappId}-${historyRecord.date}`;
-    const autoRecord = autoRecordMap.get(key);
-
-    // 比较关键字段，如果不同则加入差异列表
-    if (autoRecord &&
-        (autoRecord.timestamp !== historyRecord.timestamp ||
-         autoRecord.content !== historyRecord.content)) {
-      different.push({...historyRecord, source: 'different'});
-    }
-  });
-
-  return different;
-});
 
 // 用户列表
 const users = ref([]);
@@ -339,175 +260,180 @@ function isUserAssociated(record) {
   return !!user;
 }
 
-// 获取关联的用户信息
-function getAssociatedUser(record) {
-  if (!record.whatsappId) return null;
-  return users.value.find(u => u.whatsapp_contact_id === record.whatsappId);
-}
 
 // 从消息列表中根据 whatsappId 查找发送者真实姓名（使用 computed Map 优化性能）
 function getSenderDisplayName(whatsappId) {
   return senderNameMap.value.get(whatsappId) || null;
 }
 
-// 快速关联
-async function quickAssociate(sender) {
-  const unassociatedUsers = users.value.filter(u => !u.whatsapp_contact_id);
-  if (unassociatedUsers.length === 0) {
-    alert('所有用户都已关联');
-    return;
-  }
-  const userName = prompt(`关联 ${sender.displayName} 到哪个用户？\n可选用户：\n${unassociatedUsers.map((u, i) => `${i + 1}. ${u.name}`).join('\n')}\n\n请输入序号：`);
-  if (!userName) return;
-  const idx = parseInt(userName) - 1;
-  if (idx < 0 || idx >= unassociatedUsers.length) {
-    alert('无效的序号');
-    return;
-  }
-  const user = unassociatedUsers[idx];
-  try {
-    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ readingUserId: user.id, whatsappId: sender.whatsappId })
-    });
-    if (res.ok) {
-      await loadUsers();
-      alert(`已关联 ${sender.displayName} 到 ${user.name}`);
+// 联系人管理函数
+function openMappingModal(user) {
+  selectedUser.value = user;
+  showMappingModal.value = true;
+  loadContacts();
+
+  // 恢复保存的尺寸（居中固定位置）
+  setTimeout(() => {
+    const modal = document.querySelector('.modal-content');
+    if (modal) {
+      const saved = localStorage.getItem('mappingModalSize');
+      if (saved) {
+        try {
+          const { width, height } = JSON.parse(saved);
+          if (width) modal.style.width = width;
+          if (height) modal.style.height = height;
+        } catch (e) {
+          console.error('恢复模态框尺寸失败:', e);
+        }
+      }
+
+      // 监听尺寸变化
+      const observer = new ResizeObserver(() => {
+        saveModalSize(modal);
+      });
+      observer.observe(modal);
+      // 保存observer以便清理
+      modal._resizeObserver = observer;
+
+      // 聚焦模态框以接收键盘事件
+      modal.setAttribute('tabindex', '-1');
+      modal.focus();
     }
+  }, 100);
+}
+
+function closeMappingModal() {
+  // 关闭前保存尺寸并清理observer
+  const modal = document.querySelector('.modal-content');
+  if (modal) {
+    saveModalSize(modal);
+    // 清理ResizeObserver
+    if (modal._resizeObserver) {
+      modal._resizeObserver.disconnect();
+      modal._resizeObserver = null;
+    }
+  }
+
+  showMappingModal.value = false;
+  selectedUser.value = null;
+  pendingWhatsappId.value = null;
+  contactSearch.value = '';
+}
+
+function saveModalSize(modal) {
+  const rect = modal.getBoundingClientRect();
+  localStorage.setItem('mappingModalSize', JSON.stringify({
+    width: rect.width + 'px',
+    height: rect.height + 'px'
+  }));
+}
+
+// 拖动功能已禁用 - 模态框居中固定
+// function startDrag(e) {
+//   // 模态框现在居中固定，不允许拖动
+//   return;
+// }
+
+async function loadContacts() {
+  try {
+    const res = await fetch(`${baseURL}/whatsapp/contacts`);
+    const result = await res.json();
+    contacts.value = result.contacts || [];
   } catch (e) {
-    alert('关联失败：' + e.message);
+    console.error('加载联系人失败:', e);
   }
 }
 
-// 快速取消关联
-async function quickUnlink(sender) {
-  const user = users.value.find(u => u.whatsapp_contact_id === sender.whatsappId);
-  if (!user) return;
-  if (!confirm(`确定取消 ${sender.displayName} 与 ${user.name} 的关联？`)) return;
+async function linkUser(userId, whatsappContactId) {
+  try {
+    // JID校验 - 允许个人用户JID、群组JID和LID
+    const valid = /^[0-9]{6,20}@s\.whatsapp\.net$/.test(whatsappContactId) ||
+                  /^[0-9]{6,20}@c\.us$/.test(whatsappContactId) ||
+                  /^[0-9-]{6,30}@g\.us$/.test(whatsappContactId) ||
+                  /^[0-9-]{6,30}@lid$/.test(whatsappContactId);
+    if (!valid) {
+      alert('无效的WhatsApp JID格式，支持的格式：\n' +
+            '- 个人用户：@s.whatsapp.net 或 @c.us\n' +
+            '- 群组：@g.us\n' +
+            '- LID：@lid');
+      return;
+    }
+    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        readingUserId: userId,
+        whatsappId: whatsappContactId
+      })
+    });
+
+    if (res.ok) {
+      const result = await res.json();
+      const user = users.value.find(u => u.id === userId);
+      if (user) {
+        user.whatsapp_contact_id = whatsappContactId;
+      }
+      closeMappingModal();
+      alert(result.message || '关联成功！');
+    }
+  } catch (e) {
+    console.error('关联失败:', e);
+    alert('关联失败，请重试');
+  }
+}
+
+async function unlinkUser(userId) {
   try {
     const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ readingUserId: user.id })
+      body: JSON.stringify({
+        readingUserId: userId
+      })
     });
+
     if (res.ok) {
-      await loadUsers();
+      const user = users.value.find(u => u.id === userId);
+      if (user) {
+        user.whatsapp_contact_id = null;
+      }
       alert('已取消关联');
     }
   } catch (e) {
-    alert('取消关联失败：' + e.message);
+    console.error('取消关联失败:', e);
   }
 }
 
-// 启用自动打卡
-async function enableAutoCheckin() {
+
+async function copyToClipboard(text) {
   try {
-    const res = await fetch('/api/auto-checkin/enable', { method: 'POST' })
-    const data = await res.json()
-    alert(data.message || '自动打卡已启用')
+    await navigator.clipboard.writeText(text);
+    alert('已复制到剪贴板');
   } catch (e) {
-    alert('启用失败：' + (e.message || e))
+    console.error('复制失败:', e);
+    alert('复制失败');
   }
 }
 
-// 禁用自动打卡
-async function disableAutoCheckin() {
-  try {
-    const res = await fetch('/api/auto-checkin/disable', { method: 'POST' })
-    const data = await res.json()
-    alert(data.message || '自动打卡已禁用')
-  } catch (e) {
-    alert('禁用失败：' + (e.message || e))
-  }
-}
+
 
 // 关联消息发送者到读经用户
-async function associateSender(message) {
-  try {
-    const jid = message?.from?.id;
-    if (!jid) {
-      alert('无法获取发送者 JID');
-      return;
-    }
-
-    const unassociatedUsers = users.value.filter(u => !u.whatsapp_contact_id);
-    if (unassociatedUsers.length === 0) {
-      alert('所有用户都已关联，无法创建新的关联');
-      return;
-    }
-
-    const modalOverlay = document.createElement('div');
-    modalOverlay.className = 'modal-overlay';
-    const modalBox = document.createElement('div');
-    modalBox.className = 'user-select-modal';
-    const titleEl = document.createElement('h3');
-    titleEl.textContent = '选择要关联的用户';
-    const selectElement = document.createElement('select');
-    selectElement.className = 'modal-select';
-    const defaultOpt = document.createElement('option');
-    defaultOpt.value = '';
-    defaultOpt.textContent = '请选择用户';
-    selectElement.appendChild(defaultOpt);
-    for (const u of unassociatedUsers) {
-      const opt = document.createElement('option');
-      opt.value = u.id;
-      opt.textContent = u.name;
-      selectElement.appendChild(opt);
-    }
-    const actions = document.createElement('div');
-    actions.className = 'modal-actions';
-    const confirmBtn = document.createElement('button');
-    confirmBtn.className = 'modal-btn modal-btn-confirm';
-    confirmBtn.textContent = '确认';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.className = 'modal-btn modal-btn-cancel';
-    cancelBtn.textContent = '取消';
-    actions.appendChild(confirmBtn);
-    actions.appendChild(cancelBtn);
-    modalBox.appendChild(titleEl);
-    modalBox.appendChild(selectElement);
-    modalBox.appendChild(actions);
-    modalOverlay.appendChild(modalBox);
-    document.body.appendChild(modalOverlay);
-
-    return new Promise((resolve) => {
-      confirmBtn.onclick = async () => {
-        const userId = selectElement.value;
-        if (!userId) {
-          alert('请选择一个用户');
-          return;
-        }
-        const user = unassociatedUsers.find(u => u.id === parseInt(userId));
-        document.body.removeChild(modalOverlay);
-        try {
-          const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ readingUserId: parseInt(userId), whatsappId: jid })
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.error || '关联失败');
-          }
-          alert(`已将 ${user?.name || '用户'} 关联到 ${jid}`);
-          await loadUsers();
-          resolve();
-        } catch (e) {
-          console.error('关联发送者失败:', e);
-          alert('关联失败：' + (e.message || e));
-          resolve();
-        }
-      };
-      cancelBtn.onclick = () => {
-        document.body.removeChild(modalOverlay);
-        resolve();
-      };
-    });
-  } catch (e) {
-    console.error('关联发送者失败:', e);
-    alert('关联失败：' + (e.message || e));
+function associateSender(message) {
+  const jid = message?.from?.id;
+  if (!jid) {
+    alert('无法获取发送者 JID');
+    return;
   }
+
+  const unassociatedUsers = users.value.filter(u => !u.whatsapp_contact_id);
+  if (unassociatedUsers.length === 0) {
+    alert('所有用户都已关联，无法创建新的关联');
+    return;
+  }
+
+  // 使用统一的模态框
+  pendingWhatsappId.value = jid;
+  openMappingModal(null);
 }
 
 // 关联用户
@@ -799,11 +725,8 @@ async function checkAndRefresh() {
     // return;
   }
 
-  // 3. 然后刷新消息列表
-  await loadMessages();
-
-  // 4. 加载自动统计的打卡记录
-  await loadAutoRecords();
+  // 3. 并行加载消息列表和自动统计记录
+  await Promise.all([loadMessages(), loadAutoRecords()]);
 }
 
 // 切换记录锁定状态
@@ -859,7 +782,6 @@ async function loadAutoRecords() {
     // 初始化锁定状态
     const recordsWithLock = Array.isArray(data?.records) ? data.records.map(r => ({ ...r, locked: r.locked || false })) : [];
     autoRecords.value = recordsWithLock;
-    lastStatisticsResult.value = [...autoRecords.value]; // 保存最后一次统计结果
   } catch (e) {
     recordsError.value = e.message || '加载自动统计记录失败';
   } finally {
@@ -867,52 +789,6 @@ async function loadAutoRecords() {
   }
 }
 
-// 更新统计（将自动统计结果写入最终统计报告）
-async function updateStatistics() {
-  if (!lastStatisticsResult.value) {
-    alert('请先执行检查以获取最新统计结果');
-    return;
-  }
-
-  if (!confirm('确定要更新统计结果吗？这将覆盖当前的打卡记录。')) {
-    return;
-  }
-
-  updateLoading.value = true;
-  try {
-    // 这里调用API将统计结果保存到最终报告中
-    // 使用当前日期作为fromDate和toDate，或者根据需要调整日期范围
-    const today = new Date().toISOString().split('T')[0];
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/update-records`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        groupId: selectedGroupId.value,
-        fromDate: today,  // 添加fromDate参数
-        toDate: today,    // 添加toDate参数
-        records: lastStatisticsResult.value
-      })
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (data.success) {
-        // 更新手动记录为最新结果
-        records.value = [...lastStatisticsResult.value];
-        alert('统计结果已更新！');
-      } else {
-        alert(data.message || '更新失败');
-      }
-    } else {
-      alert('更新失败');
-    }
-  } catch (e) {
-    console.error('更新统计结果失败:', e);
-    alert('更新失败：' + e.message);
-  } finally {
-    updateLoading.value = false;
-  }
-}
 
 // 刷新所有数据
 async function refreshAll() {
@@ -935,10 +811,22 @@ onMounted(async () => {
   await loadUsers(); // 先加载用户列表
   await loadGroups();
   if (canQuery.value) {
-    await loadRecords(); // 加载历史记录
     await checkAndRefresh(); // 检查并加载自动统计结果
   }
+  hasInitialized.value = true; // 标记初始化完成
 });
+
+// 监听群组选择变化，自动加载数据
+watch(selectedGroupId, async (newGroupId) => {
+  if (!hasInitialized.value) return; // 初始化阶段跳过，避免重复加载
+  if (newGroupId) {
+    // 群组改变时自动加载消息和记录数据
+    await Promise.all([
+      loadMessages(),
+      loadAutoRecords()
+    ]);
+  }
+}, { immediate: false });
 </script>
 
 <style scoped>
@@ -1071,39 +959,182 @@ button:disabled {
   gap: 8px;
 }
 
-.btn-enable, .btn-disable {
-  padding: 6px 16px;
+/* 联系人模块样式 */
+.section {
+  background: white;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  padding: 15px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  margin-bottom: 20px;
+}
+
+.collapsible {
+  margin-bottom: 20px;
+}
+
+.collapsible-header {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  transition: color 0.2s;
+  margin: 0 0 15px 0;
+  padding-bottom: 10px;
+  border-bottom: 2px solid #3498db;
+  color: #2c3e50;
+}
+
+.collapsible-header:hover {
+  color: #007bff;
+}
+
+.toggle-icon {
+  font-size: 14px;
+  color: #666;
+}
+
+/* 群组列表 */
+.groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.group-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px 20px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background: #fafafa;
+  transition: background-color 0.2s;
+}
+
+.group-item:hover {
+  background: #f0f0f0;
+}
+
+.group-info {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.group-name {
+  margin: 0;
+  color: #2c3e50;
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.group-id {
+  font-size: 12px;
+  color: #666;
+  font-family: monospace;
+  background: #e0e0e0;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.copy-btn {
+  padding: 8px 12px;
+  background: #17a2b8;
+  color: white;
   border: none;
   border-radius: 4px;
-  font-size: 13px;
-  font-weight: 500;
   cursor: pointer;
-  transition: all 0.2s;
+  font-size: 12px;
 }
 
-.btn-enable {
+.copy-btn:hover {
+  background: #138496;
+}
+
+/* 用户关联 */
+.mapping-controls {
+  display: flex;
+  gap: 15px;
+  margin-bottom: 20px;
+}
+
+.refresh-btn, .mapping-btn {
+  padding: 10px 15px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.refresh-btn {
+  background: #6c757d;
+  color: white;
+}
+
+.mapping-btn {
+  background: #007bff;
+  color: white;
+}
+
+.mapping-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mapping-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 15px;
+  border: 1px solid #e0e0e0;
+  border-radius: 5px;
+}
+
+.user-name {
+  flex: 1;
+  font-weight: bold;
+}
+
+.mapping-status {
+  padding: 4px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.mapping-status.mapped {
+  background: #d4edda;
+  color: #155724;
+}
+
+.mapping-status:not(.mapped) {
+  background: #f8d7da;
+  color: #721c24;
+}
+
+.link-btn {
+  padding: 5px 10px;
   background: #28a745;
   color: white;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
 }
 
-.btn-enable:hover {
-  background: #218838;
-  transform: translateY(-1px);
-  box-shadow: 0 2px 4px rgba(40, 167, 69, 0.3);
-}
-
-.btn-disable {
+.unlink-btn {
+  padding: 5px 10px;
   background: #dc3545;
   color: white;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
 }
 
-.btn-disable:hover {
-  background: #c82333;
-  transform: translateY(-1px);
-  box-shadow: 0 2px 4px rgba(220, 53, 69, 0.3);
-}
-
-/* 对话框样式 */
+/* 联系人模态框 */
 .modal-overlay {
   position: fixed;
   top: 0;
@@ -1117,6 +1148,85 @@ button:disabled {
   align-items: center;
   z-index: 10000;
   animation: fadeIn 0.2s ease-out;
+}
+
+.modal-content {
+  background: white;
+  border-radius: 10px;
+  padding: 30px;
+  width: 500px;
+  height: 400px;
+  overflow-y: auto;
+  position: relative;
+  resize: both;
+  min-width: 300px;
+  min-height: 200px;
+  max-width: 90vw;
+  max-height: 90vh;
+}
+
+.modal-header {
+  margin-top: 0;
+  color: #2c3e50;
+  cursor: default;
+  user-select: none;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e0e0e0;
+  margin-bottom: 15px;
+}
+
+.search-section {
+  margin-bottom: 20px;
+}
+
+.search-input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  font-size: 14px;
+}
+
+.contact-list {
+  max-height: 300px;
+  overflow-y: auto;
+  margin-bottom: 20px;
+}
+
+.contact-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 10px;
+  border-bottom: 1px solid #eee;
+}
+
+.contact-item:last-child {
+  border-bottom: none;
+}
+
+.contact-item .name {
+  flex: 1;
+  font-weight: bold;
+}
+
+.contact-item .number {
+  color: #666;
+  font-size: 12px;
+}
+
+.close-btn {
+  padding: 10px 20px;
+  background: #6c757d;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  width: 100%;
+}
+
+.close-btn:hover {
+  background: #5a6268;
 }
 
 @keyframes fadeIn {
@@ -1570,8 +1680,8 @@ button:disabled {
   color: white;
 }
 
-/* 发送者关联管理列表 */
-.mapping-list {
+/* 发送者关联管理列表 - 特殊样式覆盖 */
+.sender-mapping-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1581,7 +1691,7 @@ button:disabled {
   border-radius: 6px;
 }
 
-.mapping-item {
+.sender-mapping-item {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1589,53 +1699,6 @@ button:disabled {
   background: white;
   border-radius: 4px;
   border: 1px solid #e0e0e0;
-}
-
-.user-name {
-  flex: 1;
-  font-weight: 500;
-  color: #2c3e50;
-}
-
-.mapping-status {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 12px;
-  background: #fff3cd;
-  color: #856404;
-}
-
-.mapping-status.mapped {
-  background: #d4edda;
-  color: #155724;
-}
-
-.link-btn,
-.unlink-btn {
-  padding: 4px 12px;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  transition: all 0.2s;
-}
-
-.link-btn {
-  background: #007bff;
-  color: white;
-}
-
-.link-btn:hover {
-  background: #0056b3;
-}
-
-.unlink-btn {
-  background: #6c757d;
-  color: white;
-}
-
-.unlink-btn:hover {
-  background: #545b62;
 }
 
 /* 来源徽章 */
