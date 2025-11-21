@@ -9,6 +9,9 @@
   <div v-if="isAuthenticated" class="admin-page">
     <div class="admin-header">
       <h2>管理面板</h2>
+      <router-link to="/message-sender" class="message-sender-link">
+        ✉️ 消息发送
+      </router-link>
     </div>
 
     <div class="admin-content">
@@ -107,6 +110,9 @@ async function verifyPassword(password) {
 }
 
 .admin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   margin-bottom: 20px;
   padding-bottom: 10px;
   border-bottom: 2px solid #eee;
@@ -116,6 +122,20 @@ async function verifyPassword(password) {
   margin: 0;
   color: #2c3e50;
   font-size: 1.8em;
+}
+
+.message-sender-link {
+  padding: 10px 20px;
+  background: #007bff;
+  color: white;
+  text-decoration: none;
+  border-radius: 5px;
+  font-weight: bold;
+  transition: background 0.2s;
+}
+
+.message-sender-link:hover {
+  background: #0056b3;
 }
 
 .admin-content {
