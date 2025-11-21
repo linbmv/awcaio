@@ -132,7 +132,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useMessageSender } from '../composables/useMessageSender';
 
 const {
@@ -155,6 +155,7 @@ const {
 
 const recipientType = ref('groups');
 const contacts = ref([]);
+const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
 const enableSchedule = ref(false);
 const scheduleForm = ref({
@@ -170,7 +171,7 @@ const scheduleForm = ref({
 
 async function loadContacts() {
   try {
-    const res = await fetch('/api/whatsapp/contacts');
+    const res = await fetch(`${baseURL}/whatsapp/contacts`);
     const data = await res.json();
     contacts.value = data.contacts || [];
   } catch (e) {
@@ -192,6 +193,11 @@ onMounted(async () => {
   await loadGroups();
   await loadContacts();
   loadTemplatesLocal();
+});
+
+// 切换标签页时清空选择，避免混淆
+watch(recipientType, () => {
+  selectedGroupIds.value = [];
 });
 
 const selectAll = () => {

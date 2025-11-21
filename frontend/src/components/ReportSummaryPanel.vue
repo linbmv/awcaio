@@ -78,7 +78,7 @@
 
     <!-- 用户关联模态框 -->
     <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
-      <div class="modal-content resizable" @click.stop @keydown.esc="closeMappingModal" tabindex="-1">
+      <div ref="mappingModalRef" class="modal-content resizable" @click.stop @keydown.esc="closeMappingModal" tabindex="-1">
         <h3 class="modal-header" v-if="selectedUser">关联读经用户: {{ selectedUser.name }}</h3>
         <h3 class="modal-header" v-else-if="pendingWhatsappId">选择要关联的用户</h3>
 
@@ -118,7 +118,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue';
+import { ref, computed, onMounted, watch, onBeforeUnmount, nextTick } from 'vue';
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
@@ -144,6 +144,9 @@ const pendingWhatsappId = ref(null); // 待关联的WhatsApp ID
 const contactSearch = ref('');
 const contacts = ref([]);
 const showGroupList = ref(false);
+const mappingModalRef = ref(null);
+let resizeObserver = null;
+let saveTimeout = null;
 
 const canQuery = computed(() => !!selectedGroupId.value);
 
@@ -272,46 +275,53 @@ function openMappingModal(user) {
   showMappingModal.value = true;
   loadContacts();
 
-  // 恢复保存的尺寸（居中固定位置）
-  setTimeout(() => {
-    const modal = document.querySelector('.modal-content');
-    if (modal) {
-      const saved = localStorage.getItem('mappingModalSize');
-      if (saved) {
-        try {
-          const { width, height } = JSON.parse(saved);
-          if (width) modal.style.width = width;
-          if (height) modal.style.height = height;
-        } catch (e) {
-          console.error('恢复模态框尺寸失败:', e);
-        }
+  nextTick(() => {
+    const modal = mappingModalRef.value;
+    if (!modal) return;
+
+    // 恢复保存的尺寸（限制在视口范围内）
+    const saved = localStorage.getItem('mappingModalSize');
+    if (saved) {
+      try {
+        const { width, height } = JSON.parse(saved);
+        const maxWidth = window.innerWidth * 0.9;
+        const maxHeight = window.innerHeight * 0.9;
+
+        if (width) modal.style.width = Math.min(parseInt(width), maxWidth) + 'px';
+        if (height) modal.style.height = Math.min(parseInt(height), maxHeight) + 'px';
+      } catch (e) {
+        console.error('恢复模态框尺寸失败:', e);
       }
-
-      // 监听尺寸变化
-      const observer = new ResizeObserver(() => {
-        saveModalSize(modal);
-      });
-      observer.observe(modal);
-      // 保存observer以便清理
-      modal._resizeObserver = observer;
-
-      // 聚焦模态框以接收键盘事件
-      modal.setAttribute('tabindex', '-1');
-      modal.focus();
     }
-  }, 100);
+
+    // 监听尺寸变化（防抖）
+    resizeObserver = new ResizeObserver(() => {
+      if (saveTimeout) clearTimeout(saveTimeout);
+      saveTimeout = setTimeout(() => {
+        saveModalSize(modal);
+      }, 300);
+    });
+    resizeObserver.observe(modal);
+
+    // 聚焦模态框以接收键盘事件
+    modal.focus();
+  });
 }
 
 function closeMappingModal() {
-  // 关闭前保存尺寸并清理observer
-  const modal = document.querySelector('.modal-content');
-  if (modal) {
-    saveModalSize(modal);
-    // 清理ResizeObserver
-    if (modal._resizeObserver) {
-      modal._resizeObserver.disconnect();
-      modal._resizeObserver = null;
-    }
+  // 清理observer
+  if (resizeObserver) {
+    resizeObserver.disconnect();
+    resizeObserver = null;
+  }
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+  }
+
+  // 保存最终尺寸
+  if (mappingModalRef.value) {
+    saveModalSize(mappingModalRef.value);
   }
 
   showMappingModal.value = false;
@@ -327,6 +337,16 @@ function saveModalSize(modal) {
     height: rect.height + 'px'
   }));
 }
+
+// 组件卸载时清理
+onBeforeUnmount(() => {
+  if (resizeObserver) {
+    resizeObserver.disconnect();
+  }
+  if (saveTimeout) {
+    clearTimeout(saveTimeout);
+  }
+});
 
 // 拖动功能已禁用 - 模态框居中固定
 // function startDrag(e) {

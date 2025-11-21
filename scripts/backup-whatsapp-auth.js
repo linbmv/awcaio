@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function backupWhatsAppData() {
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').split('T')[0];
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backupBaseDir = path.join(__dirname, '..', 'backup', 'whatsapp_backups');
   const backupPath = path.join(backupBaseDir, `backup_${timestamp}`);
 
@@ -75,14 +75,13 @@ async function backupWhatsAppData() {
 
     if (backupCount > 0) {
       console.log(`\n📦 备份完成！共备份 ${backupCount} 项数据到: ${backupPath}`);
+      // 只在成功备份后才清理旧备份
+      await cleanOldBackups(backupBaseDir);
     } else {
       console.log('⚠️  没有数据需要备份');
       // 删除空备份目录
       await fs.rm(backupPath, { recursive: true });
     }
-
-    // 清理旧备份（保留最近7天）
-    await cleanOldBackups(backupBaseDir);
   } catch (error) {
     console.error('❌ 备份失败:', error.message);
   }
