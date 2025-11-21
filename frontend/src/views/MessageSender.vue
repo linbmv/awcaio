@@ -6,19 +6,31 @@
     </header>
 
     <section class="groups-section">
-      <h3>选择群组</h3>
+      <h3>选择接收者</h3>
+      <div class="recipient-tabs">
+        <button @click="recipientType = 'groups'" :class="{ active: recipientType === 'groups' }">群组</button>
+        <button @click="recipientType = 'contacts'" :class="{ active: recipientType === 'contacts' }">个人</button>
+      </div>
       <div class="group-actions">
         <button @click="selectAll">全选</button>
         <button @click="clearAll">清空</button>
       </div>
-      <div class="groups-list" v-if="groups.length">
+      <div v-if="recipientType === 'groups'" class="groups-list">
         <label v-for="g in groups" :key="g.id" class="group-item">
           <input type="checkbox" :value="g.id" v-model="selectedGroupIds" />
           <span class="name">{{ g.name }}</span>
-          <span class="id">{{ g.id }}</span>
+          <span class="id" @click.stop="copyToClipboard(g.id)" title="点击复制JID">{{ g.id }}</span>
         </label>
+        <div v-if="!groups.length" class="empty">暂无群组数据</div>
       </div>
-      <div v-else class="empty">暂无群组数据</div>
+      <div v-else class="groups-list">
+        <label v-for="c in contacts" :key="c.jid" class="group-item">
+          <input type="checkbox" :value="c.jid" v-model="selectedGroupIds" />
+          <span class="name">{{ c.notify || c.pushname || c.name || c.waid }}</span>
+          <span class="id" @click.stop="copyToClipboard(c.jid)" title="点击复制JID">{{ c.jid }}</span>
+        </label>
+        <div v-if="!contacts.length" class="empty">暂无联系人数据</div>
+      </div>
     </section>
 
     <section class="template-section">
@@ -120,7 +132,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, computed } from 'vue';
 import { useMessageSender } from '../composables/useMessageSender';
 
 const {
@@ -141,6 +153,9 @@ const {
   sendMessageToGroups,
 } = useMessageSender();
 
+const recipientType = ref('groups');
+const contacts = ref([]);
+
 const enableSchedule = ref(false);
 const scheduleForm = ref({
   name: '',
@@ -153,12 +168,39 @@ const scheduleForm = ref({
   },
 });
 
+async function loadContacts() {
+  try {
+    const res = await fetch('/api/whatsapp/contacts');
+    const data = await res.json();
+    contacts.value = data.contacts || [];
+  } catch (e) {
+    console.error('加载联系人失败:', e);
+  }
+}
+
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    alert('已复制到剪贴板: ' + text);
+  } catch (e) {
+    console.error('复制失败:', e);
+    alert('复制失败');
+  }
+}
+
 onMounted(async () => {
   await loadGroups();
+  await loadContacts();
   loadTemplatesLocal();
 });
 
-const selectAll = () => { selectedGroupIds.value = groups.value.map(g => g.id); };
+const selectAll = () => {
+  if (recipientType.value === 'groups') {
+    selectedGroupIds.value = groups.value.map(g => g.id);
+  } else {
+    selectedGroupIds.value = contacts.value.map(c => c.jid);
+  }
+};
 const clearAll = () => { selectedGroupIds.value = []; };
 
 const saveAsScheduled = async () => {
@@ -316,6 +358,45 @@ const saveAsScheduled = async () => {
   color: #999;
   font-size: 11px;
   font-family: monospace;
+  cursor: pointer;
+  user-select: all;
+  padding: 2px 6px;
+  border-radius: 3px;
+  transition: all 0.2s;
+}
+
+.group-item .id:hover {
+  background: #e3f2fd;
+  color: #1976d2;
+}
+
+.recipient-tabs {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.recipient-tabs button {
+  flex: 1;
+  padding: 10px;
+  border: 2px solid #e0e0e0;
+  background: white;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+  transition: all 0.2s;
+}
+
+.recipient-tabs button.active {
+  background: #007bff;
+  color: white;
+  border-color: #007bff;
+}
+
+.recipient-tabs button:hover:not(.active) {
+  background: #f8f9fa;
+  border-color: #007bff;
 }
 
 .empty {
