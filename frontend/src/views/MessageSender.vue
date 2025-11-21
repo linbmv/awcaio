@@ -231,7 +231,7 @@ const saveAsScheduled = async () => {
       enabled: false,
       timezone: 'Asia/Shanghai',
     };
-    const resp = await fetch('/api/scheduled-messages', {
+    const resp = await fetch(`${baseURL}/scheduled-messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

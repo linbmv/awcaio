@@ -137,24 +137,42 @@ export function useMessageSender() {
   const sendMessageToGroups = async () => {
     try {
       if (selectedGroupIds.value.length === 0 || !messageToSend.value.trim()) {
-        alert('请选择群组并输入消息内容');
+        alert('请选择接收者并输入消息内容');
         return;
       }
+
+      const total = selectedGroupIds.value.length;
+      alert(`开始发送消息到 ${total} 个接收者...`);
+
       let success = 0, fail = 0;
-      for (const gid of selectedGroupIds.value) {
-        try {
-          const resp = await fetch(`${baseURL}/whatsapp/send`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ to: gid, message: messageToSend.value })
-          });
-          if (resp.ok) success++; else fail++;
-          await new Promise(r => setTimeout(r, 1000));
-        } catch {
-          fail++;
+      const BATCH_SIZE = 5; // 每批5个并发
+
+      for (let i = 0; i < selectedGroupIds.value.length; i += BATCH_SIZE) {
+        const batch = selectedGroupIds.value.slice(i, i + BATCH_SIZE);
+        const promises = batch.map(async (gid) => {
+          try {
+            const resp = await fetch(`${baseURL}/whatsapp/send`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ to: gid, message: messageToSend.value })
+            });
+            return resp.ok;
+          } catch {
+            return false;
+          }
+        });
+
+        const results = await Promise.all(promises);
+        success += results.filter(r => r).length;
+        fail += results.filter(r => !r).length;
+
+        // 批次间延迟500ms
+        if (i + BATCH_SIZE < selectedGroupIds.value.length) {
+          await new Promise(r => setTimeout(r, 500));
         }
       }
-      alert(`发送完成！\n成功: ${success} 个群组\n失败: ${fail} 个群组`);
+
+      alert(`发送完成！\n成功: ${success}\n失败: ${fail}`);
       if (success > 0) {
         messageToSend.value = '';
         selectedGroupIds.value = [];
