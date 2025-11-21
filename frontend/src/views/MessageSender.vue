@@ -182,10 +182,9 @@ async function loadContacts() {
 async function copyToClipboard(text) {
   try {
     await navigator.clipboard.writeText(text);
-    alert('已复制到剪贴板: ' + text);
+    // 静默复制，不弹出对话框
   } catch (e) {
     console.error('复制失败:', e);
-    alert('复制失败');
   }
 }
 

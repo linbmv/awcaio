@@ -142,45 +142,52 @@ export function useMessageSender() {
       }
 
       const total = selectedGroupIds.value.length;
-      alert(`开始发送消息到 ${total} 个接收者...`);
+      const messageContent = messageToSend.value;
+      const recipients = [...selectedGroupIds.value];
 
-      let success = 0, fail = 0;
-      const BATCH_SIZE = 5; // 每批5个并发
+      // 立即清空表单
+      messageToSend.value = '';
+      selectedGroupIds.value = [];
+      selectedTemplate.value = '';
 
-      for (let i = 0; i < selectedGroupIds.value.length; i += BATCH_SIZE) {
-        const batch = selectedGroupIds.value.slice(i, i + BATCH_SIZE);
-        const promises = batch.map(async (gid) => {
-          try {
-            const resp = await fetch(`${baseURL}/whatsapp/send`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ to: gid, message: messageToSend.value })
-            });
-            return resp.ok;
-          } catch {
-            return false;
+      console.log(`开始后台发送消息到 ${total} 个接收者...`);
+
+      // 后台异步发送
+      (async () => {
+        let success = 0, fail = 0;
+        const BATCH_SIZE = 5;
+
+        for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
+          const batch = recipients.slice(i, i + BATCH_SIZE);
+          const promises = batch.map(async (gid) => {
+            try {
+              const resp = await fetch(`${baseURL}/whatsapp/send`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ to: gid, message: messageContent })
+              });
+              return resp.ok;
+            } catch {
+              return false;
+            }
+          });
+
+          const results = await Promise.all(promises);
+          success += results.filter(r => r).length;
+          fail += results.filter(r => !r).length;
+
+          console.log(`发送进度: ${success + fail}/${total} (成功: ${success}, 失败: ${fail})`);
+
+          if (i + BATCH_SIZE < recipients.length) {
+            await new Promise(r => setTimeout(r, 500));
           }
-        });
-
-        const results = await Promise.all(promises);
-        success += results.filter(r => r).length;
-        fail += results.filter(r => !r).length;
-
-        // 批次间延迟500ms
-        if (i + BATCH_SIZE < selectedGroupIds.value.length) {
-          await new Promise(r => setTimeout(r, 500));
         }
-      }
 
-      alert(`发送完成！\n成功: ${success}\n失败: ${fail}`);
-      if (success > 0) {
-        messageToSend.value = '';
-        selectedGroupIds.value = [];
-        selectedTemplate.value = '';
-      }
+        console.log(`✅ 发送完成！成功: ${success}, 失败: ${fail}`);
+      })();
+
     } catch (e) {
       console.error('发送失败:', e);
-      alert('发送失败，请检查网络连接');
     }
   };
 
