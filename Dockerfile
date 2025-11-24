@@ -16,15 +16,23 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-# 仅安装必要的系统依赖
+# 安装运行 Puppeteer 所需的最小依赖集合
 RUN apk add --no-cache \
+    chromium \
+    nss \
+    freetype \
+    harfbuzz \
     ca-certificates \
-    tzdata \
+    ttf-freefont \
     && rm -rf /var/cache/apk/*
 
 # 设置时区为中国标准时间
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+
+# 设置 Puppeteer 使用的 Chromium 路径
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
 RUN npm install -g pnpm
