@@ -37,6 +37,8 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 # 复制 package 文件并安装生产依赖
 RUN npm install -g pnpm
 COPY package.json pnpm-lock.yaml ./
+# 设置环境变量跳过浏览器下载
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN pnpm install --prod
 
 # 创建非 root 用户
