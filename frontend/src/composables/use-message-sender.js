@@ -68,7 +68,12 @@ export function useMessageSender() {
     })();
   };
 
-  
+  // 统一模板变量格式（小写转大写）
+  const normalizeTemplatePlaceholders = (content) => {
+    if (!content) return '';
+    return content.replace(/\{([a-z]+)\}/gi, (_, key) => '{' + key.toUpperCase() + '}');
+  };
+
   const applyTemplate = () => {
     if (!selectedTemplate.value) return;
     const tpl = templates.value.find(t => t.id === selectedTemplate.value);
@@ -76,11 +81,12 @@ export function useMessageSender() {
     const now = new Date();
     const dayOfWeek = now.getDay();
     const schedule = tpl.weeklySchedule?.find(s => s.day === dayOfWeek);
-    let content = tpl.content || '';
-    content = content.replace(/\{date\}/g, `${now.getMonth() + 1}月${now.getDate()}日`);
-    content = content.replace(/\{book\}/g, schedule?.book || '');
-    content = content.replace(/\{chapter\}/g, schedule?.chapter || '');
-    content = content.replace(/\{weekday\}/g, ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dayOfWeek]);
+    let content = normalizeTemplatePlaceholders(tpl.content || '');
+    // 统一使用大写变量
+    content = content.replace(/\{DATE\}/g, `${now.getMonth() + 1}月${now.getDate()}日`);
+    content = content.replace(/\{BOOK\}/g, schedule?.book || '');
+    content = content.replace(/\{CHAPTER\}/g, schedule?.chapter || '');
+    content = content.replace(/\{WEEKDAY\}/g, ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dayOfWeek]);
     messageToSend.value = content;
   };
 
@@ -280,6 +286,197 @@ export function useMessageSender() {
     }
   };
 
+  // 定时任务管理状态
+  const scheduledMessages = ref([]);
+  const showScheduleModal = ref(false);
+  const editingScheduleId = ref(null);
+  const scheduleForm = ref({
+    name: '',
+    weekday: 1,
+    time: '10:00',
+    recipients: [],
+    template: '',
+    variables: {
+      startDate: new Date().toISOString().split('T')[0],
+      startChapter: 1,
+      meetingDay: '五'
+    },
+    enabled: false,
+    timezone: 'Asia/Shanghai'
+  });
+
+  // 加载定时任务
+  const loadScheduledMessages = async () => {
+    try {
+      const res = await fetch(`${baseURL}/scheduled-messages`, {
+        headers: { ...getAuthHeaders() }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        scheduledMessages.value = Array.isArray(data.messages) ? data.messages : [];
+      }
+    } catch (e) {
+      console.error('加载定时任务失败:', e);
+    }
+  };
+
+  // 打开任务编辑器
+  const openScheduleEditor = (task = null) => {
+    if (task) {
+      editingScheduleId.value = task.id;
+      scheduleForm.value = {
+        name: task.name || '',
+        weekday: task.weekday || 1,
+        time: task.time || '10:00',
+        recipients: task.recipients || [],
+        template: task.template || '',
+        variables: task.variables || {
+          startDate: new Date().toISOString().split('T')[0],
+          startChapter: 1,
+          meetingDay: '五'
+        },
+        enabled: task.enabled || false,
+        timezone: task.timezone || 'Asia/Shanghai'
+      };
+    } else {
+      editingScheduleId.value = null;
+      scheduleForm.value = {
+        name: '',
+        weekday: 1,
+        time: '10:00',
+        recipients: [],
+        template: '',
+        variables: {
+          startDate: new Date().toISOString().split('T')[0],
+          startChapter: 1,
+          meetingDay: '五'
+        },
+        enabled: false,
+        timezone: 'Asia/Shanghai'
+      };
+    }
+    showScheduleModal.value = true;
+  };
+
+  // 保存定时任务
+  const saveSchedule = async () => {
+    if (!scheduleForm.value.name.trim()) {
+      alert('请填写任务名称');
+      return;
+    }
+
+    try {
+      const method = editingScheduleId.value ? 'PUT' : 'POST';
+      const url = editingScheduleId.value
+        ? `${baseURL}/scheduled-messages?id=${editingScheduleId.value}`
+        : `${baseURL}/scheduled-messages`;
+
+      const resp = await fetch(url, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify(scheduleForm.value)
+      });
+
+      if (!resp.ok) throw new Error(`保存失败: ${resp.status}`);
+
+      alert(editingScheduleId.value ? '✅ 任务更新成功' : '✅ 任务创建成功');
+      showScheduleModal.value = false;
+      await loadScheduledMessages();
+    } catch (error) {
+      console.error('保存任务失败:', error);
+      alert(`❌ 保存失败: ${error.message}`);
+    }
+  };
+
+  // 删除定时任务
+  const deleteSchedule = async (id) => {
+    if (!confirm('确定要删除这个任务吗？')) return;
+
+    try {
+      const resp = await fetch(`${baseURL}/scheduled-messages?id=${id}`, {
+        method: 'DELETE',
+        headers: { ...getAuthHeaders() }
+      });
+
+      if (!resp.ok) throw new Error(`删除失败: ${resp.status}`);
+
+      alert('✅ 任务删除成功');
+      await loadScheduledMessages();
+    } catch (error) {
+      console.error('删除任务失败:', error);
+      alert(`❌ 删除失败: ${error.message}`);
+    }
+  };
+
+  // 切换任务启用状态
+  const toggleSchedule = async (task) => {
+    try {
+      const resp = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ ...task, enabled: !task.enabled })
+      });
+
+      if (!resp.ok) throw new Error(`更新失败: ${resp.status}`);
+
+      await loadScheduledMessages();
+    } catch (error) {
+      console.error('切换任务状态失败:', error);
+      alert(`❌ 操作失败: ${error.message}`);
+    }
+  };
+
+  // 立即触发任务
+  const triggerSchedule = async (id) => {
+    if (!confirm('确定要立即执行这个任务吗？')) return;
+
+    try {
+      const resp = await fetch(`${baseURL}/scheduled-messages?action=trigger&id=${id}`, {
+        method: 'POST',
+        headers: { ...getAuthHeaders() }
+      });
+
+      if (!resp.ok) throw new Error(`触发失败: ${resp.status}`);
+
+      alert('✅ 任务已触发');
+    } catch (error) {
+      console.error('触发任务失败:', error);
+      alert(`❌ 触发失败: ${error.message}`);
+    }
+  };
+
+  // 即时发送消息
+  const sendInstantMessage = async (content, recipients) => {
+    if (!content.trim() || !recipients.length) {
+      alert('请填写消息内容并选择接收者');
+      return;
+    }
+
+    try {
+      const resp = await fetch(`${baseURL}/instant-message/send-instant-message`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders()
+        },
+        body: JSON.stringify({ content, recipients })
+      });
+
+      if (!resp.ok) throw new Error(`发送失败: ${resp.status}`);
+
+      alert('✅ 消息发送成功');
+    } catch (error) {
+      console.error('即时发送失败:', error);
+      alert(`❌ 发送失败: ${error.message}`);
+    }
+  };
+
   return {
     groups,
     selectedGroupIds,
@@ -289,12 +486,24 @@ export function useMessageSender() {
     showTemplateModal,
     editingTemplate,
     templateForm,
+    scheduledMessages,
+    showScheduleModal,
+    editingScheduleId,
+    scheduleForm,
     loadGroups,
     loadTemplatesLocal,
+    loadScheduledMessages,
     applyTemplate,
     openTemplateEditor,
     saveTemplate,
     deleteTemplate,
+    openScheduleEditor,
+    saveSchedule,
+    deleteSchedule,
+    toggleSchedule,
+    triggerSchedule,
+    sendInstantMessage,
     sendMessageToGroups,
+    normalizeTemplatePlaceholders,
   };
 }
