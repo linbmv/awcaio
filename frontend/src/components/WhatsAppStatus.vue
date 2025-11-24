@@ -11,9 +11,9 @@
     </div>
 
     <!-- 二维码全屏显示 -->
-    <div v-if="showQRModal" class="qr-fullscreen" role="dialog" aria-modal="true" @click="showQRModal = false" @keydown.esc="showQRModal = false">
+    <div v-if="showQRModal" ref="dialogRef" class="qr-fullscreen" role="dialog" aria-modal="true" aria-labelledby="qr-dialog-title" tabindex="-1" @click="showQRModal = false" @keydown.esc="showQRModal = false">
       <div class="qr-content" @click.stop>
-        <h3>📱 扫描二维码登录 WhatsApp</h3>
+        <h3 id="qr-dialog-title">📱 扫描二维码登录 WhatsApp</h3>
         <div v-if="qrCodeDataURL" class="qr-image">
           <img :src="qrCodeDataURL" alt="WhatsApp QR Code" />
         </div>
@@ -31,12 +31,13 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import QRCode from 'qrcode';
 
 const isConnected = ref(false);
 const showQRModal = ref(false);
 const qrCodeDataURL = ref('');
+const dialogRef = ref(null);
 let statusCheckInterval = null;
 
 const handleClick = async () => {
@@ -46,6 +47,13 @@ const handleClick = async () => {
     startQRCodeRefresh();
   }
 };
+
+watch(showQRModal, async (newVal) => {
+  if (newVal) {
+    await nextTick();
+    dialogRef.value?.focus();
+  }
+});
 
 let resetAttempts = 0;
 const MAX_RESET_ATTEMPTS = 3;

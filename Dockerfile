@@ -24,6 +24,7 @@ RUN apk add --no-cache \
     harfbuzz \
     ca-certificates \
     ttf-freefont \
+    tzdata \
     && rm -rf /var/cache/apk/*
 
 # 设置时区为中国标准时间
