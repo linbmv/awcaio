@@ -290,9 +290,9 @@ async function getSaintCalendarFromWebsite(dateStr) {
       await page.goto(url, { timeout: 60000, waitUntil: 'networkidle2' });
       await page.waitForSelector('#dailywordMain', { timeout: 30000 });
 
-      const title_raw = await page.$eval('#dailywordVerse', (el) => el.innerText.trim());
-      const content_raw = await page.$eval('#dailywordMain', (el) => el.innerText.trim());
-      const note_raw = (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => ''));
+      const titleRaw = await page.$eval('#dailywordVerse', (el) => el.innerText.trim());
+      const contentRaw = await page.$eval('#dailywordMain', (el) => el.innerText.trim());
+      const noteRaw = (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => ''));
 
       // ... (rest of the parsing logic is fine)
 
@@ -308,11 +308,11 @@ async function getSaintCalendarFromWebsite(dateStr) {
         return txt;
       };
 
-      let cleaned_title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
-      let cleaned_content_raw = stripTail(content_raw);
-      let cleaned_note_raw = stripTail(note_raw);
-      const formatted_date_title = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
-      const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
+      let cleanedTitle = titleRaw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
+      let cleanedContentRaw = stripTail(contentRaw);
+      let cleanedNoteRaw = stripTail(noteRaw);
+      const formattedDateTitle = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
+      const fullContent = `🌹圣徒日历 ${formattedDateTitle}🌹\n\n${cleanedTitle}\n\n${cleanedContentRaw}${cleanedNoteRaw}\n\n${copyrightText}`;
 
       const result = {
         id: dateStr,
@@ -320,7 +320,7 @@ async function getSaintCalendarFromWebsite(dateStr) {
         year,
         month,
         day,
-        content: full_content,
+        content: fullContent,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };

@@ -1,0 +1,18 @@
+{
+  "question": "Can MessageSender.vue compile while redefining scheduleForm?",
+  "investigation": [
+    {
+      "evidence": "Lines 332-359 destructure scheduleForm (and other refs) from useMessageSender inside the script setup block.",
+      "path": "frontend/src/views/MessageSender.vue:332-359"
+    },
+    {
+      "evidence": "Lines 370-380 immediately declare const scheduleForm = ref({...}), creating a duplicate const in the same scope; Vue compilation then raises Identifier scheduleForm has already been declared.",
+      "path": "frontend/src/views/MessageSender.vue:370-380"
+    },
+    {
+      "evidence": "Schedule modal (lines 170-240) relies on scheduleForm bindings, so the syntax error prevents all CRUD UI from rendering.",
+      "path": "frontend/src/views/MessageSender.vue:170-240"
+    }
+  ],
+  "conclusion": "No. The redeclaration causes a build-time syntax error, blocking the page and disabling schedule management entirely."
+}

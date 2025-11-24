@@ -1,0 +1,22 @@
+{
+  "question": "Does the schedule management UI exercise all CRUD operations exported by the composable?",
+  "investigation": [
+    {
+      "evidence": "Template buttons wire to toggleSchedule, deleteSchedule, triggerSchedule, and handleOpenScheduleEditor for per-row actions, covering read/update/delete/trigger from the list.",
+      "path": "frontend/src/views/MessageSender.vue:120-210"
+    },
+    {
+      "evidence": "handleOpenScheduleEditor proxies to openScheduleEditor(task) and ensures recipients array has at least one slot, while handleSaveSchedule sanitizes recipients then awaits saveSchedule().",
+      "path": "frontend/src/views/MessageSender.vue:430-460"
+    },
+    {
+      "evidence": "On mounted hook invokes loadGroups(), loadContacts(), loadTemplatesLocal(), and loadScheduledMessages(), so the list view is hydrated and refreshed on page entry.",
+      "path": "frontend/src/views/MessageSender.vue:470-480"
+    },
+    {
+      "evidence": "Despite covering each hook, the earlier scheduleForm redeclaration stops the script from compiling, so none of those CRUD pathways become reachable in runtime.",
+      "path": "frontend/src/views/MessageSender.vue:332-380"
+    }
+  ],
+  "conclusion": "In theory the UI wires to every CRUD helper, but the script setup syntax error prevents the code from mounting, so scheduled task management is effectively non-functional until the duplicate scheduleForm declaration is removed."
+}

@@ -95,7 +95,14 @@
       "Bash(Select-Object Id,ProcessName,StartTime)",
       "Bash($null)",
       "Bash(Start-Sleep -Seconds 2)",
-      "Bash(Test-Path:*)"
+      "Bash(Test-Path:*)",
+      "Bash(pnpm remove:*)",
+      "Bash(pnpm add:*)",
+      "Bash(New-Item -ItemType Directory -Force -Path \"c:\\Users\\LinHome\\Documents\\Github\\awcaio\\.claude\")",
+      "Bash(Out-Null)",
+      "Bash(Get-NetTCPConnection:*)",
+      "Bash(ForEach-Object { Stop-Process -Id $_wningProcess -Force -ErrorAction SilentlyContinue })",
+      "Bash(pnpm run dev:backend)"
     ],
     "deny": [],
     "ask": []

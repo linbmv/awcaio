@@ -1,0 +1,43 @@
+{
+  "timestamp": "2025-11-24T08:15:00Z",
+  "module": "frontend message sender",
+  "locations": [
+    "frontend/src/composables/use-message-sender.js",
+    "frontend/src/views/MessageSender.vue"
+  ],
+  "currentImplementation": {
+    "responsibilities": [
+      "Composables manage template CRUD, scheduled message CRUD (list/create/update/delete/toggle/trigger), and synchronous WhatsApp send logic.",
+      "View renders group/contact selectors, template modal, instant send form, schedule quick-save form, and scheduled task management UI tied to composable state."
+    ],
+    "dataFlows": [
+      "Both composable and view fetch /whatsapp/contacts; composable holds canonical groups while view duplicates fetching for contacts list.",
+      "Scheduled CRUD hits /scheduled-messages with GET/POST/PUT/DELETE plus trigger action; template CRUD persists via /scheduled-messages?scope=templates."
+    ]
+  },
+  "similarImplementations": [
+    {
+      "path": "frontend/src/components/ScheduledMessagesPanel.vue",
+      "notes": "Provides an earlier scheduled message CRUD UI with similar instant-send block; good reference for placeholder hints and validation patterns."
+    },
+    {
+      "path": "frontend/src/components/WhatsAppPanel.vue",
+      "notes": "Shows contact/group selection and send flows inside admin panel for comparison of UX + fetch handling."
+    }
+  ],
+  "techStack": {
+    "framework": "Vue 3 (script setup, Composition API refs)",
+    "transport": "native fetch + localStorage for auth tokens and persistence",
+    "styling": "Scoped CSS within SFC, inline modal styles"
+  },
+  "testingState": {
+    "existingFiles": [],
+    "notes": "No unit/e2e tests found under frontend/tests or tests/* covering the composable or MessageSender view (checked via rg)."
+  },
+  "observationReport": [
+    "View redeclares const scheduleForm = ref(...) after destructuring the same ref from the composable, which would throw a duplicate identifier error at build time.",
+    "Schedule quick-save form stores template text but never normalizes placeholders using the provided helper, so backend may get inconsistent casing.",
+    "Instant send UI accepts manual IDs but does not surface send progress or errors besides alert, reducing UX clarity.",
+    "Composables rely on localStorage for auth/phone mapping without fallbacks, so SSR or private browsing contexts may break silently."
+  ]
+}

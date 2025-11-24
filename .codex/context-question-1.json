@@ -1,0 +1,18 @@
+{
+  "question": "Are templates normalized everywhere they are loaded so that legacy `template` fields are handled?",
+  "investigation": [
+    {
+      "evidence": "`normalizeTemplate` now maps `content: t.content || t.template || ''` and ensures `weeklySchedule` fallback (frontend/src/composables/use-message-sender.js).",
+      "path": "frontend/src/composables/use-message-sender.js"
+    },
+    {
+      "evidence": "`loadTemplatesLocal` applies `.map(normalizeTemplate)` both for server `rawTemplates` and localStorage fallback, so any loaded template gets the compatibility normalization.",
+      "path": "frontend/src/composables/use-message-sender.js"
+    },
+    {
+      "evidence": "`openTemplateEditor` deep clones the template and still performs `content: clonedTpl.content ?? clonedTpl.template ?? ''` before editing, covering legacy records that may bypass `normalizeTemplate`.",
+      "path": "frontend/src/composables/use-message-sender.js"
+    }
+  ],
+  "conclusion": "Yes, all entry points (server fetch, localStorage fallback, modal open) normalize and fall back to the old `template` property, so compatibility should hold."
+}

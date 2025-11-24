@@ -1,0 +1,26 @@
+{
+  "timestamp": "2025-11-24T08:20:00Z",
+  "known": [
+    "useMessageSender exposes refs for groups, templates, message form, and scheduled tasks including CRUD helpers.",
+    "MessageSender.vue consumes the composable while also implementing separate contact/phone management logic and modal UIs.",
+    "Template placeholders are uppercased during runtime application but raw template text gets persisted as typed."
+  ],
+  "questions": [
+    {
+      "question": "Can the MessageSender view compile successfully given it redeclares scheduleForm after destructuring the same ref from the composable?",
+      "priority": "high"
+    },
+    {
+      "question": "Does the schedule management UI actually exercise all CRUD operations (list/create/update/delete/toggle/trigger) for tasks exported by the composable?",
+      "priority": "high"
+    },
+    {
+      "question": "Are template placeholder normalization rules applied consistently for quick-save schedules and template modal edits, not just manual send?",
+      "priority": "medium"
+    },
+    {
+      "question": "Does the instant send UI provide enough validation/error surfacing before calling sendInstantMessage?",
+      "priority": "medium"
+    }
+  ]
+}

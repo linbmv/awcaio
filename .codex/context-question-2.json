@@ -1,0 +1,14 @@
+{
+  "question": "Does deleting a template still persist to localStorage/remote after removing the duplicate helper?",
+  "investigation": [
+    {
+      "evidence": "`deleteTemplate` calls `saveTemplatesLocal()` after filtering the array (frontend/src/composables/use-message-sender.js:178), but no such function is defined anywhere in the composable anymore (verified via `rg`).",
+      "path": "frontend/src/composables/use-message-sender.js"
+    },
+    {
+      "evidence": "`normalizeTemplate`, `loadTemplatesLocal`, `saveTemplate` are present, but there is no replacement helper for persisting deletions to localStorage/server, so the call will throw ReferenceError and prevent deletion.",
+      "path": "frontend/src/composables/use-message-sender.js"
+    }
+  ],
+  "conclusion": "No; deleting now throws because `saveTemplatesLocal` was removed but still invoked, so persistence/regression remains unresolved."
+}

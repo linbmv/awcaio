@@ -8,6 +8,9 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 // 统一发送入口
 import { sendText } from './_lib/message-sender.js';
 
+// 导入统一认证中间件
+import { requireAdminAuth, requireAuthBearer } from '../backend/middleware/auth.js';
+  
 // 创建路由器
 const router = express.Router();
 
@@ -66,7 +69,7 @@ router.get('/qr', (req, res) => {
 });
 
 // 重置连接（清除认证并重新生成二维码）
-router.post('/reset', async (req, res) => {
+router.post('/reset', requireAdminAuth, async (req, res) => {
   try {
     const result = await enhancedWhatsAppService.resetConnection();
 
@@ -91,7 +94,7 @@ router.post('/reset', async (req, res) => {
 });
 
 // 获取群组列表（支持离线模式）
-router.get('/groups', async (req, res) => {
+router.get('/groups', requireAdminAuth, async (req, res) => {
   try {
     // 在线模式：获取实时群组
     if (enhancedWhatsAppService.isConnected()) {
@@ -211,7 +214,7 @@ router.get('/statistics', async (req, res) => {
 });
 
 // 发送自定义消息（统一走增强服务封装）
-router.post('/send', async (req, res) => {
+router.post('/send', requireAdminAuth, async (req, res) => {
   try {
     const { to, message } = req.body;
 
@@ -244,7 +247,7 @@ router.post('/send', async (req, res) => {
 });
 
 // 获取联系人列表（支持离线模式）
-router.get('/contacts', async (req, res) => {
+router.get('/contacts', requireAdminAuth, async (req, res) => {
   try {
     // 在线模式：获取实时联系人
     if (enhancedWhatsAppService.isConnected()) {

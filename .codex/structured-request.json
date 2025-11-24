@@ -1,0 +1,22 @@
+{
+  "timestamp": "2025-11-24T08:10:10Z",
+  "requester": "user",
+  "taskType": "code-review",
+  "summary": "Assess MessageSender view + useMessageSender composable for schedule CRUD, instant send, placeholder normalization, UI/UX, and quality issues.",
+  "deliverables": [
+    "Functional completeness + code quality ratings with justification",
+    "Issue list covering scheduled task CRUD, instant send, placeholder formatting, UI/UX",
+    "Actionable improvement suggestions"
+  ],
+  "focusAreas": [
+    "Scheduled task management (CRUD + trigger/toggle)",
+    "Instant send surface for WhatsApp groups/contacts",
+    "Template placeholder normalization and reuse",
+    "Maintainability and UX consistency in Vue view + composable"
+  ],
+  "constraints": {
+    "sandbox_mode": "read-only",
+    "network_access": "restricted",
+    "approval_policy": "never"
+  }
+}

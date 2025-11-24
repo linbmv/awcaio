@@ -1,0 +1,276 @@
+<template>
+  <div class="whatsapp-status">
+    <!-- 状态图标 -->
+    <div
+      class="status-icon"
+      :class="{ connected: isConnected, disconnected: !isConnected }"
+      @click="handleClick"
+      :title="isConnected ? 'WhatsApp 已连接' : 'WhatsApp 未连接，点击扫码'"
+    >
+      📱
+    </div>
+
+    <!-- 二维码全屏显示 -->
+    <div v-if="showQRModal" class="qr-fullscreen" role="dialog" aria-modal="true" @click="showQRModal = false" @keydown.esc="showQRModal = false">
+      <div class="qr-content" @click.stop>
+        <h3>📱 扫描二维码登录 WhatsApp</h3>
+        <div v-if="qrCodeDataURL" class="qr-image">
+          <img :src="qrCodeDataURL" alt="WhatsApp QR Code" />
+        </div>
+        <div v-else class="qr-placeholder">
+          <span class="qr-icon">📱</span>
+          <p>正在生成二维码...</p>
+        </div>
+        <div class="qr-actions">
+          <button @click="resetAndReconnect" class="btn-reset">重置连接</button>
+          <button @click="showQRModal = false" class="btn-close">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, onMounted, onUnmounted } from 'vue';
+import QRCode from 'qrcode';
+
+const isConnected = ref(false);
+const showQRModal = ref(false);
+const qrCodeDataURL = ref('');
+let statusCheckInterval = null;
+
+const handleClick = async () => {
+  if (!isConnected.value) {
+    showQRModal.value = true;
+    await loadQRCode();
+    startQRCodeRefresh();
+  }
+};
+
+let resetAttempts = 0;
+const MAX_RESET_ATTEMPTS = 3;
+
+const loadQRCode = async () => {
+  try {
+    const baseURL = import.meta.env.VITE_API_BASE || '/api';
+    const response = await fetch(`${baseURL}/whatsapp/qr`);
+    const result = await response.json();
+
+    if (result.hasQR && result.qrCode) {
+      qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
+        width: 400,
+        margin: 2,
+        color: { dark: '#000000', light: '#ffffff' }
+      });
+      resetAttempts = 0; // 成功后重置计数
+    } else if (resetAttempts < MAX_RESET_ATTEMPTS) {
+      console.log(`⚠️ 未获取到二维码，尝试重置连接 (${resetAttempts + 1}/${MAX_RESET_ATTEMPTS})...`);
+      resetAttempts++;
+      await resetAndReconnect();
+    } else {
+      console.warn('⚠️ 已达到最大重置次数，请手动点击"重置连接"按钮');
+      qrCodeDataURL.value = '';
+    }
+  } catch (error) {
+    console.error('获取二维码失败:', error);
+    qrCodeDataURL.value = '';
+  }
+};
+
+const resetAndReconnect = async () => {
+  try {
+    const baseURL = import.meta.env.VITE_API_BASE || '/api';
+    const token = localStorage.getItem('appPassword');
+    const response = await fetch(`${baseURL}/whatsapp/reset`, {
+      method: 'POST',
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
+
+    if (response.ok) {
+      setTimeout(() => loadQRCode(), 2000);
+    } else {
+      console.error('重置连接失败:', response.status);
+      qrCodeDataURL.value = '';
+    }
+  } catch (error) {
+    console.error('重置连接失败:', error);
+    qrCodeDataURL.value = '';
+  }
+};
+
+const checkStatus = async () => {
+  try {
+    const baseURL = import.meta.env.VITE_API_BASE || '/api';
+    const response = await fetch(`${baseURL}/whatsapp/status`);
+    const result = await response.json();
+    isConnected.value = result.connected;
+
+    if (result.connected && showQRModal.value) {
+      showQRModal.value = false;
+      stopQRCodeRefresh();
+    }
+  } catch (error) {
+    console.error('检查状态失败:', error);
+  }
+};
+
+let qrRefreshInterval = null;
+
+const startQRCodeRefresh = () => {
+  if (qrRefreshInterval) return;
+  qrRefreshInterval = setInterval(() => {
+    if (showQRModal.value && !isConnected.value) {
+      loadQRCode();
+    }
+  }, 30000);
+};
+
+const stopQRCodeRefresh = () => {
+  if (qrRefreshInterval) {
+    clearInterval(qrRefreshInterval);
+    qrRefreshInterval = null;
+  }
+};
+
+onMounted(() => {
+  checkStatus();
+  statusCheckInterval = setInterval(checkStatus, 5000);
+});
+
+onUnmounted(() => {
+  if (statusCheckInterval) clearInterval(statusCheckInterval);
+  stopQRCodeRefresh();
+});
+</script>
+
+<style scoped>
+.whatsapp-status {
+  position: relative;
+}
+
+.status-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  cursor: pointer;
+  transition: all 0.3s;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.status-icon.connected {
+  background: #25D366;
+}
+
+.status-icon.disconnected {
+  background: #e74c3c;
+  animation: pulse 2s infinite;
+}
+
+.status-icon:hover {
+  transform: scale(1.1);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+.qr-fullscreen {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0,0,0,0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 99999;
+  overflow: auto;
+  padding: 20px;
+}
+
+.qr-content {
+  text-align: center;
+}
+
+.qr-content h3 {
+  color: white;
+  font-size: 24px;
+  margin-bottom: 30px;
+}
+
+.qr-image img {
+  width: min(400px, 90vw);
+  height: auto;
+  max-height: 70vh;
+  border: 4px solid white;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+
+.qr-placeholder {
+  width: min(400px, 90vw);
+  height: min(400px, 70vh);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 4px dashed rgba(255,255,255,0.5);
+  border-radius: 12px;
+  background: rgba(255,255,255,0.1);
+}
+
+.qr-icon {
+  font-size: 64px;
+  margin-bottom: 20px;
+}
+
+.qr-placeholder p {
+  color: white;
+  font-size: 18px;
+}
+
+.qr-actions {
+  display: flex;
+  gap: 15px;
+  justify-content: center;
+  margin-top: 30px;
+}
+
+.btn-reset,
+.btn-close {
+  padding: 12px 30px;
+  border: 2px solid white;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: bold;
+  transition: all 0.3s;
+}
+
+.btn-reset {
+  background: rgba(243, 156, 18, 0.9);
+  color: white;
+}
+
+.btn-reset:hover {
+  background: #f39c12;
+  transform: scale(1.05);
+}
+
+.btn-close {
+  background: rgba(255, 255, 255, 0.2);
+  color: white;
+}
+
+.btn-close:hover {
+  background: rgba(255, 255, 255, 0.3);
+  transform: scale(1.05);
+}
+</style>

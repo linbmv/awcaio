@@ -71,7 +71,7 @@ import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
-import { useUserStore } from './stores/userStore'
+import { useUserStore } from './stores/user-store'
 import apiService from './services/api'
 
 const userStore = useUserStore()

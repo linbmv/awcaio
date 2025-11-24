@@ -59,11 +59,11 @@
       <div v-if="enableSchedule" class="schedule-form">
         <div class="form-row">
           <label>名称</label>
-          <input v-model="scheduleForm.name" type="text" placeholder="例如：每周查经通知" />
+          <input v-model="quickScheduleForm.name" type="text" placeholder="例如：每周查经通知" />
         </div>
         <div class="form-row">
           <label>发送时间</label>
-          <select v-model.number="scheduleForm.weekday">
+          <select v-model.number="quickScheduleForm.weekday">
             <option :value="0">周日</option>
             <option :value="1">周一</option>
             <option :value="2">周二</option>
@@ -72,14 +72,14 @@
             <option :value="5">周五</option>
             <option :value="6">周六</option>
           </select>
-          <input v-model="scheduleForm.time" type="time" />
+          <input v-model="quickScheduleForm.time" type="time" />
         </div>
         <div class="form-row">
           <label>变量</label>
           <div class="vars">
-            <input v-model="scheduleForm.variables.startDate" type="date" placeholder="起始日期" />
-            <input v-model.number="scheduleForm.variables.startChapter" type="number" placeholder="起始章节" />
-            <input v-model="scheduleForm.variables.meetingDay" type="text" placeholder="聚会日（例：五）" />
+            <input v-model="quickScheduleForm.variables.startDate" type="date" placeholder="起始日期" />
+            <input v-model.number="quickScheduleForm.variables.startChapter" type="number" placeholder="起始章节" />
+            <input v-model="quickScheduleForm.variables.meetingDay" type="text" placeholder="聚会日（例：五）" />
           </div>
         </div>
         <div class="form-row">
@@ -87,6 +87,160 @@
         </div>
       </div>
     </section>
+
+    <!-- 即时发送区域 -->
+    <section class="instant-send-section">
+      <div class="section-header">
+        <h3>即时发送</h3>
+      </div>
+      <div class="instant-send-form">
+        <div class="form-row column">
+          <label>消息内容</label>
+          <textarea v-model="instantMessage.content" rows="5" placeholder="输入要发送的消息内容"></textarea>
+        </div>
+        <div class="form-row column">
+          <label>接收群组</label>
+          <div class="recipients-input">
+            <div v-for="(recipient, index) in instantMessage.recipients" :key="`instant-${index}`" class="recipient-row">
+              <select v-model="instantMessage.recipients[index]" @change="handleInstantRecipientSelect(index)">
+                <option value="">选择群组或输入自定义ID</option>
+                <option v-for="g in groups" :key="g.id || g.jid" :value="g.id || g.jid">
+                  {{ g.name || g.subject || g.id || g.jid }}
+                </option>
+                <option value="custom">手动输入群组ID或变量</option>
+              </select>
+              <input
+                v-if="isInstantRecipientCustom(index)"
+                v-model="instantMessage.recipients[index]"
+                type="text"
+                placeholder="输入群组JID或 ${WHATSAPP_GROUP_1}"
+              />
+              <button v-if="instantMessage.recipients.length > 1" type="button" class="btn-remove" @click="removeInstantRecipient(index)">-</button>
+            </div>
+            <button type="button" class="btn-small" @click="addInstantRecipient">+ 添加群组</button>
+          </div>
+        </div>
+        <button class="send-instant-btn" type="button" @click="handleSendInstantMessage">发送即时消息</button>
+      </div>
+    </section>
+
+    <!-- 定时任务管理区域 -->
+    <section class="scheduled-messages-section">
+      <div class="section-header">
+        <h3>定时任务管理</h3>
+        <div class="scheduled-controls">
+          <button type="button" class="refresh-btn" @click="loadScheduledMessages">刷新列表</button>
+          <button type="button" class="add-task-btn" @click="handleOpenScheduleEditor()">+ 新建定时任务</button>
+        </div>
+      </div>
+      <div v-if="!scheduledMessages.length" class="empty">暂无定时任务，请点击"新建定时任务"创建。</div>
+      <div v-else class="task-list">
+        <div v-for="task in scheduledMessages" :key="task.id" class="task-item">
+          <div class="task-header">
+            <h4>{{ task.name }}</h4>
+            <div class="task-actions">
+              <button type="button" :class="task.enabled ? 'btn-disable' : 'btn-enable'" @click="toggleSchedule(task)">
+                {{ task.enabled ? '禁用' : '启用' }}
+              </button>
+              <button type="button" class="btn-edit" @click="handleOpenScheduleEditor(task)">编辑</button>
+              <button type="button" class="btn-trigger" @click="triggerSchedule(task.id)">立即触发</button>
+              <button type="button" class="btn-delete" @click="deleteSchedule(task.id)">删除</button>
+            </div>
+          </div>
+          <div class="task-info">
+            <p><strong>执行时间：</strong>{{ formatScheduleLabel(task) }}</p>
+            <p><strong>接收群组：</strong>{{ task.recipients ? task.recipients.length : 0 }} 个</p>
+            <p>
+              <strong>状态：</strong>
+              <span :class="task.enabled ? 'status-enabled' : 'status-disabled'">
+                {{ task.enabled ? '已启用' : '已禁用' }}
+              </span>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 定时任务编辑模态框 -->
+    <div v-if="showScheduleModal" class="modal-overlay" @click.self="closeScheduleModal">
+      <div class="modal schedule-modal" @click.stop>
+        <h3>{{ editingScheduleId ? '编辑定时任务' : '新建定时任务' }}</h3>
+        <div class="form-row column">
+          <label>任务名称</label>
+          <input v-model="scheduleForm.name" type="text" placeholder="例如：每周查经通知" />
+        </div>
+        <div class="form-row column">
+          <label>执行时间</label>
+          <div class="time-selector">
+            <select v-model="scheduleForm.weekday">
+              <option value="*">每日</option>
+              <option :value="0">周日</option>
+              <option :value="1">周一</option>
+              <option :value="2">周二</option>
+              <option :value="3">周三</option>
+              <option :value="4">周四</option>
+              <option :value="5">周五</option>
+              <option :value="6">周六</option>
+            </select>
+            <input v-model="scheduleForm.time" type="time" />
+          </div>
+        </div>
+        <div class="form-row column">
+          <label>接收群组</label>
+          <div class="recipients-input">
+            <div v-for="(recipient, index) in scheduleForm.recipients" :key="`schedule-${index}`" class="recipient-row">
+              <select v-model="scheduleForm.recipients[index]" @change="handleScheduleRecipientSelect(index)">
+                <option value="">选择群组或输入自定义ID</option>
+                <option v-for="g in groups" :key="g.id || g.jid" :value="g.id || g.jid">
+                  {{ g.name || g.subject || g.id || g.jid }}
+                </option>
+                <option value="custom">手动输入群组ID或变量</option>
+              </select>
+              <input
+                v-if="isScheduleRecipientCustom(index)"
+                v-model="scheduleForm.recipients[index]"
+                type="text"
+                placeholder="输入群组JID或变量"
+              />
+              <button v-if="scheduleForm.recipients.length > 1" type="button" class="btn-remove" @click="removeScheduleRecipient(index)">-</button>
+            </div>
+            <button type="button" class="btn-small" @click="addScheduleRecipient">+ 添加群组</button>
+          </div>
+        </div>
+        <div class="form-row column">
+          <label>消息模板</label>
+          <textarea v-model="scheduleForm.template" rows="8" placeholder="支持变量：{DATE} {WEEKDAY} {CHAPTER} {MEETING_DAY}"></textarea>
+          <p class="hint">模板变量会自动转换为大写格式以保持与WhatsApp面板一致。</p>
+        </div>
+        <div class="form-row column">
+          <label>变量配置</label>
+          <div class="variables-config">
+            <div class="variable-item">
+              <span>起始日期</span>
+              <input v-model="scheduleForm.variables.startDate" type="date" />
+            </div>
+            <div class="variable-item">
+              <span>起始章节</span>
+              <input v-model.number="scheduleForm.variables.startChapter" type="number" min="1" />
+            </div>
+            <div class="variable-item">
+              <span>聚会日</span>
+              <input v-model="scheduleForm.variables.meetingDay" type="text" placeholder="例如：五" />
+            </div>
+          </div>
+        </div>
+        <div class="form-row column toggle-row">
+          <label class="toggle-label">
+            <input type="checkbox" v-model="scheduleForm.enabled" />
+            启用任务
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="save-btn" @click="handleSaveSchedule">保存</button>
+          <button type="button" class="cancel-btn" @click="closeScheduleModal">取消</button>
+        </div>
+      </div>
+    </div>
 
     <!-- 模板编辑模态框 -->
     <div v-if="showTemplateModal" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showTemplateModal=false">
@@ -184,13 +338,25 @@ const {
   showTemplateModal,
   editingTemplate,
   templateForm,
+  scheduledMessages,
+  showScheduleModal,
+  editingScheduleId,
+  scheduleForm,
   loadGroups,
   loadTemplatesLocal,
+  loadScheduledMessages,
   applyTemplate,
   openTemplateEditor,
   saveTemplate,
   deleteTemplate,
+  openScheduleEditor,
+  saveSchedule,
+  deleteSchedule,
+  toggleSchedule,
+  triggerSchedule,
+  sendInstantMessage,
   sendMessageToGroups,
+  normalizeTemplatePlaceholders,
 } = useMessageSender();
 
 const recipientType = ref('groups');
@@ -203,7 +369,7 @@ const phoneNumbers = ref({});
 const phoneChanged = ref({});
 
 const enableSchedule = ref(false);
-const scheduleForm = ref({
+const quickScheduleForm = ref({
   name: '',
   weekday: 1,
   time: '10:00',
@@ -299,10 +465,92 @@ function getWhatsAppNumber(c) {
   return String(raw).replace(/\D/g, '');
 }
 
+// 即时发送状态
+const instantMessage = ref({
+  content: '',
+  recipients: [''],
+});
+
+// 辅助函数
+const addInstantRecipient = () => instantMessage.value.recipients.push('');
+const removeInstantRecipient = (index) => {
+  if (instantMessage.value.recipients.length === 1) {
+    instantMessage.value.recipients[0] = '';
+  } else {
+    instantMessage.value.recipients.splice(index, 1);
+  }
+};
+
+const addScheduleRecipient = () => scheduleForm.value.recipients.push('');
+const removeScheduleRecipient = (index) => {
+  if (scheduleForm.value.recipients.length === 1) {
+    scheduleForm.value.recipients[0] = '';
+  } else {
+    scheduleForm.value.recipients.splice(index, 1);
+  }
+};
+
+const handleInstantRecipientSelect = (index) => {
+  if (instantMessage.value.recipients[index] === 'custom') {
+    instantMessage.value.recipients[index] = '';
+  }
+};
+
+const handleScheduleRecipientSelect = (index) => {
+  if (scheduleForm.value.recipients[index] === 'custom') {
+    scheduleForm.value.recipients[index] = '';
+  }
+};
+
+const findGroupById = (value) => groups.value.some(g => (g.id || g.jid) === value);
+const isInstantRecipientCustom = (index) => {
+  const value = instantMessage.value.recipients[index];
+  return !value || !findGroupById(value);
+};
+const isScheduleRecipientCustom = (index) => {
+  const value = scheduleForm.value.recipients[index];
+  return !value || !findGroupById(value);
+};
+
+const handleSendInstantMessage = async () => {
+  const recipients = instantMessage.value.recipients.map(r => (r || '').trim()).filter(Boolean);
+  await sendInstantMessage(instantMessage.value.content, recipients);
+  instantMessage.value.content = '';
+  instantMessage.value.recipients = [''];
+};
+
+const handleOpenScheduleEditor = (task = null) => {
+  openScheduleEditor(task);
+  if (!scheduleForm.value.recipients.length) {
+    scheduleForm.value.recipients = [''];
+  }
+};
+
+const handleSaveSchedule = async () => {
+  scheduleForm.value.recipients = scheduleForm.value.recipients.map(r => (r || '').trim()).filter(Boolean);
+  if (!scheduleForm.value.recipients.length) {
+    alert('请至少选择一个有效的群组');
+    scheduleForm.value.recipients = [''];
+    return;
+  }
+  await saveSchedule();
+};
+
+const closeScheduleModal = () => {
+  showScheduleModal.value = false;
+};
+
+const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const formatScheduleLabel = (task) => {
+  const weekdayText = task.weekday === '*' ? '每日' : weekNames[Number(task.weekday)] || '每日';
+  return `${weekdayText} ${task.time || '00:00'}`;
+};
+
 onMounted(async () => {
   await loadGroups();
   await loadContacts();
   loadTemplatesLocal();
+  await loadScheduledMessages();
 });
 
 // 切换标签页时清空选择，避免混淆
@@ -322,8 +570,12 @@ const clearAll = () => { selectedGroupIds.value = []; };
 const saveAsScheduled = async () => {
   try {
     if (!enableSchedule.value) return;
-    if (!scheduleForm.value.name.trim()) {
+    if (!quickScheduleForm.value.name.trim()) {
       alert('请填写定时消息名称');
+      return;
+    }
+    if (!selectedGroupIds.value.length) {
+      alert('请选择至少一个接收者');
       return;
     }
     const adminSecret = localStorage.getItem('appPassword');
@@ -332,12 +584,12 @@ const saveAsScheduled = async () => {
       return;
     }
     const payload = {
-      name: scheduleForm.value.name,
-      weekday: scheduleForm.value.weekday,
-      time: scheduleForm.value.time,
-      recipients: selectedGroupIds.value.length ? [...selectedGroupIds.value] : [''],
-      template: messageToSend.value || '',
-      variables: { ...scheduleForm.value.variables },
+      name: quickScheduleForm.value.name,
+      weekday: quickScheduleForm.value.weekday,
+      time: quickScheduleForm.value.time,
+      recipients: [...selectedGroupIds.value],
+      template: normalizeTemplatePlaceholders(messageToSend.value || ''),
+      variables: { ...quickScheduleForm.value.variables },
       enabled: false,
       timezone: 'Asia/Shanghai',
     };
@@ -708,6 +960,314 @@ const saveAsScheduled = async () => {
 
 .modal .form-row label {
   margin-bottom: 5px;
+}
+
+/* 即时发送和定时任务区域 */
+.instant-send-section,
+.scheduled-messages-section {
+  background: white;
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 20px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 15px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid #eee;
+}
+
+.section-header h3 {
+  margin: 0;
+  color: #2c3e50;
+}
+
+.scheduled-controls {
+  display: flex;
+  gap: 10px;
+}
+
+.add-task-btn,
+.refresh-btn {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: all 0.2s;
+}
+
+.add-task-btn {
+  background: #3498db;
+  color: white;
+}
+
+.add-task-btn:hover {
+  background: #2980b9;
+}
+
+.refresh-btn {
+  background: #95a5a6;
+  color: white;
+}
+
+.refresh-btn:hover {
+  background: #7f8c8d;
+}
+
+.send-instant-btn {
+  padding: 10px 24px;
+  background: #27ae60;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: bold;
+  transition: all 0.2s;
+}
+
+.send-instant-btn:hover {
+  background: #229954;
+}
+
+.send-instant-btn:disabled {
+  background: #95a5a6;
+  cursor: not-allowed;
+}
+
+/* 任务列表 */
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.task-item {
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 15px;
+  background: #f9f9f9;
+  transition: all 0.2s;
+}
+
+.task-item:hover {
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.task-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.task-header h4 {
+  margin: 0;
+  color: #2c3e50;
+  font-size: 16px;
+}
+
+.task-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-small {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  transition: all 0.2s;
+}
+
+.btn-enable {
+  background: #27ae60;
+  color: white;
+}
+
+.btn-enable:hover {
+  background: #229954;
+}
+
+.btn-disable {
+  background: #e74c3c;
+  color: white;
+}
+
+.btn-disable:hover {
+  background: #c0392b;
+}
+
+.btn-edit {
+  background: #3498db;
+  color: white;
+}
+
+.btn-edit:hover {
+  background: #2980b9;
+}
+
+.btn-trigger {
+  background: #f39c12;
+  color: white;
+}
+
+.btn-trigger:hover {
+  background: #e67e22;
+}
+
+.btn-delete {
+  background: #95a5a6;
+  color: white;
+}
+
+.btn-delete:hover {
+  background: #7f8c8d;
+}
+
+.task-info {
+  display: flex;
+  gap: 15px;
+  font-size: 13px;
+  color: #666;
+}
+
+.status-enabled {
+  color: #27ae60;
+  font-weight: bold;
+}
+
+.status-disabled {
+  color: #e74c3c;
+  font-weight: bold;
+}
+
+/* 定时任务模态框 */
+.schedule-modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0,0,0,0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 1000;
+}
+
+.schedule-modal .modal {
+  width: 600px;
+  max-width: 90%;
+}
+
+.time-selector {
+  display: flex;
+  gap: 10px;
+}
+
+.time-selector select {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.recipients-input {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.recipient-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.recipient-row select,
+.recipient-row input {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.btn-remove {
+  padding: 6px 12px;
+  background: #e74c3c;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  transition: all 0.2s;
+}
+
+.btn-remove:hover {
+  background: #c0392b;
+}
+
+.variables-config {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.variable-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.variable-item label {
+  min-width: 100px;
+  font-size: 14px;
+  color: #555;
+}
+
+.variable-item input {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.form-row.column {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.toggle-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid #eee;
 }
 
 .modal .form-row input,

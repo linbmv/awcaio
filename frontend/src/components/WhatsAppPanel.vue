@@ -40,108 +40,6 @@
       </div>
     </div>
 
-    <!-- 主要功能区域 -->
-    <div class="main-content">
-
-
-      <!-- 定时任务管理（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showScheduledTasks = !showScheduledTasks" class="collapsible-header">
-          ⏰ 定时任务管理 <span class="toggle-icon">{{ showScheduledTasks ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showScheduledTasks" class="scheduled-tasks">
-          <div class="task-controls">
-            <button @click="loadScheduledTasks" class="refresh-btn">
-              🔄 刷新任务列表
-            </button>
-            <button @click="openTaskModal()" class="add-task-btn">
-              + 添加定时任务
-            </button>
-          </div>
-
-          <div class="task-list">
-            <div v-for="task in scheduledTasks" :key="task.id" class="task-item">
-              <div class="task-header">
-                <h4>{{ task.name }}</h4>
-                <div class="task-actions">
-                  <button @click="toggleTask(task)" :class="task.enabled ? 'btn-disable' : 'btn-enable'">
-                    {{ task.enabled ? '禁用' : '启用' }}
-                  </button>
-                  <button @click="openTaskModal(task)" class="btn-edit">编辑</button>
-                  <button @click="triggerTask(task)" class="btn-trigger">立即执行</button>
-                  <button @click="deleteTask(task)" class="btn-delete">删除</button>
-                </div>
-              </div>
-              <div class="task-info">
-                <p><strong>执行时间：</strong>每周{{ weekdayName(task.weekday) }} {{ task.time }}</p>
-                <p><strong>目标群组：</strong>{{ task.recipients?.length || 0 }} 个</p>
-                <p><strong>状态：</strong><span :class="task.enabled ? 'status-enabled' : 'status-disabled'">{{ task.enabled ? '已启用' : '已禁用' }}</span></p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      
-    </div>
-
-    <!-- 任务编辑模态框 -->
-    <div v-if="showTaskModal" class="modal-overlay" @click="closeTaskModal">
-      <div class="modal-content" @click.stop>
-        <h3>{{ editingTask ? '编辑任务' : '添加新任务' }}</h3>
-
-        <div class="form-group">
-          <label>任务名称：</label>
-          <input v-model="taskForm.name" type="text" placeholder="例如：每日读经计划" class="form-input" />
-        </div>
-
-        <div class="form-group">
-          <label>执行时间：</label>
-          <div class="time-selector">
-            <select v-model="taskForm.weekday" class="form-input">
-              <option :value="'*'">每天</option>
-              <option :value="0">周日</option>
-              <option :value="1">周一</option>
-              <option :value="2">周二</option>
-              <option :value="3">周三</option>
-              <option :value="4">周四</option>
-              <option :value="5">周五</option>
-              <option :value="6">周六</option>
-            </select>
-            <input v-model="taskForm.time" type="time" class="form-input" />
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>目标群组：</label>
-          <div class="recipients-input">
-            <div v-for="(recipient, index) in taskForm.recipients" :key="index" class="recipient-row">
-              <select v-model="taskForm.recipients[index]" class="group-select">
-                <option value="">选择群组</option>
-                <option v-for="group in groups" :key="group.jid || group.id" :value="group.jid || group.id">
-                  {{ group.name || group.subject || group.jid || group.id }}
-                </option>
-              </select>
-              <button @click="removeRecipient(index)" class="btn-remove" v-if="taskForm.recipients.length > 1">-</button>
-            </div>
-            <button @click="addRecipient" class="btn-small">+ 添加群组</button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>消息模板：</label>
-          <textarea v-model="taskForm.template" rows="8" placeholder="输入消息内容" class="form-textarea"></textarea>
-          <p class="hint">支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR}</p>
-        </div>
-
-        <div class="modal-actions">
-          <button @click="saveTask" class="save-btn">保存</button>
-          <button @click="closeTaskModal" class="cancel-btn">取消</button>
-        </div>
-      </div>
-    </div>
-
-    
   </div>
 </template>
 
@@ -163,26 +61,15 @@ export default {
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
     const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
 
+    // 错误状态
+    const groupError = ref(''); // 群组加载错误信息
+
     // 消息历史记录
     const messageHistory = ref([]);
     const selectedHistoryGroupId = ref('');
 
     // 折叠状态
     const showTemplateManager = ref(false);
-    const showScheduledTasks = ref(false);
-
-    // 定时任务相关
-    const scheduledTasks = ref([]);
-    const showTaskModal = ref(false);
-    const editingTask = ref(null);
-    const taskForm = ref({
-      name: '',
-      weekday: '*',
-      time: '09:00',
-      recipients: [''],
-      template: '',
-      enabled: true
-    });
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
@@ -240,6 +127,8 @@ export default {
             }
           });
         } else {
+          // 没有二维码，提示用户手动重置
+          console.warn('⚠️ 未获取到二维码，请点击"重置连接"按钮');
           qrCodeDataURL.value = '';
         }
       } catch (error) {
@@ -283,8 +172,17 @@ export default {
 
     const loadGroups = async () => {
       try {
+        groupError.value = ''; // 清除之前的错误
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/groups`);
+        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+        const response = await fetch(`${baseURL}/whatsapp/groups`, {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+
         const result = await response.json();
         groups.value = result.groups || [];
 
@@ -298,13 +196,28 @@ export default {
       } catch (error) {
         console.error('加载群组失败:', error);
         groups.value = [];
+        // 设置用户友好的错误信息
+        if (error.name === 'TypeError' && error.message.includes('fetch')) {
+          groupError.value = '网络连接失败，请检查网络连接或服务器状态';
+        } else if (error.message.includes('500')) {
+          groupError.value = '服务器内部错误，请稍后重试';
+        } else if (error.message.includes('401')) {
+          groupError.value = '身份验证失败，请重新登录';
+        } else if (error.message.includes('403')) {
+          groupError.value = '权限不足，无法访问群组信息';
+        } else {
+          groupError.value = `加载群组失败: ${error.message}`;
+        }
       }
     };
 
     const loadUsers = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/users`);
+        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+        const response = await fetch(`${baseURL}/users`, {
+          headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        });
         const result = await response.json();
         users.value = result;
       } catch (error) {
@@ -353,9 +266,13 @@ export default {
         if (!confirmed) return;
 
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
+        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
         const response = await fetch(`${baseURL}/whatsapp/reset`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' }
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+          }
         });
 
         if (response.ok) {
@@ -423,179 +340,6 @@ export default {
       return number.slice(0, 4) + ' ' + number.slice(4);
     };
 
-    // 定时任务管理方法
-    const loadScheduledTasks = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/scheduled-messages`);
-        const result = await response.json();
-        scheduledTasks.value = result.messages || [];
-      } catch (error) {
-        console.error('加载定时任务失败:', error);
-        scheduledTasks.value = [];
-      }
-    };
-
-    const openTaskModal = (task = null) => {
-      if (task) {
-        editingTask.value = task;
-        taskForm.value = {
-          name: task.name,
-          weekday: task.weekday,
-          time: task.time,
-          recipients: [...task.recipients],
-          template: task.template,
-          enabled: task.enabled
-        };
-      } else {
-        editingTask.value = null;
-        taskForm.value = {
-          name: '',
-          weekday: '*',
-          time: '09:00',
-          recipients: [''],
-          template: '',
-          enabled: true
-        };
-      }
-      showTaskModal.value = true;
-    };
-
-    const closeTaskModal = () => {
-      showTaskModal.value = false;
-      editingTask.value = null;
-    };
-
-    const saveTask = async () => {
-      try {
-        // 过滤空的接收者
-        const validRecipients = taskForm.value.recipients.filter(r => r && r.trim() !== '');
-
-        if (validRecipients.length === 0) {
-          alert('请至少选择一个有效的接收群组');
-          return;
-        }
-
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const method = editingTask.value ? 'PUT' : 'POST';
-        const url = editingTask.value
-          ? `${baseURL}/scheduled-messages?id=${editingTask.value.id}`
-          : `${baseURL}/scheduled-messages`;
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-
-        const response = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            ...taskForm.value,
-            recipients: validRecipients
-          })
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-          closeTaskModal();
-          alert(editingTask.value ? '任务已更新' : '任务已创建');
-        } else {
-          try {
-            const error = await response.json();
-            alert('保存失败：' + (error.error || '未知错误'));
-          } catch (e) {
-            const errorText = await response.text();
-            alert('保存失败：' + (errorText || '未知服务端错误'));
-          }
-        }
-      } catch (error) {
-        console.error('保存任务失败:', error);
-        alert('保存任务失败');
-      }
-    };
-
-    const toggleTask = async (task) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ ...task, enabled: !task.enabled })
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-        }
-      } catch (error) {
-        console.error('切换任务状态失败:', error);
-      }
-    };
-
-    const triggerTask = async (task) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?action=trigger&id=${task.id}`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-
-        if (response.ok) {
-          alert('任务已触发执行');
-        } else {
-          const error = await response.json();
-          alert('触发任务失败: ' + (error.error || '未知错误'));
-        }
-      } catch (error) {
-        console.error('触发任务失败:', error);
-        alert('触发任务失败');
-      }
-    };
-
-    const deleteTask = async (task) => {
-      if (!confirm(`确定要删除任务"${task.name}"吗？`)) return;
-
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
-          method: 'DELETE',
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-          alert('任务已删除');
-        }
-      } catch (error) {
-        console.error('删除任务失败:', error);
-        alert('删除任务失败');
-      }
-    };
-
-    const addRecipient = () => {
-      taskForm.value.recipients.push('');
-    };
-
-    const removeRecipient = (index) => {
-      taskForm.value.recipients.splice(index, 1);
-    };
-
-    const weekdayName = (weekday) => {
-      if (weekday === '*') return '天';
-      const names = ['日', '一', '二', '三', '四', '五', '六'];
-      return names[weekday] || '';
-    };
-
-    
 
     // 定时器引用
     let statusCheckInterval = null;
@@ -660,8 +404,7 @@ export default {
           await Promise.all([
             loadGroups(),
             loadUsers(),
-            loadStatistics(),
-            loadScheduledTasks()
+            loadStatistics()
           ]);
           showQRCode.value = false;
         } else {
@@ -669,7 +412,6 @@ export default {
           isConnected.value = false;
           showQRCode.value = true;
           await loadQRCode(); // 重要：获取二维码数据
-          await loadScheduledTasks(); // 加载定时任务（离线也可以管理）
           startQRCodeRefresh(); // 开始二维码自动刷新
           // 开始定时检查
           startStatusCheck();
@@ -697,14 +439,10 @@ export default {
       showQRCode,
       qrCodeDataURL,
       cacheInfo,
+      groupError,
       messageHistory,
       selectedHistoryGroupId,
       showTemplateManager,
-      showScheduledTasks,
-      scheduledTasks,
-      showTaskModal,
-      editingTask,
-      taskForm,
       connectionStatus,
       connectionText,
       connectWhatsApp,
@@ -713,17 +451,7 @@ export default {
       loadMessageHistory,
       formatDate,
       formatShortDate,
-      formatPhoneNumber,
-      loadScheduledTasks,
-      openTaskModal,
-      closeTaskModal,
-      saveTask,
-      toggleTask,
-      triggerTask,
-      deleteTask,
-      addRecipient,
-      removeRecipient,
-      weekdayName
+      formatPhoneNumber
     };
   }
 };
@@ -1871,6 +1599,80 @@ h2 {
   border-radius: 4px;
   cursor: pointer;
   align-self: flex-start;
+}
+
+/* 错误提示样式 */
+.error-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  background: #fff3cd;
+  border: 1px solid #ffeaa7;
+  border-radius: 6px;
+  margin-bottom: 15px;
+  border-left: 4px solid #ffc107;
+}
+
+.error-icon {
+  font-size: 16px;
+  color: #856404;
+}
+
+.retry-btn {
+  padding: 4px 8px;
+  background: #ffc107;
+  color: #000;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.retry-btn:hover {
+  background: #e0a800;
+}
+
+/* 空状态样式 */
+.empty-state {
+  text-align: center;
+  padding: 30px 20px;
+  color: #666;
+  border: 2px dashed #ddd;
+  border-radius: 8px;
+  margin-top: 15px;
+}
+
+.empty-icon {
+  font-size: 48px;
+  display: block;
+  margin-bottom: 15px;
+  opacity: 0.6;
+}
+
+.empty-state p {
+  margin: 5px 0;
+  font-size: 14px;
+}
+
+.empty-hint {
+  font-size: 12px !important;
+  color: #999 !important;
+  font-style: italic;
+}
+
+/* 禁用状态样式 */
+.group-select:disabled {
+  background: #f8f9fa;
+  color: #6c757d;
+  cursor: not-allowed;
+}
+
+.btn-small:disabled {
+  background: #ccc;
+  color: #666;
+  cursor: not-allowed;
 }
 
 

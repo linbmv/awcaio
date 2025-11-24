@@ -1,0 +1,30 @@
+{
+    "keep": {
+        "days": true,
+        "amount": 30
+    },
+    "auditLog": "C:\\Users\\LinHome\\Documents\\Github\\awcaio\\logs\\.d076107ab683710280faf4dbc99c3ffadaee6aeb-audit.json",
+    "files": [
+        {
+            "date": 1763746202870,
+            "name": "C:\\Users\\LinHome\\Documents\\Github\\awcaio\\logs\\app-2025-11-22.log",
+            "hash": "72d87c5b166452c4de4814062559e1a0c7a5e9f79f06e2d8c22069aaf452a67d"
+        },
+        {
+            "date": 1763842200098,
+            "name": "C:\\Users\\LinHome\\Documents\\Github\\awcaio\\logs\\app-2025-11-23.log",
+            "hash": "b06e8f454f273bc4a3bd1433528b9f2d93be2383192abb92c796cc3355e89a42"
+        },
+        {
+            "date": 1763973807819,
+            "name": "C:\\Users\\LinHome\\Documents\\Github\\awcaio\\logs\\app-2025-11-24.log",
+            "hash": "0f739991505b46fec61e753f25448ccbc14250db67e703c5e96e3502157b61f5"
+        },
+        {
+            "date": 1764000139651,
+            "name": "C:\\Users\\LinHome\\Documents\\Github\\awcaio\\logs\\app-2025-11-25.log",
+            "hash": "ef190ad69edd1f7098f6c82e3632c8fb58e629d764c51d51a4f71853bdca3ced"
+        }
+    ],
+    "hashType": "sha256"
+}

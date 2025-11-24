@@ -215,6 +215,11 @@ class ReadingReportParser {
       return false;
     }
 
+    // 空数组表示监控所有群组
+    if (cachedConfig.monitoredGroups.length === 0) {
+      return true;
+    }
+
     return cachedConfig.monitoredGroups.includes(groupId);
   }
 

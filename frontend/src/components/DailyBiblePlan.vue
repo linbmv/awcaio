@@ -64,8 +64,10 @@ export default {
 
         try {
           const baseURL = import.meta.env.VITE_API_BASE || '/api';
+          const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
           const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
-            signal: controller.signal
+            signal: controller.signal,
+            headers: token ? { 'Authorization': `Bearer ${token}` } : {}
           });
 
           clearTimeout(timeoutId);

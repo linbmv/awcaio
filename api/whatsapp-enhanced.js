@@ -1191,6 +1191,39 @@ class EnhancedWhatsAppService {
     });
   }
 
+  // 尝试将LID格式转换为标准JID格式
+  async tryConvertLidToStandardJid(jid) {
+    // 如果不是LID格式，直接返回
+    if (!jid.includes('@lid')) {
+      return jid;
+    }
+
+    try {
+      console.log(`🔍 检测到LID格式: ${jid}，尝试查找标准JID...`);
+
+      // 从联系人列表中查找是否有对应的标准JID
+      const contacts = await this.getContacts();
+      for (const contact of contacts) {
+        // 检查联系人是否有LID字段且匹配
+        if (contact.lid === jid || contact.id === jid) {
+          // 如果联系人有标准JID（@s.whatsapp.net格式），使用它
+          if (contact.id && contact.id.includes('@s.whatsapp.net')) {
+            console.log(`✅ 找到标准JID: ${contact.id}`);
+            return contact.id;
+          }
+        }
+      }
+
+      console.warn(`⚠️ 无法找到LID对应的标准JID`);
+      console.warn(`💡 建议：在前端"手机号管理"中为此联系人添加真实手机号`);
+      // 返回null表示无法转换，调用方应阻止发送
+      return null;
+    } catch (error) {
+      console.error(`❌ 转换LID失败:`, error.message);
+      return null; // 转换失败时返回null
+    }
+  }
+
   // 直接发送消息（内部方法）
   async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
     console.log('🔥 发送消息:', { to, message });
@@ -1199,14 +1232,27 @@ class EnhancedWhatsAppService {
       throw new Error('WhatsApp未连接');
     }
 
-    const formattedNumber = this.formatPhoneNumber(to);
+    // 尝试将LID转换为标准JID
+    const convertedTo = await this.tryConvertLidToStandardJid(to);
+
+    // 如果转换失败（返回null），阻止发送
+    if (convertedTo === null) {
+      throw new Error(`无法发送到LID格式联系人 ${to}。请在"手机号管理"中添加真实手机号。`);
+    }
+
+    if (convertedTo !== to) {
+      console.log(`🔄 JID已转换: ${to} -> ${convertedTo}`);
+    }
+
+    const formattedNumber = this.formatPhoneNumber(convertedTo);
     const cleanMessage = this.encodeMessage(message);
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      let timeoutId;
       try {
-        // 使用Promise.race实现超时控制
+        // 使用Promise.race实现超时控制，并保存timeoutId以便清理
         const timeoutPromise = new Promise((_, reject) => {
-          setTimeout(() => reject(new Error('发送消息超时')), timeoutMs);
+          timeoutId = setTimeout(() => reject(new Error('发送消息超时')), timeoutMs);
         });
 
         // 准备消息选项，支持提及用户
@@ -1223,9 +1269,30 @@ class EnhancedWhatsAppService {
         const sendPromise = this.sock.sendMessage(formattedNumber, messageOptions);
         const result = await Promise.race([sendPromise, timeoutPromise]);
 
-        console.log(`✅ 消息发送成功 (尝试 ${attempt}/${maxRetries})`);
+        // 清理超时定时器
+        if (timeoutId) clearTimeout(timeoutId);
+
+        // 检查发送结果
+        if (result && result.key) {
+          console.log(`✅ 消息发送成功 (尝试 ${attempt}/${maxRetries})`);
+          console.log(`📝 消息ID: ${result.key.id}`);
+          console.log(`📤 发送者JID: ${result.key.fromMe ? '自己' : '其他'}`);
+          console.log(`📥 接收者JID: ${result.key.remoteJid || '未知'}`);
+          console.log(`📊 消息状态: ${result.key.ack ? 'ACK确认' : '等待ACK'}`);
+
+          // 如果是LID格式，额外警告
+          if (to.includes('@lid')) {
+            console.warn(`⚠️ 发送到LID格式联系人，可能无法收到消息`);
+            console.log(`💡 建议：使用 @s.whatsapp.net 或 @c.us 格式的联系人`);
+          }
+        } else {
+          console.warn(`⚠️ 消息发送可能失败 (尝试 ${attempt}/${maxRetries}):`, result);
+        }
         return result;
       } catch (error) {
+        // 清理超时定时器
+        if (timeoutId) clearTimeout(timeoutId);
+
         console.error(`❌ 发送消息失败 (尝试 ${attempt}/${maxRetries}):`, error.message);
 
         // 只有非可重试错误或最后一次尝试失败时才抛出
@@ -1445,10 +1512,11 @@ class EnhancedWhatsAppService {
           .filter(contact => contact && contact.id) // 确保联系人数据有效
           .map(contact => {
             const id = contact.id._serialized || contact.id;
-            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
             return {
               jid: id,
               id: id,
+              lid: contact.lid || null, // 包含LID字段
               notify: contact.notify || contact.name || contact.pushName || number,
               name: contact.name || contact.pushName || contact.notify || number,
               pushname: contact.pushName || contact.name || contact.notify || number,
