@@ -13,7 +13,11 @@ const api = axios.create({
 // 请求拦截器
 api.interceptors.request.use(
   config => {
-    // 可以在这里添加认证token等
+    // 自动添加认证token
+    const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
     return config
   },
   error => {
@@ -56,7 +60,7 @@ export const apiService = {
 
   // 发送统计
   async sendStatistics(stats, channel = 'notification') {  // 添加渠道参数，默认为notification
-    return await api.post('/statistics/send', { stats, channel });
+    return await api.post('/send-statistics', { stats, channel });
   },
 
   // 通过特定渠道发送统计
@@ -86,7 +90,7 @@ export const apiService = {
 // 统一获取鉴权头
 export function getAuthHeaders() {
   try {
-    const token = localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
     if (!token) return {};
     return { Authorization: `Bearer ${token}` };
   } catch {

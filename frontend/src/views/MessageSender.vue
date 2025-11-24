@@ -14,6 +14,7 @@
       <div class="group-actions">
         <button @click="selectAll">全选</button>
         <button @click="clearAll">清空</button>
+        <button @click="showPhoneManager = true" class="manage-btn">📱 管理手机号</button>
       </div>
       <div v-if="recipientType === 'groups'" class="groups-list">
         <label v-for="g in groups" :key="g.id" class="group-item">
@@ -27,7 +28,7 @@
         <label v-for="c in contacts" :key="c.jid" class="group-item">
           <input type="checkbox" :value="c.jid" v-model="selectedGroupIds" />
           <span class="name">{{ c.notify || c.pushname || c.name || c.waid }}</span>
-          <span class="id" @click.stop="copyToClipboard(c.jid)" title="点击复制JID">{{ c.jid }}</span>
+          <span class="id" @click.stop="copyToClipboard(getWhatsAppNumber(c))" title="点击复制号码">{{ getWhatsAppNumber(c) }}</span>
         </label>
         <div v-if="!contacts.length" class="empty">暂无联系人数据</div>
       </div>
@@ -88,8 +89,8 @@
     </section>
 
     <!-- 模板编辑模态框 -->
-    <div v-if="showTemplateModal" class="modal-overlay" @click.self="showTemplateModal=false">
-      <div class="modal">
+    <div v-if="showTemplateModal" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showTemplateModal=false">
+      <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
         <h3>{{ editingTemplate ? '编辑模板' : '新增模板' }}</h3>
         <div class="form-row">
           <label>名称</label>
@@ -118,7 +119,7 @@
           <div class="tpl-item" v-for="t in templates" :key="t.id">
             <div class="info">
               <strong>{{ t.name }}</strong>
-              <small>{{ t.content.slice(0, 50) }}...</small>
+              <small>{{ (t.content || '').slice(0, 50) }}...</small>
             </div>
             <div class="ops">
               <button @click="openTemplateEditor(t)" class="edit-btn">编辑</button>
@@ -128,12 +129,51 @@
         </div>
       </div>
     </div>
+
+    <!-- 手机号管理模态框 -->
+    <div v-if="showPhoneManager" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showPhoneManager=false">
+      <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
+        <h3>📱 手机号管理</h3>
+        <p class="hint">为联系人添加手机号，以便使用标准格式发送消息（更可靠）</p>
+        <p v-if="!contacts.length" style="color: red; font-size: 20px; font-weight: bold;">暂无联系人数据，请先切换到"个人"标签页加载联系人</p>
+
+        <div class="phone-list">
+          <div v-for="c in contacts" :key="c.jid" class="phone-item">
+            <div class="contact-info">
+              <strong>{{ c.notify || c.name || c.waid }}</strong>
+              <small class="jid-display">{{ c.jid }}</small>
+            </div>
+            <div class="phone-input-group">
+              <input
+                v-model="phoneNumbers[c.jid]"
+                type="tel"
+                placeholder="输入手机号（如：6588989678）"
+                @input="markPhoneChanged(c.jid)"
+                class="phone-input"
+              />
+              <button
+                v-if="phoneNumbers[c.jid] && phoneNumbers[c.jid].trim()"
+                @click="savePhoneNumber(c.jid)"
+                class="save-phone-btn"
+                :disabled="!phoneChanged[c.jid]"
+              >
+                {{ phoneChanged[c.jid] ? '保存' : '✓' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button @click="showPhoneManager=false" class="cancel-btn">关闭</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, computed, watch } from 'vue';
-import { useMessageSender } from '../composables/useMessageSender';
+import { useMessageSender } from '../composables/use-message-sender';
 
 const {
   groups,
@@ -157,6 +197,11 @@ const recipientType = ref('groups');
 const contacts = ref([]);
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
+// 手机号管理
+const showPhoneManager = ref(false);
+const phoneNumbers = ref({});
+const phoneChanged = ref({});
+
 const enableSchedule = ref(false);
 const scheduleForm = ref({
   name: '',
@@ -171,12 +216,66 @@ const scheduleForm = ref({
 
 async function loadContacts() {
   try {
-    const res = await fetch(`${baseURL}/whatsapp/contacts`);
+    const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+    const res = await fetch(`${baseURL}/whatsapp/contacts`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
     const data = await res.json();
     contacts.value = data.contacts || [];
+    groups.value = data.groups || [];
+
+    // 加载已保存的手机号
+    loadPhoneNumbers();
   } catch (e) {
     console.error('加载联系人失败:', e);
   }
+}
+
+function loadPhoneNumbers() {
+  const saved = localStorage.getItem('contactPhoneNumbers');
+  if (saved) {
+    try {
+      phoneNumbers.value = JSON.parse(saved);
+    } catch (e) {
+      console.error('加载手机号失败:', e);
+    }
+  }
+}
+
+function markPhoneChanged(jid) {
+  phoneChanged.value[jid] = true;
+}
+
+async function savePhoneNumber(jid) {
+  let phone = phoneNumbers.value[jid]?.trim();
+  if (!phone) return;
+
+  // 校验手机号格式：只允许数字和可选的+号
+  if (!/^[\d+]+$/.test(phone)) {
+    alert('手机号格式错误：只能包含数字和+号');
+    return;
+  }
+
+  // 标准化：去除+号，确保是纯数字
+  phone = phone.replace(/\+/g, '');
+
+  // 长度校验：国际号码通常7-15位
+  if (phone.length < 7 || phone.length > 15) {
+    alert('手机号长度错误：应为7-15位数字');
+    return;
+  }
+
+  // 更新为标准化后的号码
+  phoneNumbers.value[jid] = phone;
+
+  // 保存到localStorage
+  const saved = { ...phoneNumbers.value };
+  localStorage.setItem('contactPhoneNumbers', JSON.stringify(saved));
+
+  // 标记为已保存
+  phoneChanged.value[jid] = false;
+
+  console.log(`✅ 已保存手机号: ${jid} -> ${phone}@s.whatsapp.net`);
 }
 
 async function copyToClipboard(text) {
@@ -186,6 +285,18 @@ async function copyToClipboard(text) {
   } catch (e) {
     console.error('复制失败:', e);
   }
+}
+
+/**
+ * 获取联系人的 WhatsApp 号码（纯数字格式）
+ * @param {Object} c - 联系人对象
+ * @returns {string} 纯数字格式的电话号码
+ */
+function getWhatsAppNumber(c) {
+  // 优先级：已保存的映射 > waid 字段 > 从 jid 提取
+  const raw = phoneNumbers.value?.[c.jid] || c.waid || (c.jid || '').replace(/@.+$/, '') || '';
+  // 返回纯数字格式（移除所有非数字字符）
+  return String(raw).replace(/\D/g, '');
 }
 
 onMounted(async () => {
@@ -570,7 +681,7 @@ const saveAsScheduled = async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 9999;
 }
 
 .modal {
@@ -746,5 +857,96 @@ const saveAsScheduled = async () => {
 
 .delete-btn:hover {
   background: #c82333;
+}
+
+/* 手机号管理样式 */
+.phone-manager-modal {
+  max-width: 700px;
+  max-height: 80vh;
+  overflow-y: auto;
+}
+
+.phone-manager-modal .hint {
+  color: #666;
+  font-size: 14px;
+  margin-bottom: 20px;
+  padding: 10px;
+  background: #f8f9fa;
+  border-left: 3px solid #3498db;
+}
+
+.phone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  margin-bottom: 20px;
+}
+
+.phone-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px;
+  border: 1px solid #ddd;
+  border-radius: 5px;
+  background: #f9f9f9;
+}
+
+.contact-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.contact-info strong {
+  color: #2c3e50;
+  font-size: 14px;
+}
+
+.jid-display {
+  color: #999;
+  font-size: 12px;
+  font-family: monospace;
+}
+
+.phone-input-group {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.phone-input {
+  width: 200px;
+  padding: 6px 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.phone-input:focus {
+  outline: none;
+  border-color: #3498db;
+}
+
+.save-phone-btn {
+  padding: 6px 12px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  transition: all 0.2s;
+}
+
+.save-phone-btn:hover:not(:disabled) {
+  background: #218838;
+}
+
+.save-phone-btn:disabled {
+  background: #6c757d;
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 </style>

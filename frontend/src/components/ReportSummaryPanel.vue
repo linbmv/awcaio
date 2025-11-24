@@ -17,7 +17,26 @@
       <button :disabled="!selectedGroupId || statisticsLoading" @click="checkAndRefresh" class="btn-primary">
         {{ statisticsLoading ? '正在检查...' : '检查' }}
       </button>
-          </section>
+      <button @click="showKeywordsModal = true" class="btn-secondary">⚙️ 关键词</button>
+    </section>
+
+    <!-- 关键词管理模态框 -->
+    <div v-if="showKeywordsModal" class="modal-overlay" @click="closeKeywordsModal">
+      <div class="modal-content keywords-modal" @click.stop>
+        <h3 class="modal-header">⚙️ 关键词管理</h3>
+        <div class="keywords-editor">
+          <div v-for="(kw, idx) in editingKeywords" :key="idx" class="keyword-row">
+            <input v-model="editingKeywords[idx]" placeholder="输入关键词" class="keyword-input" />
+            <button @click="removeKeyword(idx)" class="btn-remove">✕</button>
+          </div>
+          <button @click="addKeyword" class="btn-add">+ 添加关键词</button>
+        </div>
+        <div class="modal-actions">
+          <button @click="saveKeywords" class="btn-primary">保存</button>
+          <button @click="closeKeywordsModal" class="btn-secondary">取消</button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="statisticsError" class="error" style="margin-bottom: 20px;">{{ statisticsError }}</div>
 
@@ -58,22 +77,7 @@
         </ul>
       </section>
 
-      <!-- WhatsApp 群组列表（可折叠） -->
-      <section class="section collapsible">
-        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
-          📋 WhatsApp 群组列表 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showGroupList" class="groups-list">
-          <div v-for="group in groups" :key="group.jid || group.id" class="group-item">
-            <div class="group-info">
-              <h4 class="group-name">{{ group.name || group.subject || '未命名群组' }}</h4>
-              <span class="group-id">{{ group.jid || group.id }}</span>
-            </div>
-            <button @click="copyToClipboard(group.jid || group.id)" class="copy-btn">📋 复制ID</button>
-          </div>
-        </div>
-      </section>
-
+      
     </main>
 
     <!-- 用户关联模态框 -->
@@ -137,13 +141,16 @@ const statisticsLoading = ref(false);
 const statisticsError = ref('');
 const selectedKey = ref(''); // 联动高亮键
 
+// 关键词管理相关
+const showKeywordsModal = ref(false);
+const editingKeywords = ref([]);
+
 // 联系人管理相关
 const showMappingModal = ref(false);
 const selectedUser = ref(null);
 const pendingWhatsappId = ref(null); // 待关联的WhatsApp ID
 const contactSearch = ref('');
 const contacts = ref([]);
-const showGroupList = ref(false);
 const mappingModalRef = ref(null);
 let resizeObserver = null;
 let saveTimeout = null;
@@ -182,7 +189,10 @@ const users = ref([]);
 // 加载用户列表
 async function loadUsers() {
   try {
-    const res = await fetch(`${baseURL}/users`);
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const res = await fetch(`${baseURL}/users`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
     if (res.ok) {
       users.value = await res.json();
     } else {
@@ -356,7 +366,10 @@ onBeforeUnmount(() => {
 
 async function loadContacts() {
   try {
-    const res = await fetch(`${baseURL}/whatsapp/contacts`);
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const res = await fetch(`${baseURL}/whatsapp/contacts`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
     const result = await res.json();
     contacts.value = result.contacts || [];
   } catch (e) {
@@ -425,15 +438,6 @@ async function unlinkUser(userId) {
 }
 
 
-async function copyToClipboard(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    alert('已复制到剪贴板');
-  } catch (e) {
-    console.error('复制失败:', e);
-    alert('复制失败');
-  }
-}
 
 
 
@@ -654,7 +658,10 @@ async function associateUser(record) {
 // 加载群组列表
 async function loadGroups() {
   try {
-    const res = await fetch(`${baseURL}/whatsapp/contacts`);
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const res = await fetch(`${baseURL}/whatsapp/contacts`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
     const data = await res.json();
     groups.value = data.groups || [];
     if (groups.value.length > 0 && !selectedGroupId.value) {
@@ -671,10 +678,13 @@ async function loadMessages() {
   messagesError.value = '';
   messagesLoading.value = true;
   try {
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
     const params = new URLSearchParams({
       chatId: selectedGroupId.value
     });
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/messages?${params}`);
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/messages?${params}`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
     messages.value = Array.isArray(data?.messages) ? data.messages : [];
@@ -715,9 +725,13 @@ async function triggerStatistics() {
     if (!finalGroupId) {
       throw new Error('请先选择群组或配置默认群组ID');
     }
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
     const res = await fetch(`${baseURL}/statistics-to-channel`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
       body: JSON.stringify({ groupId: finalGroupId })
     });
     const data = await res.json();
@@ -827,9 +841,66 @@ async function refreshAll() {
   await Promise.all([loadMessages(), loadRecords()]);
 }
 
+// 关键词管理函数
+async function loadKeywords() {
+  try {
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const res = await fetch(`${baseURL}/reading-report-config`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (res.ok) {
+      const config = await res.json();
+      editingKeywords.value = [...(config.keywords || [])];
+    }
+  } catch (e) {
+    console.error('加载关键词失败:', e);
+  }
+}
+
+function addKeyword() {
+  editingKeywords.value.push('');
+}
+
+function removeKeyword(idx) {
+  editingKeywords.value.splice(idx, 1);
+}
+
+async function saveKeywords() {
+  try {
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const filtered = editingKeywords.value.filter(k => k.trim());
+    const res = await fetch(`${baseURL}/reading-report-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`
+      },
+      body: JSON.stringify({
+        enabled: true,
+        monitoredGroups: [],
+        keywords: filtered
+      })
+    });
+    if (res.ok) {
+      alert('关键词已保存');
+      closeKeywordsModal();
+    } else {
+      alert('保存失败');
+    }
+  } catch (e) {
+    console.error('保存关键词失败:', e);
+    alert('保存失败: ' + e.message);
+  }
+}
+
+function closeKeywordsModal() {
+  showKeywordsModal.value = false;
+}
+
 onMounted(async () => {
   await loadUsers(); // 先加载用户列表
   await loadGroups();
+  await loadKeywords(); // 加载关键词
   if (canQuery.value) {
     await checkAndRefresh(); // 检查并加载自动统计结果
   }
@@ -989,89 +1060,6 @@ button:disabled {
   margin-bottom: 20px;
 }
 
-.collapsible {
-  margin-bottom: 20px;
-}
-
-.collapsible-header {
-  cursor: pointer;
-  user-select: none;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  transition: color 0.2s;
-  margin: 0 0 15px 0;
-  padding-bottom: 10px;
-  border-bottom: 2px solid #3498db;
-  color: #2c3e50;
-}
-
-.collapsible-header:hover {
-  color: #007bff;
-}
-
-.toggle-icon {
-  font-size: 14px;
-  color: #666;
-}
-
-/* 群组列表 */
-.groups-list {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.group-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 15px 20px;
-  border: 1px solid #e0e0e0;
-  border-radius: 8px;
-  background: #fafafa;
-  transition: background-color 0.2s;
-}
-
-.group-item:hover {
-  background: #f0f0f0;
-}
-
-.group-info {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.group-name {
-  margin: 0;
-  color: #2c3e50;
-  font-size: 16px;
-  font-weight: bold;
-}
-
-.group-id {
-  font-size: 12px;
-  color: #666;
-  font-family: monospace;
-  background: #e0e0e0;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.copy-btn {
-  padding: 8px 12px;
-  background: #17a2b8;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.copy-btn:hover {
-  background: #138496;
-}
 
 /* 用户关联 */
 .mapping-controls {
@@ -1745,6 +1733,64 @@ button:disabled {
   color: #7b1fa2;
 }
 
+/* 关键词管理模态框 */
+.keywords-modal {
+  width: 500px;
+  max-height: 600px;
+}
+
+.keywords-editor {
+  margin: 20px 0;
+  max-height: 400px;
+  overflow-y: auto;
+}
+
+.keyword-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 10px;
+  align-items: center;
+}
+
+.keyword-input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.btn-remove {
+  padding: 6px 10px;
+  background: #dc3545;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.btn-remove:hover {
+  background: #c82333;
+}
+
+.btn-add {
+  width: 100%;
+  padding: 10px;
+  background: #28a745;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  margin-top: 10px;
+}
+
+.btn-add:hover {
+  background: #218838;
+}
+
 /* 响应式设计 */
 @media (max-width: 768px) {
   .comparison-stats {
@@ -1762,6 +1808,10 @@ button:disabled {
 
   .mapping-item {
     flex-wrap: wrap;
+  }
+
+  .keywords-modal {
+    width: 90vw;
   }
 }
 </style>
