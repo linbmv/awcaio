@@ -13,6 +13,7 @@ const __dirname = dirname(__filename);
 
 // 导入模块
 import { db as dbModule } from './backend/local-db.js';
+import { startScheduler } from './backend/backup-manager.js';
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => {
   const whatsappRoutesModule = await import('./api/whatsapp-api.js');
@@ -1009,6 +1010,14 @@ async function initializeComponents() {
     } catch (error) {
       console.error('❌ 自动连接 WhatsApp 失败:', error);
     }
+  }
+
+  // 7. 启动备份调度器
+  try {
+    startScheduler();
+    console.log('✅ 备份调度器已启动');
+  } catch (error) {
+    console.error('❌ 启动备份调度器失败:', error);
   }
 
   console.log('✅ 系统组件初始化完成');

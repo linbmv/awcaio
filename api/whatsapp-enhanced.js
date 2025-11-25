@@ -660,7 +660,7 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法（仅批量分析，不自动发送）');
+    console.log('📊 调用 generateAndSendStatistic 方法（批量分析并发送统计）');
     try {
       // 1. 核心流程: 执行批量补录
       await this.processBatchCheckins(groupId, Date.now());
@@ -670,9 +670,19 @@ class EnhancedWhatsAppService {
         lastReportMessageId: null,
         lastReportTimestamp: Date.now()
       });
-      console.log('[批量处理] 已更新处理状态锚点（仅分析，未发送）');
+      console.log('[批量处理] 已更新处理状态锚点，准备发送统计消息');
 
-      console.log('✅ 批量分析完成，数据已更新。管理员可手动发送统计报告。');
+      // 3. 生成统计文案并构建 mentions
+      const statistic = await this.generateGroupStatistic(groupId);
+      if (!statistic || !statistic.totalMessages) {
+        console.warn(`📊 群组 ${groupId} 暂无统计数据，发送提示消息`);
+        await this.sendMessage(groupId, '📊 暂无统计数据，请稍后再试。');
+        return;
+      }
+
+      const { message, mentionedJids } = this.formatStatisticMessageWithMentions(statistic);
+      await this.sendMessage(groupId, message, 3, 60000, mentionedJids);
+      console.log(`✅ 已向 ${groupId} 发送带提及的统计报告 (请求者: ${requester || '未知'})`);
 
     } catch (error) {
       console.error('批量分析失败:', error);
