@@ -38,9 +38,8 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 # 复制 package 文件并安装生产依赖
 RUN npm install -g pnpm
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --prod && \
-    pnpm store prune && \
-    rm -rf /root/.local/share/pnpm/store
+RUN pnpm install --prod --no-optional && \
+    rm -rf /root/.local/share/pnpm/store /root/.pnpm-store
 
 # 创建非 root 用户
 RUN addgroup -g 1001 -S nodejs &&\
