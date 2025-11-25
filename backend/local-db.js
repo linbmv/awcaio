@@ -982,4 +982,43 @@ async function listUserJids() {
   return await readUserJids();
 }
 
-module.exports = { db, upsertUserJid, listUserJids };
+/**
+ * 清理过期的每日状态文件（保留最近2天）
+ */
+async function cleanupOldReadingStatus() {
+  try {
+    const files = await fs.readdir(DATA_DIR);
+    const statusFiles = files.filter(f => f.startsWith('reading-status_'));
+
+    if (statusFiles.length === 0) return;
+
+    const today = new Date().toISOString().split('T')[0];
+    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+
+    let deletedCount = 0;
+    for (const file of statusFiles) {
+      const match = file.match(/reading-status_\d+_(\d{4}-\d{2}-\d{2})\.json$/);
+      if (match) {
+        const fileDate = match[1];
+        if (fileDate !== today && fileDate !== yesterday) {
+          await fs.unlink(path.join(DATA_DIR, file));
+          deletedCount++;
+        }
+      }
+    }
+
+    if (deletedCount > 0) {
+      console.log(`🗑️ 清理了 ${deletedCount} 个过期的每日状态文件`);
+    }
+  } catch (error) {
+    console.error('清理每日状态文件失败:', error);
+  }
+}
+
+// 启动时清理一次
+cleanupOldReadingStatus();
+
+// 每天凌晨3点清理
+setInterval(cleanupOldReadingStatus, 24 * 60 * 60 * 1000);
+
+module.exports = { db, upsertUserJid, listUserJids, cleanupOldReadingStatus };
