@@ -334,11 +334,21 @@ const phoneChanged = ref({});
 // 模态框焦点管理
 const scheduleModalRef = ref(null);
 
-// 监听模态框显示状态，自动聚焦
+// ESC 键全局监听
+const handleEscapeKey = (e) => {
+  if (e.key === 'Escape' && showScheduleModal.value) {
+    closeScheduleModal();
+  }
+};
+
+// 监听模态框显示状态，自动聚焦和添加 ESC 监听
 watch(showScheduleModal, async (newVal) => {
   if (newVal) {
     await nextTick();
     scheduleModalRef.value?.focus();
+    window.addEventListener('keydown', handleEscapeKey);
+  } else {
+    window.removeEventListener('keydown', handleEscapeKey);
   }
 });
 
@@ -484,9 +494,9 @@ const handleSendInstantMessage = async () => {
 const handleOpenScheduleEditor = (task = null) => {
   openScheduleEditor(task);
 
-  // 预填充：如果是新建任务且有当前消息内容，则预填充
+  // 预填充：如果是新建任务且有当前消息内容，则预填充（规范化变量）
   if (!task && messageToSend.value.trim()) {
-    scheduleForm.value.template = messageToSend.value;
+    scheduleForm.value.template = normalizeTemplatePlaceholders(messageToSend.value);
   }
 
   // 预填充：如果是新建任务且有选中的群组，则预填充
