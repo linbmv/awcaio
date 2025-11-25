@@ -125,9 +125,9 @@
     </section>
 
     <!-- 定时任务编辑模态框 -->
-    <div v-if="showScheduleModal" class="modal-overlay" @click.self="closeScheduleModal">
+    <div v-if="showScheduleModal" ref="scheduleModalRef" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title" tabindex="-1" @click.self="closeScheduleModal" @keydown.esc="closeScheduleModal">
       <div class="modal schedule-modal" @click.stop>
-        <h3>{{ editingScheduleId ? '编辑定时任务' : '新建定时任务' }}</h3>
+        <h3 id="schedule-modal-title">{{ editingScheduleId ? '编辑定时任务' : '新建定时任务' }}</h3>
         <div class="form-row column">
           <label>任务名称</label>
           <input v-model="scheduleForm.name" type="text" placeholder="例如：每周查经通知" />
@@ -289,7 +289,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue';
+import { ref, onMounted, computed, watch, nextTick } from 'vue';
 import { useMessageSender } from '../composables/use-message-sender';
 
 const {
@@ -331,16 +331,15 @@ const showPhoneManager = ref(false);
 const phoneNumbers = ref({});
 const phoneChanged = ref({});
 
-const enableSchedule = ref(false);
-const quickScheduleForm = ref({
-  name: '',
-  weekday: 1,
-  time: '10:00',
-  variables: {
-    startDate: new Date().toISOString().split('T')[0],
-    startChapter: 1,
-    meetingDay: '五',
-  },
+// 模态框焦点管理
+const scheduleModalRef = ref(null);
+
+// 监听模态框显示状态，自动聚焦
+watch(showScheduleModal, async (newVal) => {
+  if (newVal) {
+    await nextTick();
+    scheduleModalRef.value?.focus();
+  }
 });
 
 async function loadContacts() {
@@ -484,7 +483,16 @@ const handleSendInstantMessage = async () => {
 
 const handleOpenScheduleEditor = (task = null) => {
   openScheduleEditor(task);
-  if (!scheduleForm.value.recipients.length) {
+
+  // 预填充：如果是新建任务且有当前消息内容，则预填充
+  if (!task && messageToSend.value.trim()) {
+    scheduleForm.value.template = messageToSend.value;
+  }
+
+  // 预填充：如果是新建任务且有选中的群组，则预填充
+  if (!task && selectedGroupIds.value.length > 0) {
+    scheduleForm.value.recipients = [...selectedGroupIds.value];
+  } else if (!scheduleForm.value.recipients.length) {
     scheduleForm.value.recipients = [''];
   }
 };
@@ -530,51 +538,7 @@ const selectAll = () => {
 };
 const clearAll = () => { selectedGroupIds.value = []; };
 
-const saveAsScheduled = async () => {
-  try {
-    if (!enableSchedule.value) return;
-    if (!quickScheduleForm.value.name.trim()) {
-      alert('请填写定时消息名称');
-      return;
-    }
-    if (!selectedGroupIds.value.length) {
-      alert('请选择至少一个接收者');
-      return;
-    }
-    const adminSecret = localStorage.getItem('appPassword');
-    if (!adminSecret) {
-      alert('未登录，无法保存为定时消息');
-      return;
-    }
-    const payload = {
-      name: quickScheduleForm.value.name,
-      weekday: quickScheduleForm.value.weekday,
-      time: quickScheduleForm.value.time,
-      recipients: [...selectedGroupIds.value],
-      template: normalizeTemplatePlaceholders(messageToSend.value || ''),
-      variables: { ...quickScheduleForm.value.variables },
-      enabled: false,
-      timezone: 'Asia/Shanghai',
-    };
-    const resp = await fetch(`${baseURL}/scheduled-messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${adminSecret}`,
-      },
-      body: JSON.stringify(payload),
-    });
-    if (resp.ok) {
-      alert('已保存为定时消息');
-    } else {
-      const err = await resp.json().catch(() => ({}));
-      throw new Error(err.error || '保存失败');
-    }
-  } catch (e) {
-    alert('保存失败：' + e.message);
-  }
-};
-</script>
+// 已删除 saveAsScheduled 函数（死代码）</script>
 
 <style scoped>
 .message-sender-page {
