@@ -238,17 +238,8 @@
         </div>
         <div class="form-row">
           <label>内容</label>
-          <textarea v-model="templateForm.content" rows="6" placeholder="模板内容，支持变量：{date} {weekday} {book} {chapter}"></textarea>
-        </div>
-        <div class="form-row">
-          <label>每周内容（{book} / {chapter}）</label>
-          <div class="weekly">
-            <div v-for="(d, idx) in templateForm.weeklySchedule" :key="idx" class="day">
-              <span>周{{ d.day === 0 ? '日' : d.day }}</span>
-              <input v-model="d.book" placeholder="书卷" />
-              <input v-model.number="d.chapter" type="number" placeholder="章" />
-            </div>
-          </div>
+          <textarea v-model="templateForm.content" rows="8" placeholder="模板内容，支持变量：{DATE} {WEEKDAY} {CHAPTER}"></textarea>
+          <p class="hint">提示：使用 {CHAPTER} 变量可以自动递增章节号</p>
         </div>
         <div class="actions">
           <button @click="saveTemplate" class="save-btn">保存</button>
