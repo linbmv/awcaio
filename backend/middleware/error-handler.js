@@ -1,5 +1,5 @@
 // backend/middleware/error-handler.js
-import { sendAlert } from '../observability/alerts/notifier.js';
+import { sendAlert, sanitizeMessage } from '../observability/alerts/notifier.js';
 import logger from '../observability/logger/index.js';
 
 /**
@@ -31,14 +31,15 @@ export function errorHandler(err, req, res, next) {
   // 发送 Bark 通知（仅对严重错误）
   if (shouldNotify(err)) {
     const sanitizedUrl = sanitizeUrl(req.url);
+    const sanitizedErrorMessage = sanitizeMessage(err.message);
     sendAlert({
       title: '服务器错误',
-      message: `${req.method} ${sanitizedUrl}: ${err.message}`,
+      message: `${req.method} ${sanitizedUrl}: ${sanitizedErrorMessage}`,
       severity: 'error',
       metadata: {
         url: sanitizedUrl,
         method: req.method,
-        error: err.message
+        error: sanitizedErrorMessage
       }
     }).catch(alertErr => {
       logger.error('发送错误通知失败:', alertErr);

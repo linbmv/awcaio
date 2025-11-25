@@ -118,6 +118,11 @@ async function restoreBackup(backupPath) {
     // 如果只提供日期，自动选择最新的时间分片
     if (pathParts.length === 1) {
       const dateDir = path.join(BACKUP_DIR, backupPath);
+      try {
+        await fs.access(dateDir);
+      } catch {
+        throw new Error(`备份 ${backupPath} 不存在`);
+      }
       const timeSlices = await fs.readdir(dateDir);
       const validTimes = timeSlices.filter(t => /^\d{2}-\d{2}-\d{2}$/.test(t));
       if (validTimes.length === 0) {

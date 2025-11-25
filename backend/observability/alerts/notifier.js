@@ -9,7 +9,7 @@ const ALERT_COOLDOWN = 60000; // 1分钟内相同错误只通知一次
 /**
  * 清理敏感信息
  */
-function sanitizeMessage(message) {
+export function sanitizeMessage(message) {
   if (!message) return '';
 
   // 移除可能的敏感信息
@@ -112,6 +112,7 @@ async function sendBarkNotification(title, message, severity) {
  */
 export async function sendAlert(alert) {
   const { title, message, severity = 'info', metadata = {} } = alert;
+  const safeMessage = sanitizeMessage(message);
 
   try {
     // 记录到日志
@@ -119,7 +120,7 @@ export async function sendAlert(alert) {
                      severity === 'error' ? 'error' :
                      severity === 'warning' ? 'warn' : 'info';
 
-    logger[logMethod](`[Alert] ${title}: ${message}`, {
+    logger[logMethod](`[Alert] ${title}: ${safeMessage}`, {
       severity,
       metadata,
       timestamp: new Date().toISOString()
@@ -130,12 +131,16 @@ export async function sendAlert(alert) {
       const severityEmoji = severity === 'critical' ? '🚨' : '⚠️';
       const barkResult = await sendBarkNotification(
         `${severityEmoji} ${title}`,
-        message,
+        safeMessage,
         severity
       );
 
       if (!barkResult.success) {
-        logger.warn('Bark 通知发送失败:', barkResult.reason || barkResult.error);
+        const failureReason = barkResult.reason || barkResult.error || 'Bark通知发送失败';
+        logger.warn('Bark 通知发送失败:', failureReason);
+        if (severity === 'critical') {
+          return { success: false, error: failureReason };
+        }
       }
     }
 
