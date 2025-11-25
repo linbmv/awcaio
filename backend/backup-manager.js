@@ -41,6 +41,7 @@ async function performBackup() {
     await fs.mkdir(backupSubDir, { recursive: true });
 
     let backedUpCount = 0;
+    const missingFiles = [];
     for (const file of IMPORTANT_FILES) {
       const sourcePath = path.join(DATA_DIR, file);
       const destPath = path.join(backupSubDir, file);
@@ -50,14 +51,20 @@ async function performBackup() {
         await fs.copyFile(sourcePath, destPath);
         backedUpCount++;
       } catch (error) {
-        if (error.code !== 'ENOENT') {
+        if (error.code === 'ENOENT') {
+          console.warn(`⚠️ 文件不存在，跳过备份: ${file}`);
+          missingFiles.push(file);
+        } else {
           console.error(`备份文件 ${file} 失败:`, error.message);
         }
       }
     }
 
-    console.log(`✅ 备份完成: ${backedUpCount} 个文件已备份到 ${backupSubDir}`);
-    return { success: true, count: backedUpCount, path: backupSubDir };
+    if (missingFiles.length > 0) {
+      console.warn(`⚠️ ${missingFiles.length} 个文件未找到: ${missingFiles.join(', ')}`);
+    }
+    console.log(`✅ 备份完成: ${backedUpCount}/${IMPORTANT_FILES.length} 个文件已备份到 ${backupSubDir}`);
+    return { success: true, count: backedUpCount, missing: missingFiles, path: backupSubDir };
   } catch (error) {
     console.error('❌ 备份失败:', error);
     return { success: false, error: error.message };
@@ -106,7 +113,20 @@ async function restoreBackup(backupPath) {
       throw new Error('无效的备份路径格式');
     }
 
-    const backupSubDir = path.join(BACKUP_DIR, backupPath);
+    let backupSubDir = path.join(BACKUP_DIR, backupPath);
+
+    // 如果只提供日期，自动选择最新的时间分片
+    if (pathParts.length === 1) {
+      const dateDir = path.join(BACKUP_DIR, backupPath);
+      const timeSlices = await fs.readdir(dateDir);
+      const validTimes = timeSlices.filter(t => /^\d{2}-\d{2}-\d{2}$/.test(t));
+      if (validTimes.length === 0) {
+        throw new Error(`日期 ${backupPath} 下没有有效的备份`);
+      }
+      validTimes.sort().reverse(); // 最新的在前
+      backupSubDir = path.join(dateDir, validTimes[0]);
+      console.log(`自动选择最新备份: ${backupPath}/${validTimes[0]}`);
+    }
 
     try {
       await fs.access(backupSubDir);
@@ -119,8 +139,10 @@ async function restoreBackup(backupPath) {
 
     for (const file of files) {
       const sourcePath = path.join(backupSubDir, file);
-      const destPath = path.join(DATA_DIR, file);
+      const stat = await fs.stat(sourcePath);
+      if (!stat.isFile()) continue; // 跳过目录
 
+      const destPath = path.join(DATA_DIR, file);
       await fs.copyFile(sourcePath, destPath);
       restoredCount++;
     }

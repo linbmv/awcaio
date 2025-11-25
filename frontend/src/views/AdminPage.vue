@@ -46,6 +46,8 @@ import apiService from '../services/api'
 
 // 状态
 const isAuthenticated = ref(false)
+// ⚠️ 安全警告：密码明文存储在 localStorage 存在安全风险
+// TODO: 改为服务端颁发短期 token，只缓存 token
 const storedPassword = ref(localStorage.getItem('appPassword') || '')
 const activeTab = ref('report')
 
@@ -67,6 +69,7 @@ onMounted(async () => {
 async function handleLogin(inputPassword) {
   const isValid = await verifyPassword(inputPassword)
   if (isValid) {
+    // ⚠️ 安全警告：明文存储密码，建议改为 token 机制
     localStorage.setItem('appPassword', inputPassword)
     isAuthenticated.value = true
     storedPassword.value = inputPassword

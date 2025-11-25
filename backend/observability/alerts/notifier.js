@@ -24,8 +24,8 @@ function sanitizeMessage(message) {
 /**
  * 检查是否应该发送通知（限流）
  */
-function shouldSendNotification(title, message) {
-  const key = `${title}:${message}`;
+function shouldSendNotification(title, severity) {
+  const key = `${title}:${severity}`;
   const lastSent = recentAlerts.get(key);
 
   if (lastSent && Date.now() - lastSent < ALERT_COOLDOWN) {
@@ -50,7 +50,7 @@ function shouldSendNotification(title, message) {
 /**
  * 通过 Bark 发送 iOS 通知
  */
-async function sendBarkNotification(title, message) {
+async function sendBarkNotification(title, message, severity) {
   const barkKey = process.env.BARK_KEY;
   const barkUrl = process.env.BARK_URL || 'https://api.day.app';
 
@@ -60,7 +60,7 @@ async function sendBarkNotification(title, message) {
   }
 
   // 限流检查
-  if (!shouldSendNotification(title, message)) {
+  if (!shouldSendNotification(title, severity)) {
     logger.info('Bark 通知已限流（1分钟内重复）');
     return { success: false, reason: '限流' };
   }
@@ -130,7 +130,8 @@ export async function sendAlert(alert) {
       const severityEmoji = severity === 'critical' ? '🚨' : '⚠️';
       const barkResult = await sendBarkNotification(
         `${severityEmoji} ${title}`,
-        message
+        message,
+        severity
       );
 
       if (!barkResult.success) {

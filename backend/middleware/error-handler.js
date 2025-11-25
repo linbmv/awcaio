@@ -3,6 +3,19 @@ import { sendAlert } from '../observability/alerts/notifier.js';
 import logger from '../observability/logger/index.js';
 
 /**
+ * 清理 URL 中的敏感信息
+ */
+function sanitizeUrl(url) {
+  if (!url) return '';
+  try {
+    const urlObj = new URL(url, 'http://dummy');
+    return urlObj.pathname; // 只保留路径，去掉查询参数
+  } catch {
+    return url.split('?')[0]; // 降级处理
+  }
+}
+
+/**
  * 全局错误处理中间件
  */
 export function errorHandler(err, req, res, next) {
@@ -17,12 +30,13 @@ export function errorHandler(err, req, res, next) {
 
   // 发送 Bark 通知（仅对严重错误）
   if (shouldNotify(err)) {
+    const sanitizedUrl = sanitizeUrl(req.url);
     sendAlert({
       title: '服务器错误',
-      message: `${req.method} ${req.url}: ${err.message}`,
+      message: `${req.method} ${sanitizedUrl}: ${err.message}`,
       severity: 'error',
       metadata: {
-        url: req.url,
+        url: sanitizedUrl,
         method: req.method,
         error: err.message
       }
@@ -37,7 +51,7 @@ export function errorHandler(err, req, res, next) {
   }
 
   // 返回错误响应
-  const statusCode = err.statusCode || 500;
+  const statusCode = err.status ?? err.statusCode ?? 500;
   res.status(statusCode).json({
     error: process.env.NODE_ENV === 'production'
       ? '服务器内部错误'
