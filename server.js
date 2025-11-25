@@ -6,7 +6,7 @@ import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
-import { signTokens, requireAdminAuth } from './backend/auth/jwt.js';
+import { signTokens } from './backend/auth/jwt.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);

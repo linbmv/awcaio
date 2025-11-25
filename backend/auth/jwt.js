@@ -18,20 +18,3 @@ export function verifyToken(token) {
     return null;
   }
 }
-
-export function requireAdminAuth(req, res, next) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: '未授权' });
-  }
-
-  const token = authHeader.substring(7);
-  const payload = verifyToken(token);
-
-  if (!payload || payload.role !== 'admin') {
-    return res.status(401).json({ error: '令牌无效或已过期' });
-  }
-
-  req.admin = payload;
-  next();
-}
