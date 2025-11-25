@@ -292,6 +292,9 @@ class EnhancedWhatsAppService {
         // 只处理文本消息
         if (!textContent) continue;
 
+        // 提取结构化的 mentions 数据
+        const mentionedUsers = await this.extractMentions(message);
+
         // 保存消息信息
         const messageInfo = {
           id: message.key.id,
@@ -301,7 +304,7 @@ class EnhancedWhatsAppService {
           isGroup: isGroup,
           message: textContent,
           timestamp: message.messageTimestamp ? parseInt(message.messageTimestamp) * 1000 : Date.now(),
-          mentionedUsers: message.message?.extendedTextMessage?.contextInfo?.mentionedJid || []
+          mentionedUsers
         };
 
         this.messageHistory.push(messageInfo);
@@ -320,7 +323,10 @@ class EnhancedWhatsAppService {
         console.log(`  ${isGroup ? '群组' : '私聊'}: ${jid}`);
         console.log(`  内容: ${messageInfo.message}`);
         if (messageInfo.mentionedUsers.length > 0) {
-          console.log(`  @提及: ${messageInfo.mentionedUsers.join(', ')}`);
+          const mentionPreview = messageInfo.mentionedUsers
+            .map(m => m.username || m.name || m.number || m.jid)
+            .join(', ');
+          console.log(`  @提及: ${mentionPreview}`);
         }
 
         // 如果是群组消息，进行特殊处理
@@ -753,56 +759,57 @@ class EnhancedWhatsAppService {
   // 格式化统计消息并收集提及的用户JID
   formatStatisticMessageWithMentions(statistic) {
     let message = `📊 *群组统计分析*\n\n`;
-    const mentionedJids = []; // 存储要提及的用户JID
+    const mentionedJids = new Set();
 
-    // 用户活跃度排行 - 尝试找到对应的用户JID并添加提及
+    // 用户活跃度排行 - 使用回退机制
     const topUsers = Object.entries(statistic.userActivity)
       .sort(([,a], [,b]) => b.messageCount - a.messageCount)
       .slice(0, 5);
 
+    const topUserRecords = topUsers.map(([userId, user]) => ({
+      id: this.jidToUserIdMap.get(userId) || userId,
+      name: user.name || userId.split('@')[0],
+      whatsapp_contact_id: userId
+    }));
+    const topUserMentions = this.buildNamesAndMentionsForUsers(topUserRecords, statistic.groupId);
+    topUserMentions.mentionedJids.forEach(jid => mentionedJids.add(jid));
+
     message += `🏆 *活跃用户TOP5:*\n`;
     topUsers.forEach(([userId, user], index) => {
-      // 使用normalizeJid规范化JID
       const jid = this.normalizeJid(userId);
       if (jid) {
-        mentionedJids.push(jid);
+        mentionedJids.add(jid);
         message += `${index + 1}. @${jid.split('@')[0]} - ${user.messageCount}条消息\n`;
       } else {
         message += `${index + 1}. ${user.name} - ${user.messageCount}条消息\n`;
       }
     });
 
-    // @用户统计
+    // @用户统计 - 使用回退机制
     const topMentioned = Object.entries(statistic.mentionStats)
       .sort(([,a], [,b]) => b.mentioned - a.mentioned)
       .slice(0, 5);
 
     if (topMentioned.length > 0) {
+      const mentionUsers = topMentioned.map(([user]) => {
+        const contact = this.findContactByUsername(user);
+        return {
+          id: contact?.contact?.id || user,
+          name: user,
+          whatsapp_contact_id: contact?.jid || user
+        };
+      });
+      const mentionFallback = this.buildNamesAndMentionsForUsers(mentionUsers, statistic.groupId);
+      mentionFallback.mentionedJids.forEach(jid => mentionedJids.add(jid));
+
       message += `\n🏷️ *@用户统计:*\n`;
       topMentioned.forEach(([user, stats]) => {
-        // 尝试从user key中提取JID信息
-        // user key的格式可能是 groupId_username 或直接是JID
-        const parts = user.split('_');
-        if (parts.length > 1) {
-          // 如果是 groupId_username 格式，尝试构建JID
-          const username = parts[1];
-          // 这里需要从已知联系人中查找匹配的JID
-          const matchingContact = this.findContactByUsername(username);
-          if (matchingContact) {
-            mentionedJids.push(matchingContact.jid);
-            message += `@${username} - 被@ ${stats.mentioned}次\n`;
-          } else {
-            message += `@${user} - 被@ ${stats.mentioned}次\n`;
-          }
+        const matchingContact = this.findContactByUsername(user);
+        if (matchingContact) {
+          mentionedJids.add(matchingContact.jid);
+          message += `@${user} - 被@ ${stats.mentioned}次\n`;
         } else {
-          // 如果不是分组格式，直接使用user作为用户名
-          const matchingContact = this.findContactByUsername(user);
-          if (matchingContact) {
-            mentionedJids.push(matchingContact.jid);
-            message += `@${user} - 被@ ${stats.mentioned}次\n`;
-          } else {
-            message += `@${user} - 被@ ${stats.mentioned}次\n`;
-          }
+          message += `@${user} - 被@ ${stats.mentioned}次\n`;
         }
       });
     }
@@ -810,7 +817,7 @@ class EnhancedWhatsAppService {
     message += `\n📈 总消息数: ${statistic.totalMessages}`;
     message += `\n⏰ 生成时间: ${statistic.generatedAt.toLocaleString()}`;
 
-    return { message, mentionedJids: [...new Set(mentionedJids)] }; // 去重
+    return { message, mentionedJids: Array.from(mentionedJids) };
   }
 
   // 根据用户名查找联系人JID
@@ -969,14 +976,11 @@ class EnhancedWhatsAppService {
           continue;
         }
 
-        // 提取电话号码（如果是@lid格式，尝试从whatsapp_phone获取）
-        let phone = null;
-        if (user.whatsapp_phone) {
-          phone = user.whatsapp_phone;
-        } else if (!jid.includes('@lid')) {
-          // 如果是电话号码格式，提取号码
-          phone = jid.split('@')[0];
-        }
+        // 提取并规范化电话号码
+        const phone = this.normalizePhoneForMapping(
+          user.whatsapp_phone ||
+          (!jid.includes('@lid') ? jid.split('@')[0] : null)
+        );
 
         this.userMapping.set(user.id, {
           whatsappId: jid,
@@ -1008,7 +1012,7 @@ class EnhancedWhatsAppService {
   }
 
   // 关联读经用户
-  async linkReadingUser(readingUserId, whatsappContactId) {
+  async linkReadingUser(readingUserId, whatsappContactId, phoneOverride = null) {
     // 从数据库获取用户信息以获取用户名
     const user = await db.getUserById(readingUserId);
 
@@ -1019,8 +1023,16 @@ class EnhancedWhatsAppService {
       return;
     }
 
+    // 提取或推导电话号码
+    const derivedPhone = this.normalizePhoneForMapping(
+      phoneOverride ||
+      user?.whatsapp_phone ||
+      (!jid.includes('@lid') ? jid.split('@')[0] : null)
+    );
+
     this.userMapping.set(readingUserId, {
       whatsappId: jid,
+      phone: derivedPhone,
       linkedAt: new Date()
     });
 
@@ -1031,8 +1043,19 @@ class EnhancedWhatsAppService {
 
     // **立即更新JID到用户ID的反向映射**
     this.jidToUserIdMap.set(jid, readingUserId);
+    if (derivedPhone) {
+      const phoneJid = `${derivedPhone}@s.whatsapp.net`;
+      this.jidToUserIdMap.set(phoneJid, readingUserId);
+    }
 
-    console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${jid}`);
+    console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${jid}${derivedPhone ? ` (phone: ${derivedPhone})` : ''}`);
+  }
+
+  // 规范化电话号码用于映射
+  normalizePhoneForMapping(input) {
+    if (!input) return null;
+    const digits = String(input).replace(/\D/g, '');
+    return digits || null;
   }
 
   // 取消关联读经用户
@@ -1242,12 +1265,46 @@ class EnhancedWhatsAppService {
 
       console.warn(`⚠️ 无法找到LID对应的标准JID`);
       console.warn(`💡 建议：在前端"手机号管理"中为此联系人添加真实手机号`);
-      // 返回null表示无法转换，调用方应阻止发送
+      // 返回null表示无法转换
       return null;
     } catch (error) {
       console.error(`❌ 转换LID失败:`, error.message);
-      return null; // 转换失败时返回null
+      return null;
     }
+  }
+
+  // 解析目标 JID（支持回退机制）
+  async resolveTargetJid(jid) {
+    const converted = await this.tryConvertLidToStandardJid(jid);
+    if (converted) return converted;
+
+    if (jid.includes('@lid')) {
+      const phoneJid = this.findPhoneJidForContact(jid);
+      if (phoneJid) {
+        console.log(`🔁 使用 phone JID 作为 ${jid} 的回退: ${phoneJid}`);
+        return phoneJid;
+      }
+    }
+
+    return jid;
+  }
+
+  // 查找联系人的电话号码 JID
+  findPhoneJidForContact(jid) {
+    const userId = this.jidToUserIdMap.get(jid);
+    if (userId) {
+      const mapping = this.userMapping.get(userId);
+      if (mapping?.phone) {
+        return `${mapping.phone}@s.whatsapp.net`;
+      }
+    }
+
+    for (const mapping of this.userMapping.values()) {
+      if (mapping.whatsappId === jid && mapping.phone) {
+        return `${mapping.phone}@s.whatsapp.net`;
+      }
+    }
+    return null;
   }
 
   // 直接发送消息（内部方法）
@@ -1258,19 +1315,16 @@ class EnhancedWhatsAppService {
       throw new Error('WhatsApp未连接');
     }
 
-    // 尝试将LID转换为标准JID
-    const convertedTo = await this.tryConvertLidToStandardJid(to);
+    // 解析目标 JID（支持 @lid 回退）
+    const targetJid = await this.resolveTargetJid(to);
 
-    // 如果转换失败（返回null），阻止发送
-    if (convertedTo === null) {
-      throw new Error(`无法发送到LID格式联系人 ${to}。请在"手机号管理"中添加真实手机号。`);
+    if (targetJid !== to) {
+      console.log(`🔄 JID已转换: ${to} -> ${targetJid}`);
+    } else if (to.includes('@lid')) {
+      console.warn(`⚠️ 未找到 ${to} 的标准JID，回退使用原始LID`);
     }
 
-    if (convertedTo !== to) {
-      console.log(`🔄 JID已转换: ${to} -> ${convertedTo}`);
-    }
-
-    const formattedNumber = this.formatPhoneNumber(convertedTo);
+    const formattedNumber = this.formatPhoneNumber(targetJid);
     const cleanMessage = this.encodeMessage(message);
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
