@@ -105,7 +105,9 @@
       "Bash(pnpm run dev:backend)",
       "Bash(timeout:*)",
       "Bash(start:*)",
-      "Bash(Where-Object:*)"
+      "Bash(Where-Object:*)",
+      "Bash(measure-object)",
+      "Bash(select-object -expandproperty Count)"
     ],
     "deny": [],
     "ask": []

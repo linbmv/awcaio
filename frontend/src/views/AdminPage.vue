@@ -42,51 +42,80 @@ import LoginModal from '../components/LoginModal.vue'
 import WhatsAppStatus from '../components/WhatsAppStatus.vue'
 import ReportSummaryPanel from '../components/ReportSummaryPanel.vue'
 import MessageSenderPanel from '../components/MessageSenderPanel.vue'
-import apiService from '../services/api'
+import apiService, { AUTH_STORAGE_KEYS } from '../services/api'
 
 // 状态
 const isAuthenticated = ref(false)
-// ⚠️ 安全警告：密码明文存储在 localStorage 存在安全风险
-// TODO: 改为服务端颁发短期 token，只缓存 token
-const storedPassword = ref(localStorage.getItem('appPassword') || '')
 const activeTab = ref('report')
+const ACCESS_TOKEN_KEY = AUTH_STORAGE_KEYS.access
+const REFRESH_TOKEN_KEY = AUTH_STORAGE_KEYS.refresh
 
-// 检查本地存储的密码
+// 检查本地存储的密码并迁移到 token
 onMounted(async () => {
-  const savedPassword = localStorage.getItem('appPassword')
-  if (savedPassword) {
-    const isValid = await verifyPassword(savedPassword)
-    if (isValid) {
-      isAuthenticated.value = true
-      storedPassword.value = savedPassword
-    } else {
-      localStorage.removeItem('appPassword')
-    }
+  const legacyPassword = localStorage.getItem('appPassword')
+  if (legacyPassword) {
+    localStorage.removeItem('appPassword')
+    console.warn('已移除 legacy appPassword，系统已升级为 token 认证')
   }
+  await restoreSession()
 })
 
 // 登录处理
 async function handleLogin(inputPassword) {
-  const isValid = await verifyPassword(inputPassword)
-  if (isValid) {
-    // ⚠️ 安全警告：明文存储密码，建议改为 token 机制
-    localStorage.setItem('appPassword', inputPassword)
+  try {
+    const response = await apiService.login(inputPassword)
+    persistTokens(response.data)
     isAuthenticated.value = true
-    storedPassword.value = inputPassword
-  } else {
-    alert('密码错误，请重试')
+  } catch (error) {
+    if (error.response?.status === 401) {
+      alert('密码错误，请重试')
+    } else {
+      alert('登录失败，请稍后再试')
+    }
   }
 }
 
-// 验证密码
-async function verifyPassword(password) {
+// 恢复会话
+async function restoreSession() {
+  const storedToken = localStorage.getItem(ACCESS_TOKEN_KEY)
+  if (!storedToken) {
+    isAuthenticated.value = false
+    return
+  }
+
+  const valid = await verifySession()
+  if (valid) {
+    isAuthenticated.value = true
+  } else {
+    clearStoredTokens()
+  }
+}
+
+// 验证会话
+async function verifySession() {
   try {
-    const response = await apiService.verifyPassword(password)
-    return response.data.valid
+    await apiService.validateSession()
+    return true
   } catch (error) {
-    console.error('密码验证失败:', error)
+    console.error('会话验证失败:', error)
     return false
   }
+}
+
+// 持久化 tokens
+function persistTokens(tokens) {
+  if (tokens?.accessToken) {
+    localStorage.setItem(ACCESS_TOKEN_KEY, tokens.accessToken)
+  }
+  if (tokens?.refreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refreshToken)
+  }
+}
+
+// 清理 tokens
+function clearStoredTokens() {
+  localStorage.removeItem(ACCESS_TOKEN_KEY)
+  localStorage.removeItem(REFRESH_TOKEN_KEY)
 }
 </script>
 

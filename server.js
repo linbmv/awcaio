@@ -6,6 +6,7 @@ import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
+import { signTokens, requireAdminAuth } from './backend/auth/jwt.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);
@@ -336,11 +337,43 @@ app.post('/api/statistics-to-channel', requireAdminAuth, async (req, res) => {
     }
 });
 
-// 密码验证
+// Token 认证登录
+app.post('/api/auth/login', async (req, res) => {
+    try {
+        const { password } = req.body;
+        const correctPassword = process.env.APP_PASSWORD || 'admin123';
+
+        if (!password || password !== correctPassword) {
+            return res.status(401).json({ valid: false, error: '密码错误' });
+        }
+
+        const { accessToken, refreshToken } = signTokens({
+            role: 'admin',
+            method: 'password',
+            issuedAt: Date.now()
+        });
+
+        res.json({
+            valid: true,
+            accessToken,
+            refreshToken,
+            expiresIn: process.env.JWT_ACCESS_TTL || '15m'
+        });
+    } catch (error) {
+        console.error('登录失败:', error);
+        res.status(500).json({ error: '登录失败' });
+    }
+});
+
+// 验证会话
+app.get('/api/auth/session', requireAdminAuth, (req, res) => {
+    res.json({ authenticated: true, admin: req.admin });
+});
+
+// 密码验证（向后兼容）
 app.post('/api/verify-password', async (req, res) => {
     try {
         const { password } = req.body;
-        // 从环境变量获取密码，如果不存在则使用默认密码
         const correctPassword = process.env.APP_PASSWORD || 'admin123';
 
         if (password === correctPassword) {

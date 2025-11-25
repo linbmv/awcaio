@@ -1,5 +1,8 @@
 import axios from 'axios'
 
+const ACCESS_TOKEN_KEY = 'adminAccessToken'
+const REFRESH_TOKEN_KEY = 'adminRefreshToken'
+
 // 创建axios实例
 // 使用环境变量中的API基础URL
 const api = axios.create({
@@ -14,7 +17,7 @@ const api = axios.create({
 api.interceptors.request.use(
   config => {
     // 自动添加认证token
-    const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+    const token = localStorage.getItem(ACCESS_TOKEN_KEY) || localStorage.getItem('adminSecret');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
@@ -74,7 +77,17 @@ export const apiService = {
     return await api.get('/statistics');
   },
 
-  // 验证密码
+  // 登录获取token
+  async login(password) {
+    return await api.post('/auth/login', { password });
+  },
+
+  // 校验会话
+  async validateSession() {
+    return await api.get('/auth/session');
+  },
+
+  // 验证密码（向后兼容）
   async verifyPassword(password) {
     return await api.post('/verify-password', { password });
   },
@@ -90,12 +103,17 @@ export const apiService = {
 // 统一获取鉴权头
 export function getAuthHeaders() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminSecret') || localStorage.getItem(ACCESS_TOKEN_KEY);
     if (!token) return {};
     return { Authorization: `Bearer ${token}` };
   } catch {
     return {};
   }
+}
+
+export const AUTH_STORAGE_KEYS = {
+  access: ACCESS_TOKEN_KEY,
+  refresh: REFRESH_TOKEN_KEY
 }
 
 export default apiService

@@ -1,9 +1,9 @@
-// backend/auth/jwt.js
+// backend/auth/jwt.js - JWT 认证模块
 import jwt from 'jsonwebtoken';
 
+const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 const ACCESS_TOKEN_TTL = process.env.JWT_ACCESS_TTL || '15m';
 const REFRESH_TOKEN_TTL = process.env.JWT_REFRESH_TTL || '7d';
-const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
 
 export function signTokens(payload) {
   const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL });
@@ -12,11 +12,26 @@ export function signTokens(payload) {
 }
 
 export function verifyToken(token) {
-  return jwt.verify(token, JWT_SECRET);
+  try {
+    return jwt.verify(token, JWT_SECRET);
+  } catch (error) {
+    return null;
+  }
 }
 
-export function generateJWTSecret() {
-  if (!process.env.JWT_SECRET) {
-    console.warn('[JWT] 使用默认密钥，生产环境请设置 JWT_SECRET 环境变量');
+export function requireAdminAuth(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: '未授权' });
   }
+
+  const token = authHeader.substring(7);
+  const payload = verifyToken(token);
+
+  if (!payload || payload.role !== 'admin') {
+    return res.status(401).json({ error: '令牌无效或已过期' });
+  }
+
+  req.admin = payload;
+  next();
 }
