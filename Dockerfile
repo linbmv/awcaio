@@ -36,11 +36,9 @@ ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
-RUN npm install -g pnpm
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm config set store-dir /tmp/pnpm-store && \
-    pnpm install --prod --no-optional --frozen-lockfile && \
-    rm -rf /tmp/pnpm-store /root/.local/share/pnpm
+COPY package.json package-lock.json* ./
+RUN npm ci --only=production --no-audit --no-fund && \
+    npm cache clean --force
 
 # 创建非 root 用户
 RUN addgroup -g 1001 -S nodejs &&\
