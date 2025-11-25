@@ -1,9 +1,5 @@
 <template>
-  <div class="message-sender-page">
-    <header class="page-header">
-      <h2>✉️ 消息发送</h2>
-      <router-link to="/" class="back-link">返回主页</router-link>
-    </header>
+  <div class="message-sender-panel">
 
     <section class="groups-section">
       <h3>选择接收者</h3>
@@ -303,7 +299,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch, nextTick } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { useMessageSender } from '../composables/use-message-sender';
 
 const {
@@ -364,6 +360,11 @@ watch(showScheduleModal, async (newVal) => {
   } else {
     window.removeEventListener('keydown', handleEscapeKey);
   }
+});
+
+// 组件卸载时清理监听器
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleEscapeKey);
 });
 
 async function loadContacts() {
@@ -585,40 +586,13 @@ const clearAll = () => { selectedGroupIds.value = []; };
 // 已删除 saveAsScheduled 函数（死代码）</script>
 
 <style scoped>
-.message-sender-page {
+.message-sender-panel {
   max-width: 1100px;
   margin: 0 auto;
   padding: 20px;
   font-family: Arial, sans-serif;
 }
 
-.page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 20px;
-  padding-bottom: 10px;
-  border-bottom: 2px solid #3498db;
-}
-
-.page-header h2 {
-  margin: 0;
-  color: #2c3e50;
-}
-
-.back-link {
-  color: #007bff;
-  text-decoration: none;
-  padding: 8px 16px;
-  border: 1px solid #007bff;
-  border-radius: 5px;
-  transition: all 0.2s;
-}
-
-.back-link:hover {
-  background: #007bff;
-  color: white;
-}
 
 .groups-section,
 .template-section,

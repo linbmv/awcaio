@@ -1,26 +1,28 @@
 {
-  "timestamp": "2025-11-24T08:20:00Z",
-  "known": [
-    "useMessageSender exposes refs for groups, templates, message form, and scheduled tasks including CRUD helpers.",
-    "MessageSender.vue consumes the composable while also implementing separate contact/phone management logic and modal UIs.",
-    "Template placeholders are uppercased during runtime application but raw template text gets persisted as typed."
-  ],
-  "questions": [
+  \"questions\": [
     {
-      "question": "Can the MessageSender view compile successfully given it redeclares scheduleForm after destructuring the same ref from the composable?",
-      "priority": "high"
+      \"id\": 1,
+      \"priority\": \"high\",
+      \"question\": \"Chapter progression now subtracts only based on weeks since start; how does this interact with sentCount persistence and manual adjustments in data/scheduled-messages.json?\",
+      \"blockingReason\": \"Determines whether fix truly solves wrong chapter issue without regressions\"
     },
     {
-      "question": "Does the schedule management UI actually exercise all CRUD operations (list/create/update/delete/toggle/trigger) for tasks exported by the composable?",
-      "priority": "high"
+      \"id\": 2,
+      \"priority\": \"high\",
+      \"question\": \"Meeting-day based {DATE} uses Chinese weekday char input¡ªwhat happens when UI saves \"weekday\" as number or a user types 'ÖÜÎå' vs '5'?\",
+      \"blockingReason\": \"Incorrect meeting day will break date calculation\"
     },
     {
-      "question": "Are template placeholder normalization rules applied consistently for quick-save schedules and template modal edits, not just manual send?",
-      "priority": "medium"
+      \"id\": 3,
+      \"priority\": \"medium\",
+      \"question\": \"Template editor removed weekly schedule fields but composable still expects weeklySchedule for applyTemplate; does backend/templates rely on these fields?\",
+      \"blockingReason\": \"Potential runtime errors or undefined placeholders\"
     },
     {
-      "question": "Does the instant send UI provide enough validation/error surfacing before calling sendInstantMessage?",
-      "priority": "medium"
+      \"id\": 4,
+      \"priority\": \"medium\",
+      \"question\": \"DataCloneError fix uses JSON deep clone; will it break templates containing functions or large attachments?\",
+      \"blockingReason\": \"Need to confirm fix covers real cases without data loss\"
     }
   ]
 }

@@ -34,13 +34,13 @@
       "id": "weekly-meeting",
       "enabled": true,
       "name": "每周查经聚会通知",
-      "weekday": 1,
-      "time": "04:52",
+      "weekday": 2,
+      "time": "01:41",
       "timezone": "Asia/Shanghai",
       "recipients": [
         "120363402186536633@g.us"
       ],
-      "template": "亲爱的弟兄姐妹们，\n\n{DATE}周{WEEKDAY}晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
+      "template": "亲爱的弟兄姐妹们，\n\n{DATE}周五晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
       "variables": {
         "startChapter": 26,
         "sentCount": 0,

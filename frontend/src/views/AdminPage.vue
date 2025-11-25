@@ -11,15 +11,27 @@
       <h2>管理面板</h2>
       <div class="header-actions">
         <WhatsAppStatus />
-        <router-link to="/message-sender" class="message-sender-link">
-          ✉️ 消息发送
-        </router-link>
       </div>
     </div>
 
+    <!-- 标签页导航 -->
+    <div class="tabs">
+      <button @click="activeTab = 'report'" :class="{ active: activeTab === 'report' }">
+        📊 报告汇总
+      </button>
+      <button @click="activeTab = 'message'" :class="{ active: activeTab === 'message' }">
+        ✉️ 消息发送
+      </button>
+    </div>
+
     <div class="admin-content">
-      <!-- 报告汇总面板 -->
-      <ReportSummaryPanel />
+      <KeepAlive>
+        <!-- 报告汇总面板 -->
+        <ReportSummaryPanel v-if="activeTab === 'report'" />
+
+        <!-- 消息发送面板 -->
+        <MessageSenderPanel v-else-if="activeTab === 'message'" />
+      </KeepAlive>
     </div>
   </div>
 </template>
@@ -29,11 +41,13 @@ import { ref, onMounted } from 'vue'
 import LoginModal from '../components/LoginModal.vue'
 import WhatsAppStatus from '../components/WhatsAppStatus.vue'
 import ReportSummaryPanel from '../components/ReportSummaryPanel.vue'
+import MessageSenderPanel from '../components/MessageSenderPanel.vue'
 import apiService from '../services/api'
 
 // 状态
 const isAuthenticated = ref(false)
 const storedPassword = ref(localStorage.getItem('appPassword') || '')
+const activeTab = ref('report')
 
 // 检查本地存储的密码
 onMounted(async () => {
@@ -103,18 +117,32 @@ async function verifyPassword(password) {
   gap: 15px;
 }
 
-.message-sender-link {
-  padding: 10px 20px;
-  background: #007bff;
-  color: white;
-  text-decoration: none;
-  border-radius: 5px;
-  font-weight: bold;
-  transition: background 0.2s;
+.tabs {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
 }
 
-.message-sender-link:hover {
-  background: #0056b3;
+.tabs button {
+  padding: 12px 24px;
+  background: white;
+  border: 2px solid #ddd;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+
+.tabs button:hover {
+  border-color: #007bff;
+  color: #007bff;
+}
+
+.tabs button.active {
+  background: #007bff;
+  color: white;
+  border-color: #007bff;
 }
 
 .admin-content {

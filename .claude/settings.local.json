@@ -102,7 +102,10 @@
       "Bash(Out-Null)",
       "Bash(Get-NetTCPConnection:*)",
       "Bash(ForEach-Object { Stop-Process -Id $_wningProcess -Force -ErrorAction SilentlyContinue })",
-      "Bash(pnpm run dev:backend)"
+      "Bash(pnpm run dev:backend)",
+      "Bash(timeout:*)",
+      "Bash(start:*)",
+      "Bash(Where-Object:*)"
     ],
     "deny": [],
     "ask": []

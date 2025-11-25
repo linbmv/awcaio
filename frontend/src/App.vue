@@ -78,7 +78,7 @@ const userStore = useUserStore()
 
 // Route state
 const route = useRoute()
-const isStandaloneRoute = computed(() => ['message-sender', 'admin'].includes(route.name))
+const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
 
 // 状态
 const showAddUserModal = ref(false)

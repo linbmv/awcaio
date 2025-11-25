@@ -1,3 +1,5 @@
-# Testing Log
-- 2025-11-23: Î´ÔËĞĞ×Ô¶¯»¯²âÊÔ£¨´Ë´Î½ö½øĞĞ´úÂëÉóºË£¬ÎŞ´úÂë¸Ä¶¯¿ÉÑéÖ¤£©¡£
-- 2025-11-24: æœªæ‰§è¡Œæ–°å¢æµ‹è¯•ï¼ˆä»»åŠ¡ä¸ºå‰ç«¯ä»£ç å®¡æŸ¥ï¼Œæœªä¿®æ”¹ä»£ç ï¼Œæš‚æ— å¯è¿è¡Œç”¨ä¾‹ï¼‰ã€‚
+# testing
+- Date: 2025-11-25 14:56:54
+- Task: Code review of scheduler/template changes
+- Tests: Not executed (review-only request)
+- Notes: Focused on static analysis per user request.

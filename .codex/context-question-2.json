@@ -1,14 +1,20 @@
 {
-  "question": "Does deleting a template still persist to localStorage/remote after removing the duplicate helper?",
-  "investigation": [
+  \"questionId\": 2,
+  \"focus\": \"Meeting day input compatibility\",
+  \"evidence\": [
     {
-      "evidence": "`deleteTemplate` calls `saveTemplatesLocal()` after filtering the array (frontend/src/composables/use-message-sender.js:178), but no such function is defined anywhere in the composable anymore (verified via `rg`).",
-      "path": "frontend/src/composables/use-message-sender.js"
+      \"path\": \"backend/scheduler.js:125-133\",
+      \"summary\": \"meetingDayMap only recognizes single Chinese numerals ('一'...'日') and defaults to Friday when unknown.\"
     },
     {
-      "evidence": "`normalizeTemplate`, `loadTemplatesLocal`, `saveTemplate` are present, but there is no replacement helper for persisting deletions to localStorage/server, so the call will throw ReferenceError and prevent deletion.",
-      "path": "frontend/src/composables/use-message-sender.js"
+      \"path\": \"frontend/src/views/MessageSender.vue:176-190\",
+      \"summary\": \"Schedule modal renders meetingDay as a free-text input (placeholder 例如：五) with no validation or select options.\"
+    },
+    {
+      \"path\": \"frontend/src/composables/use-message-sender.js:303-355\",
+      \"summary\": \"Schedule form defaults meetingDay to '五' but simply persists whatever string the operator provides.\"
     }
   ],
-  "conclusion": "No; deleting now throws because `saveTemplatesLocal` was removed but still invoked, so persistence/regression remains unresolved."
+  \"analysis\": \"Because the text box accepts arbitrary strings, many users will type values like '周五' or 'Friday'. The backend map treats those as undefined and silently falls back to Friday, so the calculated {DATE} may not match the intended meeting day while {WEEKDAY} still echoes their custom text. There is no warning or normalization, so misconfigurations remain hidden until recipients receive wrong dates.\",
+  \"conclusion\": \"UI must constrain the field to the supported values (dropdown or validation) or the backend must normalize broader inputs. Currently the bug is only partially resolved.\"
 }

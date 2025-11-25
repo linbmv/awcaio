@@ -1,16 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router';
-const MessageSender = () => import('../views/MessageSender.vue');
 const AdminPage = () => import('../views/AdminPage.vue');
 
 const routes = [
   {
     path: '/',
     name: 'home',
-  },
-  {
-    path: '/message-sender',
-    name: 'message-sender',
-    component: MessageSender,
   },
   {
     path: '/lh',
