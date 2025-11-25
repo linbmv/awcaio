@@ -308,7 +308,10 @@ class EnhancedWhatsAppService {
         };
 
         this.messageHistory.push(messageInfo);
-        if (this.messageHistory.length > 1000) this.messageHistory.shift();
+
+        // 保留最近2天的消息（用于验证打卡记录）
+        const twoDaysAgo = Date.now() - (2 * 24 * 60 * 60 * 1000);
+        this.messageHistory = this.messageHistory.filter(msg => msg.timestamp >= twoDaysAgo);
 
         // 保存到数据库
         try {
@@ -496,6 +499,15 @@ class EnhancedWhatsAppService {
 
       console.log(`[调试] analyzeAndCreateCheckin - 关联到用户: ${user.name} (ID: ${user.id})`);
 
+      // 自动解冻：如果用户被冻结，发送"读经完成"后自动解冻
+      if (user.frozen) {
+        console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 已被冻结，自动解冻并创建打卡记录`);
+        user.frozen = false;
+        user.isRead = true;
+        user.unreadDays = 0;
+        await db.updateUser(user.id, user);
+      }
+
       const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: targetDate });
       if (existingCheckins.length > 0) {
         return;
@@ -658,10 +670,77 @@ class EnhancedWhatsAppService {
     };
   }
 
+  // 验证并清理打卡记录
+  async validateAndCleanupCheckins(groupId) {
+    try {
+      console.log(`🔍 开始验证和清理打卡记录 (群组: ${groupId})`);
+
+      // 1. 获取最近2天的打卡记录
+      const recentCheckins = await db.getRecentCheckins(2);
+      console.log(`📊 找到最近2天的打卡记录: ${recentCheckins.length} 条`);
+
+      if (recentCheckins.length === 0) {
+        return { validated: 0, deleted: 0, deduplicated: 0 };
+      }
+
+      // 2. 验证消息是否仍存在
+      let deletedCount = 0;
+      for (const checkin of recentCheckins) {
+        if (!checkin.messageId) {
+          continue; // 跳过没有 messageId 的记录（可能是手动打卡）
+        }
+
+        // 检查消息是否在 messageHistory 中
+        const messageExists = this.messageHistory.some(msg => msg.id === checkin.messageId);
+
+        if (!messageExists) {
+          console.log(`❌ 消息已撤回/删除，删除打卡记录: 用户 ${checkin.userName}, 日期 ${checkin.date}, messageId: ${checkin.messageId}`);
+          await db.deleteCheckinRecord(checkin.id);
+          deletedCount++;
+        }
+      }
+
+      // 3. 去重：同一用户同一天只保留最早的记录
+      const userDateMap = new Map();
+      for (const checkin of recentCheckins) {
+        const key = `${checkin.userId}-${checkin.date}`;
+        if (!userDateMap.has(key)) {
+          userDateMap.set(key, []);
+        }
+        userDateMap.get(key).push(checkin);
+      }
+
+      let deduplicatedCount = 0;
+      for (const [key, records] of userDateMap.entries()) {
+        if (records.length > 1) {
+          const [userId, date] = key.split('-');
+          const result = await db.deduplicateCheckins(parseInt(userId), date);
+          if (result.success) {
+            deduplicatedCount += result.deletedCount;
+          }
+        }
+      }
+
+      console.log(`✅ 验证和清理完成: 删除 ${deletedCount} 条撤回消息的记录, 去重 ${deduplicatedCount} 条重复记录`);
+
+      return {
+        validated: recentCheckins.length,
+        deleted: deletedCount,
+        deduplicated: deduplicatedCount
+      };
+    } catch (error) {
+      console.error('验证和清理打卡记录失败:', error);
+      return { validated: 0, deleted: 0, deduplicated: 0 };
+    }
+  }
+
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
     console.log('📊 调用 generateAndSendStatistic 方法（批量分析并发送统计）');
     try {
+      // 0. 验证并清理打卡记录（在批量补录之前）
+      await this.validateAndCleanupCheckins(groupId);
+
       // 1. 核心流程: 执行批量补录
       await this.processBatchCheckins(groupId, Date.now());
 

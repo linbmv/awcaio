@@ -799,6 +799,101 @@ const db = {
     }
   },
 
+  // 删除单条打卡记录
+  async deleteCheckinRecord(recordId) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+
+      if (!fsSync.existsSync(checkinsFile)) {
+        return { success: true, deletedCount: 0 };
+      }
+
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      const checkins = JSON.parse(content);
+      const originalLength = checkins.length;
+
+      const filtered = checkins.filter(c => c.id !== recordId);
+
+      await fs.writeFile(checkinsFile, JSON.stringify(filtered, null, 2), 'utf-8');
+
+      const deletedCount = originalLength - filtered.length;
+      console.log(`✅ 删除打卡记录: ${deletedCount} 条 (ID: ${recordId})`);
+
+      return { success: true, deletedCount };
+    } catch (error) {
+      console.error('删除打卡记录失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  // 去重：同一用户同一天只保留最早的记录
+  async deduplicateCheckins(userId, date) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+
+      if (!fsSync.existsSync(checkinsFile)) {
+        return { success: true, deletedCount: 0 };
+      }
+
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      const checkins = JSON.parse(content);
+
+      // 找到该用户该日期的所有记录
+      const targetRecords = checkins.filter(c => c.userId === userId && c.date === date);
+
+      if (targetRecords.length <= 1) {
+        return { success: true, deletedCount: 0 };
+      }
+
+      // 按 timestamp 排序，保留最早的
+      targetRecords.sort((a, b) => a.timestamp - b.timestamp);
+      const keepRecord = targetRecords[0];
+      const deleteIds = targetRecords.slice(1).map(r => r.id);
+
+      // 过滤掉要删除的记录
+      const filtered = checkins.filter(c => !deleteIds.includes(c.id));
+
+      await fs.writeFile(checkinsFile, JSON.stringify(filtered, null, 2), 'utf-8');
+
+      console.log(`✅ 去重打卡记录: 用户 ${userId} 日期 ${date}，删除 ${deleteIds.length} 条重复记录`);
+
+      return { success: true, deletedCount: deleteIds.length, keptRecordId: keepRecord.id };
+    } catch (error) {
+      console.error('去重打卡记录失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  // 获取最近N天的打卡记录
+  async getRecentCheckins(days = 2) {
+    try {
+      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
+
+      if (!fsSync.existsSync(checkinsFile)) {
+        return [];
+      }
+
+      const content = await fs.readFile(checkinsFile, 'utf-8');
+      const checkins = JSON.parse(content);
+
+      // 计算日期范围
+      const today = new Date();
+      const cutoffDate = new Date(today);
+      cutoffDate.setDate(cutoffDate.getDate() - days + 1); // 包含今天
+      const cutoffDateStr = cutoffDate.toISOString().split('T')[0];
+
+      // 过滤出最近N天的记录
+      const recentCheckins = checkins.filter(c => c.date >= cutoffDateStr);
+
+      console.log(`📊 获取最近 ${days} 天的打卡记录: ${recentCheckins.length} 条`);
+
+      return recentCheckins;
+    } catch (error) {
+      console.error('获取最近打卡记录失败:', error);
+      return [];
+    }
+  },
+
   // 保存自动打卡配置
   async saveAutoCheckinConfig(config) {
     try {
