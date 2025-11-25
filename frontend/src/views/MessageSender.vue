@@ -51,43 +51,6 @@
       <button class="send-btn" @click="sendMessageToGroups">发送到选中群组</button>
     </section>
 
-    <section class="schedule-section">
-      <label class="schedule-toggle">
-        <input type="checkbox" v-model="enableSchedule" />
-        保存为定时消息
-      </label>
-      <div v-if="enableSchedule" class="schedule-form">
-        <div class="form-row">
-          <label>名称</label>
-          <input v-model="quickScheduleForm.name" type="text" placeholder="例如：每周查经通知" />
-        </div>
-        <div class="form-row">
-          <label>发送时间</label>
-          <select v-model.number="quickScheduleForm.weekday">
-            <option :value="0">周日</option>
-            <option :value="1">周一</option>
-            <option :value="2">周二</option>
-            <option :value="3">周三</option>
-            <option :value="4">周四</option>
-            <option :value="5">周五</option>
-            <option :value="6">周六</option>
-          </select>
-          <input v-model="quickScheduleForm.time" type="time" />
-        </div>
-        <div class="form-row">
-          <label>变量</label>
-          <div class="vars">
-            <input v-model="quickScheduleForm.variables.startDate" type="date" placeholder="起始日期" />
-            <input v-model.number="quickScheduleForm.variables.startChapter" type="number" placeholder="起始章节" />
-            <input v-model="quickScheduleForm.variables.meetingDay" type="text" placeholder="聚会日（例：五）" />
-          </div>
-        </div>
-        <div class="form-row">
-          <button class="save-schedule-btn" @click="saveAsScheduled">保存为定时消息</button>
-        </div>
-      </div>
-    </section>
-
     <!-- 即时发送区域 -->
     <section class="instant-send-section">
       <div class="section-header">
