@@ -5,7 +5,7 @@ const AdminPage = () => import('../views/AdminPage.vue');
 const routes = [
   {
     path: '/',
-    redirect: '/message-sender',
+    name: 'home',
   },
   {
     path: '/message-sender',
