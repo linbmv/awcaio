@@ -126,77 +126,100 @@
 
     <!-- 定时任务编辑模态框 -->
     <div v-if="showScheduleModal" ref="scheduleModalRef" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title" tabindex="-1" @click.self="closeScheduleModal" @keydown.esc="closeScheduleModal">
-      <div class="modal schedule-modal" @click.stop>
+      <div class="modal schedule-modal-wide" @click.stop>
         <h3 id="schedule-modal-title">{{ editingScheduleId ? '编辑定时任务' : '新建定时任务' }}</h3>
-        <div class="form-row column">
-          <label>任务名称</label>
-          <input v-model="scheduleForm.name" type="text" placeholder="例如：每周查经通知" />
-        </div>
-        <div class="form-row column">
-          <label>执行时间</label>
-          <div class="time-selector">
-            <select v-model="scheduleForm.weekday">
-              <option value="*">每日</option>
-              <option :value="0">周日</option>
-              <option :value="1">周一</option>
-              <option :value="2">周二</option>
-              <option :value="3">周三</option>
-              <option :value="4">周四</option>
-              <option :value="5">周五</option>
-              <option :value="6">周六</option>
-            </select>
-            <input v-model="scheduleForm.time" type="time" />
-          </div>
-        </div>
-        <div class="form-row column">
-          <label>接收群组</label>
-          <div class="recipients-input">
-            <div v-for="(recipient, index) in scheduleForm.recipients" :key="`schedule-${index}`" class="recipient-row">
-              <select v-model="scheduleForm.recipients[index]" @change="handleScheduleRecipientSelect(index)">
-                <option value="">选择群组或输入自定义ID</option>
+        <div class="modal-content-split">
+          <div class="form-section">
+            <div class="form-group">
+              <label>任务名称</label>
+              <input v-model="scheduleForm.name" type="text" placeholder="例如：每周查经通知" />
+            </div>
+            <div class="form-group">
+              <label>执行时间</label>
+              <div class="time-selector">
+                <select v-model="scheduleForm.weekday">
+                  <option value="*">每日</option>
+                  <option :value="0">周日</option>
+                  <option :value="1">周一</option>
+                  <option :value="2">周二</option>
+                  <option :value="3">周三</option>
+                  <option :value="4">周四</option>
+                  <option :value="5">周五</option>
+                  <option :value="6">周六</option>
+                </select>
+                <input v-model="scheduleForm.time" type="time" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label>接收群组 <span class="count-badge">{{ scheduleForm.recipients.filter(r => r).length }}</span></label>
+              <div class="recipients-tags">
+                <span v-for="(r, i) in scheduleForm.recipients.filter(r => r)" :key="i" class="tag">
+                  {{ getGroupName(r) }}
+                  <button type="button" @click="removeScheduleRecipient(scheduleForm.recipients.indexOf(r))">×</button>
+                </span>
+              </div>
+              <select @change="handleAddGroup" class="group-selector">
+                <option value="">+ 选择群组</option>
                 <option v-for="g in groups" :key="g.id || g.jid" :value="g.id || g.jid">
                   {{ g.name || g.subject || g.id || g.jid }}
                 </option>
-                <option value="custom">手动输入群组ID或变量</option>
               </select>
-              <input
-                v-if="isScheduleRecipientCustom(index)"
-                v-model="scheduleForm.recipients[index]"
-                type="text"
-                placeholder="输入群组JID或变量"
-              />
-              <button v-if="scheduleForm.recipients.length > 1" type="button" class="btn-remove" @click="removeScheduleRecipient(index)">-</button>
             </div>
-            <button type="button" class="btn-small" @click="addScheduleRecipient">+ 添加群组</button>
-          </div>
-        </div>
-        <div class="form-row column">
-          <label>消息模板</label>
-          <textarea v-model="scheduleForm.template" rows="8" placeholder="支持变量：{DATE} {WEEKDAY} {CHAPTER} {MEETING_DAY}"></textarea>
-          <p class="hint">模板变量会自动转换为大写格式以保持与WhatsApp面板一致。</p>
-        </div>
-        <div class="form-row column">
-          <label>变量配置</label>
-          <div class="variables-config">
-            <div class="variable-item">
-              <span>起始日期</span>
-              <input v-model="scheduleForm.variables.startDate" type="date" />
+            <div class="form-group">
+              <label>消息模板</label>
+              <textarea v-model="scheduleForm.template" rows="6" placeholder="支持变量：{DATE} {WEEKDAY} {CHAPTER} {MEETING_DAY}"></textarea>
             </div>
-            <div class="variable-item">
-              <span>起始章节</span>
-              <input v-model.number="scheduleForm.variables.startChapter" type="number" min="1" />
+            <div class="form-group">
+              <label>变量配置</label>
+              <div class="variables-grid">
+                <div class="var-item">
+                  <span>起始日期</span>
+                  <input v-model="scheduleForm.variables.startDate" type="date" />
+                </div>
+                <div class="var-item">
+                  <span>起始章节</span>
+                  <input v-model.number="scheduleForm.variables.startChapter" type="number" min="1" />
+                </div>
+                <div class="var-item">
+                  <span>聚会日</span>
+                  <input v-model="scheduleForm.variables.meetingDay" type="text" placeholder="例如：五" />
+                </div>
+              </div>
             </div>
-            <div class="variable-item">
-              <span>聚会日</span>
-              <input v-model="scheduleForm.variables.meetingDay" type="text" placeholder="例如：五" />
+            <div class="form-group">
+              <label class="toggle-label">
+                <input type="checkbox" v-model="scheduleForm.enabled" />
+                启用任务
+              </label>
             </div>
           </div>
-        </div>
-        <div class="form-row column toggle-row">
-          <label class="toggle-label">
-            <input type="checkbox" v-model="scheduleForm.enabled" />
-            启用任务
-          </label>
+          <div class="preview-section">
+            <h4>任务预览</h4>
+            <div class="preview-card">
+              <div class="preview-item">
+                <strong>任务名称：</strong>
+                <span>{{ scheduleForm.name || '未命名任务' }}</span>
+              </div>
+              <div class="preview-item">
+                <strong>执行时间：</strong>
+                <span>{{ getScheduleTimeText() }}</span>
+              </div>
+              <div class="preview-item">
+                <strong>接收群组：</strong>
+                <span>{{ scheduleForm.recipients.filter(r => r).length }} 个群组</span>
+              </div>
+              <div class="preview-item">
+                <strong>消息预览：</strong>
+                <div class="message-preview">{{ scheduleForm.template || '（无内容）' }}</div>
+              </div>
+              <div class="preview-item">
+                <strong>状态：</strong>
+                <span :class="scheduleForm.enabled ? 'status-enabled' : 'status-disabled'">
+                  {{ scheduleForm.enabled ? '✓ 已启用' : '✗ 未启用' }}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="modal-actions">
           <button type="button" class="save-btn" @click="handleSaveSchedule">保存</button>
@@ -519,6 +542,26 @@ const handleSaveSchedule = async () => {
 
 const closeScheduleModal = () => {
   showScheduleModal.value = false;
+};
+
+const getGroupName = (jid) => {
+  const group = groups.value.find(g => (g.id || g.jid) === jid);
+  return group ? (group.name || group.subject || jid) : jid;
+};
+
+const handleAddGroup = (e) => {
+  const value = e.target.value;
+  if (value && !scheduleForm.value.recipients.includes(value)) {
+    scheduleForm.value.recipients.push(value);
+  }
+  e.target.value = '';
+};
+
+const getScheduleTimeText = () => {
+  const weekday = scheduleForm.value.weekday;
+  const time = scheduleForm.value.time;
+  const weekText = weekday === '*' ? '每日' : ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][weekday];
+  return time ? `${weekText} ${time}` : '未设置';
 };
 
 const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -1011,22 +1054,181 @@ const clearAll = () => { selectedGroupIds.value = []; };
 }
 
 /* 定时任务模态框 */
-.schedule-modal {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0,0,0,0.5);
+.schedule-modal-wide {
+  background: white;
+  border-radius: 12px;
+  width: 90%;
+  max-width: 1200px;
+  max-height: 90vh;
+  overflow: hidden;
   display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
+  flex-direction: column;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.2);
 }
 
-.schedule-modal .modal {
-  width: 600px;
-  max-width: 90%;
+.schedule-modal-wide h3 {
+  padding: 20px 30px;
+  margin: 0;
+  border-bottom: 1px solid #e0e0e0;
+  font-size: 20px;
+}
+
+.modal-content-split {
+  display: grid;
+  grid-template-columns: 1fr 400px;
+  gap: 30px;
+  padding: 30px;
+  overflow-y: auto;
+}
+
+.form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-group label {
+  font-weight: 600;
+  color: #333;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.count-badge {
+  background: #4CAF50;
+  color: white;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.recipients-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 32px;
+  padding: 8px;
+  background: #f5f5f5;
+  border-radius: 6px;
+}
+
+.recipients-tags .tag {
+  background: #2196F3;
+  color: white;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recipients-tags .tag button {
+  background: none;
+  border: none;
+  color: white;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.group-selector {
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.variables-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.var-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.var-item span {
+  font-size: 13px;
+  color: #666;
+}
+
+.var-item input {
+  padding: 8px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+}
+
+.preview-section {
+  background: #f8f9fa;
+  padding: 20px;
+  border-radius: 8px;
+  border: 1px solid #e0e0e0;
+}
+
+.preview-section h4 {
+  margin: 0 0 16px 0;
+  color: #333;
+  font-size: 16px;
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-item strong {
+  color: #666;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.preview-item span {
+  color: #333;
+  font-size: 14px;
+}
+
+.message-preview {
+  background: white;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid #ddd;
+  white-space: pre-wrap;
+  font-size: 13px;
+  color: #333;
+  min-height: 80px;
+}
+
+.status-enabled {
+  color: #4CAF50;
+  font-weight: 600;
+}
+
+.status-disabled {
+  color: #999;
 }
 
 .time-selector {

@@ -103,7 +103,7 @@ export function useMessageSender() {
 
   // 深拷贝模板，避免直接引用
   const cloneTemplate = (tpl) => {
-    return typeof structuredClone === 'function' ? structuredClone(tpl) : JSON.parse(JSON.stringify(tpl));
+    return JSON.parse(JSON.stringify(tpl));
   };
 
   const openTemplateEditor = (tpl = null) => {
@@ -112,6 +112,7 @@ export function useMessageSender() {
       // 使用深拷贝避免修改原始数据
       const clonedTpl = cloneTemplate(tpl);
       templateForm.value = {
+        ...createDefaultTemplate(),
         ...clonedTpl,
         // 兼容旧版本的 template 字段
         content: clonedTpl.content ?? clonedTpl.template ?? '',

@@ -13,6 +13,9 @@
     <!-- 二维码全屏显示 -->
     <div v-if="showQRModal" ref="dialogRef" class="qr-fullscreen" role="dialog" aria-modal="true" aria-labelledby="qr-dialog-title" tabindex="-1" @click="showQRModal = false" @keydown.esc="showQRModal = false">
       <div class="qr-content" @click.stop>
+        <!-- 关闭按钮移到右上角 -->
+        <button @click="showQRModal = false" class="btn-close-top" aria-label="关闭弹窗">×</button>
+
         <h3 id="qr-dialog-title">📱 扫描二维码登录 WhatsApp</h3>
         <div v-if="qrCodeDataURL" class="qr-image">
           <img :src="qrCodeDataURL" alt="WhatsApp QR Code" />
@@ -205,6 +208,33 @@ onUnmounted(() => {
 
 .qr-content {
   text-align: center;
+  position: relative;
+}
+
+.btn-close-top {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.9);
+  border: 2px solid #e74c3c;
+  color: #e74c3c;
+  font-size: 20px;
+  font-weight: bold;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s ease;
+  z-index: 1;
+}
+
+.btn-close-top:hover {
+  background: #e74c3c;
+  color: white;
+  transform: scale(1.1);
 }
 
 .qr-content h3 {

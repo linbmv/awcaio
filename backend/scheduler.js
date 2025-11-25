@@ -105,8 +105,17 @@ class MessageScheduler {
 
   // 替换模板变量
   async replaceTemplateVariables(template, variables = {}, messageId = null) {
-    const sentCount = variables.sentCount || 0;
-    const currentChapter = (variables.startChapter || 1) + sentCount;
+    // 使用起始日期计算周数，而不是sentCount
+    let currentChapter = variables.startChapter || 1;
+
+    if (variables.startDate) {
+      const weeks = Math.max(0, this.calculateWeeksFromStart(variables.startDate));
+      currentChapter = (variables.startChapter || 1) + weeks;
+    } else {
+      // 如果没有起始日期，保留sentCount逻辑作为备用
+      const sentCount = variables.sentCount || 0;
+      currentChapter = (variables.startChapter || 1) + sentCount;
+    }
 
     // 计算下次发送日期（基于当前日期）
     const now = new Date();
