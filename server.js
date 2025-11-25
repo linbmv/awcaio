@@ -5,6 +5,7 @@ import path, { dirname } from 'path';
 import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);
@@ -1012,6 +1013,12 @@ async function initializeComponents() {
 
   console.log('✅ 系统组件初始化完成');
 }
+
+// 设置全局错误处理
+setupGlobalErrorHandlers();
+
+// 错误处理中间件（必须放在所有路由之后）
+app.use(errorHandler);
 
 app.listen(PORT, async () => {
   console.log(`Server is running on port ${PORT}`);

@@ -7,6 +7,10 @@ const routes = [
     name: 'home',
   },
   {
+    path: '/message-sender',
+    redirect: '/lh',
+  },
+  {
     path: '/lh',
     name: 'admin',
     component: AdminPage,

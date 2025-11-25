@@ -619,12 +619,22 @@ class EnhancedWhatsAppService {
     for (const u of users) {
       let jid = null;
       const mapping = this.userMapping?.get(u.id);
+
+      // 优先使用 @lid 格式
       if (mapping?.whatsappId) {
         jid = this.normalizeJid(mapping.whatsappId);
       } else if (u.whatsapp_contact_id) {
         jid = this.normalizeJid(u.whatsapp_contact_id);
       } else if (u.name && this.usernameToJidMap?.has(u.name)) {
         jid = this.normalizeJid(this.usernameToJidMap.get(u.name));
+      }
+
+      // 如果 @lid 不在群成员中，尝试使用电话号码格式
+      if (jid && !participantJids.has(jid) && mapping?.phone) {
+        const phoneJid = `${mapping.phone}@s.whatsapp.net`;
+        if (participantJids.has(phoneJid)) {
+          jid = phoneJid;
+        }
       }
 
       // 仅当是群成员时才进行真实@mention
@@ -959,8 +969,18 @@ class EnhancedWhatsAppService {
           continue;
         }
 
+        // 提取电话号码（如果是@lid格式，尝试从whatsapp_phone获取）
+        let phone = null;
+        if (user.whatsapp_phone) {
+          phone = user.whatsapp_phone;
+        } else if (!jid.includes('@lid')) {
+          // 如果是电话号码格式，提取号码
+          phone = jid.split('@')[0];
+        }
+
         this.userMapping.set(user.id, {
           whatsappId: jid,
+          phone: phone,
           linkedAt: new Date()
         });
 
@@ -971,6 +991,12 @@ class EnhancedWhatsAppService {
 
         // 建立JID到用户ID的反向映射，用于读经报告识别
         this.jidToUserIdMap.set(jid, user.id);
+
+        // 如果有电话号码，也建立电话号码格式的映射
+        if (phone) {
+          const phoneJid = `${phone}@s.whatsapp.net`;
+          this.jidToUserIdMap.set(phoneJid, user.id);
+        }
 
         console.log(`✅ 已加载用户 ${user.id} 与 WhatsApp ${jid} 的关联`);
       }

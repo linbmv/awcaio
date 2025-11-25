@@ -1,5 +1,106 @@
 // backend/observability/alerts/notifier.js
 import logger from '../logger/index.js';
+import fetch from 'node-fetch';
+
+// 限流：记录最近发送的通知
+const recentAlerts = new Map();
+const ALERT_COOLDOWN = 60000; // 1分钟内相同错误只通知一次
+
+/**
+ * 清理敏感信息
+ */
+function sanitizeMessage(message) {
+  if (!message) return '';
+
+  // 移除可能的敏感信息
+  return message
+    .replace(/password[=:]\s*\S+/gi, 'password=***')
+    .replace(/token[=:]\s*\S+/gi, 'token=***')
+    .replace(/key[=:]\s*\S+/gi, 'key=***')
+    .replace(/secret[=:]\s*\S+/gi, 'secret=***')
+    .substring(0, 200); // 限制长度
+}
+
+/**
+ * 检查是否应该发送通知（限流）
+ */
+function shouldSendNotification(title, message) {
+  const key = `${title}:${message}`;
+  const lastSent = recentAlerts.get(key);
+
+  if (lastSent && Date.now() - lastSent < ALERT_COOLDOWN) {
+    return false;
+  }
+
+  recentAlerts.set(key, Date.now());
+
+  // 清理过期记录
+  if (recentAlerts.size > 100) {
+    const now = Date.now();
+    for (const [k, time] of recentAlerts.entries()) {
+      if (now - time > ALERT_COOLDOWN) {
+        recentAlerts.delete(k);
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * 通过 Bark 发送 iOS 通知
+ */
+async function sendBarkNotification(title, message) {
+  const barkKey = process.env.BARK_KEY;
+  const barkUrl = process.env.BARK_URL || 'https://api.day.app';
+
+  if (!barkKey) {
+    logger.warn('Bark 配置未设置 (BARK_KEY)');
+    return { success: false, reason: 'Bark未配置' };
+  }
+
+  // 限流检查
+  if (!shouldSendNotification(title, message)) {
+    logger.info('Bark 通知已限流（1分钟内重复）');
+    return { success: false, reason: '限流' };
+  }
+
+  // 清理敏感信息
+  const sanitizedMessage = sanitizeMessage(message);
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    const response = await fetch(`${barkUrl}/${barkKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: title || '系统通知',
+        body: sanitizedMessage,
+        sound: 'alarm.caf',
+        group: 'awcaio'
+      }),
+      signal: controller.signal
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      throw new Error(`Bark API 返回错误: ${response.status}`);
+    }
+
+    logger.info('Bark 通知发送成功');
+    return { success: true };
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      logger.error('Bark 通知发送超时');
+    } else {
+      logger.error('Bark 通知发送失败:', error);
+    }
+    return { success: false, error: error.message };
+  }
+}
 
 /**
  * 发送警报通知
@@ -24,11 +125,17 @@ export async function sendAlert(alert) {
       timestamp: new Date().toISOString()
     });
 
-    // 在生产环境中，这里可以扩展为发送到外部系统
-    // 例如：发送邮件、Slack、钉钉、企业微信等
-    if (process.env.NODE_ENV === 'production') {
-      // TODO: 实现生产环境警报通知
-      console.log(`[Production Alert] ${title}: ${message}`);
+    // 对于 error 和 critical 级别，发送 Bark 通知
+    if (severity === 'error' || severity === 'critical') {
+      const severityEmoji = severity === 'critical' ? '🚨' : '⚠️';
+      const barkResult = await sendBarkNotification(
+        `${severityEmoji} ${title}`,
+        message
+      );
+
+      if (!barkResult.success) {
+        logger.warn('Bark 通知发送失败:', barkResult.reason || barkResult.error);
+      }
     }
 
     return { success: true, alertId: generateAlertId() };
