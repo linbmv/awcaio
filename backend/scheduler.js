@@ -105,18 +105,6 @@ class MessageScheduler {
 
   // 替换模板变量
   async replaceTemplateVariables(template, variables = {}, messageId = null) {
-    // 使用起始日期计算周数，而不是sentCount
-    let currentChapter = variables.startChapter || 1;
-
-    if (variables.startDate) {
-      const weeks = Math.max(0, this.calculateWeeksFromStart(variables.startDate));
-      currentChapter = (variables.startChapter || 1) + weeks;
-    } else {
-      // 如果没有起始日期，保留sentCount逻辑作为备用
-      const sentCount = variables.sentCount || 0;
-      currentChapter = (variables.startChapter || 1) + sentCount;
-    }
-
     // 计算聚会日期（而不是今天的日期）
     const now = new Date();
     const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
@@ -126,10 +114,20 @@ class MessageScheduler {
     const targetDay = meetingDayMap[variables.meetingDay] ?? 5; // 默认周五
     const currentDay = beijingTime.getDay();
     let daysUntilMeeting = targetDay - currentDay;
-    if (daysUntilMeeting <= 0) daysUntilMeeting += 7; // 如果已过，则计算下周
+    if (daysUntilMeeting < 0) daysUntilMeeting += 7; // 只有已过才计算下周
 
     const meetingDate = new Date(beijingTime);
     meetingDate.setDate(meetingDate.getDate() + daysUntilMeeting);
+
+    // 使用聚会日期计算章节（而不是今天）
+    let currentChapter = variables.startChapter || 1;
+    if (variables.startDate) {
+      const start = new Date(variables.startDate);
+      const diffTime = meetingDate - start;
+      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+      const weeks = Math.max(0, Math.floor(diffDays / 7));
+      currentChapter = (variables.startChapter || 1) + weeks;
+    }
 
     let result = template;
     result = result.replace(/{DATE}/g, this.formatDateChinese(meetingDate));

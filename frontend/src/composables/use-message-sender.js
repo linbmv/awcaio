@@ -329,13 +329,13 @@ export function useMessageSender() {
         name: task.name || '',
         weekday: task.weekday || 1,
         time: task.time || '10:00',
-        recipients: task.recipients || [],
+        recipients: JSON.parse(JSON.stringify(task.recipients || [])),
         template: task.template || '',
-        variables: task.variables || {
+        variables: JSON.parse(JSON.stringify(task.variables || {
           startDate: new Date().toISOString().split('T')[0],
           startChapter: 1,
           meetingDay: '五'
-        },
+        })),
         enabled: task.enabled || false,
         timezone: task.timezone || 'Asia/Shanghai'
       };
