@@ -23,17 +23,31 @@ function isAdmin(req) {
   return token === adminSecret || token === appPassword;
 }
 
+// 从环境变量读取默认监测群组
+function getDefaultMonitoredGroups() {
+  const groups = [];
+  for (let i = 1; i <= 3; i++) {
+    const group = process.env[`WHATSAPP_GROUP_${i}`];
+    if (group && group.trim()) {
+      groups.push(group.trim());
+    }
+  }
+  return groups;
+}
+
 // 读取配置
 async function loadConfig() {
+  const defaultGroups = getDefaultMonitoredGroups();
   try {
     const content = await fs.readFile(configPath, 'utf8');
     const config = JSON.parse(content);
     const merged = [...new Set([...DEFAULT_KEYWORDS, ...(config.keywords || [])])];
-    return { ...config, keywords: merged };
+    const monitoredGroups = config.monitoredGroups?.length > 0 ? config.monitoredGroups : defaultGroups;
+    return { ...config, keywords: merged, monitoredGroups };
   } catch (error) {
     return {
       enabled: false,
-      monitoredGroups: [],
+      monitoredGroups: defaultGroups,
       keywords: [...DEFAULT_KEYWORDS]
     };
   }

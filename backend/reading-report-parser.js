@@ -14,6 +14,18 @@ let cachedConfig = null;
 let cachedMtime = 0;
 let compiledPatterns = [];
 
+// 从环境变量读取默认监测群组
+function getDefaultMonitoredGroups() {
+  const groups = [];
+  for (let i = 1; i <= 3; i++) {
+    const group = process.env[`WHATSAPP_GROUP_${i}`];
+    if (group && group.trim()) {
+      groups.push(group.trim());
+    }
+  }
+  return groups;
+}
+
 class ReadingReportParser {
   constructor(dbModule) {
     this.dbModule = dbModule;
@@ -23,6 +35,7 @@ class ReadingReportParser {
 
   // 加载配置并预编译正则
   async loadConfig() {
+    const defaultGroups = getDefaultMonitoredGroups();
     try {
       const stat = await fs.stat(this.configPath);
 
@@ -34,6 +47,7 @@ class ReadingReportParser {
       const content = await fs.readFile(this.configPath, 'utf8');
       const config = JSON.parse(content);
       const mergedKeywords = [...new Set([...DEFAULT_KEYWORDS, ...(config.keywords || [])])];
+      const monitoredGroups = config.monitoredGroups?.length > 0 ? config.monitoredGroups : defaultGroups;
 
       // 预编译正则表达式
       compiledPatterns = mergedKeywords.map(keyword => {
@@ -45,7 +59,7 @@ class ReadingReportParser {
         }
       }).filter(Boolean);
 
-      cachedConfig = { ...config, keywords: mergedKeywords };
+      cachedConfig = { ...config, keywords: mergedKeywords, monitoredGroups };
       cachedMtime = stat.mtimeMs;
 
       console.log(`✅ 已加载读经报告配置，${compiledPatterns.length} 个关键词`);
@@ -54,7 +68,7 @@ class ReadingReportParser {
       console.error('❌ 加载读经报告配置失败:', error.message);
       cachedConfig = {
         enabled: false,
-        monitoredGroups: [],
+        monitoredGroups: defaultGroups,
         keywords: [...DEFAULT_KEYWORDS]
       };
       return cachedConfig;
