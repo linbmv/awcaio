@@ -14,8 +14,8 @@
           </option>
         </select>
       </div>
-      <button :disabled="!selectedGroupId || statisticsLoading" @click="checkAndRefresh" class="btn-primary">
-        {{ statisticsLoading ? '正在检查...' : '检查' }}
+      <button :disabled="!selectedGroupId || checkLoading" @click="checkAndRefresh" class="btn-primary">
+        {{ checkLoading ? '正在检查...' : '检查' }}
       </button>
       <button @click="auditCheckins" class="btn-secondary" :disabled="auditLoading">
         {{ auditLoading ? '审核中...' : '🔍 审核打卡' }}
@@ -173,7 +173,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch, onBeforeUnmount, nextTick } from 'vue';
-import api from '../services/api';
+import { getAuthHeaders } from '../services/api';
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
@@ -190,6 +190,7 @@ const messagesError = ref('');
 const recordsError = ref('');
 const statisticsLoading = ref(false);
 const statisticsError = ref('');
+const checkLoading = ref(false);
 const selectedKey = ref(''); // 联动高亮键
 
 // 关键词管理相关
@@ -520,12 +521,23 @@ function associateSender(message) {
 async function auditCheckins() {
   auditLoading.value = true;
   try {
-    const response = await api.post(`${baseURL}/audit-checkins`, { days: 7 });
-    auditResult.value = response.data;
+    const res = await fetch(`${baseURL}/audit-checkins`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ days: 7 })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.success === false) {
+      throw new Error(data?.message || '审核接口请求失败');
+    }
+    auditResult.value = data;
     showAuditModal.value = true;
   } catch (error) {
     console.error('审核失败:', error);
-    alert('审核失败: ' + (error.response?.data?.message || error.message));
+    alert('审核失败: ' + error.message);
   } finally {
     auditLoading.value = false;
   }
@@ -819,19 +831,14 @@ async function triggerStatistics() {
 
 // 检查并刷新数据（自动统计）
 async function checkAndRefresh() {
-  if (!canQuery.value) return;
-
-  // 1. 先触发批量统计
-  await triggerStatistics();
-
-  // 2. 如果统计出错，可以选择不继续刷新
-  if (statisticsError.value) {
-    // 这里也可以选择即使统计出错也继续刷新列表
-    // return;
+  if (!canQuery.value || checkLoading.value) return;
+  checkLoading.value = true;
+  try {
+    await triggerStatistics();
+    await Promise.all([loadMessages(), loadAutoRecords()]);
+  } finally {
+    checkLoading.value = false;
   }
-
-  // 3. 并行加载消息列表和自动统计记录
-  await Promise.all([loadMessages(), loadAutoRecords()]);
 }
 
 // 切换记录锁定状态
@@ -925,8 +932,14 @@ async function loadKeywords() {
   ];
 
   try {
-    const response = await api.get(`${baseURL}/reading-report-config`);
-    const config = response.data;
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
+    const res = await fetch(`${baseURL}/reading-report-config`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    });
+    if (!res.ok) {
+      throw new Error('加载关键词失败');
+    }
+    const config = await res.json();
     // 合并预置关键词和用户自定义关键词
     const userKeywords = config.keywords || [];
     const allKeywords = [...new Set([...defaultKeywords, ...userKeywords])];
@@ -949,10 +962,18 @@ function removeKeyword(idx) {
 async function saveKeywords() {
   try {
     const filtered = editingKeywords.value.filter(k => k.trim());
-    const res = await api.put(`${baseURL}/reading-report-config`, {
-      enabled: true,
-      monitoredGroups: [],
-      keywords: filtered
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
+    const res = await fetch(`${baseURL}/reading-report-config`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({
+        enabled: true,
+        monitoredGroups: [],
+        keywords: filtered
+      })
     });
     if (res.ok) {
       alert('关键词已保存');
