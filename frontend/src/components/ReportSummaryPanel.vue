@@ -83,9 +83,20 @@
             </ul>
           </div>
           <div v-else class="no-issues">✅ 没有发现问题</div>
+          <div v-if="auditResult?.fixed !== undefined" class="fix-result">
+            ✅ 已自动修复 {{ auditResult.fixed }} 条记录
+          </div>
         </div>
         <div class="modal-actions">
-          <button @click="showAuditModal = false" class="btn-primary">关闭</button>
+          <button
+            v-if="auditResult?.stats?.missingCheckin > 0 && auditResult?.fixed === undefined"
+            @click="fixMissingCheckins"
+            class="btn-primary"
+            :disabled="fixLoading"
+          >
+            {{ fixLoading ? '修复中...' : '🔧 自动修复' }}
+          </button>
+          <button @click="showAuditModal = false" class="btn-secondary">关闭</button>
         </div>
       </div>
     </div>
@@ -211,6 +222,7 @@ let saveTimeout = null;
 const showAuditModal = ref(false);
 const auditLoading = ref(false);
 const auditResult = ref(null);
+const fixLoading = ref(false);
 
 const canQuery = computed(() => !!selectedGroupId.value);
 
@@ -540,6 +552,31 @@ async function auditCheckins() {
     alert('审核失败: ' + error.message);
   } finally {
     auditLoading.value = false;
+  }
+}
+
+async function fixMissingCheckins() {
+  fixLoading.value = true;
+  try {
+    const res = await fetch(`${baseURL}/audit-checkins`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ days: 7, autoFix: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.success === false) {
+      throw new Error(data?.message || '修复失败');
+    }
+    auditResult.value = data;
+    alert(`✅ 成功修复 ${data.fixed} 条记录`);
+  } catch (error) {
+    console.error('修复失败:', error);
+    alert('修复失败: ' + error.message);
+  } finally {
+    fixLoading.value = false;
   }
 }
 
