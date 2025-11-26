@@ -341,7 +341,13 @@ app.post('/api/statistics-to-channel', requireAdminAuth, async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
     try {
         const { password } = req.body;
-        const correctPassword = process.env.APP_PASSWORD || 'admin123';
+
+        if (!process.env.APP_PASSWORD) {
+            console.error('❌ 致命错误：未设置 APP_PASSWORD 环境变量');
+            return res.status(500).json({ error: '服务器配置错误' });
+        }
+
+        const correctPassword = process.env.APP_PASSWORD;
 
         if (!password || password !== correctPassword) {
             return res.status(401).json({ valid: false, error: '密码错误' });

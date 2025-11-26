@@ -26,11 +26,7 @@
 
     <div class="admin-content">
       <KeepAlive>
-        <!-- 报告汇总面板 -->
-        <ReportSummaryPanel v-if="activeTab === 'report'" />
-
-        <!-- 消息发送面板 -->
-        <MessageSenderPanel v-else-if="activeTab === 'message'" />
+        <component :is="activeTab === 'report' ? ReportSummaryPanel : MessageSenderPanel" />
       </KeepAlive>
     </div>
   </div>
