@@ -32,5 +32,36 @@ EOF
   echo "自动打卡配置文件已创建"
 fi
 
+# 初始化读经报告配置文件（如果不存在）
+if [ ! -f /app/data/reading-report-config.json ]; then
+  echo "初始化读经报告配置文件..."
+  cat > /app/data/reading-report-config.json << 'EOF'
+{
+  "enabled": true,
+  "monitoredGroups": [],
+  "keywords": [
+    "读经完成",
+    "日读经完成",
+    "天读经完成",
+    "补读完成",
+    "天补读完成",
+    "日补读完成"
+  ],
+  "patterns": {
+    "selfReport": "^(.+)?(读经完成|补读完成)$",
+    "proxyReport": "^(.+?)([0-9零一二三四五六七八九十]+[日天])?(读经完成|补读完成)$"
+  }
+}
+EOF
+  echo "读经报告配置文件已创建"
+fi
+
+# 初始化打卡记录文件（如果不存在）
+if [ ! -f /app/data/checkin-records.json ]; then
+  echo "初始化打卡记录文件..."
+  echo "[]" > /app/data/checkin-records.json
+  echo "打卡记录文件已创建"
+fi
+
 # 启动应用
 exec "$@"
