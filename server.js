@@ -743,6 +743,7 @@ app.post('/api/test-cron', requireAdminAuth, async (req, res) => {
 // 审核打卡记录与消息的一致性
 app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
     try {
+        const { days = 7 } = req.body;
         const { parseMessage, normalizeJid } = await import('./backend/checkin-detector.js');
 
         // 获取 WhatsApp 消息记录
@@ -752,15 +753,32 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
         const users = await dbModule.getUsers();
         const userMap = new Map();
         users.forEach(u => {
-            if (u.whatsappId) {
-                userMap.set(normalizeJid(u.whatsappId), u);
+            if (u.whatsapp_contact_id) {
+                userMap.set(normalizeJid(u.whatsapp_contact_id), u);
             }
+        });
+
+        // 一次性获取所有打卡记录（性能优化）
+        const endDate = new Date();
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - days);
+        const allCheckins = await dbModule.getCheckinRecords({
+            startDate: startDate.toISOString().split('T')[0],
+            endDate: endDate.toISOString().split('T')[0]
+        });
+
+        // 构建打卡记录索引：userId_date -> checkin
+        const checkinIndex = new Map();
+        allCheckins.forEach(c => {
+            const key = `${c.userId}_${c.date}`;
+            checkinIndex.set(key, c);
         });
 
         const issues = [];
         const stats = {
             totalMessages: 0,
             messagesWithKeyword: 0,
+            userNotFound: 0,
             missingCheckin: 0,
             hasCheckin: 0
         };
@@ -794,17 +812,15 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
                         timestamp: msg.timestamp
                     }
                 });
-                stats.missingCheckin++;
+                stats.userNotFound++;
                 continue;
             }
 
-            // 检查是否有对应的打卡记录
-            const checkins = await dbModule.getCheckinRecords({
-                userId: user.id,
-                date: msgDate
-            });
+            // 检查是否有对应的打卡记录（使用索引）
+            const checkinKey = `${user.id}_${msgDate}`;
+            const hasCheckin = checkinIndex.has(checkinKey);
 
-            if (!checkins || checkins.length === 0) {
+            if (!hasCheckin) {
                 issues.push({
                     type: 'missing_checkin',
                     message: '用户发送了"读经完成"但没有打卡记录',
@@ -828,11 +844,10 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
             success: true,
             stats,
             issues,
-            summary: {
-                totalMessages: stats.totalMessages,
-                messagesWithKeyword: stats.messagesWithKeyword,
-                missingCheckin: stats.missingCheckin,
-                hasCheckin: stats.hasCheckin
+            period: {
+                start: startDate.toISOString().split('T')[0],
+                end: endDate.toISOString().split('T')[0],
+                days
             }
         });
     } catch (error) {

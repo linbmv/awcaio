@@ -173,6 +173,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch, onBeforeUnmount, nextTick } from 'vue';
+import api from '../services/api';
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
@@ -519,7 +520,7 @@ function associateSender(message) {
 async function auditCheckins() {
   auditLoading.value = true;
   try {
-    const response = await apiService.post('/audit-checkins', { days: 7 });
+    const response = await api.post(`${baseURL}/audit-checkins`, { days: 7 });
     auditResult.value = response.data;
     showAuditModal.value = true;
   } catch (error) {
