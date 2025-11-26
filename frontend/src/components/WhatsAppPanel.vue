@@ -174,7 +174,7 @@ export default {
       try {
         groupError.value = ''; // 清除之前的错误
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+        const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
         const response = await fetch(`${baseURL}/whatsapp/groups`, {
           headers: token ? { 'Authorization': `Bearer ${token}` } : {}
         });
@@ -214,7 +214,7 @@ export default {
     const loadUsers = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+        const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
         const response = await fetch(`${baseURL}/users`, {
           headers: token ? { 'Authorization': `Bearer ${token}` } : {}
         });
@@ -266,7 +266,7 @@ export default {
         if (!confirmed) return;
 
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+        const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
         const response = await fetch(`${baseURL}/whatsapp/reset`, {
           method: 'POST',
           headers: {

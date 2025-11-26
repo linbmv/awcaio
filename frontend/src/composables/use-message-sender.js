@@ -24,7 +24,7 @@ export function useMessageSender() {
 
   const loadGroups = async () => {
     try {
-      const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+      const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
       const res = await fetch(`${baseURL}/whatsapp/contacts`, {
         headers: token ? { 'Authorization': `Bearer ${token}` } : {}
       });
@@ -143,7 +143,7 @@ export function useMessageSender() {
       }
 
       // 尝试保存到服务端并处理结果
-      const token = localStorage.getItem('appPassword') || localStorage.getItem('adminSecret');
+      const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
       if (!token) {
         alert('⚠️ 未登录，模板将仅保存在本地');
       }
@@ -239,7 +239,7 @@ export function useMessageSender() {
 
         // 加载保存的手机号映射
         const phoneNumbers = JSON.parse(localStorage.getItem('contactPhoneNumbers') || '{}');
-        const adminSecret = localStorage.getItem('appPassword');
+        const adminToken = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
 
         for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
           const batch = recipients.slice(i, i + BATCH_SIZE);
@@ -253,8 +253,8 @@ export function useMessageSender() {
               }
 
               const headers = { 'Content-Type': 'application/json' };
-              if (adminSecret) {
-                headers['Authorization'] = `Bearer ${adminSecret}`;
+              if (adminToken) {
+                headers['Authorization'] = `Bearer ${adminToken}`;
               }
 
               const resp = await fetch(`${baseURL}/whatsapp/send`, {

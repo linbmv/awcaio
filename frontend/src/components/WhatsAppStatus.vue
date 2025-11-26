@@ -91,7 +91,7 @@ const loadQRCode = async () => {
 const resetAndReconnect = async () => {
   try {
     const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const token = localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const response = await fetch(`${baseURL}/whatsapp/reset`, {
       method: 'POST',
       headers: token ? { 'Authorization': `Bearer ${token}` } : {}

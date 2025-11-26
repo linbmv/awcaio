@@ -245,7 +245,7 @@ const users = ref([]);
 // 加载用户列表
 async function loadUsers() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/users`, {
       headers: token ? { 'Authorization': `Bearer ${token}` } : {}
     });
@@ -422,7 +422,7 @@ onBeforeUnmount(() => {
 
 async function loadContacts() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
       headers: token ? { 'Authorization': `Bearer ${token}` } : {}
     });
@@ -729,7 +729,7 @@ async function associateUser(record) {
 // 加载群组列表
 async function loadGroups() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
       headers: { 'Authorization': `Bearer ${token}` }
     });
@@ -749,7 +749,7 @@ async function loadMessages() {
   messagesError.value = '';
   messagesLoading.value = true;
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const params = new URLSearchParams({
       chatId: selectedGroupId.value
     });
@@ -796,7 +796,7 @@ async function triggerStatistics() {
     if (!finalGroupId) {
       throw new Error('请先选择群组或配置默认群组ID');
     }
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
+    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/statistics-to-channel`, {
       method: 'POST',
       headers: {

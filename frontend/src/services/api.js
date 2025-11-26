@@ -103,7 +103,7 @@ export const apiService = {
 // 统一获取鉴权头
 export function getAuthHeaders() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem(ACCESS_TOKEN_KEY);
+    const token = localStorage.getItem(ACCESS_TOKEN_KEY) || localStorage.getItem('adminSecret');
     if (!token) return {};
     return { Authorization: `Bearer ${token}` };
   } catch {
