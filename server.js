@@ -740,6 +740,107 @@ app.post('/api/test-cron', requireAdminAuth, async (req, res) => {
     }
 });
 
+// 审核打卡记录与消息的一致性
+app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
+    try {
+        const { parseMessage, normalizeJid } = await import('./backend/checkin-detector.js');
+
+        // 获取 WhatsApp 消息记录
+        const whatsappMessages = await dbModule.getWhatsAppMessages();
+
+        // 获取所有用户
+        const users = await dbModule.getUsers();
+        const userMap = new Map();
+        users.forEach(u => {
+            if (u.whatsappId) {
+                userMap.set(normalizeJid(u.whatsappId), u);
+            }
+        });
+
+        const issues = [];
+        const stats = {
+            totalMessages: 0,
+            messagesWithKeyword: 0,
+            missingCheckin: 0,
+            hasCheckin: 0
+        };
+
+        // 检查每条消息
+        for (const msg of whatsappMessages) {
+            stats.totalMessages++;
+
+            // 解析消息
+            const parsed = parseMessage(msg.message);
+            if (!parsed) continue; // 不包含关键词，跳过
+
+            stats.messagesWithKeyword++;
+
+            // 获取消息日期
+            const msgDate = new Date(msg.timestamp).toISOString().split('T')[0];
+
+            // 查找发送者
+            const senderJid = normalizeJid(msg.from?.id);
+            const user = userMap.get(senderJid);
+
+            if (!user) {
+                issues.push({
+                    type: 'user_not_found',
+                    message: '发送者未关联到任何用户',
+                    details: {
+                        sender: msg.from?.name || msg.from?.id,
+                        senderId: msg.from?.id,
+                        date: msgDate,
+                        content: msg.message,
+                        timestamp: msg.timestamp
+                    }
+                });
+                stats.missingCheckin++;
+                continue;
+            }
+
+            // 检查是否有对应的打卡记录
+            const checkins = await dbModule.getCheckinRecords({
+                userId: user.id,
+                date: msgDate
+            });
+
+            if (!checkins || checkins.length === 0) {
+                issues.push({
+                    type: 'missing_checkin',
+                    message: '用户发送了"读经完成"但没有打卡记录',
+                    details: {
+                        userName: user.name,
+                        userId: user.id,
+                        sender: msg.from?.name || msg.from?.id,
+                        senderId: msg.from?.id,
+                        date: msgDate,
+                        content: msg.message,
+                        timestamp: msg.timestamp
+                    }
+                });
+                stats.missingCheckin++;
+            } else {
+                stats.hasCheckin++;
+            }
+        }
+
+        res.json({
+            success: true,
+            stats,
+            issues,
+            summary: {
+                totalMessages: stats.totalMessages,
+                messagesWithKeyword: stats.messagesWithKeyword,
+                missingCheckin: stats.missingCheckin,
+                hasCheckin: stats.hasCheckin
+            }
+        });
+    } catch (error) {
+        console.error('审核打卡记录失败:', error);
+        res.status(500).json({ error: '审核失败', message: error.message });
+    }
+});
+
 // 新增API路由 - 在SPA路由之前
 // 每日读经计划API
 app.get('/api/daily-plan', requireAdminAuth, async (req, res) => {

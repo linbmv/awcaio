@@ -17,6 +17,9 @@
       <button :disabled="!selectedGroupId || statisticsLoading" @click="checkAndRefresh" class="btn-primary">
         {{ statisticsLoading ? '正在检查...' : '检查' }}
       </button>
+      <button @click="auditCheckins" class="btn-secondary" :disabled="auditLoading">
+        {{ auditLoading ? '审核中...' : '🔍 审核打卡' }}
+      </button>
       <button @click="showKeywordsModal = true" class="btn-secondary">⚙️ 关键词</button>
     </section>
 
@@ -39,6 +42,53 @@
     </div>
 
     <div v-if="statisticsError" class="error" style="margin-bottom: 20px;">{{ statisticsError }}</div>
+
+    <!-- 审核结果模态框 -->
+    <div v-if="showAuditModal" class="modal-overlay" @click="showAuditModal = false">
+      <div class="modal-content audit-modal" @click.stop>
+        <h3 class="modal-header">🔍 打卡审核结果</h3>
+        <div v-if="auditResult" class="audit-content">
+          <div class="audit-stats">
+            <div class="stat-item">
+              <span class="label">总消息数：</span>
+              <span class="value">{{ auditResult.stats?.totalMessages }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="label">包含关键词：</span>
+              <span class="value">{{ auditResult.stats?.messagesWithKeyword }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="label">已有打卡记录：</span>
+              <span class="value valid">{{ auditResult.stats?.hasCheckin }}</span>
+            </div>
+            <div class="stat-item">
+              <span class="label">缺少打卡记录：</span>
+              <span class="value error">{{ auditResult.stats?.missingCheckin }}</span>
+            </div>
+          </div>
+          <div v-if="auditResult.issues?.length" class="audit-issues">
+            <h4>问题列表（{{ auditResult.issues.length }} 个）：</h4>
+            <ul class="issue-list">
+              <li v-for="(issue, idx) in auditResult.issues" :key="idx" class="issue-item">
+                <span class="issue-type">{{ issue.type }}</span>
+                <span class="issue-message">{{ issue.message }}</span>
+                <div class="issue-details">
+                  <div><strong>发送者：</strong>{{ issue.details?.sender || '未知' }}</div>
+                  <div v-if="issue.details?.userName"><strong>用户：</strong>{{ issue.details.userName }}</div>
+                  <div><strong>日期：</strong>{{ issue.details?.date }}</div>
+                  <div><strong>消息：</strong>{{ issue.details?.content }}</div>
+                  <div><strong>时间：</strong>{{ formatTimestamp(issue.details?.timestamp) }}</div>
+                </div>
+              </li>
+            </ul>
+          </div>
+          <div v-else class="no-issues">✅ 没有发现问题</div>
+        </div>
+        <div class="modal-actions">
+          <button @click="showAuditModal = false" class="btn-primary">关闭</button>
+        </div>
+      </div>
+    </div>
 
     <main class="content">
       <section class="messages-section">
@@ -154,6 +204,11 @@ const contacts = ref([]);
 const mappingModalRef = ref(null);
 let resizeObserver = null;
 let saveTimeout = null;
+
+// 审核相关
+const showAuditModal = ref(false);
+const auditLoading = ref(false);
+const auditResult = ref(null);
 
 const canQuery = computed(() => !!selectedGroupId.value);
 
@@ -458,6 +513,21 @@ function associateSender(message) {
   // 使用统一的模态框
   pendingWhatsappId.value = jid;
   openMappingModal(null);
+}
+
+// 审核打卡记录
+async function auditCheckins() {
+  auditLoading.value = true;
+  try {
+    const response = await apiService.post('/audit-checkins', { days: 7 });
+    auditResult.value = response.data;
+    showAuditModal.value = true;
+  } catch (error) {
+    console.error('审核失败:', error);
+    alert('审核失败: ' + (error.response?.data?.message || error.message));
+  } finally {
+    auditLoading.value = false;
+  }
 }
 
 // 关联用户
@@ -1743,6 +1813,108 @@ button:disabled {
   margin: 20px 0;
   max-height: 400px;
   overflow-y: auto;
+}
+
+.audit-modal {
+  width: 700px;
+  max-height: 80vh;
+}
+
+.audit-content {
+  margin: 20px 0;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.audit-stats {
+  margin-bottom: 20px;
+  padding: 15px;
+  background: #f5f5f5;
+  border-radius: 8px;
+}
+
+.stat-item {
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid #e0e0e0;
+}
+
+.stat-item:last-child {
+  border-bottom: none;
+}
+
+.stat-item .label {
+  font-weight: 500;
+  color: #666;
+}
+
+.stat-item .value {
+  font-weight: 600;
+}
+
+.stat-item .value.valid {
+  color: #4caf50;
+}
+
+.stat-item .value.warning {
+  color: #ff9800;
+}
+
+.stat-item .value.error {
+  color: #f44336;
+}
+
+.audit-issues h4 {
+  margin-bottom: 10px;
+  color: #333;
+}
+
+.issue-list {
+  list-style: none;
+  padding: 0;
+}
+
+.issue-item {
+  padding: 12px;
+  margin-bottom: 10px;
+  background: #fff3cd;
+  border-left: 4px solid #ff9800;
+  border-radius: 4px;
+}
+
+.issue-type {
+  display: inline-block;
+  padding: 2px 8px;
+  background: #ff9800;
+  color: white;
+  border-radius: 3px;
+  font-size: 12px;
+  margin-right: 8px;
+}
+
+.issue-message {
+  font-weight: 500;
+  color: #333;
+}
+
+.issue-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #e0e0e0;
+  font-size: 13px;
+  color: #666;
+}
+
+.issue-details div {
+  margin: 4px 0;
+}
+
+.no-issues {
+  text-align: center;
+  padding: 40px;
+  font-size: 18px;
+  color: #4caf50;
 }
 
 .keyword-row {
