@@ -834,7 +834,6 @@ async function checkAndRefresh() {
   if (!canQuery.value || checkLoading.value) return;
   checkLoading.value = true;
   try {
-    await triggerStatistics();
     await Promise.all([loadMessages(), loadAutoRecords()]);
   } finally {
     checkLoading.value = false;
