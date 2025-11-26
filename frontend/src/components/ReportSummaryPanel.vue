@@ -914,17 +914,27 @@ async function refreshAll() {
 
 // 关键词管理函数
 async function loadKeywords() {
+  // 硬编码的预置关键词
+  const defaultKeywords = [
+    '读经完成',
+    '日读经完成',
+    '天读经完成',
+    '补读完成',
+    '天补读完成',
+    '日补读完成'
+  ];
+
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-    const res = await fetch(`${baseURL}/reading-report-config`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
-    if (res.ok) {
-      const config = await res.json();
-      editingKeywords.value = [...(config.keywords || [])];
-    }
+    const response = await api.get(`${baseURL}/reading-report-config`);
+    const config = response.data;
+    // 合并预置关键词和用户自定义关键词
+    const userKeywords = config.keywords || [];
+    const allKeywords = [...new Set([...defaultKeywords, ...userKeywords])];
+    editingKeywords.value = allKeywords;
   } catch (e) {
     console.error('加载关键词失败:', e);
+    // 失败时使用预置关键词
+    editingKeywords.value = [...defaultKeywords];
   }
 }
 
@@ -938,19 +948,11 @@ function removeKeyword(idx) {
 
 async function saveKeywords() {
   try {
-    const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
     const filtered = editingKeywords.value.filter(k => k.trim());
-    const res = await fetch(`${baseURL}/reading-report-config`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      },
-      body: JSON.stringify({
-        enabled: true,
-        monitoredGroups: [],
-        keywords: filtered
-      })
+    const res = await api.put(`${baseURL}/reading-report-config`, {
+      enabled: true,
+      monitoredGroups: [],
+      keywords: filtered
     });
     if (res.ok) {
       alert('关键词已保存');

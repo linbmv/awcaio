@@ -1,7 +1,15 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-// 缓存配置和编译后的正则
+// 默认关键词与缓存
+const DEFAULT_KEYWORDS = [
+  '读经完成',
+  '日读经完成',
+  '天读经完成',
+  '补读完成',
+  '天补读完成',
+  '日补读完成'
+];
 let cachedConfig = null;
 let cachedMtime = 0;
 let compiledPatterns = [];
@@ -25,9 +33,10 @@ class ReadingReportParser {
 
       const content = await fs.readFile(this.configPath, 'utf8');
       const config = JSON.parse(content);
+      const mergedKeywords = [...new Set([...DEFAULT_KEYWORDS, ...(config.keywords || [])])];
 
       // 预编译正则表达式
-      compiledPatterns = (config.keywords || []).map(keyword => {
+      compiledPatterns = mergedKeywords.map(keyword => {
         try {
           return new RegExp(keyword, 'i');
         } catch (error) {
@@ -36,17 +45,17 @@ class ReadingReportParser {
         }
       }).filter(Boolean);
 
-      cachedConfig = config;
+      cachedConfig = { ...config, keywords: mergedKeywords };
       cachedMtime = stat.mtimeMs;
 
       console.log(`✅ 已加载读经报告配置，${compiledPatterns.length} 个关键词`);
-      return config;
+      return cachedConfig;
     } catch (error) {
       console.error('❌ 加载读经报告配置失败:', error.message);
       cachedConfig = {
         enabled: false,
         monitoredGroups: [],
-        keywords: ['读经完成']
+        keywords: [...DEFAULT_KEYWORDS]
       };
       return cachedConfig;
     }

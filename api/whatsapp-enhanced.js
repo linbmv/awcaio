@@ -450,7 +450,9 @@ class EnhancedWhatsAppService {
       const isMonitored = !config.monitoredGroups || config.monitoredGroups.length === 0 || config.monitoredGroups.includes(chatId);
       if (!isMonitored) return;
 
-      const hasKeyword = config.keywords.some(kw => content.includes(kw.toLowerCase()));
+      const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成'];
+      const mergedKeywords = [...new Set([...defaultKeywords, ...(config.keywords || [])])];
+      const hasKeyword = mergedKeywords.some(kw => content.includes(kw.toLowerCase()));
       if (!hasKeyword) return;
 
       console.log(`[自动打卡分析 - ${source}] 在群组 ${chatId} 中检测到关键字`);

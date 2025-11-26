@@ -2,6 +2,14 @@ import fs from 'fs/promises';
 import path from 'path';
 
 const configPath = path.join(process.cwd(), 'data', 'reading-report-config.json');
+const DEFAULT_KEYWORDS = [
+  '读经完成',
+  '日读经完成',
+  '天读经完成',
+  '补读完成',
+  '天补读完成',
+  '日补读完成'
+];
 
 // 身份验证 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
 function isAdmin(req) {
@@ -19,12 +27,14 @@ function isAdmin(req) {
 async function loadConfig() {
   try {
     const content = await fs.readFile(configPath, 'utf8');
-    return JSON.parse(content);
+    const config = JSON.parse(content);
+    const merged = [...new Set([...DEFAULT_KEYWORDS, ...(config.keywords || [])])];
+    return { ...config, keywords: merged };
   } catch (error) {
     return {
       enabled: false,
       monitoredGroups: [],
-      keywords: ['读经完成']
+      keywords: [...DEFAULT_KEYWORDS]
     };
   }
 }

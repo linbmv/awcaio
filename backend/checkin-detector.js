@@ -79,9 +79,9 @@ function normalizeJid(input) {
  * 检查消息是否包含关键词
  */
 function hasKeyword(text, config) {
-  const keywords = Array.isArray(config?.keywords) && config.keywords.length > 0
-    ? config.keywords
-    : ['读经完成', '补读完成', '打卡', '已读'];
+  const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成'];
+  const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
+  const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
   const lower = text.toLowerCase();
   return keywords.some(k => lower.includes(String(k).toLowerCase()));
 }
