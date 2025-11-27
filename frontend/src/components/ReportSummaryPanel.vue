@@ -138,7 +138,64 @@
         </ul>
       </section>
 
-      
+      <!-- 打卡记录列表 -->
+      <section class="records-section">
+        <div class="section-header">
+          <h3>📝 打卡记录</h3>
+          <small v-if="recordsLoading">加载中...</small>
+        </div>
+        <div v-if="recordsError" class="error">{{ recordsError }}</div>
+        <div v-if="!records.length && !recordsLoading" class="empty">暂无打卡记录</div>
+        <div class="records-table-container">
+          <table class="records-table">
+            <thead>
+              <tr>
+                <th>用户ID</th>
+                <th>用户名</th>
+                <th>WhatsApp ID</th>
+                <th>日期</th>
+                <th>来源</th>
+                <th>锁定状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="record in records" :key="`${record.userId}-${record.date}`">
+                <td>{{ record.userId }}</td>
+                <td>{{ getUserName(record) }}</td>
+                <td class="jid">{{ record.whatsappId }}</td>
+                <td>{{ record.date }}</td>
+                <td>
+                  <span class="source-badge" :class="getSourceLabel(record)">
+                    {{ getSourceLabel(record) }}
+                  </span>
+                </td>
+                <td>
+                  <button
+                    @click="toggleRecordLock(record)"
+                    class="lock-btn"
+                    :class="{ locked: record.locked }"
+                    :title="record.locked ? '点击解锁' : '点击锁定'"
+                  >
+                    {{ record.locked ? '🔒' : '🔓' }}
+                  </button>
+                </td>
+                <td>
+                  <button
+                    v-if="record.whatsappId"
+                    @click="associateUser(record)"
+                    class="associate-btn"
+                    :class="{ associated: isUserAssociated(record) }"
+                    :disabled="isUserAssociated(record)"
+                  >
+                    {{ isUserAssociated(record) ? '已关联' : '关联' }}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </main>
 
     <!-- 用户关联模态框 -->
@@ -871,7 +928,7 @@ async function checkAndRefresh() {
   if (!canQuery.value || checkLoading.value) return;
   checkLoading.value = true;
   try {
-    await Promise.all([loadMessages(), loadAutoRecords()]);
+    await Promise.all([loadMessages(), loadAutoRecords(), loadRecords()]);
   } finally {
     checkLoading.value = false;
   }
@@ -956,6 +1013,8 @@ async function refreshAll() {
 }
 
 // 关键词管理函数
+const currentConfig = ref(null); // 保存完整配置
+
 async function loadKeywords() {
   // 硬编码的预置关键词
   const defaultKeywords = [
@@ -976,6 +1035,7 @@ async function loadKeywords() {
       throw new Error('加载关键词失败');
     }
     const config = await res.json();
+    currentConfig.value = config; // 保存完整配置
     // 合并预置关键词和用户自定义关键词
     const userKeywords = config.keywords || [];
     const allKeywords = [...new Set([...defaultKeywords, ...userKeywords])];
@@ -999,17 +1059,20 @@ async function saveKeywords() {
   try {
     const filtered = editingKeywords.value.filter(k => k.trim());
     const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
+
+    // 合并现有配置，只更新 keywords 字段
+    const updatedConfig = {
+      ...(currentConfig.value || {}),
+      keywords: filtered
+    };
+
     const res = await fetch(`${baseURL}/reading-report-config`, {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       },
-      body: JSON.stringify({
-        enabled: true,
-        monitoredGroups: [],
-        keywords: filtered
-      })
+      body: JSON.stringify(updatedConfig)
     });
     if (res.ok) {
       alert('关键词已保存');
@@ -1033,6 +1096,7 @@ onMounted(async () => {
   await loadKeywords(); // 加载关键词
   if (canQuery.value) {
     await checkAndRefresh(); // 检查并加载自动统计结果
+    await loadRecords(); // 加载打卡记录
   }
   hasInitialized.value = true; // 标记初始化完成
 });
@@ -1044,7 +1108,8 @@ watch(selectedGroupId, async (newGroupId) => {
     // 群组改变时自动加载消息和记录数据
     await Promise.all([
       loadMessages(),
-      loadAutoRecords()
+      loadAutoRecords(),
+      loadRecords()
     ]);
   }
 }, { immediate: false });

@@ -7,17 +7,25 @@ const CHINESE_WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '�
 
 // 浏览器配置选项
 const BROWSER_OPTIONS = {
-  headless: process.env.NODE_ENV === 'production' ? 'new' : false, // Use 'new' headless mode in production
+  headless: process.env.PUPPETEER_HEADLESS_MODE || 'new', // 默认 'new'，可通过环境变量降级为 true
   args: [
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=TranslateUI',
+    '--disable-extensions',
+    '--disable-default-apps',
     '--lang=zh-CN,zh;q=0.9,en;q=0.8',
     '--disable-blink-features=AutomationControlled'
   ],
   env: {
     LANG: 'zh_CN.UTF-8',
-    LC_ALL: 'zh_CN.UTF-8'
+    LC_ALL: 'zh_CN.UTF-8',
+    DISPLAY: ':99' // 设置虚拟显示，避免在 Docker 中出现问题
   }
 };
 

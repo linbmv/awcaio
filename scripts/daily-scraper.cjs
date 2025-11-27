@@ -27,13 +27,19 @@ async function scrapeDailyData(date) {
     try {
         // 在Docker中使用系统安装的Chromium，本地环境使用默认配置
         const launchOptions = {
-            headless: true,
+            headless: process.env.PUPPETEER_HEADLESS_MODE || 'new', // 默认 'new'，可通过环境变量降级为 true
             args: [
                 '--no-sandbox',
                 '--disable-setuid-sandbox',
                 '--disable-dev-shm-usage',
-                '--disable-web-security',
-                '--disable-features=VizDisplayCompositor'
+                '--disable-gpu',
+                '--disable-background-timer-throttling',
+                '--disable-backgrounding-occluded-windows',
+                '--disable-renderer-backgrounding',
+                '--disable-features=TranslateUI,VizDisplayCompositor',
+                '--disable-extensions',
+                '--disable-default-apps',
+                '--disable-web-security'
             ]
         };
 
