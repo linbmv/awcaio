@@ -85,6 +85,17 @@ function normalizeTimestamp(ts) {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/**
+ * 统一电话号码格式，去除空格、连字符和+号
+ * @param {string|number} value - 电话号码
+ * @returns {string} 规范化后的电话号码
+ */
+function normalizePhoneValue(value) {
+  if (value === null || value === undefined) return '';
+  const cleaned = String(value).trim().replace(/[+\s-]/g, '');
+  return cleaned.replace(/\D/g, '');
+}
+
 const db = {
   async getUsers() {
     try {
@@ -151,6 +162,20 @@ const db = {
       return null;
     } catch (error) {
       console.error('通过名称获取用户失败:', error);
+      return null;
+    }
+  },
+
+  async getUserByPhone(phone) {
+    try {
+      const data = await readData();
+      const normalizedPhone = normalizePhoneValue(phone);
+      if (!normalizedPhone) {
+        return null;
+      }
+      return data.users.find(u => u.phone && normalizePhoneValue(u.phone) === normalizedPhone) || null;
+    } catch (error) {
+      console.error('通过电话号码获取用户失败:', error);
       return null;
     }
   },
@@ -693,6 +718,7 @@ const db = {
         date: record.date,
         messageId: record.messageId,
         content: record.content,
+        days: record.days ?? null,
         // 选填: 群组ID（若存在）
         chatId: record.chatId || null,
         timestamp: record.timestamp || Date.now(),

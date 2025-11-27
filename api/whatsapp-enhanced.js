@@ -57,6 +57,8 @@ class EnhancedWhatsAppService {
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
     this._connectionDisabled = false; // 是否禁用连接
     this._disableUntil = 0; // 禁用连接直到某时间
+    this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
+    this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
   }
 
   // 初始化连接 - 添加连接禁用检查
@@ -463,10 +465,15 @@ class EnhancedWhatsAppService {
 
   // 核心打卡分析与创建函数 (可重用)
   async analyzeAndCreateCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
+    return this.applyAutoCheckin(messageInfo, source, skipEnabledCheck);
+  }
+
+  // 自动打卡执行函数
+  async applyAutoCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
     try {
       const config = await db.getAutoCheckinConfig();
       // 只有实时消息才检查 enabled，审核/批量补录不检查
-      if (source === '实时' && (!config || !config.enabled)) {
+      if (!skipEnabledCheck && source === '实时' && (!config || !config.enabled)) {
         console.log(`[调试] analyzeAndCreateCheckin - 自动打卡未启用，跳过实时分析`);
         return;
       }
@@ -479,6 +486,13 @@ class EnhancedWhatsAppService {
 
       const { chatId, from, message, id: messageId, timestamp } = messageInfo;
       const senderId = from.id;
+      const processedTimestamp = typeof timestamp === 'number' ? timestamp : Number(timestamp) || Date.now();
+      const dedupKey = this.buildAutoCheckinKey(messageInfo);
+
+      if (this.isDuplicateAutoCheckin(dedupKey, processedTimestamp)) {
+        console.log(`[自动打卡分析 - ${source}] 消息 ${messageId || dedupKey} 在6小时内已处理，跳过`);
+        return;
+      }
 
       // 规则: 忽略管理员的消息
       if (config.adminJid && senderId === config.adminJid) {
@@ -496,7 +510,6 @@ class EnhancedWhatsAppService {
 
       console.log(`[自动打卡分析 - ${source}] 在群组 ${chatId} 中检测到关键字`);
 
-      const targetDate = new Date(timestamp).toISOString().split('T')[0];
       let extractedUserName = null;
       let isProxy = false;
 
@@ -519,17 +532,27 @@ class EnhancedWhatsAppService {
       console.log(`[调试] analyzeAndCreateCheckin - 提取的用户名: ${extractedUserName || '无'}, isProxy: ${isProxy}`);
 
       let user = null;
+      // 1. 代报告：有用户名，模糊匹配 name
       if (extractedUserName) {
         user = await db.getUserByName(extractedUserName);
-        console.log(`[调试] analyzeAndCreateCheckin - 通过用户名查找: ${user ? '找到' : '未找到'}`);
+        console.log(`[调试] 代报告 - 用户名: ${extractedUserName}, 匹配结果: ${user ? '找到' : '未找到'}`);
       }
 
+      // 2. 自己报告：无用户名，匹配电话号码
       if (!user && !isProxy) {
-        const userId = this.jidToUserIdMap.get(senderId);
-        console.log(`[调试] analyzeAndCreateCheckin - JID映射: ${senderId} -> ${userId || '无'}`);
-        if (userId) {
-          user = await db.getUserById(userId);
-          console.log(`[调试] analyzeAndCreateCheckin - 通过userId查找: ${user ? '找到' : '未找到'}`);
+        const phone = senderId.split('@')[0];
+        const normalizedPhone = this.normalizePhoneForMapping(phone) || phone.replace(/[+\-\s]/g, '');
+        const phoneCandidate = normalizedPhone || phone;
+        user = await db.getUserByPhone(phoneCandidate);
+        console.log(`[调试] 自己报告 - 电话号码: ${phoneCandidate}, 匹配结果: ${user ? '找到' : '未找到'}`);
+
+        // 回退：使用 jidToUserIdMap
+        if (!user) {
+          const userId = this.jidToUserIdMap.get(senderId);
+          if (userId) {
+            user = await db.getUserById(userId);
+            console.log(`[调试] 回退方案 - JID映射: ${senderId} -> ${userId}, 匹配结果: ${user ? '找到' : '未找到'}`);
+          }
         }
       }
 
@@ -558,47 +581,31 @@ class EnhancedWhatsAppService {
         }
       }
 
-      // 为每一天创建打卡记录（支持多天打卡）
-      let processedDays = 0;
-      for (let i = 0; i < daysCount; i++) {
-        const date = new Date(timestamp);
-        date.setDate(date.getDate() - i);
-        const dateStr = date.toISOString().split('T')[0];
+      // 直接递减 unreadDays
+      const newUnreadDays = Math.max(0, user.unreadDays - daysCount);
+      await db.updateUser(user.id, {
+        unreadDays: newUnreadDays,
+        isRead: newUnreadDays === 0
+      });
 
-        // 检查是否已存在该日期的打卡记录
-        const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: dateStr });
-        if (existingCheckins.length > 0) {
-          console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 在 ${dateStr} 已有打卡记录，跳过`);
-          continue;
-        }
+      // 创建1条打卡记录
+      await db.saveCheckinRecord({
+        userId: user.id,
+        userName: user.name,
+        whatsappId: senderId,
+        chatId: chatId,
+        date: new Date(processedTimestamp).toISOString().split('T')[0],
+        messageId: messageId,
+        content: message,
+        timestamp: processedTimestamp,
+        days: daysCount,
+        autoDetected: true,
+        source: source
+      });
 
-        const record = {
-          userId: user.id,
-          userName: user.name,
-          whatsappId: senderId,
-          chatId: chatId,
-          date: dateStr,
-          messageId: messageId,
-          content: message,
-          timestamp: timestamp,
-          autoDetected: true,
-          source: source
-        };
-        await db.saveCheckinRecord(record);
-        await db.updateUserReadingStatus(user.id, dateStr, { is_read: true, completed: true, timestamp, source: `whatsapp-auto-${source}` });
-        processedDays++;
+      this.markAutoCheckinProcessed(dedupKey, processedTimestamp);
 
-        console.log(`[自动打卡分析 - ${source}] 为用户 ${user.name} 创建了 ${dateStr} 的打卡记录 (第${processedDays}/${daysCount}天)`);
-      }
-
-      // 更新用户的 unreadDays（只减去实际处理的天数）
-      if (processedDays > 0 && user.unreadDays > 0) {
-        const newUnreadDays = Math.max(0, user.unreadDays - processedDays);
-        await db.updateUser(user.id, { unreadDays: newUnreadDays, isRead: newUnreadDays === 0 });
-        console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 的未读天数从 ${user.unreadDays} 更新为 ${newUnreadDays} (实际处理了${processedDays}天)`);
-      }
-
-      console.log(`[自动打卡分析 - ${source}] 成功为用户 ${user.name} (${user.id}) 处理了 ${daysCount} 天打卡记录`);
+      console.log(`✅ 用户 ${user.name} 报告 ${daysCount} 天，unreadDays: ${user.unreadDays} → ${newUnreadDays}`);
 
     } catch (error) {
       console.error(`❌ [自动打卡分析 - ${source}] 处理失败:`, error);
@@ -607,7 +614,41 @@ class EnhancedWhatsAppService {
 
   // 实时自动打卡处理
   async processAutoCheckin(messageInfo) {
-    await this.analyzeAndCreateCheckin(messageInfo, '实时');
+    await this.applyAutoCheckin(messageInfo, '实时');
+  }
+
+  // 构建自动打卡去重键
+  buildAutoCheckinKey(messageInfo) {
+    if (messageInfo.id) {
+      return `${messageInfo.chatId || 'unknown'}:${messageInfo.id}`;
+    }
+    const sender = messageInfo.from?.id || 'unknown';
+    const snippet = (messageInfo.message || '').slice(0, 32);
+    return `${messageInfo.chatId || 'unknown'}:${sender}:${snippet}`;
+  }
+
+  // 判断是否命中去重缓存
+  isDuplicateAutoCheckin(key, timestamp) {
+    const now = Date.now();
+    this.purgeExpiredAutoCheckins(now);
+    const cached = this.autoCheckinDedupCache.get(key);
+    return Boolean(cached && now - cached < this.autoCheckinDedupTTL);
+  }
+
+  // 记录最新的自动打卡
+  markAutoCheckinProcessed(key, timestamp) {
+    const now = Date.now();
+    this.purgeExpiredAutoCheckins(now);
+    this.autoCheckinDedupCache.set(key, now);
+  }
+
+  // 清理过期的去重记录
+  purgeExpiredAutoCheckins(now = Date.now()) {
+    for (const [cacheKey, cacheTime] of this.autoCheckinDedupCache.entries()) {
+      if (now - cacheTime > this.autoCheckinDedupTTL) {
+        this.autoCheckinDedupCache.delete(cacheKey);
+      }
+    }
   }
 
   // 检查是否为统计触发消息
@@ -1496,6 +1537,30 @@ class EnhancedWhatsAppService {
       }
     }
     return null;
+  }
+
+  // 通过 userId 发送消息（支持 phone 和 whatsapp_contact_id）
+  async sendMessageToUser(userId, message) {
+    const user = await db.getUserById(userId);
+    if (!user) {
+      console.warn(`发送消息失败：用户 ${userId} 不存在`);
+      return;
+    }
+
+    // 优先使用 whatsapp_contact_id
+    let targetJid = user.whatsapp_contact_id;
+
+    // 回退：使用 phone 构建 JID
+    if (!targetJid && user.phone) {
+      targetJid = `${user.phone}@s.whatsapp.net`;
+    }
+
+    if (targetJid) {
+      await this.sendMessage(targetJid, message);
+      console.log(`✅ 已向用户 ${user.name} (${targetJid}) 发送消息`);
+    } else {
+      console.warn(`发送消息失败：用户 ${user.name} 没有 phone 或 whatsapp_contact_id`);
+    }
   }
 
   // 直接发送消息（内部方法）
