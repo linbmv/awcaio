@@ -2,8 +2,14 @@
   <!-- Route-only pages (e.g., Message Sender, Admin) -->
   <router-view v-if="isStandaloneRoute" />
 
+  <LoginModal
+    v-if="!isStandaloneRoute"
+    :show="!isAuthenticated"
+    @login="handleLogin"
+  />
+
   <!-- Main app - always shown for non-standalone routes -->
-  <div v-if="!isStandaloneRoute" class="container">
+  <div v-if="!isStandaloneRoute && isAuthenticated" class="container">
     <!-- 头部 -->
     <header>
       <h1>泛亚中文读经</h1>
@@ -13,7 +19,7 @@
     <DailyBiblePlan />
 
     <!-- 添加用户按钮 -->
-    <button class="add-user-btn" @click="showAddUserModal = true">+</button>
+    <button v-if="canManageUsers" class="add-user-btn" @click="showAddUserModal = true">+</button>
 
     <!-- 用户卡片区域 -->
     <div class="user-cards" id="userCards">
@@ -29,7 +35,12 @@
     <!-- 管理和统计信息区域 -->
     <div class="admin-stats-section">
       <div class="stats-header">
-        <button class="send-stats-btn" @click="sendStatistics" title="统计">
+        <button
+          class="send-stats-btn"
+          :disabled="!canSendStatistics"
+          @click="sendStatistics"
+          title="统计"
+        >
           <i class="fab fa-whatsapp whatsapp-btn-icon"></i>
           <span class="btn-text">统计</span>
         </button>
@@ -42,6 +53,7 @@
 
     <!-- 添加用户模态框 -->
     <AddUserModal
+      v-if="canManageUsers"
       :show="showAddUserModal"
       @close="showAddUserModal = false"
       @add-users="addUsers"
@@ -64,17 +76,25 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
+import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/user-store'
+import { useAuthStore } from './stores/auth-store'
 import apiService from './services/api'
 
 const userStore = useUserStore()
+const authStore = useAuthStore()
+
+const isAuthenticated = computed(() => authStore.isAuthenticated)
+const userRole = computed(() => authStore.role)
+const canManageUsers = computed(() => authStore.role === 'admin')
+const canSendStatistics = computed(() => ['admin', 'assistant'].includes(authStore.role))
 
 // Route state
 const route = useRoute()
@@ -87,10 +107,40 @@ const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
 
+watch(
+  () => authStore.isAuthenticated,
+  async (loggedIn) => {
+    if (loggedIn) {
+      await userStore.fetchUsers()
+    } else {
+      userStore.users = []
+    }
+  }
+)
+
+watch(canManageUsers, (allowed) => {
+  if (!allowed) {
+    showAddUserModal.value = false
+  }
+})
+
 // 加载用户数据
 onMounted(async () => {
-  await userStore.fetchUsers()
+  const restored = await authStore.restoreSession()
+  if (restored) {
+    await userStore.fetchUsers()
+  }
 })
+
+const handleLogin = async (inputPassword) => {
+  try {
+    await authStore.login(inputPassword)
+    await userStore.fetchUsers()
+  } catch (error) {
+    showError(error?.response?.data?.error || '登录失败，请稍后再试')
+    throw error
+  }
+}
 
 // 用户列表
 const users = computed(() => userStore.users)
@@ -105,7 +155,7 @@ const sortedUsers = computed(() => {
 
 // 用户状态变更处理
 async function handleUserStateChange(user) {
-  if (user.frozen) return
+  if (!isAuthenticated.value || user.frozen) return
 
   if (user.isRead) {
     // 已读状态：设置未读天数
@@ -132,6 +182,10 @@ async function confirmUnreadDays(days) {
 
 // 显示上下文菜单
 function showContextMenu(event, user) {
+  if (!canManageUsers.value) {
+    showError('只有管理员可以管理用户')
+    return
+  }
   // 创建移动端操作菜单
   const dialogContainer = document.createElement('div')
   dialogContainer.style.cssText = `
@@ -243,12 +297,20 @@ function showContextMenu(event, user) {
 
 // 添加用户
 async function addUsers(names) {
+  if (!canManageUsers.value) {
+    showError('只有管理员可以添加用户')
+    return
+  }
   await userStore.addUsers(names)
   showAddUserModal.value = false
 }
 
 // 发送统计信息
 async function sendStatistics() {
+  if (!canSendStatistics.value) {
+    showError('当前账号无权限发送统计')
+    return
+  }
   const stats = liveStatistics.value
   if (!stats.trim()) {
     showError('没有需要发送的统计信息')
@@ -382,5 +444,9 @@ function showSuccess(message) {
   padding: 20px;
 }
 
+.send-stats-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 </style>

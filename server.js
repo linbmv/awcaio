@@ -39,6 +39,7 @@ const getDebugSchedulerModule = async () => {
 };
 const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
+const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 const whatsappRoutes = await getWhatsAppRoutes();
 const scraperModule = await getScraperModule();
 
@@ -53,7 +54,8 @@ import {
 } from './backend/services/whatsapp/connection-enhanced.js';
 
 // 导入统一认证中间件
-import { requireAdminAuth, requireAuthBearer } from './backend/middleware/auth.js';
+import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
+import { loginHandler } from './backend/routes/auth-login.js';
 
 // 导入监控模块
 import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
@@ -163,7 +165,7 @@ if (fs.existsSync(staticPath)) {
 
 // --- API 路由 ---
 // 获取所有用户
-app.get('/api/users', async (req, res) => {
+app.get('/api/users', requireAssistantAuth, async (req, res) => {
     try {
         const users = await dbModule.getUsers();
         res.json(users);
@@ -208,9 +210,39 @@ app.post('/api/users', requireAdminAuth, async (req, res) => {
 });
 
 // 更新用户
-app.put('/api/users/:id', async (req, res) => {
+app.put('/api/users/:id', requireAssistantAuth, async (req, res) => {
     try {
-        const updatedUser = await dbModule.updateUser(req.params.id, req.body);
+        const requestBody = req.body || {};
+        const actorRole = req.admin?.role || 'admin';
+        let updates = requestBody;
+
+        if (actorRole === 'assistant') {
+            const disallowedFields = Object.keys(requestBody).filter(
+                key => !ASSISTANT_ALLOWED_USER_FIELDS.includes(key)
+            );
+
+            if (disallowedFields.length) {
+                return res.status(403).json({
+                    error: '助理仅能修改读经状态相关字段',
+                    disallowedFields
+                });
+            }
+
+            const filteredUpdates = {};
+            for (const field of ASSISTANT_ALLOWED_USER_FIELDS) {
+                if (Object.prototype.hasOwnProperty.call(requestBody, field)) {
+                    filteredUpdates[field] = requestBody[field];
+                }
+            }
+
+            if (Object.keys(filteredUpdates).length === 0) {
+                return res.status(400).json({ error: '请提供读经状态字段（isRead、unreadDays、frozen）' });
+            }
+
+            updates = filteredUpdates;
+        }
+
+        const updatedUser = await dbModule.updateUser(req.params.id, updates);
         if (!updatedUser) {
             return res.status(404).json({ error: '用户不存在' });
         }
@@ -234,7 +266,7 @@ app.delete('/api/users/:id', requireAdminAuth, async (req, res) => {
 });
 
 // 获取统计信息
-app.get('/api/statistics', async (req, res) => {
+app.get('/api/statistics', requireAssistantAuth, async (req, res) => {
     try {
         const users = await dbModule.getUsers();
         const statsText = generateStatisticsText(users);
@@ -296,7 +328,7 @@ app.post('/api/debug/toggle', requireAdminAuth, (req, res) => {
 });
 
 // 通过特定渠道发送统计信息 (使用增强连接管理)
-app.post('/api/statistics-to-channel', async (req, res) => {
+app.post('/api/statistics-to-channel', requireAssistantAuth, async (req, res) => {
     try {
         const { groupId, customStats } = req.body;
 
@@ -338,41 +370,10 @@ app.post('/api/statistics-to-channel', async (req, res) => {
 });
 
 // Token 认证登录
-app.post('/api/auth/login', async (req, res) => {
-    try {
-        const { password } = req.body;
-
-        if (!process.env.APP_PASSWORD) {
-            console.error('❌ 致命错误：未设置 APP_PASSWORD 环境变量');
-            return res.status(500).json({ error: '服务器配置错误' });
-        }
-
-        const correctPassword = process.env.APP_PASSWORD;
-
-        if (!password || password !== correctPassword) {
-            return res.status(401).json({ valid: false, error: '密码错误' });
-        }
-
-        const { accessToken, refreshToken } = signTokens({
-            role: 'admin',
-            method: 'password',
-            issuedAt: Date.now()
-        });
-
-        res.json({
-            valid: true,
-            accessToken,
-            refreshToken,
-            expiresIn: process.env.JWT_ACCESS_TTL || '15m'
-        });
-    } catch (error) {
-        console.error('登录失败:', error);
-        res.status(500).json({ error: '登录失败' });
-    }
-});
+app.post('/api/auth/login', loginHandler);
 
 // 验证会话
-app.get('/api/auth/session', requireAdminAuth, (req, res) => {
+app.get('/api/auth/session', requireAssistantAuth, (req, res) => {
     res.json({ authenticated: true, admin: req.admin });
 });
 
@@ -1207,10 +1208,14 @@ setupGlobalErrorHandlers();
 // 错误处理中间件（必须放在所有路由之后）
 app.use(errorHandler);
 
-app.listen(PORT, async () => {
-  console.log(`Server is running on port ${PORT}`);
-  await initializeComponents();
-});
+if (process.env.NODE_ENV !== 'test') {
+  app.listen(PORT, async () => {
+    console.log(`Server is running on port ${PORT}`);
+    await initializeComponents();
+  });
+} else {
+  console.log('Server initialized in test mode');
+}
 
 // 导出 app 用于测试或本地模块化使用
 export default app;

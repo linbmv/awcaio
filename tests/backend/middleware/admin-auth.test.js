@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @file tests/backend/middleware/admin-auth.test.js
  */
 import { jest } from '@jest/globals';

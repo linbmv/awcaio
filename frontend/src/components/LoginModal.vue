@@ -2,6 +2,7 @@
   <div v-if="show" class="modal show" @click="handleBackdropClick">
     <div class="modal-content" @click.stop>
       <h2>访问验证</h2>
+      <p class="login-hint">请使用管理员或助理账号登录</p>
       <form @submit.prevent="submitLogin">
         <div class="input-group">
           <label for="password">请输入密码：</label>
@@ -83,4 +84,12 @@ watch(() => props.show, (show) => {
   margin-top: 10px;
   text-align: center;
 }
+
+.login-hint {
+  font-size: 14px;
+  color: #666;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
 </style>
