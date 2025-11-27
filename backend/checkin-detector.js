@@ -274,21 +274,10 @@ async function detectAndSave(messageObj, config, db, userMap) {
       date.setDate(date.getDate() - i);
       const dateStr = date.toISOString().split('T')[0];
 
-      // 如果找到了用户，检查是否已存在打卡记录
-      if (user) {
-        const existing = await db.getCheckinRecords({ userId: user.id, date: dateStr });
-        if (existing && existing.length > 0) {
-          skipped++;
-          results.push({ date: dateStr, saved: false, reason: 'exists' });
-          continue;
-        }
-      }
-
-      // 保存打卡记录（即使用户未关联也保存）
+      // 保存打卡记录（允许重复提交）
       await db.saveCheckinRecord({
         userId: user?.id || null,
-        userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null, // 使用WhatsApp显示名称作为后备
-        // 规范化保存JID，避免大小写/格式差异造成重复
+        userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null,
         whatsappId: normalizeJid(messageObj.from.id),
         chatId: messageObj.chatId || null,
         date: dateStr,
@@ -299,7 +288,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
         source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
       });
 
-      // 只有找到用户时才更新读经状态
+      // 只有找到用户时才更新读经状态（每次都递减）
       if (user) {
         await db.updateUserReadingStatus(user.id, dateStr, {
           is_read: true,
