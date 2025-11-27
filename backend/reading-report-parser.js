@@ -364,15 +364,31 @@ class ReadingReportParser {
     };
   }
 
-  // 根据用户名查找用户ID
+  // 根据用户名查找用户ID（支持连续两字符模糊匹配）
   async findUserIdByName(userName) {
     try {
       const users = await this.dbModule.getUsers();
-      const user = users.find(u =>
-        u.name === userName ||
-        u.username === userName ||
-        u.nickname === userName
-      );
+      const normalize = value => String(value || '').trim();
+      const target = normalize(userName);
+
+      const user = users.find(u => {
+        const candidates = [u.name, u.username, u.nickname]
+          .map(normalize)
+          .filter(Boolean);
+
+        return candidates.some(candidate => {
+          // 精确匹配
+          if (candidate === target) return true;
+
+          // 连续两字符模糊匹配（双向）
+          if (target.length >= 2 && candidate.length >= 2) {
+            return candidate.includes(target) || target.includes(candidate);
+          }
+
+          return false;
+        });
+      });
+
       return user ? user.id : null;
     } catch (error) {
       console.error('查找用户失败:', error);

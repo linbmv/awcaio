@@ -548,13 +548,8 @@ class EnhancedWhatsAppService {
         await db.updateUser(user.id, user);
       }
 
-      const existingCheckins = await db.getCheckinRecords({ userId: user.id, date: targetDate });
-      if (existingCheckins.length > 0) {
-        return;
-      }
-
       // 使用 readingReportParser 解析消息以获取天数
-      let daysCount = 1; // 默认为1天
+      let daysCount = 1;
       if (this.readingReportParser) {
         const report = this.readingReportParser.parseMessage(message);
         if (report && report.days) {
@@ -563,6 +558,7 @@ class EnhancedWhatsAppService {
       }
 
       // 为每一天创建打卡记录（支持多天打卡）
+      let processedDays = 0;
       for (let i = 0; i < daysCount; i++) {
         const date = new Date(timestamp);
         date.setDate(date.getDate() - i);
@@ -589,15 +585,16 @@ class EnhancedWhatsAppService {
         };
         await db.saveCheckinRecord(record);
         await db.updateUserReadingStatus(user.id, dateStr, { is_read: true, completed: true, timestamp, source: `whatsapp-auto-${source}` });
+        processedDays++;
 
-        console.log(`[自动打卡分析 - ${source}] 为用户 ${user.name} 创建了 ${dateStr} 的打卡记录 (第${i+1}/${daysCount}天)`);
+        console.log(`[自动打卡分析 - ${source}] 为用户 ${user.name} 创建了 ${dateStr} 的打卡记录 (第${processedDays}/${daysCount}天)`);
       }
 
-      // 更新用户的 unreadDays
-      if (user.unreadDays > 0) {
-        const newUnreadDays = Math.max(0, user.unreadDays - daysCount);
+      // 更新用户的 unreadDays（只减去实际处理的天数）
+      if (processedDays > 0 && user.unreadDays > 0) {
+        const newUnreadDays = Math.max(0, user.unreadDays - processedDays);
         await db.updateUser(user.id, { unreadDays: newUnreadDays, isRead: newUnreadDays === 0 });
-        console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 的未读天数从 ${user.unreadDays} 更新为 ${newUnreadDays} (处理了${daysCount}天)`);
+        console.log(`[自动打卡分析 - ${source}] 用户 ${user.name} 的未读天数从 ${user.unreadDays} 更新为 ${newUnreadDays} (实际处理了${processedDays}天)`);
       }
 
       console.log(`[自动打卡分析 - ${source}] 成功为用户 ${user.name} (${user.id}) 处理了 ${daysCount} 天打卡记录`);
@@ -726,6 +723,11 @@ class EnhancedWhatsAppService {
       // 2. 验证消息是否仍存在
       let deletedCount = 0;
       for (const checkin of recentCheckins) {
+        // 跳过审核记录（source='audit-fix'）
+        if (checkin.source === 'audit-fix') {
+          continue;
+        }
+
         if (!checkin.messageId) {
           continue; // 跳过没有 messageId 的记录（可能是手动打卡）
         }

@@ -848,12 +848,17 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
             for (const issue of issues) {
                 if (issue.type === 'missing_checkin') {
                     try {
-                        await dbModule.createCheckinRecord({
+                        await dbModule.saveCheckinRecord({
                             userId: issue.details.userId,
+                            userName: issue.details.userName || null,
                             date: issue.details.date,
                             whatsappId: issue.details.senderId,
+                            chatId: issue.details.chatId || null,
+                            messageId: issue.details.messageId || null,
+                            content: issue.details.content || '审核修复',
                             source: 'audit-fix',
-                            timestamp: issue.details.timestamp
+                            timestamp: issue.details.timestamp,
+                            autoDetected: false
                         });
                         fixedCount++;
                     } catch (error) {
