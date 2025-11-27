@@ -26,11 +26,50 @@ describe('Local Database', () => {
     expect(users.some(u => u.id === user.id)).toBe(true);
   });
 
-  test('updates user reading status', async () => {
+  test('updates user reading status with decrement logic', async () => {
     const user = await db.addUser({ name: 'User2', isRead: false, unreadDays: 5 });
-    const updated = await db.updateUserReadingStatus(user.id, true);
-    expect(updated.isRead).toBe(true);
-    expect(updated.unreadDays).toBe(0);
+    const dateKey = new Date().toISOString();
+    // 模拟代报告1天读经完成，应该从5天减少到4天
+    await db.updateUserReadingStatus(user.id, dateKey, { is_read: true });
+    const refreshed = await db.getUsers();
+    const target = refreshed.find(entry => entry.id === user.id);
+    // 5天 - 1天 = 4天，仍未读完成
+    expect(target?.isRead).toBe(false);
+    expect(target?.unreadDays).toBe(4);
+  });
+
+  test('multiple day reports should decrement correctly', async () => {
+    const user = await db.addUser({ name: 'User3', isRead: false, unreadDays: 6 });
+    const dateKey1 = new Date().toISOString();
+    const dateKey2 = new Date(Date.now() + 86400000).toISOString(); // 第二天
+    const dateKey3 = new Date(Date.now() + 172800000).toISOString(); // 第三天
+
+    // 模拟连续3天代报告读经完成
+    await db.updateUserReadingStatus(user.id, dateKey1, { is_read: true });
+    await db.updateUserReadingStatus(user.id, dateKey2, { is_read: true });
+    await db.updateUserReadingStatus(user.id, dateKey3, { is_read: true });
+
+    const refreshed = await db.getUsers();
+    const target = refreshed.find(entry => entry.id === user.id);
+    // 6天 - 3天 = 3天，仍未读完成，应该显示红色角标"3"
+    expect(target?.isRead).toBe(false);
+    expect(target?.unreadDays).toBe(3);
+  });
+
+  test('unread days reaches zero should mark as read', async () => {
+    const user = await db.addUser({ name: 'User4', isRead: false, unreadDays: 2 });
+    const dateKey1 = new Date().toISOString();
+    const dateKey2 = new Date(Date.now() + 86400000).toISOString();
+
+    // 模拟2天代报告，应该刚好完成
+    await db.updateUserReadingStatus(user.id, dateKey1, { is_read: true });
+    await db.updateUserReadingStatus(user.id, dateKey2, { is_read: true });
+
+    const refreshed = await db.getUsers();
+    const target = refreshed.find(entry => entry.id === user.id);
+    // 2天 - 2天 = 0天，应该标记为已读
+    expect(target?.isRead).toBe(true);
+    expect(target?.unreadDays).toBe(0);
   });
 
   test('saves and retrieves reading plans', async () => {
