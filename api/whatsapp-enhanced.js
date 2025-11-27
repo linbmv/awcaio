@@ -465,8 +465,9 @@ class EnhancedWhatsAppService {
   async analyzeAndCreateCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
     try {
       const config = await db.getAutoCheckinConfig();
-      if (!skipEnabledCheck && (!config || !config.enabled)) {
-        console.log(`[调试] analyzeAndCreateCheckin - 自动打卡未启用，跳过分析`);
+      // 只有实时消息才检查 enabled，审核/批量补录不检查
+      if (source === '实时' && (!config || !config.enabled)) {
+        console.log(`[调试] analyzeAndCreateCheckin - 自动打卡未启用，跳过实时分析`);
         return;
       }
 

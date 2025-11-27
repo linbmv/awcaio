@@ -397,30 +397,13 @@ const db = {
     }
   },
 
-  // 更新用户读经状态
+  // 更新用户读经状态（不递减 unreadDays，递减由调用方统一处理）
   async updateUserReadingStatus(userId, date, status) {
     try {
       // 简化实现：将状态保存到内存或本地存储
       // 替换冒号为下划线以避免Windows文件系统问题
       const key = `reading-status_${userId}_${date}`;
       await this._writeToFile(key, JSON.stringify(status));
-
-      // 同时更新主用户对象的 isRead 状态
-      if (status.is_read) {
-        // 获取用户当前状态
-        const user = await this.getUserById(userId);
-        if (user) {
-          // 减少未读天数（代报告逻辑）
-          const newUnreadDays = Math.max(0, (user.unreadDays || 1) - 1);
-          const isNowRead = newUnreadDays === 0;
-
-          console.log(`[DB] 更新用户 ${userId} 的主状态：unreadDays ${user.unreadDays} -> ${newUnreadDays}, isRead: ${isNowRead}`);
-          await this.updateUser(userId, {
-            isRead: isNowRead,
-            unreadDays: isNowRead ? 0 : newUnreadDays
-          });
-        }
-      }
 
       return status;
     } catch (error) {
