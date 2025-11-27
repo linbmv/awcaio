@@ -52,10 +52,27 @@ class EnhancedWhatsAppService {
     this.sendQueue = []; // 发送队列
     this.isProcessingQueue = false; // 队列处理标志
     this.readingReportParser = null; // 读经报告解析器
+    // 添加频率限制相关属性
+    this._loadingGroups = false; // 是否正在加载群组
+    this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
+    this._connectionDisabled = false; // 是否禁用连接
+    this._disableUntil = 0; // 禁用连接直到某时间
   }
 
-  // 初始化连接
+  // 初始化连接 - 添加连接禁用检查
   async connect() {
+    // 检查是否被禁用连接
+    const now = Date.now();
+    if (this._connectionDisabled && now < this._disableUntil) {
+      const remainingMinutes = Math.ceil((this._disableUntil - now) / 60000);
+      console.log(`⏸️ WhatsApp连接已禁用，${remainingMinutes}分钟后自动重试`);
+      return;
+    } else if (this._connectionDisabled && now >= this._disableUntil) {
+      console.log('🔄 连接禁用时间已过，重新启用连接');
+      this._connectionDisabled = false;
+      this.retryCount = 0;
+    }
+
     console.log('正在连接到WhatsApp (增强版)...');
 
     // 从数据库加载用户关联信息
@@ -166,15 +183,35 @@ class EnhancedWhatsAppService {
 
           const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
           if (shouldReconnect) {
-            // 智能重连：指数退避策略，针对XML错误使用更长的延迟
+            // 智能重连：指数退避策略，针对不同错误使用不同延迟
             const retryCount = this.retryCount || 0;
             let delay;
 
-            // 如果是XML解析错误，使用更长的重连延迟
-            if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
+            // QR码超时错误，使用更长延迟
+            if (errorMessage.includes('QR refs attempts ended')) {
+              delay = Math.min(300000, 60000 * Math.pow(1.5, retryCount)); // 最大5分钟，起始60秒
+            }
+            // XML解析错误
+            else if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
               delay = Math.min(60000, 10000 * Math.pow(1.5, retryCount)); // 最大60秒，起始10秒
-            } else {
+            }
+            // 其他错误
+            else {
               delay = Math.min(30000, 5000 * Math.pow(1.5, retryCount)); // 最大30秒
+            }
+
+            // 限制最大重试次数，避免无限循环
+            if (retryCount >= 10) {
+              console.log('⚠️ 已达到最大重试次数，禁用连接30分钟以避免频率限制');
+              this.retryCount = 0; // 重置计数
+              this._connectionDisabled = true;
+              this._disableUntil = Date.now() + 1800000; // 30分钟后重试
+              // 添加自动重连调度
+              setTimeout(() => {
+                console.log('🔄 30分钟禁用期已过，尝试重新连接...');
+                this.connect();
+              }, 1800000);
+              return;
             }
 
             console.log(`🔄 将在 ${delay/1000} 秒后重连... (重试次数: ${retryCount + 1}, 原因: ${errorMessage})`);
@@ -182,6 +219,7 @@ class EnhancedWhatsAppService {
             setTimeout(() => this.connect(), delay);
           } else {
             console.log('❌ 账户已登出，需要重新扫描二维码');
+            this.retryCount = 0; // 重置重连计数
           }
         }
       }
@@ -989,9 +1027,24 @@ class EnhancedWhatsAppService {
     stats.lastMentioned = new Date();
   }
 
-  // 加载群组聊天
+  // 加载群组聊天 - 添加频率限制保护
   async loadGroupChats() {
+    // 检查是否正在加载或距离上次加载时间太短
+    const now = Date.now();
+    if (this._loadingGroups) {
+      console.log('⏳ 群组正在加载中，跳过重复请求');
+      return;
+    }
+    // 检查是否在频率限制冷却期内
+    if (this._nextGroupLoadAllowed && now < this._nextGroupLoadAllowed) {
+      const remainingSeconds = Math.ceil((this._nextGroupLoadAllowed - now) / 1000);
+      console.log(`⏳ 频率限制冷却中，${remainingSeconds}秒后可重试`);
+      return;
+    }
+
+    this._loadingGroups = true;
     try {
+      console.log('📥 开始加载群组聊天...');
       const chats = await this.sock.groupFetchAllParticipating();
       console.log(`📚 加载了 ${Object.keys(chats).length} 个群组`);
 
@@ -1006,27 +1059,71 @@ class EnhancedWhatsAppService {
           lastActivity: this.getGroupLastActivity(groupData.id)
         });
       }
+      // 成功后设置1分钟冷却
+      this._nextGroupLoadAllowed = now + 60000;
     } catch (error) {
-      console.error('加载群组失败:', error);
+      if (error.data === 429) {
+        console.warn('⚠️ WhatsApp API频率限制，将在5分钟后重试');
+        // 遇到429错误，设置5分钟冷却期
+        this._nextGroupLoadAllowed = now + 300000;
+      } else {
+        console.error('加载群组失败:', error);
+      }
+    } finally {
+      this._loadingGroups = false;
     }
   }
 
-  // 获取所有群组
+  // 获取所有群组 - 添加频率限制保护
   async getAllGroups() {
     if (!this.isConnected()) return [];
 
+    // 检查频率限制
+    const now = Date.now();
+    if (this._loadingGroups) {
+      console.log('⏳ 群组正在加载中，返回缓存数据');
+      return Array.from(this.groupChats.values());
+    }
+    // 检查是否在频率限制冷却期内
+    if (this._nextGroupLoadAllowed && now < this._nextGroupLoadAllowed) {
+      const remainingSeconds = Math.ceil((this._nextGroupLoadAllowed - now) / 1000);
+      console.log(`⏳ 频率限制冷却中，使用缓存数据（${remainingSeconds}秒后可重试）`);
+      return Array.from(this.groupChats.values());
+    }
+
     try {
+      this._loadingGroups = true;
+      console.log('📥 获取群组列表...');
       const chats = await this.sock.groupFetchAllParticipating();
-      return Object.values(chats).map(group => ({
+      const groups = Object.values(chats).map(group => ({
         id: group.id,
         name: group.subject,
         participantCount: group.participants.length,
         isActive: this.isGroupActive(group.id),
         lastActivity: this.getGroupLastActivity(group.id)
       }));
+
+      // 更新缓存
+      this.groupChats.clear();
+      for (const group of groups) {
+        this.groupChats.set(group.id, group);
+      }
+      // 成功后设置1分钟冷却
+      this._nextGroupLoadAllowed = now + 60000;
+
+      return groups;
     } catch (error) {
-      console.error('获取群组失败:', error);
-      return [];
+      if (error.data === 429) {
+        console.warn('⚠️ WhatsApp API频率限制，使用缓存数据');
+        // 遇到429错误，设置5分钟冷却期
+        this._nextGroupLoadAllowed = now + 300000;
+        return Array.from(this.groupChats.values());
+      } else {
+        console.error('获取群组失败:', error);
+        return Array.from(this.groupChats.values());
+      }
+    } finally {
+      this._loadingGroups = false;
     }
   }
 
