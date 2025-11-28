@@ -744,13 +744,13 @@ app.post('/api/test-cron', requireAdminAuth, async (req, res) => {
 // 审核打卡记录与消息的一致性
 app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
     try {
-        const { days = 7 } = req.body;
-        const { parseMessage, normalizeJid } = await import('./backend/checkin-detector.js');
+        const { days = 7, autoFix = false } = req.body;
+        const { extractCheckinEvents, normalizeJid } = await import('./backend/checkin-detector.js');
 
         // 获取 WhatsApp 消息记录
         const whatsappMessages = await dbModule.getWhatsAppMessages();
 
-        // 获取所有用户
+        // 获取所有用户并构建映射
         const users = await dbModule.getUsers();
         const userMap = new Map();
         users.forEach(u => {
@@ -759,7 +759,7 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
             }
         });
 
-        // 一次性获取所有打卡记录（性能优化）
+        // 获取所有打卡记录并构建索引
         const endDate = new Date();
         const startDate = new Date();
         startDate.setDate(startDate.getDate() - days);
@@ -768,7 +768,6 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
             endDate: endDate.toISOString().split('T')[0]
         });
 
-        // 构建打卡记录索引：userId_date -> checkin
         const checkinIndex = new Map();
         allCheckins.forEach(c => {
             const key = `${c.userId}_${c.date}`;
@@ -784,65 +783,71 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
             hasCheckin: 0
         };
 
-        // 检查每条消息
+        // 使用统一的解析逻辑处理每条消息
         for (const msg of whatsappMessages) {
             stats.totalMessages++;
 
-            // 解析消息
-            const parsed = parseMessage(msg.message);
-            if (!parsed) continue; // 不包含关键词，跳过
+            const messageObj = {
+                id: msg.id,
+                chatId: msg.chatId,
+                from: { id: msg.from?.id, name: msg.from?.name },
+                message: msg.message,
+                timestamp: msg.timestamp
+            };
 
-            stats.messagesWithKeyword++;
+            // 使用统一的事件提取逻辑
+            const events = await extractCheckinEvents(messageObj, {}, dbModule, userMap);
 
-            // 获取消息日期
-            const msgDate = new Date(msg.timestamp).toISOString().split('T')[0];
-
-            // 查找发送者
-            const senderJid = normalizeJid(msg.from?.id);
-            const user = userMap.get(senderJid);
-
-            if (!user) {
-                issues.push({
-                    type: 'user_not_found',
-                    message: '发送者未关联到任何用户',
-                    details: {
-                        sender: msg.from?.name || msg.from?.id,
-                        senderId: msg.from?.id,
-                        date: msgDate,
-                        content: msg.message,
-                        timestamp: msg.timestamp
-                    }
-                });
-                stats.userNotFound++;
-                continue;
+            if (events.length > 0) {
+                stats.messagesWithKeyword++;
             }
 
-            // 检查是否有对应的打卡记录（使用索引）
-            const checkinKey = `${user.id}_${msgDate}`;
-            const hasCheckin = checkinIndex.has(checkinKey);
+            for (const event of events) {
+                if (!event.user) {
+                    issues.push({
+                        type: 'user_not_found',
+                        message: '发送者未关联到任何用户',
+                        details: {
+                            sender: event.senderName || event.senderJid,
+                            senderId: event.senderJid,
+                            extractedUserName: event.parsedUserName,
+                            date: event.date,
+                            content: event.line,
+                            timestamp: event.timestamp
+                        }
+                    });
+                    stats.userNotFound++;
+                    continue;
+                }
 
-            if (!hasCheckin) {
-                issues.push({
-                    type: 'missing_checkin',
-                    message: '用户发送了"读经完成"但没有打卡记录',
-                    details: {
-                        userName: user.name,
-                        userId: user.id,
-                        sender: msg.from?.name || msg.from?.id,
-                        senderId: msg.from?.id,
-                        date: msgDate,
-                        content: msg.message,
-                        timestamp: msg.timestamp
-                    }
-                });
-                stats.missingCheckin++;
-            } else {
-                stats.hasCheckin++;
+                // 检查是否有对应的打卡记录
+                const checkinKey = `${event.user.id}_${event.date}`;
+                const hasCheckin = checkinIndex.has(checkinKey);
+
+                if (!hasCheckin) {
+                    issues.push({
+                        type: 'missing_checkin',
+                        message: '用户发送了"读经完成"但没有打卡记录',
+                        details: {
+                            userName: event.user.name,
+                            userId: event.user.id,
+                            sender: event.senderName || event.senderJid,
+                            senderId: event.senderJid,
+                            chatId: event.chatId,
+                            messageId: event.messageId,
+                            date: event.date,
+                            content: event.line,
+                            timestamp: event.timestamp
+                        }
+                    });
+                    stats.missingCheckin++;
+                } else {
+                    stats.hasCheckin++;
+                }
             }
         }
 
         // 自动修复：为缺失的打卡记录创建记录
-        const { autoFix = false } = req.body;
         let fixedCount = 0;
         if (autoFix) {
             for (const issue of issues) {
@@ -850,16 +855,24 @@ app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
                     try {
                         await dbModule.saveCheckinRecord({
                             userId: issue.details.userId,
-                            userName: issue.details.userName || null,
+                            userName: issue.details.userName,
                             date: issue.details.date,
                             whatsappId: issue.details.senderId,
-                            chatId: issue.details.chatId || null,
-                            messageId: issue.details.messageId || null,
-                            content: issue.details.content || '审核修复',
+                            chatId: issue.details.chatId,
+                            messageId: issue.details.messageId,
+                            content: issue.details.content,
                             source: 'audit-fix',
                             timestamp: issue.details.timestamp,
                             autoDetected: false
                         });
+
+                        await dbModule.updateUserReadingStatus(issue.details.userId, issue.details.date, {
+                            is_read: true,
+                            completed: true,
+                            timestamp: issue.details.timestamp,
+                            source: 'audit-fix'
+                        });
+
                         fixedCount++;
                     } catch (error) {
                         console.error(`创建打卡记录失败:`, error);

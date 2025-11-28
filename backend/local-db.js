@@ -173,7 +173,10 @@ const db = {
       if (!normalizedPhone) {
         return null;
       }
-      return data.users.find(u => u.phone && normalizePhoneValue(u.phone) === normalizedPhone) || null;
+      return data.users.find(u => {
+        const userPhone = u.phone || u.whatsapp_contact_id;
+        return userPhone && normalizePhoneValue(userPhone) === normalizedPhone;
+      }) || null;
     } catch (error) {
       console.error('通过电话号码获取用户失败:', error);
       return null;
