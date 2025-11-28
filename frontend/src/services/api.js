@@ -5,7 +5,7 @@ const REFRESH_TOKEN_KEY = 'appRefreshToken'
 const ROLE_STORAGE_KEY = 'appRole'
 const LEGACY_ACCESS_KEYS = ['adminAccessToken']
 const LEGACY_REFRESH_KEYS = ['adminRefreshToken']
-const SIMPLE_HEADER_FALLBACKS = ['adminSecret']
+// 移除简单header回退，强制使用JWT认证
 
 // 创建axios实例
 // 使用环境变量中的API基础URL
@@ -18,7 +18,7 @@ const api = axios.create({
 });
 
 function resolveAccessToken() {
-  const keys = [ACCESS_TOKEN_KEY, ...LEGACY_ACCESS_KEYS, ...SIMPLE_HEADER_FALLBACKS];
+  const keys = [ACCESS_TOKEN_KEY, ...LEGACY_ACCESS_KEYS];
   for (const key of keys) {
     const value = localStorage.getItem(key);
     if (value) {

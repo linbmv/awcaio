@@ -1,5 +1,5 @@
 // 测试自动打卡递减逻辑
-import { db } from './backend/local-db.js';
+import { db } from './backend/data-store.js';
 
 async function testDecrementLogic() {
   console.log('🧪 开始测试自动打卡递减逻辑...\n');

@@ -2,13 +2,8 @@
 import { verifyToken } from '../auth/jwt.js';
 import { AppError } from '../observability/errors/error-types.js';
 
-const SIMPLE_ADMIN_TOKENS = [
-  process.env.ADMIN_SECRET,
-  process.env.APP_PASSWORD
-].filter(Boolean);
-
 const UNAUTHENTICATED_ERROR = new AppError({
-  message: 'δ��¼',
+  message: '未登录',
   statusCode: 401,
   code: 'UNAUTHENTICATED'
 });
@@ -22,10 +17,6 @@ function extractBearerToken(req) {
 
 function extractTokenFromRequest(req) {
   return extractBearerToken(req) || req.cookies?.accessToken || null;
-}
-
-function isSimpleAdminToken(token) {
-  return SIMPLE_ADMIN_TOKENS.some(t => t && token === t);
 }
 
 function normalizePayload(payload, method = 'jwt') {
@@ -43,20 +34,13 @@ function authenticateToken(token) {
     throw UNAUTHENTICATED_ERROR;
   }
 
-  if (isSimpleAdminToken(token)) {
-    return {
-      role: 'admin',
-      authenticated: true,
-      method: 'simple-token'
-    };
-  }
-
+  // 仅允许通过签名与过期校验的 JWT，彻底移除简单口令旁路
   try {
     const payload = verifyToken(token);
     return normalizePayload(payload);
   } catch (err) {
     throw new AppError({
-      message: '��֤ʧЧ��δ��¼',
+      message: '认证失效或未登录',
       statusCode: 401,
       code: 'UNAUTHENTICATED'
     });
@@ -74,7 +58,7 @@ function createRoleGuard(allowedRoles, { allowCookieFallback = true } = {}) {
 
       if (!allowedRoles.includes(payload.role)) {
         throw new AppError({
-          message: '��Ȩ�޷��ʸ���Դ',
+          message: '��Ȩ�޷��ʸ���Դ',
           statusCode: 403,
           code: 'FORBIDDEN'
         });

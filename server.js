@@ -7,14 +7,22 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { signTokens } from './backend/auth/jwt.js';
+import { validateEnvOrExit } from './config/env-validator.js';
+import { validateBodyCollect, validators as v } from './backend/middleware/validation.js';
+import { buildLoginRateLimiter } from './backend/middleware/rate-limit.js';
+import configDefault from './config/default.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+// 启动前强制校验关键环境变量与口令强度
+validateEnvOrExit();
+console.log('✅ 必需环境变量已就绪: APP_PASSWORD, ADMIN_SECRET, JWT_SECRET');
+
 // 导入模块
-import { db as dbModule } from './backend/local-db.js';
-import { startScheduler } from './backend/backup-manager.js';
+import { db as dbModule, stopLocalDbTasks } from './backend/data-store.js';
+import { startScheduler, stopScheduler as stopBackupScheduler } from './backend/backup-manager.js';
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => {
   const whatsappRoutesModule = await import('./api/whatsapp-api.js');
@@ -71,6 +79,8 @@ import {
 
 // 全局WhatsApp服务实例（使用增强连接管理）
 let whatsappServiceInstance = null;
+let serverInstance = null;
+let shuttingDown = false;
 
 // 初始化WhatsApp服务（使用增强连接管理）
 const initWhatsAppService = async () => {
@@ -80,6 +90,53 @@ const initWhatsAppService = async () => {
     return whatsappServiceInstance;
 };
 
+// 优雅关闭，集中释放资源
+async function gracefulShutdown(reason, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`🛑 接收到 ${reason}，开始优雅关闭...`);
+
+  try {
+    global.messageScheduler?.stop?.();
+  } catch (error) {
+    console.error('停止定时消息调度失败:', error);
+  }
+
+  try {
+    global.autoCheckinService?.stop?.();
+  } catch (error) {
+    console.error('停止自动打卡失败:', error);
+  }
+
+  try {
+    stopBackupScheduler?.();
+  } catch (error) {
+    console.error('停止备份调度失败:', error);
+  }
+
+  try {
+    await disconnectWhatsApp();
+  } catch (error) {
+    console.error('断开 WhatsApp 失败:', error);
+  }
+
+  try {
+    stopLocalDbTasks?.();
+  } catch (error) {
+    console.error('停止本地定时任务失败:', error);
+  }
+
+  if (serverInstance) {
+    await new Promise(resolve => serverInstance.close(resolve));
+  }
+
+  process.exit(exitCode);
+}
+
+['SIGINT', 'SIGTERM'].forEach(signal => {
+  process.once(signal, () => gracefulShutdown(signal, 0));
+});
+
 const app = express();
 app.use(cors());
 // 显式设置UTF-8编码以支持中文
@@ -88,8 +145,8 @@ app.use(express.json({ encoding: 'utf-8' }));
 // 添加Prometheus监控中间件
 app.use(prometheusHttpMetrics);
 
-// WhatsApp 状态 API（公开访问，用于前端检查连接状态）
-app.get('/api/whatsapp/status', async (req, res) => {
+// WhatsApp 状态 API（需要助手权限）
+app.get('/api/whatsapp/status', requireAssistantAuth, async (req, res) => {
     try {
         const service = await initWhatsAppService();
         const isConnected = service.isConnected();
@@ -188,10 +245,12 @@ app.get('/api/users/:id', requireAdminAuth, async (req, res) => {
 });
 
 // 添加用户
-app.post('/api/users', requireAdminAuth, async (req, res) => {
+app.post('/api/users', requireAdminAuth, validateBodyCollect({
+    names: [v.required, v.array]
+}), async (req, res) => {
     try {
         const { names } = req.body;
-        if (!names || !Array.isArray(names) || names.length === 0) {
+        if (names.length === 0) {
             return res.status(400).json({ error: '用户名列表不能为空' });
         }
 
@@ -369,28 +428,13 @@ app.post('/api/statistics-to-channel', requireAssistantAuth, async (req, res) =>
     }
 });
 
-// Token 认证登录
-app.post('/api/auth/login', loginHandler);
+// Token 认证登录(加入速率限制)
+const loginRateLimiter = buildLoginRateLimiter(configDefault.rateLimit?.login);
+app.post('/api/auth/login', loginRateLimiter, loginHandler);
 
 // 验证会话
 app.get('/api/auth/session', requireAssistantAuth, (req, res) => {
     res.json({ authenticated: true, admin: req.admin });
-});
-
-// 密码验证（向后兼容）
-app.post('/api/verify-password', async (req, res) => {
-    try {
-        const { password } = req.body;
-        const correctPassword = process.env.APP_PASSWORD || 'admin123';
-
-        if (password === correctPassword) {
-            res.json({ valid: true });
-        } else {
-            res.status(401).json({ valid: false, error: '密码错误' });
-        }
-    } catch (error) {
-        res.status(500).json({ error: '密码验证失败' });
-    }
 });
 
 // 全局调度器启停
@@ -1106,11 +1150,8 @@ app.get('/api/admin/content', requireAdminAuth, async (req, res) => {
 });
 
 // 定期消息管理 API
-const scheduledMessagesHandler = await import('./api/scheduled-messages.js');
-app.get('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.post('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.put('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.delete('/api/scheduled-messages', scheduledMessagesHandler.default);
+const scheduledMessagesRoutes = await import('./api/scheduled-messages-routes.js');
+app.use('/api/scheduled-messages', scheduledMessagesRoutes.default);
 
 // 即时消息API
 const instantMessageHandler = await import('./api/instant-message.js');
@@ -1133,93 +1174,90 @@ app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
 const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
 
 // 初始化所有组件
-async function initializeComponents() {
-  console.log('🚀 初始化系统组件...');
 
-  // 1. 初始化读经报告解析器
-  try {
+async function initializeComponents() {
+  console.log('?? ???????...');
+
+  const criticalFailures = [];
+  const runCritical = async (name, runner) => {
+    try {
+      await runner();
+    } catch (error) {
+      criticalFailures.push({ name, error });
+      console.error(`?${name} ?????:`, error);
+    }
+  };
+
+  await runCritical('readingReportParser', async () => {
     const ReadingReportParser = await getReadingReportParserModule();
     const readingReportParser = new ReadingReportParser(dbModule);
     await readingReportParser.loadConfig();
     global.readingReportParser = readingReportParser;
-    console.log('✅ 读经报告解析器已初始化');
-  } catch (error) {
-    console.error('❌ 初始化读经报告解析器失败:', error);
-  }
+    console.log('????????????');
+  });
 
-  // 2. 初始化定期消息调度器
-  try {
+  await runCritical('messageScheduler', async () => {
     const MessageScheduler = await getMessageSchedulerModule();
     const messageScheduler = MessageScheduler.getInstance();
-
-    // 设置依赖
     const service = await initWhatsAppService();
     messageScheduler.setDependencies(service, dbModule);
-
-    // 加载配置并启动
     const configPath = path.join(process.cwd(), 'data', 'scheduled-messages.json');
     await messageScheduler.loadConfig(configPath);
     await messageScheduler.start();
-
     global.messageScheduler = messageScheduler;
-    console.log('✅ 定期消息调度器已启动');
-  } catch (error) {
-    console.error('❌ 初始化定期消息调度器失败:', error);
-  }
+    console.log('???????????');
+  });
 
-  // 3. 将解析器注入到 WhatsApp 服务
   try {
     const service = await initWhatsAppService();
     if (service && global.readingReportParser) {
       service.readingReportParser = global.readingReportParser;
-      console.log('✅ 读经报告解析器已注入到 WhatsApp 服务');
+      console.log('????????????WhatsApp??');
     }
   } catch (error) {
-    console.error('❌ 注入读经报告解析器失败:', error);
+    console.error('????????????:', error);
   }
 
-  // 4. 初始化自动打卡服务
-  try {
+  await runCritical('autoCheckinService', async () => {
     const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;
     const service = await initWhatsAppService();
     const autoCheckinService = new AutoCheckinService(dbModule, service);
     await autoCheckinService.start();
     global.autoCheckinService = autoCheckinService;
-    console.log('✅ 自动打卡服务已启动');
-  } catch (error) {
-    console.error('❌ 初始化自动打卡服务失败:', error);
-  }
+    console.log('??????????');
+  });
 
-  // 5. 启动智能调试器调度服务（静默模式，自动运行）
   try {
     const debugScheduler = await getDebugSchedulerModule();
-    debugScheduler.start(); // 默认静默模式，自动根据时段启用/禁用调试
+    debugScheduler.start();
     global.debugScheduler = debugScheduler;
   } catch (error) {
-    console.error('❌ 初始化智能调试器失败:', error);
+    console.error('???????????:', error);
   }
 
-  // 6. 根据环境变量自动连接 WhatsApp（使用增强连接管理）
   if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
     try {
-      console.log('🔗 自动连接 WhatsApp...');
-      await ensureConnected(); // 使用增强连接管理
+      console.log('?? ???? WhatsApp...');
+      await ensureConnected();
     } catch (error) {
-      console.error('❌ 自动连接 WhatsApp 失败:', error);
+      console.error('????? WhatsApp ??:', error);
     }
   }
 
-  // 7. 启动备份调度器
-  try {
+  await runCritical('backupScheduler', async () => {
     startScheduler();
-    console.log('✅ 备份调度器已启动');
-  } catch (error) {
-    console.error('❌ 启动备份调度器失败:', error);
+    console.log('?????????');
+  });
+
+  if (criticalFailures.length) {
+    const detail = criticalFailures.map(item => `${item.name}:${item.error?.message || 'unknown'}`).join('; ');
+    const aggregated = new Error(`???????: ${detail}`);
+    aggregated.causes = criticalFailures;
+    throw aggregated;
   }
 
-  console.log('✅ 系统组件初始化完成');
+  console.log('??????????');
 }
-
 // 设置全局错误处理
 setupGlobalErrorHandlers();
 
@@ -1227,9 +1265,14 @@ setupGlobalErrorHandlers();
 app.use(errorHandler);
 
 if (process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, async () => {
+  serverInstance = app.listen(PORT, async () => {
     console.log(`Server is running on port ${PORT}`);
-    await initializeComponents();
+    try {
+      await initializeComponents();
+    } catch (error) {
+      console.error('关键初始化失败，服务即将退出:', error);
+      await gracefulShutdown('init_failure', 1);
+    }
   });
 } else {
   console.log('Server initialized in test mode');

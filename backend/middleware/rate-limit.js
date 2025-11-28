@@ -1,39 +1,58 @@
 // backend/middleware/rate-limit.js
-import rateLimit from 'express-rate-limit';
+// 轻量内存速率限制,按 IP 计数,支持多窗口
 
-// 登录接口限制：5分钟内最多10次尝试
-export const authLimiter = rateLimit({
-  windowMs: 5 * 60 * 1000, // 5分钟
-  max: 10,
-  message: {
-    error: '尝试过于频繁，请稍后再试',
-    retryAfter: '5分钟'
-  },
-  standardHeaders: true,
-  legacyHeaders: false,
-  skipSuccessfulRequests: false
-});
+const nowMs = () => Date.now();
 
-// API 接口通用限制：15分钟内最多100次请求
-export const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15分钟
-  max: 100,
-  message: {
-    error: 'API 调用过于频繁，请稍后再试',
-    retryAfter: '15分钟'
-  },
-  standardHeaders: true,
-  legacyHeaders: false
-});
+function hit(store, windowMs) {
+  const cutoff = nowMs() - windowMs;
+  return store.filter(ts => ts > cutoff);
+}
 
-// 敏感操作限制：1小时内最多20次
-export const sensitiveLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1小时
-  max: 20,
-  message: {
-    error: '敏感操作过于频繁，请稍后再试',
-    retryAfter: '1小时'
-  },
-  standardHeaders: true,
-  legacyHeaders: false
-});
+function calcRetryAfter(stamps, windowMs, max) {
+  if (stamps.length < max) return 0;
+  const sorted = [...stamps].sort((a, b) => a - b);
+  const oldest = sorted[sorted.length - max];
+  const retryMs = windowMs - (nowMs() - oldest);
+  return retryMs > 0 ? retryMs : 0;
+}
+
+export function buildLoginRateLimiter(config = {}) {
+  const windows = config.windows || [
+    { windowMs: 60 * 1000, max: 5 },
+    { windowMs: 60 * 60 * 1000, max: 20 }
+  ];
+
+  const buckets = windows.map(() => new Map());
+
+  return function loginRateLimiter(req, res, next) {
+    const ip = req.ip || req.connection?.remoteAddress || 'unknown';
+    const now = nowMs();
+
+    let blocked = false;
+    let retryAfterMs = 0;
+
+    windows.forEach((win, idx) => {
+      const bucket = buckets[idx];
+      const history = bucket.get(ip) || [];
+      const recent = hit(history, win.windowMs);
+      recent.push(now);
+      bucket.set(ip, recent);
+
+      if (recent.length > win.max) {
+        blocked = true;
+        retryAfterMs = Math.max(retryAfterMs, calcRetryAfter(recent, win.windowMs, win.max));
+      }
+    });
+
+    if (blocked) {
+      const retryAfter = Math.ceil(retryAfterMs / 1000);
+      res.setHeader('Retry-After', retryAfter);
+      return res.status(429).json({
+        error: '登录过于频繁，请稍后再试',
+        retryAfterSeconds: retryAfter
+      });
+    }
+
+    next();
+  };
+}

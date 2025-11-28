@@ -1,0 +1,89 @@
+// backend/data-store.js
+// 统一 JSON 读写 + 写入串行化 + 原子写入 + 可选内存缓存
+import fs from 'fs/promises';
+import path from 'path';
+
+const writeQueues = new Map();           // filePath -> Promise 链，确保串行
+const cache = new Map();                 // filePath -> { expireAt, value }
+const DEFAULT_TTL_MS = 5_000;            // 复用 local-db 的 5s 缓存策略
+
+const resolvePath = (p) => path.isAbsolute(p) ? p : path.join(process.cwd(), p);
+
+// 内存缓存读
+function getCache(filePath) {
+  const entry = cache.get(filePath);
+  if (entry && entry.expireAt > Date.now()) return entry.value;
+  cache.delete(filePath);
+  return null;
+}
+
+function setCache(filePath, value, ttlMs = DEFAULT_TTL_MS) {
+  cache.set(filePath, { value, expireAt: Date.now() + ttlMs });
+}
+
+export async function readJSON(relPath, { useCache = true, ttlMs = DEFAULT_TTL_MS, defaultValue = null } = {}) {
+  const filePath = resolvePath(relPath);
+  if (useCache) {
+    const cached = getCache(filePath);
+    if (cached !== null) return cached;
+  }
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (useCache) setCache(filePath, parsed, ttlMs);
+    return parsed;
+  } catch (err) {
+    if (useCache) setCache(filePath, defaultValue, ttlMs);
+    return defaultValue;
+  }
+}
+
+// 原子写：先写临时文件，再 rename，保证单文件串行
+export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAULT_TTL_MS } = {}) {
+  const filePath = resolvePath(relPath);
+  const dir = path.dirname(filePath);
+  const tempFile = `${filePath}.tmp`;
+
+  const task = async () => {
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(tempFile, JSON.stringify(data, null, 2), 'utf8');
+    await fs.rename(tempFile, filePath);
+    if (useCache) setCache(filePath, data, ttlMs);
+  };
+
+  // 将写入串行化（同一文件按顺序执行）
+  const prev = writeQueues.get(filePath) || Promise.resolve();
+  const next = prev.then(task).catch((e) => {
+    // 避免链断裂；错误向上抛
+    throw e;
+  });
+  writeQueues.set(filePath, next.finally(() => {
+    if (writeQueues.get(filePath) === next) writeQueues.delete(filePath);
+  }));
+  return next;
+}
+
+// 清理缓存（可选，用于测试或手动刷新）
+export function clearCache(relPath) {
+  if (relPath) {
+    const filePath = resolvePath(relPath);
+    cache.delete(filePath);
+  } else {
+    cache.clear();
+  }
+}
+
+// 兼容导出：对外暴露原 local-db 能力，便于平滑迁移
+import localDbModule from './local-db.js';
+export const { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks } = localDbModule;
+
+export default {
+  readJSON,
+  writeJSON,
+  clearCache,
+  db,
+  upsertUserJid,
+  listUserJids,
+  cleanupOldReadingStatus,
+  stopLocalDbTasks
+};

@@ -1,10 +1,20 @@
 ﻿// backend/routes/auth-login.js
 import { signTokens } from '../auth/jwt.js'
+import { validateEnvOrExit, checkPasswordStrength } from '../../config/env-validator.js'
 
 const ASSISTANT_PASSWORD_SPLIT_REGEX = /[\n,;]/
 
+// 启动时立即校验必需口令，防止弱口令/缺失配置
+validateEnvOrExit()
+
 export function getAdminPasswords() {
-  return [process.env.APP_PASSWORD, process.env.ADMIN_SECRET].filter(Boolean)
+  const passwords = [process.env.APP_PASSWORD, process.env.ADMIN_SECRET].filter(Boolean)
+  passwords.forEach(pwd => {
+    if (!checkPasswordStrength(pwd)) {
+      throw new Error('管理员口令不满足强度要求（至少12位，含大小写、数字、特殊字符）')
+    }
+  })
+  return passwords
 }
 
 export function getAssistantPasswords() {
