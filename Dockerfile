@@ -37,7 +37,7 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
 COPY package.json package-lock.json* ./
-RUN npm install --omit=dev --no-audit --no-fund && \
+RUN npm install --omit=dev --no-audit --no-fund --prefer-offline --maxsockets=1 && \
     npm cache clean --force
 
 # 创建非 root 用户
