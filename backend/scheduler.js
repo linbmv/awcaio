@@ -277,6 +277,9 @@ class MessageScheduler {
       return;
     }
 
+    // 先停止所有现有任务，防止重复
+    this.stop();
+
     for (const message of this.config.messages) {
       if (message.enabled) {
         await this.createJob(message);

@@ -225,6 +225,8 @@ class EnhancedWhatsAppService {
           } else {
             console.log('ℹ️ 账户已登出，需要重新扫描二维码');
             this.retryCount = 0; // 重置重连计数
+            // 立即重连以生成新的二维码
+            setTimeout(() => this.connect(), 2000);
           }
         }
       }
