@@ -55,7 +55,6 @@ export function errorHandler(err, req, res, next) {
   }
 
   // 返回错误响应
-  const statusCode = err.status ?? err.statusCode ?? 500;
   res.status(statusCode).json({
     error: process.env.NODE_ENV === 'production'
       ? '服务器内部错误'

@@ -21,9 +21,15 @@ function extractTokenFromRequest(req) {
 
 function normalizePayload(payload, method = 'jwt') {
   if (!payload) return null;
+  if (!payload.role) {
+    throw new AppError({
+      message: '缺少角色信息',
+      statusCode: 401,
+      code: 'MISSING_ROLE'
+    });
+  }
   return {
     ...payload,
-    role: payload.role || 'admin',
     authenticated: true,
     method
   };
@@ -34,12 +40,21 @@ async function authenticateToken(token) {
     throw UNAUTHENTICATED_ERROR;
   }
 
+  // 检查是否是设备 Token
+  if (token.startsWith('dev_')) {
+    const { verifyDeviceToken } = await import('../routes/device-manager.js');
+    const deviceData = await verifyDeviceToken(token);
+    if (deviceData) {
+      return normalizePayload(deviceData, 'device-token');
+    }
+  }
+
   // 检查是否是永久 API Token
   if (token.startsWith('awc_')) {
     const { verifyApiToken } = await import('../routes/api-token.js');
     const apiTokenData = await verifyApiToken(token);
     if (apiTokenData) {
-      return normalizePayload({ role: 'admin', ...apiTokenData }, 'api-token');
+      return normalizePayload(apiTokenData, 'api-token');
     }
   }
 
@@ -67,7 +82,7 @@ function createRoleGuard(allowedRoles, { allowCookieFallback = true } = {}) {
 
       if (!allowedRoles.includes(payload.role)) {
         throw new AppError({
-          message: '��Ȩ�޷��ʸ���Դ',
+          message: '无权限访问该资源',
           statusCode: 403,
           code: 'FORBIDDEN'
         });

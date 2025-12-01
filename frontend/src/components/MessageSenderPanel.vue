@@ -267,8 +267,10 @@
         <div class="phone-list">
           <div v-for="c in contacts" :key="c.jid" class="phone-item">
             <div class="contact-info">
-              <strong>{{ c.notify || c.name || c.waid }}</strong>
-              <small class="jid-display">{{ c.jid }}</small>
+              <div class="contact-name">
+                <strong>{{ c.notify || c.pushname || c.name || c.waid || c.jid.split('@')[0] }}</strong>
+                <small class="jid-display">({{ c.jid }})</small>
+              </div>
             </div>
             <div class="phone-input-group">
               <input
@@ -1483,9 +1485,12 @@ const clearAll = () => { selectedGroupIds.value = []; };
 
 .contact-info {
   flex: 1;
+}
+
+.contact-name {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .contact-info strong {
@@ -1495,7 +1500,7 @@ const clearAll = () => { selectedGroupIds.value = []; };
 
 .jid-display {
   color: #999;
-  font-size: 12px;
+  font-size: 11px;
   font-family: monospace;
 }
 

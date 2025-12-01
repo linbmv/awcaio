@@ -138,65 +138,35 @@
         </ul>
       </section>
 
-      <!-- 打卡记录列表 -->
-      <section class="records-section">
-        <div class="section-header">
-          <h3>📝 打卡记录</h3>
-          <small v-if="recordsLoading">加载中...</small>
-        </div>
-        <div v-if="recordsError" class="error">{{ recordsError }}</div>
-        <div v-if="!records.length && !recordsLoading" class="empty">暂无打卡记录</div>
-        <div class="records-table-container">
-          <table class="records-table">
-            <thead>
-              <tr>
-                <th>用户ID</th>
-                <th>用户名</th>
-                <th>WhatsApp ID</th>
-                <th>日期</th>
-                <th>来源</th>
-                <th>锁定状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="record in records" :key="`${record.userId}-${record.date}`">
-                <td>{{ record.userId }}</td>
-                <td>{{ getUserName(record) }}</td>
-                <td class="jid">{{ record.whatsappId }}</td>
-                <td>{{ record.date }}</td>
-                <td>
-                  <span class="source-badge" :class="getSourceLabel(record)">
-                    {{ getSourceLabel(record) }}
-                  </span>
-                </td>
-                <td>
-                  <button
-                    @click="toggleRecordLock(record)"
-                    class="lock-btn"
-                    :class="{ locked: record.locked }"
-                    :title="record.locked ? '点击解锁' : '点击锁定'"
-                  >
-                    {{ record.locked ? '🔒' : '🔓' }}
-                  </button>
-                </td>
-                <td>
-                  <button
-                    v-if="record.whatsappId"
-                    @click="associateUser(record)"
-                    class="associate-btn"
-                    :class="{ associated: isUserAssociated(record) }"
-                    :disabled="isUserAssociated(record)"
-                  >
-                    {{ isUserAssociated(record) ? '已关联' : '关联' }}
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
     </main>
+
+    <!-- 设备管理 -->
+    <section class="device-section">
+      <h3>🔐 设备管理</h3>
+      <div v-if="devicesLoading" class="loading">加载中...</div>
+      <div v-else-if="devicesError" class="error">{{ devicesError }}</div>
+      <div v-else class="device-list">
+        <div v-for="device in devices" :key="device.id" class="device-item">
+          <div class="device-info">
+            <div class="device-name">
+              <strong>{{ device.name }}</strong>
+              <span v-if="device.trusted" class="badge trusted">✓ 已信任</span>
+            </div>
+            <div class="device-details">
+              <span>{{ device.deviceType }} · {{ device.browser }}</span>
+              <span>IP: {{ device.ip }}</span>
+              <span>{{ formatDeviceTime(device.lastSeen) }}</span>
+            </div>
+          </div>
+          <div class="device-actions">
+            <button v-if="!device.trusted" @click="trustDevice(device.id)" class="trust-btn">信任</button>
+            <button v-if="device.trusted" @click="revokeDevice(device.id)" class="revoke-btn">撤销</button>
+            <button @click="deleteDevice(device.id)" class="delete-btn">删除</button>
+          </div>
+        </div>
+        <div v-if="!devices.length" class="empty">暂无登录设备</div>
+      </div>
+    </section>
 
     <!-- 用户关联模态框 -->
     <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
@@ -280,6 +250,11 @@ const showAuditModal = ref(false);
 const auditLoading = ref(false);
 const auditResult = ref(null);
 const fixLoading = ref(false);
+
+// 设备管理相关
+const devices = ref([]);
+const devicesLoading = ref(false);
+const devicesError = ref('');
 
 const canQuery = computed(() => !!selectedGroupId.value);
 
@@ -879,12 +854,20 @@ async function loadRecords() {
   try {
     const params = new URLSearchParams();
     if (selectedGroupId.value) params.set('chatId', selectedGroupId.value);
-    params.set('sourceType', 'manual');
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`);
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
-    // 初始化锁定状态
-    const recordsWithLock = Array.isArray(data?.records) ? data.records.map(r => ({ ...r, locked: r.locked || false })) : [];
+
+    // 计算昨天和今天的日期
+    const today = new Date().toISOString().split('T')[0];
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+    // 过滤只保留昨天和今天的记录
+    const recordsWithLock = Array.isArray(data?.records)
+      ? data.records
+          .filter(r => r.date === today || r.date === yesterday)
+          .map(r => ({ ...r, locked: r.locked || false }))
+      : [];
     records.value = recordsWithLock;
   } catch (e) {
     recordsError.value = e.message || '加载记录失败';
@@ -1090,10 +1073,86 @@ function closeKeywordsModal() {
   showKeywordsModal.value = false;
 }
 
+// 设备管理函数
+async function loadDevices() {
+  devicesLoading.value = true;
+  devicesError.value = '';
+  try {
+    const res = await fetch(`${baseURL}/auth/devices`, {
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('加载失败');
+    const data = await res.json();
+    devices.value = data.devices || [];
+  } catch (err) {
+    devicesError.value = err.message;
+  } finally {
+    devicesLoading.value = false;
+  }
+}
+
+async function trustDevice(id) {
+  try {
+    const res = await fetch(`${baseURL}/auth/devices/${id}/trust`, {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('操作失败');
+    await loadDevices();
+  } catch (err) {
+    alert('信任设备失败: ' + err.message);
+  }
+}
+
+async function revokeDevice(id) {
+  if (!confirm('确定要撤销此设备的信任吗？')) return;
+  try {
+    const res = await fetch(`${baseURL}/auth/devices/${id}/revoke`, {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('操作失败');
+    await loadDevices();
+  } catch (err) {
+    alert('撤销失败: ' + err.message);
+  }
+}
+
+async function deleteDevice(id) {
+  if (!confirm('确定要删除此设备吗？')) return;
+  try {
+    const res = await fetch(`${baseURL}/auth/devices/${id}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('操作失败');
+    await loadDevices();
+  } catch (err) {
+    alert('删除失败: ' + err.message);
+  }
+}
+
+function formatDeviceTime(isoString) {
+  if (!isoString) return '未知';
+  const date = new Date(isoString);
+  const now = new Date();
+  const diff = now - date;
+  const minutes = Math.floor(diff / 60000);
+  const hours = Math.floor(diff / 3600000);
+  const days = Math.floor(diff / 86400000);
+
+  if (minutes < 1) return '刚刚';
+  if (minutes < 60) return `${minutes}分钟前`;
+  if (hours < 24) return `${hours}小时前`;
+  if (days < 7) return `${days}天前`;
+  return date.toLocaleDateString('zh-CN');
+}
+
 onMounted(async () => {
   await loadUsers(); // 先加载用户列表
   await loadGroups();
   await loadKeywords(); // 加载关键词
+  await loadDevices(); // 加载设备列表
   if (canQuery.value) {
     await checkAndRefresh(); // 检查并加载自动统计结果
     await loadRecords(); // 加载打卡记录
@@ -2110,5 +2169,115 @@ button:disabled {
   .keywords-modal {
     width: 90vw;
   }
+}
+
+/* 设备管理样式 */
+.device-section {
+  margin-top: 30px;
+  padding: 20px;
+  background: #f9f9f9;
+  border-radius: 8px;
+}
+
+.device-section h3 {
+  margin-bottom: 15px;
+  color: #2c3e50;
+}
+
+.device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.device-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px;
+  background: white;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+}
+
+.device-info {
+  flex: 1;
+}
+
+.device-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.device-name strong {
+  font-size: 15px;
+}
+
+.badge {
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: normal;
+}
+
+.badge.trusted {
+  background: #4caf50;
+  color: white;
+}
+
+.device-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: #666;
+}
+
+.device-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.device-actions button {
+  padding: 5px 10px;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.trust-btn {
+  background: #4caf50;
+  color: white;
+}
+
+.trust-btn:hover {
+  background: #45a049;
+}
+
+.revoke-btn {
+  background: #ff9800;
+  color: white;
+}
+
+.revoke-btn:hover {
+  background: #e68900;
+}
+
+.delete-btn {
+  background: #f44336;
+  color: white;
+}
+
+.delete-btn:hover {
+  background: #da190b;
+}
+
+.device-section .empty {
+  text-align: center;
+  padding: 30px;
+  color: #999;
 }
 </style>

@@ -7,10 +7,16 @@ const TOKENS_FILE = 'data/api-tokens.json';
 // 生成永久 API Token
 export async function generateApiToken(req, res) {
   try {
-    const { name, permissions = ['read', 'write'] } = req.body;
+    const { name, permissions = ['read', 'write'], role = 'assistant' } = req.body;
 
     if (!name) {
       return res.status(400).json({ error: '请提供 token 名称' });
+    }
+
+    // 验证角色有效性
+    const validRoles = ['admin', 'assistant'];
+    if (!validRoles.includes(role)) {
+      return res.status(400).json({ error: '无效的角色，仅支持: admin, assistant' });
     }
 
     // 生成随机 token
@@ -25,12 +31,15 @@ export async function generateApiToken(req, res) {
       tokens = [];
     }
 
-    // 添加新 token
+    // 添加新 token（1年过期）
+    const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     const newToken = {
       id: crypto.randomUUID(),
       name,
       token,
       permissions,
+      role, // 保存角色
+      expiresAt, // 1年过期时间
       createdAt: new Date().toISOString(),
       lastUsed: null
     };
@@ -62,6 +71,16 @@ export async function verifyApiToken(token) {
     const found = tokens.find(t => t.token === token);
     if (!found) return null;
 
+    // 检查是否过期（必须有有效的过期时间）
+    if (!found.expiresAt) return null;
+    const expiresDate = new Date(found.expiresAt);
+    if (Number.isNaN(expiresDate.getTime()) || expiresDate < new Date()) {
+      return null;
+    }
+
+    // 检查角色是否存在（拒绝缺失角色）
+    if (!found.role) return null;
+
     // 更新最后使用时间
     found.lastUsed = new Date().toISOString();
     await writeJSON(TOKENS_FILE, { tokens });
@@ -69,7 +88,8 @@ export async function verifyApiToken(token) {
     return {
       id: found.id,
       name: found.name,
-      permissions: found.permissions
+      permissions: found.permissions,
+      role: found.role
     };
   } catch {
     return null;

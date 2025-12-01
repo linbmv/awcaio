@@ -37,7 +37,7 @@ export function resolveRoleByPassword(password) {
   return null
 }
 
-export function loginHandler(req, res) {
+export async function loginHandler(req, res) {
   try {
     const { password } = req.body || {}
     const adminPasswords = getAdminPasswords()
@@ -52,6 +52,23 @@ export function loginHandler(req, res) {
       return res.status(401).json({ valid: false, error: '密码错误' })
     }
 
+    // 注册设备
+    const { registerDevice } = await import('./device-manager.js')
+    const deviceInfo = await registerDevice(req, role)
+
+    // 如果设备已被信任，返回长期 Token
+    if (deviceInfo.trusted && deviceInfo.longTermToken) {
+      return res.json({
+        valid: true,
+        role,
+        accessToken: deviceInfo.longTermToken,
+        refreshToken: deviceInfo.longTermToken,
+        expiresIn: 'never',
+        deviceTrusted: true
+      })
+    }
+
+    // 否则返回普通 JWT Token
     const { accessToken, refreshToken } = signTokens({
       role,
       method: role === 'admin' ? 'password' : 'assistant-password',
@@ -63,7 +80,9 @@ export function loginHandler(req, res) {
       role,
       accessToken,
       refreshToken,
-      expiresIn: process.env.JWT_ACCESS_TTL || '15m'
+      expiresIn: process.env.JWT_ACCESS_TTL || '15m',
+      deviceTrusted: false,
+      deviceId: deviceInfo.deviceId
     })
   } catch (error) {
     console.error('登录失败:', error)
