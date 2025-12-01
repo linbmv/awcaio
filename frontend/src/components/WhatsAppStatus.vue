@@ -36,6 +36,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import QRCode from 'qrcode';
+import { getAuthHeaders } from '../services/api';
 
 const isConnected = ref(false);
 const showQRModal = ref(false);
@@ -64,7 +65,9 @@ const MAX_RESET_ATTEMPTS = 3;
 const loadQRCode = async () => {
   try {
     const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const response = await fetch(`${baseURL}/whatsapp/qr`);
+    const response = await fetch(`${baseURL}/whatsapp/qr`, {
+      headers: getAuthHeaders()
+    });
     const result = await response.json();
 
     if (result.hasQR && result.qrCode) {
@@ -91,10 +94,9 @@ const loadQRCode = async () => {
 const resetAndReconnect = async () => {
   try {
     const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const response = await fetch(`${baseURL}/whatsapp/reset`, {
       method: 'POST',
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
 
     if (response.ok) {
@@ -112,7 +114,9 @@ const resetAndReconnect = async () => {
 const checkStatus = async () => {
   try {
     const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const response = await fetch(`${baseURL}/whatsapp/status`);
+    const response = await fetch(`${baseURL}/whatsapp/status`, {
+      headers: getAuthHeaders()
+    });
     const result = await response.json();
     isConnected.value = result.connected;
 
