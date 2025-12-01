@@ -46,6 +46,7 @@
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
+import { getAuthHeaders } from '../services/api';
 
 export default {
   name: 'WhatsAppPanel',
@@ -81,7 +82,9 @@ export default {
       try {
         // 检查服务连接状态
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/status`);
+        const response = await fetch(`${baseURL}/whatsapp/status`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         isConnected.value = result.connected;
@@ -113,7 +116,9 @@ export default {
     const loadQRCode = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/qr`);
+        const response = await fetch(`${baseURL}/whatsapp/qr`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         if (result.hasQR && result.qrCode) {
@@ -228,7 +233,9 @@ export default {
     const loadStatistics = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/statistics`);
+        const response = await fetch(`${baseURL}/whatsapp/statistics`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
         statistics.value = result;
       } catch (error) {
@@ -246,7 +253,9 @@ export default {
         if (selectedHistoryGroupId.value) {
           params.append('groupId', selectedHistoryGroupId.value);
         }
-        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`);
+        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
         messageHistory.value = result.messages || [];
       } catch (error) {
@@ -350,7 +359,9 @@ export default {
       statusCheckInterval = setInterval(async () => {
         try {
           const baseURL = import.meta.env.VITE_API_BASE || '/api';
-          const response = await fetch(`${baseURL}/whatsapp/status`);
+          const response = await fetch(`${baseURL}/whatsapp/status`, {
+            headers: getAuthHeaders()
+          });
           const result = await response.json();
 
           if (result.connected !== isConnected.value) {
@@ -396,7 +407,9 @@ export default {
       // 检查连接状态
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/status`);
+        const response = await fetch(`${baseURL}/whatsapp/status`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         if (result.connected) {
