@@ -437,6 +437,12 @@ app.get('/api/auth/session', requireAssistantAuth, (req, res) => {
     res.json({ authenticated: true, admin: req.admin });
 });
 
+// API Token 管理
+import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
+app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
+app.get('/api/auth/tokens', requireAdminAuth, listApiTokens);
+app.delete('/api/auth/tokens/:id', requireAdminAuth, deleteApiToken);
+
 // 全局调度器启停
 app.post('/api/scheduler/start', requireAdminAuth, async (req, res) => {
     try {

@@ -29,12 +29,21 @@ function normalizePayload(payload, method = 'jwt') {
   };
 }
 
-function authenticateToken(token) {
+async function authenticateToken(token) {
   if (!token) {
     throw UNAUTHENTICATED_ERROR;
   }
 
-  // 仅允许通过签名与过期校验的 JWT，彻底移除简单口令旁路
+  // 检查是否是永久 API Token
+  if (token.startsWith('awc_')) {
+    const { verifyApiToken } = await import('../routes/api-token.js');
+    const apiTokenData = await verifyApiToken(token);
+    if (apiTokenData) {
+      return normalizePayload({ role: 'admin', ...apiTokenData }, 'api-token');
+    }
+  }
+
+  // JWT 验证
   try {
     const payload = verifyToken(token);
     return normalizePayload(payload);
@@ -48,13 +57,13 @@ function authenticateToken(token) {
 }
 
 function createRoleGuard(allowedRoles, { allowCookieFallback = true } = {}) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     try {
       const token = allowCookieFallback
         ? extractTokenFromRequest(req)
         : extractBearerToken(req);
 
-      const payload = authenticateToken(token);
+      const payload = await authenticateToken(token);
 
       if (!allowedRoles.includes(payload.role)) {
         throw new AppError({

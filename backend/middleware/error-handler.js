@@ -19,8 +19,11 @@ function sanitizeUrl(url) {
  * 全局错误处理中间件
  */
 export function errorHandler(err, req, res, next) {
-  // 记录错误
-  logger.error('未捕获的错误:', {
+  // 401 认证错误使用 debug 级别，其他错误使用 error 级别
+  const statusCode = err.status ?? err.statusCode ?? 500;
+  const logLevel = statusCode === 401 ? 'debug' : 'error';
+
+  logger[logLevel]('未捕获的错误:', {
     error: err.message,
     stack: err.stack,
     url: req.url,
