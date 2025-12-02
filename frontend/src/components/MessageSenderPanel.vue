@@ -376,8 +376,40 @@ async function loadContacts() {
       headers: getAuthHeaders()
     });
     const data = await res.json();
-    contacts.value = data.contacts || [];
     groups.value = data.groups || [];
+
+    // 从消息记录中提取联系人信息
+    const msgRes = await fetch(`${baseURL}/whatsapp/message-history?limit=1000`, {
+      headers: getAuthHeaders()
+    });
+    const msgData = await msgRes.json();
+
+    // 构建联系人映射
+    const contactMap = new Map();
+    (data.contacts || []).forEach(c => contactMap.set(c.jid, c));
+
+    // 从消息中更新联系人名称
+    (msgData.messages || []).forEach(msg => {
+      if (msg.from && msg.senderName) {
+        const contact = contactMap.get(msg.from);
+        if (contact) {
+          contact.notify = msg.senderName;
+          contact.pushname = msg.senderName;
+          contact.name = msg.senderName;
+        } else {
+          contactMap.set(msg.from, {
+            jid: msg.from,
+            id: msg.from,
+            name: msg.senderName,
+            notify: msg.senderName,
+            pushname: msg.senderName,
+            waid: msg.from.split('@')[0]
+          });
+        }
+      }
+    });
+
+    contacts.value = Array.from(contactMap.values());
 
     // 加载已保存的手机号
     loadPhoneNumbers();

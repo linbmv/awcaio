@@ -164,22 +164,7 @@ app.get('/api/whatsapp/status', requireAssistantAuth, async (req, res) => {
     }
 });
 
-app.get('/api/whatsapp/contacts', requireAdminAuth, async (req, res) => {
-    try {
-        const fs = await import('fs/promises');
-        const path = await import('path');
-        const contactsFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
-
-        try {
-            const data = await fs.readFile(contactsFile, 'utf-8');
-            res.json(JSON.parse(data));
-        } catch (error) {
-            res.json({ groups: [], lastUpdate: null, message: '暂无数据，请先连接 WhatsApp' });
-        }
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
-});
+// 删除重复路由，统一使用 api/whatsapp-api.js 中的实时获取逻辑
 
 app.post('/api/whatsapp/connect', requireAdminAuth, async (req, res) => {
     try {
@@ -442,6 +427,14 @@ import { generateApiToken, listApiTokens, deleteApiToken } from './backend/route
 app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
 app.get('/api/auth/tokens', requireAdminAuth, listApiTokens);
 app.delete('/api/auth/tokens/:id', requireAdminAuth, deleteApiToken);
+
+// 设备管理
+import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
+app.get('/api/auth/devices', requireAdminAuth, listDevices);
+app.post('/api/auth/devices/:id/trust', requireAdminAuth, trustDevice);
+app.post('/api/auth/devices/:id/revoke', requireAdminAuth, revokeDevice);
+app.delete('/api/auth/devices/:id', requireAdminAuth, deleteDevice);
+app.put('/api/auth/devices/:id/name', requireAdminAuth, renameDevice);
 
 // 全局调度器启停
 app.post('/api/scheduler/start', requireAdminAuth, async (req, res) => {
