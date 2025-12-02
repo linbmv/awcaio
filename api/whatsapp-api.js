@@ -451,7 +451,19 @@ router.get('/message-history', async (req, res) => {
   try {
     const { limit = 100, groupId } = req.query;
 
-    const history = enhancedWhatsAppService.messageHistory || [];
+    // 优先从持久化文件读取
+    let history = [];
+    try {
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      const messagesFile = path.join(process.cwd(), 'data', 'whatsapp-messages.json');
+      const data = await fs.readFile(messagesFile, 'utf-8');
+      const cache = JSON.parse(data);
+      history = cache.messages || [];
+    } catch (fileError) {
+      // 文件不存在时回退到内存
+      history = enhancedWhatsAppService.messageHistory || [];
+    }
     let filtered = history;
 
     // 如果指定了群组ID，只返回该群组的消息
