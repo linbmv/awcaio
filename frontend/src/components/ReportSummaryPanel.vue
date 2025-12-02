@@ -290,9 +290,8 @@ const users = ref([]);
 // 加载用户列表
 async function loadUsers() {
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/users`, {
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
     if (res.ok) {
       users.value = await res.json();
@@ -467,9 +466,8 @@ onBeforeUnmount(() => {
 
 async function loadContacts() {
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
     const result = await res.json();
     contacts.value = result.contacts || [];
@@ -494,7 +492,7 @@ async function linkUser(userId, whatsappContactId) {
     }
     const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         readingUserId: userId,
         whatsappId: whatsappContactId
@@ -520,7 +518,7 @@ async function unlinkUser(userId) {
   try {
     const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         readingUserId: userId
       })
@@ -629,7 +627,7 @@ async function associateUser(record) {
       try {
         const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
           method: 'DELETE', // 修正：使用 DELETE 方法
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify({
             readingUserId: associatedUser.id
           })
@@ -763,7 +761,7 @@ async function associateUser(record) {
       // 调用API关联用户
       const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({
           readingUserId: user.id,
           whatsappId: record.whatsappId
@@ -810,9 +808,8 @@ async function associateUser(record) {
 // 加载群组列表
 async function loadGroups() {
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-      headers: { 'Authorization': `Bearer ${token}` }
+      headers: getAuthHeaders()
     });
     const data = await res.json();
     groups.value = data.groups || [];
@@ -830,12 +827,11 @@ async function loadMessages() {
   messagesError.value = '';
   messagesLoading.value = true;
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const params = new URLSearchParams({
       chatId: selectedGroupId.value
     });
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/messages?${params}`, {
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
@@ -854,7 +850,9 @@ async function loadRecords() {
   try {
     const params = new URLSearchParams();
     if (selectedGroupId.value) params.set('chatId', selectedGroupId.value);
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`);
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`, {
+      headers: getAuthHeaders()
+    });
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
 
@@ -885,12 +883,11 @@ async function triggerStatistics() {
     if (!finalGroupId) {
       throw new Error('请先选择群组或配置默认群组ID');
     }
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/statistics-to-channel`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        ...getAuthHeaders()
       },
       body: JSON.stringify({ groupId: finalGroupId })
     });
@@ -926,7 +923,7 @@ async function toggleRecordLock(record) {
     // 发送API请求更新服务器上的锁定状态
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/toggle-lock`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         groupId: selectedGroupId.value,
         whatsappId: record.whatsappId,
@@ -964,7 +961,9 @@ async function loadAutoRecords() {
     const params = new URLSearchParams();
     if (selectedGroupId.value) params.set('chatId', selectedGroupId.value);
     params.set('sourceType', 'auto');
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`);
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`, {
+      headers: getAuthHeaders()
+    });
     if (!res.ok) throw new Error('加载失败');
     const data = await res.json();
     // 初始化锁定状态
@@ -1010,9 +1009,8 @@ async function loadKeywords() {
   ];
 
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/reading-report-config`, {
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
     if (!res.ok) {
       throw new Error('加载关键词失败');
@@ -1041,7 +1039,6 @@ function removeKeyword(idx) {
 async function saveKeywords() {
   try {
     const filtered = editingKeywords.value.filter(k => k.trim());
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
 
     // 合并现有配置，只更新 keywords 字段
     const updatedConfig = {
@@ -1053,7 +1050,7 @@ async function saveKeywords() {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
-        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+        ...getAuthHeaders()
       },
       body: JSON.stringify(updatedConfig)
     });
