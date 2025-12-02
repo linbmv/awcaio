@@ -250,7 +250,7 @@ router.get('/contacts', requireAdminAuth, async (req, res) => {
     // 在线模式：获取实时联系人和群组
     if (enhancedWhatsAppService.isConnected()) {
       const contacts = await enhancedWhatsAppService.getContacts();
-      const groups = await enhancedWhatsAppService.getGroups();
+      const groups = await enhancedWhatsAppService.getAllGroups();
       return res.json({ contacts, groups, source: 'live' });
     }
 
