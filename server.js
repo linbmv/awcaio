@@ -185,6 +185,17 @@ app.post('/api/whatsapp/connect', requireAdminAuth, async (req, res) => {
     }
 });
 
+app.post('/api/whatsapp/logout', requireAdminAuth, async (req, res) => {
+    try {
+        const service = await initWhatsAppService();
+        await service.logout();
+        whatsappConnectionStatus.set(0);
+        res.json({ success: true, message: '已断开连接' });
+    } catch (error) {
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 // 使用WhatsApp API路由
 app.use('/api/whatsapp', whatsappRoutes);
 

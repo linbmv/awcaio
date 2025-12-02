@@ -16,8 +16,8 @@
           更新于: {{ formatDate(cacheInfo.lastUpdate) }}
         </span>
       </div>
-      <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
-        🔗 连接 WhatsApp
+      <button @click="handleConnectionToggle" class="connect-btn" :class="{ 'disconnect-btn': isConnected }">
+        {{ isConnected ? '🔌 断开连接' : '🔗 连接 WhatsApp' }}
       </button>
     </div>
 
@@ -266,6 +266,36 @@ export default {
       await connectWhatsApp();
     };
 
+    // 处理连接/断开切换
+    const handleConnectionToggle = async () => {
+      if (isConnected.value) {
+        // 已连接，询问是否断开
+        const confirmed = confirm('确定要断开WhatsApp连接吗？这将删除认证文件。');
+        if (!confirmed) return;
+
+        try {
+          const baseURL = import.meta.env.VITE_API_BASE || '/api';
+          const response = await fetch(`${baseURL}/whatsapp/logout`, {
+            method: 'POST',
+            headers: getAuthHeaders()
+          });
+
+          if (response.ok) {
+            isConnected.value = false;
+            alert('已断开连接');
+          } else {
+            alert('断开失败');
+          }
+        } catch (error) {
+          console.error('断开连接失败:', error);
+          alert('断开连接失败');
+        }
+      } else {
+        // 未连接，显示二维码
+        await connectWhatsApp();
+      }
+    };
+
     // 重置连接并重新扫码
     const resetAndReconnect = async () => {
       try {
@@ -284,9 +314,7 @@ export default {
         if (response.ok) {
           const result = await response.json();
           alert(result.message || '连接已重置');
-          // 重新加载二维码
           await loadQRCode();
-          // 重新开始状态检查
           startStatusCheck();
         } else {
           const error = await response.json();
@@ -456,6 +484,7 @@ export default {
       connectionStatus,
       connectionText,
       connectWhatsApp,
+      handleConnectionToggle,
       refreshConnection,
       resetAndReconnect,
       loadMessageHistory,
@@ -540,6 +569,14 @@ h2 {
 
 .connect-btn:hover {
   background: #0056b3;
+}
+
+.disconnect-btn {
+  background: #dc3545;
+}
+
+.disconnect-btn:hover {
+  background: #c82333;
 }
 
 /* 二维码区域 */
