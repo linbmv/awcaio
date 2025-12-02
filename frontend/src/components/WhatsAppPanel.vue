@@ -80,8 +80,21 @@ export default {
     // 方法
     const connectWhatsApp = async () => {
       try {
-        // 检查服务连接状态
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
+
+        // 先调用 connect API 启动连接
+        const connectRes = await fetch(`${baseURL}/whatsapp/connect`, {
+          method: 'POST',
+          headers: getAuthHeaders()
+        });
+
+        if (!connectRes.ok) {
+          console.error('启动连接失败:', connectRes.status);
+          alert('启动 WhatsApp 连接失败，请检查服务状态');
+          return;
+        }
+
+        // 检查服务连接状态
         const response = await fetch(`${baseURL}/whatsapp/status`, {
           headers: getAuthHeaders()
         });

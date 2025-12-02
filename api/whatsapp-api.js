@@ -458,11 +458,19 @@ router.get('/message-history', async (req, res) => {
       const path = await import('path');
       const messagesFile = path.join(process.cwd(), 'data', 'whatsapp-messages.json');
       const data = await fs.readFile(messagesFile, 'utf-8');
-      const cache = JSON.parse(data);
-      history = cache.messages || [];
+      const parsed = JSON.parse(data);
+      // 文件直接存储为数组，不是 {messages: [...]}
+      if (Array.isArray(parsed)) {
+        history = parsed;
+      } else if (parsed.messages && Array.isArray(parsed.messages)) {
+        history = parsed.messages;
+      } else {
+        history = [];
+      }
     } catch (fileError) {
       // 文件不存在时回退到内存
-      history = enhancedWhatsAppService.messageHistory || [];
+      const memoryHistory = enhancedWhatsAppService.messageHistory || [];
+      history = Array.isArray(memoryHistory) ? memoryHistory : [];
     }
     let filtered = history;
 

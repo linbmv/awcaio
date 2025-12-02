@@ -145,25 +145,6 @@ app.use(express.json({ encoding: 'utf-8' }));
 // 添加Prometheus监控中间件
 app.use(prometheusHttpMetrics);
 
-// WhatsApp 状态 API（需要助手权限）
-app.get('/api/whatsapp/status', requireAssistantAuth, async (req, res) => {
-    try {
-        const service = await initWhatsAppService();
-        const isConnected = service.isConnected();
-
-        // 更新Prometheus指标
-        whatsappConnectionStatus.set(isConnected ? 1 : 0);
-
-        res.json({
-            connected: isConnected,
-            queueLength: service.sendQueue?.length || 0
-        });
-    } catch (error) {
-        whatsappConnectionStatus.set(0);
-        res.json({ connected: false, error: error.message });
-    }
-});
-
 // 删除重复路由，统一使用 api/whatsapp-api.js 中的实时获取逻辑
 
 app.post('/api/whatsapp/contacts', requireAdminAuth, async (req, res) => {

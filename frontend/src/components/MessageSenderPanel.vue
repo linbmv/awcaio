@@ -375,6 +375,10 @@ async function loadContacts() {
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
       headers: getAuthHeaders()
     });
+    if (!res.ok) {
+      console.error('加载联系人失败:', res.status);
+      return;
+    }
     const data = await res.json();
     groups.value = data.groups || [];
 
@@ -382,6 +386,12 @@ async function loadContacts() {
     const msgRes = await fetch(`${baseURL}/whatsapp/message-history?limit=1000`, {
       headers: getAuthHeaders()
     });
+    if (!msgRes.ok) {
+      console.error('加载消息记录失败:', msgRes.status);
+      contacts.value = data.contacts || [];
+      loadPhoneNumbers();
+      return;
+    }
     const msgData = await msgRes.json();
 
     // 构建联系人映射
@@ -390,20 +400,23 @@ async function loadContacts() {
 
     // 从消息中更新联系人名称
     (msgData.messages || []).forEach(msg => {
-      if (msg.from && msg.senderName) {
-        const contact = contactMap.get(msg.from);
+      const fromJid = typeof msg.from === 'string' ? msg.from : msg.from?.id;
+      const senderName = msg.senderName || msg.from?.name;
+
+      if (fromJid && senderName) {
+        const contact = contactMap.get(fromJid);
         if (contact) {
-          contact.notify = msg.senderName;
-          contact.pushname = msg.senderName;
-          contact.name = msg.senderName;
+          contact.notify = senderName;
+          contact.pushname = senderName;
+          contact.name = senderName;
         } else {
-          contactMap.set(msg.from, {
-            jid: msg.from,
-            id: msg.from,
-            name: msg.senderName,
-            notify: msg.senderName,
-            pushname: msg.senderName,
-            waid: msg.from.split('@')[0]
+          contactMap.set(fromJid, {
+            jid: fromJid,
+            id: fromJid,
+            name: senderName,
+            notify: senderName,
+            pushname: senderName,
+            waid: fromJid.split('@')[0]
           });
         }
       }
