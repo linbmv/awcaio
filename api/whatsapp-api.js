@@ -9,8 +9,11 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 import { sendText } from './_lib/message-sender.js';
 
 // 导入统一认证中间件
-import { requireAdminAuth, requireAuthBearer } from '../backend/middleware/auth.js';
-  
+import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from '../backend/middleware/auth.js';
+
+// 导入输入校验中间件
+import { validateBodyCollect, validators as v } from '../backend/middleware/validation.js';
+
 // 创建路由器
 const router = express.Router();
 
@@ -128,8 +131,8 @@ router.get('/groups', requireAdminAuth, async (req, res) => {
   }
 });
 
-// 切换群组监控
-router.post('/groups/:groupId/monitor', (req, res) => {
+// 切换群组监控（管理员限定）
+router.post('/groups/:groupId/monitor', requireAdminAuth, (req, res) => {
   try {
     const { groupId } = req.params;
     const { action } = req.body;
@@ -144,8 +147,8 @@ router.post('/groups/:groupId/monitor', (req, res) => {
   }
 });
 
-// 发送群组统计
-router.post('/groups/:groupId/statistic', async (req, res) => {
+// 发送群组统计（管理员限定）
+router.post('/groups/:groupId/statistic', requireAdminAuth, async (req, res) => {
   try {
     const { groupId } = req.params;
 
@@ -166,8 +169,8 @@ router.post('/groups/:groupId/statistic', async (req, res) => {
   }
 });
 
-// 获取统计数据
-router.get('/statistics', async (req, res) => {
+// 获取统计数据（助手可读）
+router.get('/statistics', requireAssistantAuth, async (req, res) => {
   try {
     if (!enhancedWhatsAppService.isConnected()) {
       return res.status(503).json({ error: 'WhatsApp服务未连接' });
@@ -214,17 +217,12 @@ router.get('/statistics', async (req, res) => {
 });
 
 // 发送自定义消息（统一走增强服务封装）
-router.post('/send', requireAdminAuth, async (req, res) => {
+router.post('/send', requireAdminAuth, validateBodyCollect({
+  to: [v.required, v.jid],
+  message: [v.required, v.string]
+}), async (req, res) => {
   try {
     const { to, message } = req.body;
-
-    if (!to || !message) {
-      return res.status(400).json({ error: '缺少to或message参数' });
-    }
-
-    if (!isValidJid(to)) {
-      return res.status(400).json({ error: '无效的WhatsApp JID格式' });
-    }
 
     console.log('📤 API收到发送请求:', { to, messageLength: message.length });
 
@@ -249,10 +247,11 @@ router.post('/send', requireAdminAuth, async (req, res) => {
 // 获取联系人列表（支持离线模式）
 router.get('/contacts', requireAdminAuth, async (req, res) => {
   try {
-    // 在线模式：获取实时联系人
+    // 在线模式：获取实时联系人和群组
     if (enhancedWhatsAppService.isConnected()) {
       const contacts = await enhancedWhatsAppService.getContacts();
-      return res.json({ contacts, source: 'live' });
+      const groups = await enhancedWhatsAppService.getGroups();
+      return res.json({ contacts, groups, source: 'live' });
     }
 
     // 离线模式：从本地缓存读取
@@ -265,6 +264,7 @@ router.get('/contacts', requireAdminAuth, async (req, res) => {
 
       res.json({
         contacts: cache.contacts || [],
+        groups: cache.groups || [],
         source: 'cache',
         lastUpdate: cache.lastUpdate
       });
@@ -489,8 +489,8 @@ if (isVercel) {
   db = localDbModule.db;
 }
 
-// 关联读经用户和WhatsApp联系人（支持离线模式）
-router.post('/link-contact', async (req, res) => {
+// 关联读经用户和WhatsApp联系人（管理员限定）
+router.post('/link-contact', requireAdminAuth, async (req, res) => {
   try {
     const { readingUserId, whatsappId } = req.body;
 
@@ -531,7 +531,7 @@ router.post('/link-contact', async (req, res) => {
 });
 
 // 取消关联读经用户和WhatsApp联系人（支持离线模式）
-router.delete('/link-contact', async (req, res) => {
+router.delete('/link-contact', requireAdminAuth, async (req, res) => {
   try {
     const { readingUserId } = req.body;
 
@@ -569,7 +569,7 @@ router.delete('/link-contact', async (req, res) => {
 // ===== 自动打卡功能 =====
 
 // 获取自动打卡配置
-router.get('/auto-checkin/config', async (req, res) => {
+router.get('/auto-checkin/config', requireAssistantAuth, async (req, res) => {
   try {
     const config = await db.getAutoCheckinConfig();
     res.json({ success: true, config });
@@ -580,7 +580,11 @@ router.get('/auto-checkin/config', async (req, res) => {
 });
 
 // 更新自动打卡配置
-router.post('/auto-checkin/config', async (req, res) => {
+router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
+  enabled: [v.boolean],
+  groupId: [v.string],
+  checkTime: [v.string]
+}), async (req, res) => {
   try {
     const config = req.body;
     await db.saveAutoCheckinConfig(config);
@@ -592,7 +596,7 @@ router.post('/auto-checkin/config', async (req, res) => {
 });
 
 // 手动触发拉取消息
-router.post('/auto-checkin/fetch-messages', async (req, res) => {
+router.post('/auto-checkin/fetch-messages', requireAdminAuth, async (req, res) => {
   try {
     const { groupId, mode = 'new', limit } = req.body;
 
@@ -635,7 +639,7 @@ router.post('/auto-checkin/fetch-messages', async (req, res) => {
 });
 
 // 手动触发打卡检测
-router.post('/auto-checkin/detect', async (req, res) => {
+router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
   try {
     const config = await db.getAutoCheckinConfig();
     const { date } = req.body;
@@ -711,7 +715,7 @@ router.post('/auto-checkin/detect', async (req, res) => {
 });
 
 // 获取打卡记录
-router.get('/auto-checkin/records', async (req, res) => {
+router.get('/auto-checkin/records', requireAssistantAuth, async (req, res) => {
   try {
     const { userId, date, fromDate, toDate, whatsappId, chatId, sourceType } = req.query;
 
@@ -742,7 +746,7 @@ router.get('/auto-checkin/records', async (req, res) => {
 });
 
 // 获取保存的消息
-router.get('/auto-checkin/messages', async (req, res) => {
+router.get('/auto-checkin/messages', requireAssistantAuth, async (req, res) => {
   try {
     const { chatId, fromDate, toDate, limit } = req.query;
 
@@ -770,7 +774,7 @@ router.get('/auto-checkin/messages', async (req, res) => {
 });
 
 // 切换打卡记录锁定状态
-router.post('/auto-checkin/toggle-lock', async (req, res) => {
+router.post('/auto-checkin/toggle-lock', requireAdminAuth, async (req, res) => {
   try {
     const { groupId, whatsappId, date, locked } = req.body;
 
@@ -795,7 +799,7 @@ router.post('/auto-checkin/toggle-lock', async (req, res) => {
 });
 
 // 更新打卡记录（将自动统计结果写入最终统计报告）
-router.post('/auto-checkin/update-records', async (req, res) => {
+router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) => {
   try {
     const { groupId, fromDate, toDate, records } = req.body;
 
