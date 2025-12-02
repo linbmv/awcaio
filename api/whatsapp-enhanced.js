@@ -1656,7 +1656,9 @@ class EnhancedWhatsAppService {
             return {
               jid: id,
               id,
-              name: c.name || c.pushName || c.notify || number,
+              name: c.name || number,
+              notify: c.notify,
+              pushname: c.pushName,
               waid: number
             };
           });
@@ -1666,7 +1668,9 @@ class EnhancedWhatsAppService {
           return {
             jid: id,
             id,
-            name: c.name || c.pushName || c.notify || number,
+            name: c.name || number,
+            notify: c.notify,
+            pushname: c.pushName,
             waid: number
           };
         });
@@ -1679,7 +1683,9 @@ class EnhancedWhatsAppService {
               map.set(p.id, {
                 jid: p.id,
                 id: p.id,
-                name: p.notify || p.name || num,
+                name: p.name || num,
+                notify: p.notify,
+                pushname: p.pushName,
                 waid: num
               });
             }
