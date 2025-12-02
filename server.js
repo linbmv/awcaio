@@ -207,7 +207,9 @@ app.post('/api/whatsapp/connect', requireAdminAuth, async (req, res) => {
 app.post('/api/whatsapp/logout', requireAdminAuth, async (req, res) => {
     try {
         const service = await initWhatsAppService();
-        await service.logout();
+        if (service.sock) {
+            await service.sock.logout();
+        }
         whatsappConnectionStatus.set(0);
         res.json({ success: true, message: '已断开连接' });
     } catch (error) {
