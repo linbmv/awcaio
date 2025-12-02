@@ -166,6 +166,25 @@ app.get('/api/whatsapp/status', requireAssistantAuth, async (req, res) => {
 
 // 删除重复路由，统一使用 api/whatsapp-api.js 中的实时获取逻辑
 
+app.post('/api/whatsapp/contacts', requireAdminAuth, async (req, res) => {
+    try {
+        const fs = await import('fs/promises');
+        const path = await import('path');
+        const contactsFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
+
+        const data = {
+            contacts: req.body.contacts || [],
+            groups: req.body.groups || [],
+            lastUpdate: new Date().toISOString()
+        };
+
+        await fs.writeFile(contactsFile, JSON.stringify(data, null, 2), 'utf-8');
+        res.json({ success: true, message: '联系人已保存' });
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
 app.post('/api/whatsapp/connect', requireAdminAuth, async (req, res) => {
     try {
         const service = await initWhatsAppService();

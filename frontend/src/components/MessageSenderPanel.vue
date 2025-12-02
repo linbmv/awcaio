@@ -411,6 +411,22 @@ async function loadContacts() {
 
     contacts.value = Array.from(contactMap.values());
 
+    // 保存更新后的联系人到后端
+    if (contacts.value.length > 0) {
+      try {
+        await fetch(`${baseURL}/whatsapp/contacts`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders()
+          },
+          body: JSON.stringify({ contacts: contacts.value, groups: groups.value })
+        });
+      } catch (e) {
+        console.error('保存联系人失败:', e);
+      }
+    }
+
     // 加载已保存的手机号
     loadPhoneNumbers();
   } catch (e) {
