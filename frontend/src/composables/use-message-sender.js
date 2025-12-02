@@ -24,9 +24,8 @@ export function useMessageSender() {
 
   const loadGroups = async () => {
     try {
-      const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
       const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        headers: getAuthHeaders()
       });
       const data = await res.json();
       groups.value = data.groups || [];
@@ -143,16 +142,11 @@ export function useMessageSender() {
       }
 
       // 尝试保存到服务端并处理结果
-      const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
-      if (!token) {
-        alert('⚠️ 未登录，模板将仅保存在本地');
-      }
-
       const resp = await fetch(`${baseURL}/scheduled-messages?scope=templates`, {
         method: 'PUT',
         headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders()
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({ templates: templates.value })
       });
@@ -239,7 +233,6 @@ export function useMessageSender() {
 
         // 加载保存的手机号映射
         const phoneNumbers = JSON.parse(localStorage.getItem('contactPhoneNumbers') || '{}');
-        const adminToken = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
 
         for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
           const batch = recipients.slice(i, i + BATCH_SIZE);
@@ -252,10 +245,10 @@ export function useMessageSender() {
                 console.log(`🔄 使用标准JID: ${gid} -> ${targetJid}`);
               }
 
-              const headers = { 'Content-Type': 'application/json' };
-              if (adminToken) {
-                headers['Authorization'] = `Bearer ${adminToken}`;
-              }
+              const headers = {
+                ...getAuthHeaders(),
+                'Content-Type': 'application/json'
+              };
 
               const resp = await fetch(`${baseURL}/whatsapp/send`, {
                 method: 'POST',

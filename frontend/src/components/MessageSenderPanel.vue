@@ -371,9 +371,8 @@ onUnmounted(() => {
 
 async function loadContacts() {
   try {
-    const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
     const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      headers: getAuthHeaders()
     });
     const data = await res.json();
     contacts.value = data.contacts || [];
