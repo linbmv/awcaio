@@ -303,6 +303,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { useMessageSender } from '../composables/use-message-sender';
+import { getAuthHeaders } from '../services/api';
 
 const {
   groups,
@@ -564,8 +565,7 @@ const formatScheduleLabel = (task) => {
 };
 
 onMounted(async () => {
-  await loadGroups();
-  await loadContacts();
+  await loadContacts(); // loadContacts内部会同时加载groups和contacts
   loadTemplatesLocal();
   await loadScheduledMessages();
 });
@@ -577,7 +577,7 @@ watch(recipientType, () => {
 
 const selectAll = () => {
   if (recipientType.value === 'groups') {
-    selectedGroupIds.value = groups.value.map(g => g.id);
+    selectedGroupIds.value = groups.value.map(g => g.id || g.jid);
   } else {
     selectedGroupIds.value = contacts.value.map(c => c.jid);
   }
