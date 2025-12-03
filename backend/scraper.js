@@ -7,17 +7,25 @@ const CHINESE_WEEKDAYS = ['星期日', '星期一', '星期二', '星期三', '�
 
 // 浏览器配置选项
 const BROWSER_OPTIONS = {
-  headless: process.env.NODE_ENV === 'production' ? 'new' : false, // Use 'new' headless mode in production
+  headless: process.env.PUPPETEER_HEADLESS_MODE || 'new', // 默认 'new'，可通过环境变量降级为 true
   args: [
     '--no-sandbox',
     '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--disable-features=TranslateUI',
+    '--disable-extensions',
+    '--disable-default-apps',
     '--lang=zh-CN,zh;q=0.9,en;q=0.8',
     '--disable-blink-features=AutomationControlled'
   ],
   env: {
     LANG: 'zh_CN.UTF-8',
-    LC_ALL: 'zh_CN.UTF-8'
+    LC_ALL: 'zh_CN.UTF-8',
+    DISPLAY: ':99' // 设置虚拟显示，避免在 Docker 中出现问题
   }
 };
 
@@ -290,9 +298,9 @@ async function getSaintCalendarFromWebsite(dateStr) {
       await page.goto(url, { timeout: 60000, waitUntil: 'networkidle2' });
       await page.waitForSelector('#dailywordMain', { timeout: 30000 });
 
-      const title_raw = await page.$eval('#dailywordVerse', (el) => el.innerText.trim());
-      const content_raw = await page.$eval('#dailywordMain', (el) => el.innerText.trim());
-      const note_raw = (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => ''));
+      const titleRaw = await page.$eval('#dailywordVerse', (el) => el.innerText.trim());
+      const contentRaw = await page.$eval('#dailywordMain', (el) => el.innerText.trim());
+      const noteRaw = (await page.$eval('#dailywordNote', (el) => el.innerText.trim()).catch(() => ''));
 
       // ... (rest of the parsing logic is fine)
 
@@ -308,11 +316,11 @@ async function getSaintCalendarFromWebsite(dateStr) {
         return txt;
       };
 
-      let cleaned_title = title_raw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
-      let cleaned_content_raw = stripTail(content_raw);
-      let cleaned_note_raw = stripTail(note_raw);
-      const formatted_date_title = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
-      const full_content = `🌹圣徒日历 ${formatted_date_title}🌹\n\n${cleaned_title}\n\n${cleaned_content_raw}${cleaned_note_raw}\n\n${copyrightText}`;
+      let cleanedTitle = titleRaw.replace(/\s*\d{4}年\d{1,2}月\d{1,2}日$/, '').replace(/^🌹圣徒日历 \d{1,2}\.\d{1,2}🌹\s*/, '').replace(/^[「"]/, '').replace(/[」"]$/, '').trim();
+      let cleanedContentRaw = stripTail(contentRaw);
+      let cleanedNoteRaw = stripTail(noteRaw);
+      const formattedDateTitle = `${month.toString().padStart(2, '0')}.${day.toString().padStart(2, '0')}`;
+      const fullContent = `🌹圣徒日历 ${formattedDateTitle}🌹\n\n${cleanedTitle}\n\n${cleanedContentRaw}${cleanedNoteRaw}\n\n${copyrightText}`;
 
       const result = {
         id: dateStr,
@@ -320,7 +328,7 @@ async function getSaintCalendarFromWebsite(dateStr) {
         year,
         month,
         day,
-        content: full_content,
+        content: fullContent,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };

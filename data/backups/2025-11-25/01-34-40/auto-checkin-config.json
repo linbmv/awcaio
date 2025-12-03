@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "monitoredGroups": [],
+  "keywords": [
+    "读经完成",
+    "日读经完成"
+  ],
+  "patterns": {
+    "selfReport": "^(.+)?读经完成$",
+    "proxyReport": "^(.+?)([0-9零一二三四五六七八九十]+(日|天)|今日)?读经完成$"
+  },
+  "scheduleTime": "23:00",
+  "adminJid": null
+}

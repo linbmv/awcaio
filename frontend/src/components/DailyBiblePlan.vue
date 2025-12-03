@@ -19,7 +19,8 @@
 </template>
 
 <script>
-import { ref, onMounted, computed, watch, onUnmounted } from 'vue'
+import { ref, onMounted, computed, onUnmounted } from 'vue'
+import { getAuthHeaders } from '../services/api'
 
 export default {
   name: 'DailyBiblePlan',
@@ -33,14 +34,13 @@ export default {
       return new Date().getFullYear()
     })
 
-    // 计算属性：格式化日期 - 使用当前系统日期，不依赖API返回的日期字符串
+    // 计算属性：格式化日期
     const formatDate = (dateStr) => {
-      // 直接使用当前系统日期计算星期，避免API返回的日期格式解析问题
-      const now = new Date()
-      const month = now.getMonth() + 1
-      const day = now.getDate()
+      const date = dateStr ? new Date(dateStr) : new Date()
+      const month = date.getMonth() + 1
+      const day = date.getDate()
       const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-      const weekday = weekdays[now.getDay()]
+      const weekday = weekdays[date.getDay()]
       return `${month}月${day}日 (${weekday})`
     }
 
@@ -65,7 +65,8 @@ export default {
         try {
           const baseURL = import.meta.env.VITE_API_BASE || '/api';
           const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
-            signal: controller.signal
+            signal: controller.signal,
+            headers: getAuthHeaders()
           });
 
           clearTimeout(timeoutId);

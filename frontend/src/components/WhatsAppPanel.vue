@@ -16,8 +16,8 @@
           更新于: {{ formatDate(cacheInfo.lastUpdate) }}
         </span>
       </div>
-      <button v-if="!isConnected && !showQRCode" @click="connectWhatsApp" class="connect-btn">
-        🔗 连接 WhatsApp
+      <button @click="handleConnectionToggle" class="connect-btn" :class="{ 'disconnect-btn': isConnected }">
+        {{ isConnected ? '🔌 断开连接' : '🔗 连接 WhatsApp' }}
       </button>
     </div>
 
@@ -40,183 +40,13 @@
       </div>
     </div>
 
-    <!-- 主要功能区域 -->
-    <div class="main-content">
-
-
-      <!-- 定时任务管理（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showScheduledTasks = !showScheduledTasks" class="collapsible-header">
-          ⏰ 定时任务管理 <span class="toggle-icon">{{ showScheduledTasks ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showScheduledTasks" class="scheduled-tasks">
-          <div class="task-controls">
-            <button @click="loadScheduledTasks" class="refresh-btn">
-              🔄 刷新任务列表
-            </button>
-            <button @click="openTaskModal()" class="add-task-btn">
-              + 添加定时任务
-            </button>
-          </div>
-
-          <div class="task-list">
-            <div v-for="task in scheduledTasks" :key="task.id" class="task-item">
-              <div class="task-header">
-                <h4>{{ task.name }}</h4>
-                <div class="task-actions">
-                  <button @click="toggleTask(task)" :class="task.enabled ? 'btn-disable' : 'btn-enable'">
-                    {{ task.enabled ? '禁用' : '启用' }}
-                  </button>
-                  <button @click="openTaskModal(task)" class="btn-edit">编辑</button>
-                  <button @click="triggerTask(task)" class="btn-trigger">立即执行</button>
-                  <button @click="deleteTask(task)" class="btn-delete">删除</button>
-                </div>
-              </div>
-              <div class="task-info">
-                <p><strong>执行时间：</strong>每周{{ weekdayName(task.weekday) }} {{ task.time }}</p>
-                <p><strong>目标群组：</strong>{{ task.recipients?.length || 0 }} 个</p>
-                <p><strong>状态：</strong><span :class="task.enabled ? 'status-enabled' : 'status-disabled'">{{ task.enabled ? '已启用' : '已禁用' }}</span></p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 群组ID列表（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showGroupList = !showGroupList" class="collapsible-header">
-          📋 WhatsApp 群组列表 <span class="toggle-icon">{{ showGroupList ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showGroupList" class="groups-list">
-          <div v-for="group in groups" :key="group.jid || group.id" class="group-item">
-            <div class="group-info">
-              <h4 class="group-name">{{ group.name || group.subject || '未命名群组' }}</h4>
-              <span class="group-id">{{ group.jid || group.id }}</span>
-            </div>
-            <button @click="copyToClipboard(group.jid || group.id)" class="copy-btn">📋 复制ID</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 用户关联管理（可折叠） -->
-      <div class="section collapsible">
-        <h3 @click="showUserMapping = !showUserMapping" class="collapsible-header">
-          🔗 读经用户关联 <span class="toggle-icon">{{ showUserMapping ? '▼' : '▶' }}</span>
-        </h3>
-        <div v-show="showUserMapping" class="user-mapping">
-          <div class="mapping-controls">
-            <button @click="refreshUserMapping" class="refresh-btn">
-              🔄 刷新关联状态
-            </button>
-            <button @click="showMappingModal = true" class="mapping-btn">
-              + 手动关联用户
-            </button>
-          </div>
-
-          <div class="mapping-list">
-            <div v-for="user in users" :key="user.id" class="mapping-item">
-              <span class="user-name">{{ user.name }}</span>
-              <span class="mapping-status" :class="{ 'mapped': user.whatsapp_contact_id }">
-                {{ user.whatsapp_contact_id ? '✅ 已关联' : '❌ 未关联' }}
-              </span>
-              <button v-if="!user.whatsapp_contact_id" @click="openMappingModal(user)" class="link-btn">
-                关联
-              </button>
-              <button v-else @click="unlinkUser(user.id)" class="unlink-btn">
-                取消关联
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-    </div>
-
-    <!-- 任务编辑模态框 -->
-    <div v-if="showTaskModal" class="modal-overlay" @click="closeTaskModal">
-      <div class="modal-content" @click.stop>
-        <h3>{{ editingTask ? '编辑任务' : '添加新任务' }}</h3>
-
-        <div class="form-group">
-          <label>任务名称：</label>
-          <input v-model="taskForm.name" type="text" placeholder="例如：每日读经计划" class="form-input" />
-        </div>
-
-        <div class="form-group">
-          <label>执行时间：</label>
-          <div class="time-selector">
-            <select v-model="taskForm.weekday" class="form-input">
-              <option :value="'*'">每天</option>
-              <option :value="0">周日</option>
-              <option :value="1">周一</option>
-              <option :value="2">周二</option>
-              <option :value="3">周三</option>
-              <option :value="4">周四</option>
-              <option :value="5">周五</option>
-              <option :value="6">周六</option>
-            </select>
-            <input v-model="taskForm.time" type="time" class="form-input" />
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>目标群组：</label>
-          <div class="recipients-input">
-            <div v-for="(recipient, index) in taskForm.recipients" :key="index" class="recipient-row">
-              <select v-model="taskForm.recipients[index]" class="group-select">
-                <option value="">选择群组</option>
-                <option v-for="group in groups" :key="group.jid || group.id" :value="group.jid || group.id">
-                  {{ group.name || group.subject || group.jid || group.id }}
-                </option>
-              </select>
-              <button @click="removeRecipient(index)" class="btn-remove" v-if="taskForm.recipients.length > 1">-</button>
-            </div>
-            <button @click="addRecipient" class="btn-small">+ 添加群组</button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label>消息模板：</label>
-          <textarea v-model="taskForm.template" rows="8" placeholder="输入消息内容" class="form-textarea"></textarea>
-          <p class="hint">支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR}</p>
-        </div>
-
-        <div class="modal-actions">
-          <button @click="saveTask" class="save-btn">保存</button>
-          <button @click="closeTaskModal" class="cancel-btn">取消</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 用户关联模态框 -->
-    <div v-if="showMappingModal" class="modal-overlay" @click="closeMappingModal">
-      <div class="modal-content" @click.stop>
-        <h3>关联读经用户: {{ selectedUser?.name }}</h3>
-
-        <div class="search-section">
-          <input v-model="contactSearch" placeholder="搜索WhatsApp联系人..." class="search-input" />
-        </div>
-
-        <div class="contact-list">
-          <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
-            <span class="name">{{ contact.notify || contact.pushname || contact.name || contact.waid }}</span>
-            <span class="number">{{ contact.jid }}</span>
-            <button @click="linkUser(selectedUser.id, contact.jid)" class="link-btn">
-              关联此联系人
-            </button>
-          </div>
-        </div>
-
-        <button @click="closeMappingModal" class="close-btn">关闭</button>
-      </div>
-    </div>
-
   </div>
 </template>
 
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
+import { getAuthHeaders } from '../services/api';
 
 export default {
   name: 'WhatsAppPanel',
@@ -228,55 +58,46 @@ export default {
     const groups = ref([]);
     const users = ref([]);
     const statistics = ref({});
-    const showMappingModal = ref(false);
-    const selectedUser = ref(null);
-    const contactSearch = ref('');
-    const contacts = ref([]);
     const showQRCode = ref(false);
     const qrCodeDataURL = ref(''); // 存储二维码的DataURL
     const cacheInfo = ref({ source: '', lastUpdate: '' }); // 缓存信息
+
+    // 错误状态
+    const groupError = ref(''); // 群组加载错误信息
 
     // 消息历史记录
     const messageHistory = ref([]);
     const selectedHistoryGroupId = ref('');
 
     // 折叠状态
-    const showGroupList = ref(false);
-    const showUserMapping = ref(false);
     const showTemplateManager = ref(false);
-    const showScheduledTasks = ref(false);
-
-    // 定时任务相关
-    const scheduledTasks = ref([]);
-    const showTaskModal = ref(false);
-    const editingTask = ref(null);
-    const taskForm = ref({
-      name: '',
-      weekday: '*',
-      time: '09:00',
-      recipients: [''],
-      template: '',
-      enabled: true
-    });
 
     // 计算属性
     const connectionStatus = computed(() => isConnected.value ? 'connected' : 'disconnected');
     const connectionText = computed(() => isConnected.value ? '已连接' : '未连接');
 
-    const filteredContacts = computed(() => {
-      if (!contactSearch.value) return contacts.value;
-      return contacts.value.filter(contact =>
-        contact.notify?.toLowerCase().includes(contactSearch.value.toLowerCase()) ||
-        contact.pushname?.toLowerCase().includes(contactSearch.value.toLowerCase())
-      );
-    });
-
+    
     // 方法
     const connectWhatsApp = async () => {
       try {
-        // 检查服务连接状态
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/status`);
+
+        // 先调用 connect API 启动连接
+        const connectRes = await fetch(`${baseURL}/whatsapp/connect`, {
+          method: 'POST',
+          headers: getAuthHeaders()
+        });
+
+        if (!connectRes.ok) {
+          console.error('启动连接失败:', connectRes.status);
+          alert('启动 WhatsApp 连接失败，请检查服务状态');
+          return;
+        }
+
+        // 检查服务连接状态
+        const response = await fetch(`${baseURL}/whatsapp/status`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         isConnected.value = result.connected;
@@ -308,7 +129,9 @@ export default {
     const loadQRCode = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/qr`);
+        const response = await fetch(`${baseURL}/whatsapp/qr`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         if (result.hasQR && result.qrCode) {
@@ -322,6 +145,8 @@ export default {
             }
           });
         } else {
+          // 没有二维码，提示用户手动重置
+          console.warn('⚠️ 未获取到二维码，请点击"重置连接"按钮');
           qrCodeDataURL.value = '';
         }
       } catch (error) {
@@ -365,8 +190,16 @@ export default {
 
     const loadGroups = async () => {
       try {
+        groupError.value = ''; // 清除之前的错误
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/groups`);
+        const response = await fetch(`${baseURL}/whatsapp/groups`, {
+          headers: getAuthHeaders()
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+        }
+
         const result = await response.json();
         groups.value = result.groups || [];
 
@@ -380,13 +213,27 @@ export default {
       } catch (error) {
         console.error('加载群组失败:', error);
         groups.value = [];
+        // 设置用户友好的错误信息
+        if (error.name === 'TypeError' && error.message.includes('fetch')) {
+          groupError.value = '网络连接失败，请检查网络连接或服务器状态';
+        } else if (error.message.includes('500')) {
+          groupError.value = '服务器内部错误，请稍后重试';
+        } else if (error.message.includes('401')) {
+          groupError.value = '身份验证失败，请重新登录';
+        } else if (error.message.includes('403')) {
+          groupError.value = '权限不足，无法访问群组信息';
+        } else {
+          groupError.value = `加载群组失败: ${error.message}`;
+        }
       }
     };
 
     const loadUsers = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/users`);
+        const response = await fetch(`${baseURL}/users`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
         users.value = result;
       } catch (error) {
@@ -397,7 +244,9 @@ export default {
     const loadStatistics = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/statistics`);
+        const response = await fetch(`${baseURL}/whatsapp/statistics`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
         statistics.value = result;
       } catch (error) {
@@ -407,92 +256,7 @@ export default {
 
 
 
-    const openMappingModal = (user) => {
-      selectedUser.value = user;
-      showMappingModal.value = true;
-      loadContacts();
-    };
-
-    const closeMappingModal = () => {
-      showMappingModal.value = false;
-      selectedUser.value = null;
-      contactSearch.value = '';
-    };
-
-    const loadContacts = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/contacts`);
-        const result = await response.json();
-        contacts.value = result.contacts || [];
-      } catch (error) {
-        console.error('加载联系人失败:', error);
-      }
-    };
-
-    const linkUser = async (userId, whatsappContactId) => {
-      try {
-        // 简单JID校验以改善用户体验（后端仍会再次校验）
-        const valid = /^[0-9]{6,20}@s\.whatsapp\.net$/.test(whatsappContactId) ||
-                      /^[0-9]{6,20}@c\.us$/.test(whatsappContactId) ||
-                      /^[0-9-]{6,30}@g\.us$/.test(whatsappContactId);
-        if (!valid) {
-          alert('无效的WhatsApp JID格式，请检查（示例：1234567890@s.whatsapp.net 或 1234567890@c.us 或 xxx@g.us）');
-          return;
-        }
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            readingUserId: userId,
-            whatsappId: whatsappContactId
-          })
-        });
-
-        if (response.ok) {
-          const result = await response.json();
-          const user = users.value.find(u => u.id === userId);
-          if (user) {
-            user.whatsapp_contact_id = whatsappContactId;
-          }
-          closeMappingModal();
-          alert(result.message || '关联成功！');
-        }
-      } catch (error) {
-        console.error('关联失败:', error);
-        alert('关联失败，请重试');
-      }
-    };
-
-    const unlinkUser = async (userId) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/link-contact`, {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            readingUserId: userId
-          })
-        });
-
-        if (response.ok) {
-          const user = users.value.find(u => u.id === userId);
-          if (user) {
-            user.whatsapp_contact_id = null;
-          }
-          alert('已取消关联');
-        }
-      } catch (error) {
-        console.error('取消关联失败:', error);
-      }
-    };
-
-    const refreshUserMapping = async () => {
-      await loadUsers();
-      await loadStatistics();
-    };
-
+    
     const loadMessageHistory = async () => {
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
@@ -500,7 +264,9 @@ export default {
         if (selectedHistoryGroupId.value) {
           params.append('groupId', selectedHistoryGroupId.value);
         }
-        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`);
+        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
         messageHistory.value = result.messages || [];
       } catch (error) {
@@ -513,6 +279,36 @@ export default {
       await connectWhatsApp();
     };
 
+    // 处理连接/断开切换
+    const handleConnectionToggle = async () => {
+      if (isConnected.value) {
+        // 已连接，询问是否断开
+        const confirmed = confirm('确定要断开WhatsApp连接吗？这将删除认证文件。');
+        if (!confirmed) return;
+
+        try {
+          const baseURL = import.meta.env.VITE_API_BASE || '/api';
+          const response = await fetch(`${baseURL}/whatsapp/logout`, {
+            method: 'POST',
+            headers: getAuthHeaders()
+          });
+
+          if (response.ok) {
+            isConnected.value = false;
+            alert('已断开连接');
+          } else {
+            alert('断开失败');
+          }
+        } catch (error) {
+          console.error('断开连接失败:', error);
+          alert('断开连接失败');
+        }
+      } else {
+        // 未连接，显示二维码
+        await connectWhatsApp();
+      }
+    };
+
     // 重置连接并重新扫码
     const resetAndReconnect = async () => {
       try {
@@ -522,15 +318,16 @@ export default {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/whatsapp/reset`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' }
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders()
+          }
         });
 
         if (response.ok) {
           const result = await response.json();
           alert(result.message || '连接已重置');
-          // 重新加载二维码
           await loadQRCode();
-          // 重新开始状态检查
           startStatusCheck();
         } else {
           const error = await response.json();
@@ -590,188 +387,6 @@ export default {
       return number.slice(0, 4) + ' ' + number.slice(4);
     };
 
-    // 定时任务管理方法
-    const loadScheduledTasks = async () => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/scheduled-messages`);
-        const result = await response.json();
-        scheduledTasks.value = result.messages || [];
-      } catch (error) {
-        console.error('加载定时任务失败:', error);
-        scheduledTasks.value = [];
-      }
-    };
-
-    const openTaskModal = (task = null) => {
-      if (task) {
-        editingTask.value = task;
-        taskForm.value = {
-          name: task.name,
-          weekday: task.weekday,
-          time: task.time,
-          recipients: [...task.recipients],
-          template: task.template,
-          enabled: task.enabled
-        };
-      } else {
-        editingTask.value = null;
-        taskForm.value = {
-          name: '',
-          weekday: '*',
-          time: '09:00',
-          recipients: [''],
-          template: '',
-          enabled: true
-        };
-      }
-      showTaskModal.value = true;
-    };
-
-    const closeTaskModal = () => {
-      showTaskModal.value = false;
-      editingTask.value = null;
-    };
-
-    const saveTask = async () => {
-      try {
-        // 过滤空的接收者
-        const validRecipients = taskForm.value.recipients.filter(r => r && r.trim() !== '');
-
-        if (validRecipients.length === 0) {
-          alert('请至少选择一个有效的接收群组');
-          return;
-        }
-
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const method = editingTask.value ? 'PUT' : 'POST';
-        const url = editingTask.value
-          ? `${baseURL}/scheduled-messages?id=${editingTask.value.id}`
-          : `${baseURL}/scheduled-messages`;
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-
-        const response = await fetch(url, {
-          method,
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            ...taskForm.value,
-            recipients: validRecipients
-          })
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-          closeTaskModal();
-          alert(editingTask.value ? '任务已更新' : '任务已创建');
-        } else {
-          try {
-            const error = await response.json();
-            alert('保存失败：' + (error.error || '未知错误'));
-          } catch (e) {
-            const errorText = await response.text();
-            alert('保存失败：' + (errorText || '未知服务端错误'));
-          }
-        }
-      } catch (error) {
-        console.error('保存任务失败:', error);
-        alert('保存任务失败');
-      }
-    };
-
-    const toggleTask = async (task) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ ...task, enabled: !task.enabled })
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-        }
-      } catch (error) {
-        console.error('切换任务状态失败:', error);
-      }
-    };
-
-    const triggerTask = async (task) => {
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?action=trigger&id=${task.id}`, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-
-        if (response.ok) {
-          alert('任务已触发执行');
-        } else {
-          const error = await response.json();
-          alert('触发任务失败: ' + (error.error || '未知错误'));
-        }
-      } catch (error) {
-        console.error('触发任务失败:', error);
-        alert('触发任务失败');
-      }
-    };
-
-    const deleteTask = async (task) => {
-      if (!confirm(`确定要删除任务"${task.name}"吗？`)) return;
-
-      try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const token = localStorage.getItem('adminSecret') || localStorage.getItem('appPassword');
-        const response = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
-          method: 'DELETE',
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-
-        if (response.ok) {
-          await loadScheduledTasks();
-          alert('任务已删除');
-        }
-      } catch (error) {
-        console.error('删除任务失败:', error);
-        alert('删除任务失败');
-      }
-    };
-
-    const addRecipient = () => {
-      taskForm.value.recipients.push('');
-    };
-
-    const removeRecipient = (index) => {
-      taskForm.value.recipients.splice(index, 1);
-    };
-
-    const weekdayName = (weekday) => {
-      if (weekday === '*') return '天';
-      const names = ['日', '一', '二', '三', '四', '五', '六'];
-      return names[weekday] || '';
-    };
-
-    const copyToClipboard = async (text) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        alert('已复制到剪贴板');
-      } catch (error) {
-        console.error('复制失败:', error);
-        alert('复制失败');
-      }
-    };
-
 
     // 定时器引用
     let statusCheckInterval = null;
@@ -782,7 +397,9 @@ export default {
       statusCheckInterval = setInterval(async () => {
         try {
           const baseURL = import.meta.env.VITE_API_BASE || '/api';
-          const response = await fetch(`${baseURL}/whatsapp/status`);
+          const response = await fetch(`${baseURL}/whatsapp/status`, {
+            headers: getAuthHeaders()
+          });
           const result = await response.json();
 
           if (result.connected !== isConnected.value) {
@@ -828,7 +445,9 @@ export default {
       // 检查连接状态
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/status`);
+        const response = await fetch(`${baseURL}/whatsapp/status`, {
+          headers: getAuthHeaders()
+        });
         const result = await response.json();
 
         if (result.connected) {
@@ -836,8 +455,7 @@ export default {
           await Promise.all([
             loadGroups(),
             loadUsers(),
-            loadStatistics(),
-            loadScheduledTasks()
+            loadStatistics()
           ]);
           showQRCode.value = false;
         } else {
@@ -845,7 +463,6 @@ export default {
           isConnected.value = false;
           showQRCode.value = true;
           await loadQRCode(); // 重要：获取二维码数据
-          await loadScheduledTasks(); // 加载定时任务（离线也可以管理）
           startQRCodeRefresh(); // 开始二维码自动刷新
           // 开始定时检查
           startStatusCheck();
@@ -870,48 +487,23 @@ export default {
       groups,
       users,
       statistics,
-      showMappingModal,
-      selectedUser,
-      contactSearch,
       showQRCode,
       qrCodeDataURL,
       cacheInfo,
+      groupError,
       messageHistory,
       selectedHistoryGroupId,
-      showGroupList,
-      showUserMapping,
       showTemplateManager,
-      showScheduledTasks,
-      scheduledTasks,
-      showTaskModal,
-      editingTask,
-      taskForm,
       connectionStatus,
       connectionText,
-      filteredContacts,
       connectWhatsApp,
+      handleConnectionToggle,
       refreshConnection,
       resetAndReconnect,
-      openMappingModal,
-      closeMappingModal,
-      linkUser,
-      unlinkUser,
-      refreshUserMapping,
       loadMessageHistory,
       formatDate,
       formatShortDate,
-      formatPhoneNumber,
-      loadScheduledTasks,
-      openTaskModal,
-      closeTaskModal,
-      saveTask,
-      toggleTask,
-      triggerTask,
-      deleteTask,
-      addRecipient,
-      removeRecipient,
-      weekdayName,
-      copyToClipboard
+      formatPhoneNumber
     };
   }
 };
@@ -990,6 +582,14 @@ h2 {
 
 .connect-btn:hover {
   background: #0056b3;
+}
+
+.disconnect-btn {
+  background: #dc3545;
+}
+
+.disconnect-btn:hover {
+  background: #c82333;
 }
 
 /* 二维码区域 */
@@ -1345,49 +945,6 @@ h2 {
   cursor: pointer;
 }
 
-/* 群组列表 */
-.groups-list {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-}
-
-.group-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 15px 20px;
-  border: 1px solid #e0e0e0;
-  border-radius: 8px;
-  background: #fafafa;
-  transition: background-color 0.2s;
-}
-
-.group-item:hover {
-  background: #f0f0f0;
-}
-
-.group-info {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.group-name {
-  margin: 0;
-  color: #2c3e50;
-  font-size: 16px;
-  font-weight: bold;
-}
-
-.group-id {
-  font-size: 12px;
-  color: #666;
-  font-family: monospace;
-  background: #e0e0e0;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
 
 /* 群组消息发送区域 */
 .group-message-section {
@@ -1638,86 +1195,6 @@ h2 {
   transition: width 0.3s ease;
 }
 
-/* 用户关联 */
-.mapping-controls {
-  display: flex;
-  gap: 15px;
-  margin-bottom: 20px;
-}
-
-.refresh-btn, .mapping-btn {
-  padding: 10px 15px;
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-}
-
-.refresh-btn {
-  background: #6c757d;
-  color: white;
-}
-
-.mapping-btn {
-  background: #007bff;
-  color: white;
-}
-
-.mapping-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mapping-item {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  padding: 15px;
-  border: 1px solid #e0e0e0;
-  border-radius: 5px;
-}
-
-.user-name {
-  flex: 1;
-  font-weight: bold;
-}
-
-.mapping-status {
-  padding: 4px 8px;
-  border-radius: 12px;
-  font-size: 12px;
-  font-weight: bold;
-}
-
-.mapping-status.mapped {
-  background: #d4edda;
-  color: #155724;
-}
-
-.mapping-status:not(.mapped) {
-  background: #f8d7da;
-  color: #721c24;
-}
-
-.link-btn {
-  padding: 5px 10px;
-  background: #28a745;
-  color: white;
-  border: none;
-  border-radius: 3px;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.unlink-btn {
-  padding: 5px 10px;
-  background: #dc3545;
-  color: white;
-  border: none;
-  border-radius: 3px;
-  cursor: pointer;
-  font-size: 12px;
-}
 
 /* 统计报告 */
 .statistics-summary {
@@ -1805,88 +1282,6 @@ h2 {
   min-width: 20px;
 }
 
-/* 模态框 */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: white;
-  border-radius: 10px;
-  padding: 30px;
-  max-width: 600px;
-  width: 90%;
-  max-height: 80vh;
-  overflow-y: auto;
-}
-
-.modal-content h3 {
-  margin-top: 0;
-  color: #2c3e50;
-}
-
-.search-section {
-  margin-bottom: 20px;
-}
-
-.search-input {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid #ddd;
-  border-radius: 5px;
-  font-size: 14px;
-}
-
-.contact-list {
-  max-height: 300px;
-  overflow-y: auto;
-  margin-bottom: 20px;
-}
-
-.contact-item {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  padding: 10px;
-  border-bottom: 1px solid #eee;
-}
-
-.contact-item:last-child {
-  border-bottom: none;
-}
-
-.contact-item .name {
-  flex: 1;
-  font-weight: bold;
-}
-
-.contact-item .number {
-  color: #666;
-  font-size: 12px;
-}
-
-.close-btn {
-  padding: 10px 20px;
-  background: #6c757d;
-  color: white;
-  border: none;
-  border-radius: 5px;
-  cursor: pointer;
-  width: 100%;
-}
-
-.close-btn:hover {
-  background: #5a6268;
-}
 
 /* 模板管理 */
 .template-controls {
@@ -2266,19 +1661,80 @@ h2 {
   align-self: flex-start;
 }
 
-.copy-btn {
-  padding: 8px 12px;
-  background: #17a2b8;
-  color: white;
+/* 错误提示样式 */
+.error-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  background: #fff3cd;
+  border: 1px solid #ffeaa7;
+  border-radius: 6px;
+  margin-bottom: 15px;
+  border-left: 4px solid #ffc107;
+}
+
+.error-icon {
+  font-size: 16px;
+  color: #856404;
+}
+
+.retry-btn {
+  padding: 4px 8px;
+  background: #ffc107;
+  color: #000;
   border: none;
   border-radius: 4px;
   cursor: pointer;
   font-size: 12px;
+  margin-left: auto;
 }
 
-.copy-btn:hover {
-  background: #138496;
+.retry-btn:hover {
+  background: #e0a800;
 }
+
+/* 空状态样式 */
+.empty-state {
+  text-align: center;
+  padding: 30px 20px;
+  color: #666;
+  border: 2px dashed #ddd;
+  border-radius: 8px;
+  margin-top: 15px;
+}
+
+.empty-icon {
+  font-size: 48px;
+  display: block;
+  margin-bottom: 15px;
+  opacity: 0.6;
+}
+
+.empty-state p {
+  margin: 5px 0;
+  font-size: 14px;
+}
+
+.empty-hint {
+  font-size: 12px !important;
+  color: #999 !important;
+  font-style: italic;
+}
+
+/* 禁用状态样式 */
+.group-select:disabled {
+  background: #f8f9fa;
+  color: #6c757d;
+  cursor: not-allowed;
+}
+
+.btn-small:disabled {
+  background: #ccc;
+  color: #666;
+  cursor: not-allowed;
+}
+
 
 /* 消息历史记录 */
 .message-history {

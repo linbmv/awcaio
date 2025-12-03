@@ -219,7 +219,8 @@ export default {
   },
   computed: {
     authToken() {
-      return this.adminSecret || localStorage.getItem('appPassword') || localStorage.getItem('adminSecret') || '';
+      const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
+      return token || '';
     }
   },
   mounted() {

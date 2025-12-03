@@ -6,7 +6,7 @@ dotenv.config();
 import { sendText } from './api/_lib/message-sender.js';
 import enhancedWhatsAppService from './api/whatsapp-enhanced.js';
 import MessageScheduler from './backend/scheduler.js';
-import dbModule from './backend/local-db.js';
+import dbModule from './backend/data-store.js';
 
 const TEST_GROUP_ID = process.env.WHATSAPP_STATS_GROUP_ID || process.env.VITE_WHATSAPP_STATS_GROUP_ID || process.env.WHATSAPP_GROUP_1 || '120363402186536633@g.us';
 

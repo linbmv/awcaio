@@ -2,7 +2,7 @@
   "messages": [
     {
       "id": "daily-reading-plan",
-      "enabled": false,
+      "enabled": true,
       "name": "每日读经计划",
       "weekday": "*",
       "time": "04:01",
@@ -17,7 +17,7 @@
     },
     {
       "id": "daily-saint-calendar",
-      "enabled": false,
+      "enabled": true,
       "name": "圣徒日历",
       "weekday": "*",
       "time": "04:02",
@@ -32,19 +32,20 @@
     },
     {
       "id": "weekly-meeting",
-      "enabled": false,
+      "enabled": true,
       "name": "每周查经聚会通知",
-      "weekday": 1,
-      "time": "10:00",
+      "weekday": 2,
+      "time": "01:41",
       "timezone": "Asia/Shanghai",
       "recipients": [
         "120363402186536633@g.us"
       ],
-      "template": "亲爱的弟兄姐妹们，\n\n{DATE}周{WEEKDAY}晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
+      "template": "亲爱的弟兄姐妹们，\n\n{DATE}周五晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
       "variables": {
-        "startChapter": 24,
+        "startChapter": 26,
         "sentCount": 0,
-        "meetingDay": "五"
+        "meetingDay": "五",
+        "startDate": "2025-11-28"
       }
     }
   ],
@@ -59,18 +60,45 @@
         "WEEKDAY": "星期几（中文）",
         "CHAPTER": "章节号（自动递增）",
         "YEAR": "年份"
-      }
-    },
-    {
-      "id": "daily-reminder",
-      "name": "每日读经提醒",
-      "description": "用于每日读经计划和圣徒日历",
-      "template": "{READING}\n\n{SAINT}",
-      "variables": {
-        "READING": "读经计划内容",
-        "SAINT": "圣徒日历内容",
-        "YEAR": "年份"
-      }
+      },
+      "content": "亲爱的弟兄姐妹们，\n\n{DATE}周{WEEKDAY}晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
+      "weeklySchedule": [
+        {
+          "day": 1,
+          "book": "出埃及记",
+          "chapter": 24
+        },
+        {
+          "day": 2,
+          "book": "出埃及记",
+          "chapter": 25
+        },
+        {
+          "day": 3,
+          "book": "出埃及记",
+          "chapter": 26
+        },
+        {
+          "day": 4,
+          "book": "出埃及记",
+          "chapter": 27
+        },
+        {
+          "day": 5,
+          "book": "出埃及记",
+          "chapter": 28
+        },
+        {
+          "day": 6,
+          "book": "出埃及记",
+          "chapter": 29
+        },
+        {
+          "day": 0,
+          "book": "出埃及记",
+          "chapter": 30
+        }
+      ]
     },
     {
       "id": "custom",
@@ -81,7 +109,45 @@
         "DATE": "日期",
         "WEEKDAY": "星期几",
         "YEAR": "年份"
-      }
+      },
+      "content": "在此输入您的消息内容...",
+      "weeklySchedule": [
+        {
+          "day": 1,
+          "book": "出埃及记",
+          "chapter": 24
+        },
+        {
+          "day": 2,
+          "book": "出埃及记",
+          "chapter": 25
+        },
+        {
+          "day": 3,
+          "book": "出埃及记",
+          "chapter": 26
+        },
+        {
+          "day": 4,
+          "book": "出埃及记",
+          "chapter": 27
+        },
+        {
+          "day": 5,
+          "book": "出埃及记",
+          "chapter": 28
+        },
+        {
+          "day": 6,
+          "book": "出埃及记",
+          "chapter": 29
+        },
+        {
+          "day": 0,
+          "book": "出埃及记",
+          "chapter": 30
+        }
+      ]
     }
   ]
 }

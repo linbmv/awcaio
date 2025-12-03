@@ -79,9 +79,9 @@ function normalizeJid(input) {
  * 检查消息是否包含关键词
  */
 function hasKeyword(text, config) {
-  const keywords = Array.isArray(config?.keywords) && config.keywords.length > 0
-    ? config.keywords
-    : ['读经完成', '补读完成', '打卡', '已读'];
+  const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成'];
+  const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
+  const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
   const lower = text.toLowerCase();
   return keywords.some(k => lower.includes(String(k).toLowerCase()));
 }
@@ -185,23 +185,28 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
       }
     }
 
-    // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配
-    if (!found && db) {
+    // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配（连续两个字）
+    if (!found && db && extractedName.length >= 2) {
       try {
         const allUsers = await db.getUsers();
         for (const user of allUsers) {
           if (user.name && user.name.length >= 2) {
-            // 检查extractedName是否是user.name的子串（至少2个连续字符）
-            if (user.name.toLowerCase().includes(extractedName.toLowerCase())) {
+            // 检查extractedName是否是user.name的连续子串（至少2个字）
+            if (user.name.includes(extractedName)) {
               found = user;
+              console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (连续子串)`);
               break;
             }
-            // 检查user.name是否是extractedName的子串（至少2个连续字符）
-            if (extractedName.toLowerCase().includes(user.name.toLowerCase())) {
+            // 检查user.name是否是extractedName的连续子串（至少2个字）
+            if (extractedName.includes(user.name)) {
               found = user;
+              console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (反向连续子串)`);
               break;
             }
           }
+        }
+        if (!found) {
+          console.warn(`[模糊匹配] 未找到用户: ${extractedName}`);
         }
       } catch (error) {
         console.warn('模糊匹配用户失败:', error.message);
@@ -216,6 +221,69 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
 }
 
 /**
+ * 校验消息是否需要参与自动/审核处理
+ */
+function validateMessageForProcessing(messageObj, config = {}) {
+  if (!messageObj || !messageObj.message || !messageObj.from?.id) {
+    return { valid: false, reason: 'invalid_message' };
+  }
+
+  if (config?.adminJid) {
+    const senderJid = normalizeJid(messageObj.from.id);
+    const adminJid = normalizeJid(config.adminJid);
+    if (senderJid === adminJid) {
+      return { valid: false, reason: 'admin_ignored' };
+    }
+  }
+
+  if (config?.monitoredGroups && Array.isArray(config.monitoredGroups) && config.monitoredGroups.length > 0) {
+    if (!config.monitoredGroups.includes(messageObj.chatId)) {
+      return { valid: false, reason: 'group_not_monitored' };
+    }
+  }
+
+  if (!hasKeyword(messageObj.message, config)) {
+    return { valid: false, reason: 'no_keyword' };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * 提取消息中的逐行逐日期打卡事件
+ */
+async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
+  const lines = messageObj.message.split('\n').map(l => l.trim()).filter(l => l);
+  const events = [];
+
+  for (const line of lines) {
+    const parsed = parseMessage(line, config);
+    if (!parsed) continue;
+
+    const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
+
+    const baseDate = parsed.date || toISODate(messageObj.timestamp || Date.now());
+    const days = Math.max(1, parsed.days || 1);
+
+    events.push({
+      user,
+      mode,
+      line,
+      date: baseDate,
+      days,
+      parsedUserName: parsed.userName || null,
+      senderJid: normalizeJid(messageObj.from.id),
+      senderName: messageObj.from?.name || null,
+      messageId: messageObj.id,
+      chatId: messageObj.chatId || null,
+      timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
+    });
+  }
+
+  return events;
+}
+
+/**
  * 检测并保存打卡记录
  * @param {Object} messageObj - 消息对象 { id, chatId, from:{id,name}, message, timestamp }
  * @param {Object} config - 配置对象
@@ -225,103 +293,57 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
  */
 async function detectAndSave(messageObj, config, db, userMap) {
   try {
-    // 验证消息对象
-    if (!messageObj || !messageObj.message || !messageObj.from?.id) {
-      return { success: false, reason: 'invalid_message' };
+    const validation = validateMessageForProcessing(messageObj, config);
+    if (!validation.valid) {
+      return { success: false, reason: validation.reason };
     }
 
-    // 过滤管理员消息
-    if (config?.adminJid) {
-      const senderJid = normalizeJid(messageObj.from.id);
-      const adminJid = normalizeJid(config.adminJid);
-      if (senderJid === adminJid) {
-        return { success: false, reason: 'admin_ignored' };
-      }
-    }
+    const events = await extractCheckinEvents(messageObj, config, db, userMap);
+    let totalSaved = 0;
+    const allResults = [];
 
-    // 检查群组是否被监控
-    if (config?.monitoredGroups && Array.isArray(config.monitoredGroups) && config.monitoredGroups.length > 0) {
-      if (!config.monitoredGroups.includes(messageObj.chatId)) {
-        return { success: false, reason: 'group_not_monitored' };
-      }
-    }
+    for (const event of events) {
+      await db.saveCheckinRecord({
+        userId: event.user?.id || null,
+        userName: event.user?.name || event.senderName || event.parsedUserName || event.senderJid || null,
+        whatsappId: event.senderJid,
+        chatId: event.chatId,
+        date: event.date,
+        messageId: event.messageId,
+        content: event.line,
+        days: event.days,
+        timestamp: event.timestamp,
+        autoDetected: true,
+        source: event.mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
+      });
 
-    // 检查关键词
-    if (!hasKeyword(messageObj.message, config)) {
-      return { success: false, reason: 'no_keyword' };
-    }
-
-    // 解析消息
-    const parsed = parseMessage(messageObj.message, config);
-    if (!parsed) {
-      return { success: false, reason: 'parse_failed' };
-    }
-
-    // 解析用户
-    const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
-
-    // 确定基准日期
-    const baseDate = parsed.date || toISODate(messageObj.timestamp || Date.now());
-    const days = Math.max(1, parsed.days || 1);
-
-    let saved = 0;
-    let skipped = 0;
-    const results = [];
-
-    // 处理多天打卡（从基准日期往前推）
-    for (let i = 0; i < days; i++) {
-      const date = new Date(baseDate);
-      date.setDate(date.getDate() - i);
-      const dateStr = date.toISOString().split('T')[0];
-
-      // 如果找到了用户，检查是否已存在打卡记录
-      if (user) {
-        const existing = await db.getCheckinRecords({ userId: user.id, date: dateStr });
-        if (existing && existing.length > 0) {
-          skipped++;
-          results.push({ date: dateStr, saved: false, reason: 'exists' });
-          continue;
+      if (event.user) {
+        const user = await db.getUserById(event.user.id);
+        // 冻结用户打卡后解除冻结并标记为已读
+        if (user.frozen) {
+          console.log(`[解冻] 用户 ${user.name} 打卡后解除冻结`);
+          await db.updateUser(event.user.id, {
+            frozen: false,
+            unreadDays: 0,
+            isRead: true
+          });
+        } else {
+          const newUnreadDays = Math.max(0, user.unreadDays - event.days);
+          await db.updateUser(event.user.id, {
+            unreadDays: newUnreadDays,
+            isRead: newUnreadDays === 0
+          });
         }
       }
 
-      // 保存打卡记录（即使用户未关联也保存）
-      await db.saveCheckinRecord({
-        userId: user?.id || null,
-        userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null, // 使用WhatsApp显示名称作为后备
-        // 规范化保存JID，避免大小写/格式差异造成重复
-        whatsappId: normalizeJid(messageObj.from.id),
-        chatId: messageObj.chatId || null,
-        date: dateStr,
-        messageId: messageObj.id,
-        content: messageObj.message,
-        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
-        autoDetected: true,
-        source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
-      });
-
-      // 只有找到用户时才更新读经状态
-      if (user) {
-        await db.updateUserReadingStatus(user.id, dateStr, {
-          is_read: true,
-          completed: true,
-          timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
-          source: mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
-        });
-      }
-
-      saved++;
-      results.push({ date: dateStr, saved: true });
+      totalSaved++;
+      allResults.push({ date: event.date, line: event.line, saved: true });
     }
 
     return {
       success: true,
-      userId: user?.id || null,
-      userName: user?.name || messageObj.from?.name || parsed.userName || messageObj.from?.id || null,
-      mode,
-      days,
-      saved,
-      skipped,
-      results
+      saved: totalSaved,
+      results: allResults
     };
   } catch (error) {
     return {
@@ -336,6 +358,8 @@ module.exports = {
   parseMessage,
   resolveUser,
   detectAndSave,
+  extractCheckinEvents,
+  validateMessageForProcessing,
   normalizeTimestamp,
   toISODate,
   normalizeJid

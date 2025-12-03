@@ -76,6 +76,8 @@
 <script>
 import { ref } from 'vue';
 import ScheduledMessagesPanel from './ScheduledMessagesPanel.vue';
+import { login as authLogin } from '../services/auth';
+import { getAuthHeaders } from '../services/api';
 
 export default {
   name: 'AdminPanel',
@@ -133,10 +135,14 @@ export default {
         return;
       }
 
-      // 将密钥存储到localStorage（实际应用中应该更安全地处理）
-      localStorage.setItem('adminSecret', adminSecret.value);
-      isLoggedIn.value = true;
-      showMessage('登录成功', 'success');
+      try {
+        await authLogin(adminSecret.value);
+        localStorage.setItem('adminSecret', adminSecret.value); // 保存密钥用于自动登录检测
+        isLoggedIn.value = true;
+        showMessage('登录成功', 'success');
+      } catch (error) {
+        showMessage('登录失败: ' + error.message, 'error');
+      }
 
       // 登录成功后自动加载当前日期的数据
       await loadCurrentData();
@@ -149,14 +155,6 @@ export default {
       showMessage('已退出登录', 'info');
     };
 
-    const getAuthHeader = () => {
-      const secret = localStorage.getItem('adminSecret');
-      return {
-        'Authorization': `Bearer ${secret}`,
-        'Content-Type': 'application/json'
-      };
-    };
-
 
 
     const querySaintCalendar = async () => {
@@ -167,7 +165,9 @@ export default {
         }
 
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/daily-plan?type=calendar&date=${queryDate.value}`);
+        const response = await fetch(`${baseURL}/daily-plan?type=calendar&date=${queryDate.value}`, {
+          headers: getAuthHeaders()
+        });
 
         if (response.ok) {
           const data = await response.json();
@@ -234,7 +234,10 @@ export default {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
         const response = await fetch(`${baseURL}/admin/content`, {
           method: 'POST',
-          headers: getAuthHeader(),
+          headers: {
+            'Content-Type': 'application/json',
+            ...getAuthHeaders()
+          },
           body: JSON.stringify({
             type: importType.value,
             data: jsonData
@@ -252,14 +255,17 @@ export default {
       }
     };
 
-    // 检查是否已登录
-    if (localStorage.getItem('adminSecret')) {
-      isLoggedIn.value = true;
-      // 如果已经登录，自动加载当前日期的数据
-      setTimeout(() => {
-        loadCurrentData();
-      }, 100); // 延迟执行以确保状态更新
-    }
+    // 检查是否已登录(通过JWT token判断)
+    const checkAutoLogin = async () => {
+      const token = localStorage.getItem('adminAccessToken');
+      const savedSecret = localStorage.getItem('adminSecret');
+      if (token && savedSecret) {
+        adminSecret.value = savedSecret;
+        isLoggedIn.value = true;
+        await loadCurrentData();
+      }
+    };
+    checkAutoLogin();
 
     return {
       isLoggedIn,

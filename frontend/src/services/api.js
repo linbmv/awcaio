@@ -1,5 +1,12 @@
 import axios from 'axios'
 
+const ACCESS_TOKEN_KEY = 'appAccessToken'
+const REFRESH_TOKEN_KEY = 'appRefreshToken'
+const ROLE_STORAGE_KEY = 'appRole'
+const LEGACY_ACCESS_KEYS = ['adminAccessToken']
+const LEGACY_REFRESH_KEYS = ['adminRefreshToken']
+// 移除简单header回退，强制使用JWT认证
+
 // 创建axios实例
 // 使用环境变量中的API基础URL
 const api = axios.create({
@@ -10,10 +17,25 @@ const api = axios.create({
   }
 });
 
+function resolveAccessToken() {
+  const keys = [ACCESS_TOKEN_KEY, ...LEGACY_ACCESS_KEYS];
+  for (const key of keys) {
+    const value = localStorage.getItem(key);
+    if (value) {
+      return value;
+    }
+  }
+  return null;
+}
+
 // 请求拦截器
 api.interceptors.request.use(
   config => {
-    // 可以在这里添加认证token等
+    // 自动添加认证token
+    const token = resolveAccessToken();
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
     return config
   },
   error => {
@@ -56,7 +78,7 @@ export const apiService = {
 
   // 发送统计
   async sendStatistics(stats, channel = 'notification') {  // 添加渠道参数，默认为notification
-    return await api.post('/statistics/send', { stats, channel });
+    return await api.post('/send-statistics', { stats, channel });
   },
 
   // 通过特定渠道发送统计
@@ -70,7 +92,17 @@ export const apiService = {
     return await api.get('/statistics');
   },
 
-  // 验证密码
+  // 登录获取token
+  async login(password) {
+    return await api.post('/auth/login', { password });
+  },
+
+  // 校验会话
+  async validateSession() {
+    return await api.get('/auth/session');
+  },
+
+  // 验证密码（向后兼容）
   async verifyPassword(password) {
     return await api.post('/verify-password', { password });
   },
@@ -86,12 +118,20 @@ export const apiService = {
 // 统一获取鉴权头
 export function getAuthHeaders() {
   try {
-    const token = localStorage.getItem('appPassword');
+    const token = resolveAccessToken();
     if (!token) return {};
     return { Authorization: `Bearer ${token}` };
   } catch {
     return {};
   }
+}
+
+export const AUTH_STORAGE_KEYS = {
+  access: ACCESS_TOKEN_KEY,
+  refresh: REFRESH_TOKEN_KEY,
+  role: ROLE_STORAGE_KEY,
+  legacyAccess: LEGACY_ACCESS_KEYS,
+  legacyRefresh: LEGACY_REFRESH_KEYS
 }
 
 export default apiService

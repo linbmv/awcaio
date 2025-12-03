@@ -5,13 +5,24 @@ import path, { dirname } from 'path';
 import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
+import { signTokens } from './backend/auth/jwt.js';
+import { validateEnvOrExit } from './config/env-validator.js';
+import { validateBodyCollect, validators as v } from './backend/middleware/validation.js';
+import { buildLoginRateLimiter } from './backend/middleware/rate-limit.js';
+import configDefault from './config/default.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+// 启动前强制校验关键环境变量与口令强度
+validateEnvOrExit();
+console.log('✅ 必需环境变量已就绪: APP_PASSWORD, ADMIN_SECRET, JWT_SECRET');
+
 // 导入模块
-import { db as dbModule } from './backend/local-db.js';
+import { db as dbModule, stopLocalDbTasks } from './backend/data-store.js';
+import { startScheduler, stopScheduler as stopBackupScheduler } from './backend/backup-manager.js';
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => {
   const whatsappRoutesModule = await import('./api/whatsapp-api.js');
@@ -36,64 +47,152 @@ const getDebugSchedulerModule = async () => {
 };
 const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
+const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 const whatsappRoutes = await getWhatsAppRoutes();
 const scraperModule = await getScraperModule();
 
-// 全局WhatsApp服务实例（确保单例）
-let whatsappServiceInstance = null;
+// 导入增强连接管理模块
+import {
+  getService as getWhatsAppService,
+  ensureConnected,
+  getConnectionStatus,
+  onStatusChange,
+  scheduleConnectionWindows,
+  disconnect as disconnectWhatsApp
+} from './backend/services/whatsapp/connection-enhanced.js';
 
-// 初始化WhatsApp服务（按需模式）
+// 导入统一认证中间件
+import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
+import { loginHandler } from './backend/routes/auth-login.js';
+
+// 导入监控模块
+import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
+import {
+  getMetrics,
+  whatsappConnectionStatus,
+  whatsappMessagesSent,
+  whatsappConnectionSuccess,
+  whatsappConnectionClosed,
+  businessUserGauge,
+  cronJobCounter
+} from './backend/observability/metrics/prometheus.js';
+
+// 全局WhatsApp服务实例（使用增强连接管理）
+let whatsappServiceInstance = null;
+let serverInstance = null;
+let shuttingDown = false;
+
+// 初始化WhatsApp服务（使用增强连接管理）
 const initWhatsAppService = async () => {
     if (!whatsappServiceInstance) {
-        const whatsappModule = await import('./api/whatsapp-enhanced.js');
-        whatsappServiceInstance = whatsappModule.default || whatsappModule;
+        whatsappServiceInstance = await getWhatsAppService();
     }
     return whatsappServiceInstance;
 };
+
+// 优雅关闭，集中释放资源
+async function gracefulShutdown(reason, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`🛑 接收到 ${reason}，开始优雅关闭...`);
+
+  try {
+    global.messageScheduler?.stop?.();
+  } catch (error) {
+    console.error('停止定时消息调度失败:', error);
+  }
+
+  try {
+    global.autoCheckinService?.stop?.();
+  } catch (error) {
+    console.error('停止自动打卡失败:', error);
+  }
+
+  try {
+    stopBackupScheduler?.();
+  } catch (error) {
+    console.error('停止备份调度失败:', error);
+  }
+
+  try {
+    await disconnectWhatsApp();
+  } catch (error) {
+    console.error('断开 WhatsApp 失败:', error);
+  }
+
+  try {
+    stopLocalDbTasks?.();
+  } catch (error) {
+    console.error('停止本地定时任务失败:', error);
+  }
+
+  if (serverInstance) {
+    await new Promise(resolve => serverInstance.close(resolve));
+  }
+
+  process.exit(exitCode);
+}
+
+['SIGINT', 'SIGTERM'].forEach(signal => {
+  process.once(signal, () => gracefulShutdown(signal, 0));
+});
 
 const app = express();
 app.use(cors());
 // 显式设置UTF-8编码以支持中文
 app.use(express.json({ encoding: 'utf-8' }));
 
-// WhatsApp 状态和联系人 API（必须在 whatsappRoutes 之前）
-app.get('/api/whatsapp/status', async (req, res) => {
-    try {
-        const service = await initWhatsAppService();
-        res.json({
-            connected: service.isConnected(),
-            queueLength: service.sendQueue?.length || 0
-        });
-    } catch (error) {
-        res.json({ connected: false, error: error.message });
-    }
-});
+// 添加Prometheus监控中间件
+app.use(prometheusHttpMetrics);
 
-app.get('/api/whatsapp/contacts', async (req, res) => {
+// 删除重复路由，统一使用 api/whatsapp-api.js 中的实时获取逻辑
+
+app.post('/api/whatsapp/contacts', requireAdminAuth, async (req, res) => {
     try {
         const fs = await import('fs/promises');
         const path = await import('path');
         const contactsFile = path.join(process.cwd(), 'data', 'whatsapp-contacts.json');
 
-        try {
-            const data = await fs.readFile(contactsFile, 'utf-8');
-            res.json(JSON.parse(data));
-        } catch (error) {
-            res.json({ groups: [], lastUpdate: null, message: '暂无数据，请先连接 WhatsApp' });
-        }
+        const data = {
+            contacts: req.body.contacts || [],
+            groups: req.body.groups || [],
+            lastUpdate: new Date().toISOString()
+        };
+
+        await fs.writeFile(contactsFile, JSON.stringify(data, null, 2), 'utf-8');
+        res.json({ success: true, message: '联系人已保存' });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
 });
 
-app.post('/api/whatsapp/connect', async (req, res) => {
+app.post('/api/whatsapp/connect', requireAdminAuth, async (req, res) => {
     try {
         const service = await initWhatsAppService();
         if (service.isConnected()) {
             return res.json({ success: true, message: '已经连接' });
         }
-        await service.connect();
+        await ensureConnected(true); // 使用增强连接管理，强制重连
+
+        // 记录连接成功指标
+        whatsappConnectionSuccess.inc({ connection_type: 'manual' });
+        whatsappConnectionStatus.set(1);
+
         res.json({ success: true, message: '连接成功' });
+    } catch (error) {
+        whatsappConnectionStatus.set(0);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
+app.post('/api/whatsapp/logout', requireAdminAuth, async (req, res) => {
+    try {
+        const service = await initWhatsAppService();
+        if (service.sock) {
+            await service.sock.logout();
+        }
+        whatsappConnectionStatus.set(0);
+        res.json({ success: true, message: '已断开连接' });
     } catch (error) {
         res.status(500).json({ success: false, error: error.message });
     }
@@ -121,7 +220,7 @@ if (fs.existsSync(staticPath)) {
 
 // --- API 路由 ---
 // 获取所有用户
-app.get('/api/users', async (req, res) => {
+app.get('/api/users', requireAssistantAuth, async (req, res) => {
     try {
         const users = await dbModule.getUsers();
         res.json(users);
@@ -131,7 +230,7 @@ app.get('/api/users', async (req, res) => {
 });
 
 // 获取单个用户
-app.get('/api/users/:id', async (req, res) => {
+app.get('/api/users/:id', requireAdminAuth, async (req, res) => {
     try {
         const user = await dbModule.getUserById(req.params.id);
         if (!user) {
@@ -144,10 +243,12 @@ app.get('/api/users/:id', async (req, res) => {
 });
 
 // 添加用户
-app.post('/api/users', async (req, res) => {
+app.post('/api/users', requireAdminAuth, validateBodyCollect({
+    names: [v.required, v.array]
+}), async (req, res) => {
     try {
         const { names } = req.body;
-        if (!names || !Array.isArray(names) || names.length === 0) {
+        if (names.length === 0) {
             return res.status(400).json({ error: '用户名列表不能为空' });
         }
 
@@ -166,9 +267,39 @@ app.post('/api/users', async (req, res) => {
 });
 
 // 更新用户
-app.put('/api/users/:id', async (req, res) => {
+app.put('/api/users/:id', requireAssistantAuth, async (req, res) => {
     try {
-        const updatedUser = await dbModule.updateUser(req.params.id, req.body);
+        const requestBody = req.body || {};
+        const actorRole = req.admin?.role || 'admin';
+        let updates = requestBody;
+
+        if (actorRole === 'assistant') {
+            const disallowedFields = Object.keys(requestBody).filter(
+                key => !ASSISTANT_ALLOWED_USER_FIELDS.includes(key)
+            );
+
+            if (disallowedFields.length) {
+                return res.status(403).json({
+                    error: '助理仅能修改读经状态相关字段',
+                    disallowedFields
+                });
+            }
+
+            const filteredUpdates = {};
+            for (const field of ASSISTANT_ALLOWED_USER_FIELDS) {
+                if (Object.prototype.hasOwnProperty.call(requestBody, field)) {
+                    filteredUpdates[field] = requestBody[field];
+                }
+            }
+
+            if (Object.keys(filteredUpdates).length === 0) {
+                return res.status(400).json({ error: '请提供读经状态字段（isRead、unreadDays、frozen）' });
+            }
+
+            updates = filteredUpdates;
+        }
+
+        const updatedUser = await dbModule.updateUser(req.params.id, updates);
         if (!updatedUser) {
             return res.status(404).json({ error: '用户不存在' });
         }
@@ -179,7 +310,7 @@ app.put('/api/users/:id', async (req, res) => {
 });
 
 // 删除用户
-app.delete('/api/users/:id', async (req, res) => {
+app.delete('/api/users/:id', requireAdminAuth, async (req, res) => {
     try {
         const result = await dbModule.deleteUser(req.params.id);
         if (!result) {
@@ -192,7 +323,7 @@ app.delete('/api/users/:id', async (req, res) => {
 });
 
 // 获取统计信息
-app.get('/api/statistics', async (req, res) => {
+app.get('/api/statistics', requireAssistantAuth, async (req, res) => {
     try {
         const users = await dbModule.getUsers();
         const statsText = generateStatisticsText(users);
@@ -203,7 +334,7 @@ app.get('/api/statistics', async (req, res) => {
 });
 
 // 发送统计信息
-app.post('/api/send-statistics', async (req, res) => {
+app.post('/api/send-statistics', requireAdminAuth, async (req, res) => {
     try {
         // 这里可以添加发送到WhatsApp等的逻辑
         const { statistics } = req.body;
@@ -215,7 +346,7 @@ app.post('/api/send-statistics', async (req, res) => {
 });
 
 // 调试器控制API
-app.get('/api/debug/status', (req, res) => {
+app.get('/api/debug/status', requireAdminAuth, (req, res) => {
     try {
         const debugScheduler = global.debugScheduler;
         if (!debugScheduler) {
@@ -233,7 +364,7 @@ app.get('/api/debug/status', (req, res) => {
     }
 });
 
-app.post('/api/debug/toggle', (req, res) => {
+app.post('/api/debug/toggle', requireAdminAuth, (req, res) => {
     try {
         const debugScheduler = global.debugScheduler;
         if (!debugScheduler) {
@@ -253,8 +384,8 @@ app.post('/api/debug/toggle', (req, res) => {
     }
 });
 
-// 通过特定渠道发送统计信息 (已更新为使用 EnhancedWhatsAppService)
-app.post('/api/statistics-to-channel', async (req, res) => {
+// 通过特定渠道发送统计信息 (使用增强连接管理)
+app.post('/api/statistics-to-channel', requireAssistantAuth, async (req, res) => {
     try {
         const { groupId, customStats } = req.body;
 
@@ -264,8 +395,8 @@ app.post('/api/statistics-to-channel', async (req, res) => {
 
         console.log(`[API] 收到请求: 发送统计到群组 ${groupId}`);
 
-        // 初始化并获取增强的 WhatsApp 服务
-        const whatsappService = await initWhatsAppService();
+        // 使用增强连接管理确保连接
+        const whatsappService = await ensureConnected();
 
         if (!whatsappService.isConnected()) {
             console.warn('[API] WhatsApp 未连接，无法发送统计。');
@@ -279,6 +410,9 @@ app.post('/api/statistics-to-channel', async (req, res) => {
             await whatsappService.generateAndSendStatistic(groupId, 'api-request');
         }
 
+        // 记录消息发送成功指标
+        whatsappMessagesSent.inc({ result: 'success' });
+
         res.json({
             success: true,
             message: `统计报告已成功发送到群组 ${groupId}。请在 WhatsApp 中查看。`
@@ -286,29 +420,37 @@ app.post('/api/statistics-to-channel', async (req, res) => {
 
     } catch (error) {
         console.error('发送统计信息失败:', error);
+        // 记录消息发送失败指标
+        whatsappMessagesSent.inc({ result: 'failure' });
         res.status(500).json({ error: error.message });
     }
 });
 
-// 密码验证
-app.post('/api/verify-password', async (req, res) => {
-    try {
-        const { password } = req.body;
-        // 从环境变量获取密码，如果不存在则使用默认密码
-        const correctPassword = process.env.APP_PASSWORD || 'admin123';
+// Token 认证登录(加入速率限制)
+const loginRateLimiter = buildLoginRateLimiter(configDefault.rateLimit?.login);
+app.post('/api/auth/login', loginRateLimiter, loginHandler);
 
-        if (password === correctPassword) {
-            res.json({ valid: true });
-        } else {
-            res.status(401).json({ valid: false, error: '密码错误' });
-        }
-    } catch (error) {
-        res.status(500).json({ error: '密码验证失败' });
-    }
+// 验证会话
+app.get('/api/auth/session', requireAssistantAuth, (req, res) => {
+    res.json({ authenticated: true, admin: req.admin });
 });
 
+// API Token 管理
+import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
+app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
+app.get('/api/auth/tokens', requireAdminAuth, listApiTokens);
+app.delete('/api/auth/tokens/:id', requireAdminAuth, deleteApiToken);
+
+// 设备管理
+import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
+app.get('/api/auth/devices', requireAdminAuth, listDevices);
+app.post('/api/auth/devices/:id/trust', requireAdminAuth, trustDevice);
+app.post('/api/auth/devices/:id/revoke', requireAdminAuth, revokeDevice);
+app.delete('/api/auth/devices/:id', requireAdminAuth, deleteDevice);
+app.put('/api/auth/devices/:id/name', requireAdminAuth, renameDevice);
+
 // 全局调度器启停
-app.post('/api/scheduler/start', async (req, res) => {
+app.post('/api/scheduler/start', requireAdminAuth, async (req, res) => {
     try {
         const scheduler = global.messageScheduler;
         if (!scheduler) {
@@ -323,7 +465,7 @@ app.post('/api/scheduler/start', async (req, res) => {
     }
 });
 
-app.post('/api/scheduler/stop', async (req, res) => {
+app.post('/api/scheduler/stop', requireAdminAuth, async (req, res) => {
     try {
         const scheduler = global.messageScheduler;
         if (!scheduler) {
@@ -337,8 +479,20 @@ app.post('/api/scheduler/stop', async (req, res) => {
     }
 });
 
+// Prometheus metrics导出端点
+app.get('/metrics', requireAdminAuth, async (req, res) => {
+  try {
+    const metrics = await getMetrics();
+    res.set('Content-Type', 'text/plain');
+    res.send(metrics);
+  } catch (error) {
+    console.error('获取metrics失败:', error);
+    res.status(500).send('Error generating metrics');
+  }
+});
+
 // 自动打卡启停
-app.post('/api/auto-checkin/enable', async (req, res) => {
+app.post('/api/auto-checkin/enable', requireAdminAuth, async (req, res) => {
     try {
         console.log('[调试] 启用自动打卡 - 开始');
         const config = await dbModule.getAutoCheckinConfig();
@@ -359,7 +513,7 @@ app.post('/api/auto-checkin/enable', async (req, res) => {
     }
 });
 
-app.post('/api/auto-checkin/disable', async (req, res) => {
+app.post('/api/auto-checkin/disable', requireAdminAuth, async (req, res) => {
     try {
         const config = await dbModule.getAutoCheckinConfig();
         config.enabled = false;
@@ -447,9 +601,16 @@ async function runCronJob() {
         await dbModule.updateLastResetTime();
         console.log(`定时任务完成。处理了 ${processedUsers} 个用户，总共 ${users.length} 个用户。`);
 
+        // 更新用户总数指标
+        businessUserGauge.set(users.length);
+        // 记录cron任务成功执行
+        cronJobCounter.inc({ job: 'daily-reset', status: 'success' });
+
         return users; // Return for testing purposes
     } catch (error) {
         console.error('定时任务执行失败:', error);
+        // 记录cron任务执行失败
+        cronJobCounter.inc({ job: 'daily-reset', status: 'failure' });
         throw error;
     }
 }
@@ -458,7 +619,8 @@ async function runCronJob() {
 cron.schedule('1 4 * * *', async () => {
     console.log('⏰ [04:01] 发送每日读经计划和圣徒日历...');
     try {
-        const service = await initWhatsAppService();
+        // 使用增强连接管理确保连接
+        const service = await ensureConnected();
         if (!service.isConnected()) {
             console.log('WhatsApp 未连接，跳过发送');
             return;
@@ -507,22 +669,44 @@ cron.schedule('1 4 * * *', async () => {
 
         console.log(`📝 准备发送消息到 ${groups.length} 个群组`);
 
-        for (const groupId of groups) {
-            // 发送读经计划
-            if (planContent) {
-                await service.sendMessage(groupId, planContent);
-                console.log(`✅ 已发送读经计划到群组: ${groupId}`);
-                await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
-            }
+        let messagesSent = 0;
+        let messagesFailed = 0;
 
-            // 发送圣徒日历
-            if (calendarContent) {
-                await service.sendMessage(groupId, calendarContent);
-                console.log(`✅ 已发送圣徒日历到群组: ${groupId}`);
+        for (const groupId of groups) {
+            try {
+                // 发送读经计划
+                if (planContent) {
+                    await service.sendMessage(groupId, planContent);
+                    console.log(`✅ 已发送读经计划到群组: ${groupId}`);
+                    messagesSent++;
+                    await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
+                }
+
+                // 发送圣徒日历
+                if (calendarContent) {
+                    await service.sendMessage(groupId, calendarContent);
+                    console.log(`✅ 已发送圣徒日历到群组: ${groupId}`);
+                    messagesSent++;
+                }
+            } catch (error) {
+                console.error(`发送到群组 ${groupId} 失败:`, error);
+                messagesFailed++;
             }
         }
+
+        // 记录消息发送指标
+        for (let i = 0; i < messagesSent; i++) {
+            whatsappMessagesSent.inc({ result: 'success' });
+        }
+        for (let i = 0; i < messagesFailed; i++) {
+            whatsappMessagesSent.inc({ result: 'failure' });
+        }
+
+        // 记录cron任务成功执行
+        cronJobCounter.inc({ job: 'daily-digest', status: 'success' });
     } catch (error) {
         console.error('发送失败:', error);
+        cronJobCounter.inc({ job: 'daily-digest', status: 'failure' });
     }
 }, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
 
@@ -574,48 +758,16 @@ cron.schedule('15 0 * * *', async () => {
 });
 console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 
-// 定时连接 WhatsApp（三个时间段）
-// 时间段1: 03:50-04:10
-cron.schedule('50 3 * * *', async () => {
-    console.log('⏰ [03:50] 连接 WhatsApp...');
-    const service = await initWhatsAppService();
-    if (!service.isConnected()) await service.connect();
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+// 定时连接 WhatsApp（使用增强连接管理）
+// 配置连接时间窗口
+const connectionWindows = [
+  { connectAt: '50 3 * * *', disconnectAt: '10 4 * * *' }, // 03:50-04:10
+  { connectAt: '50 9 * * *', disconnectAt: '20 10 * * *' }, // 09:50-10:20
+  { connectAt: '20 22 * * *', disconnectAt: '10 23 * * *' }  // 22:20-23:10
+];
 
-cron.schedule('10 4 * * *', async () => {
-    console.log('⏰ [04:10] 断开 WhatsApp...');
-    if (whatsappServiceInstance?.isConnected()) {
-        await whatsappServiceInstance.sock?.end();
-    }
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
-
-// 时间段2: 09:50-10:20
-cron.schedule('50 9 * * *', async () => {
-    console.log('⏰ [09:50] 连接 WhatsApp...');
-    const service = await initWhatsAppService();
-    if (!service.isConnected()) await service.connect();
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
-
-cron.schedule('20 10 * * *', async () => {
-    console.log('⏰ [10:20] 断开 WhatsApp...');
-    if (whatsappServiceInstance?.isConnected()) {
-        await whatsappServiceInstance.sock?.end();
-    }
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
-
-// 时间段3: 22:20-23:10
-cron.schedule('20 22 * * *', async () => {
-    console.log('⏰ [22:20] 连接 WhatsApp...');
-    const service = await initWhatsAppService();
-    if (!service.isConnected()) await service.connect();
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
-
-cron.schedule('10 23 * * *', async () => {
-    console.log('⏰ [23:10] 断开 WhatsApp...');
-    if (whatsappServiceInstance?.isConnected()) {
-        await whatsappServiceInstance.sock?.end();
-    }
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+// 启动定时连接窗口
+scheduleConnectionWindows(connectionWindows, process.env.TIMEZONE || 'Asia/Shanghai');
 
 console.log('WhatsApp 定时连接任务已配置:');
 console.log('  - 03:50-04:10 (20分钟)');
@@ -626,7 +778,8 @@ console.log('  - 22:20-23:10 (50分钟)');
 cron.schedule('0 2 * * *', async () => {
     console.log('⏰ [02:00] 备份 WhatsApp 认证文件...');
     const { exec } = await import('child_process');
-    exec('node scripts/backup-whatsapp-auth.js', (error, stdout, stderr) => {
+    const scriptPath = path.join(__dirname, 'scripts', 'backup-whatsapp-auth.js');
+    exec(`node "${scriptPath}"`, (error, stdout, stderr) => {
         if (error) console.error('备份失败:', error);
         else console.log(stdout);
     });
@@ -634,7 +787,7 @@ cron.schedule('0 2 * * *', async () => {
 console.log('WhatsApp 认证文件每日备份任务已配置 (02:00)');
 
 // Test endpoint to manually trigger cron job for testing
-app.post('/api/test-cron', async (req, res) => {
+app.post('/api/test-cron', requireAdminAuth, async (req, res) => {
     try {
         const result = await runCronJob();
         res.json({ message: 'Cron job executed successfully', result });
@@ -644,9 +797,166 @@ app.post('/api/test-cron', async (req, res) => {
     }
 });
 
+// 审核打卡记录与消息的一致性
+app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
+    try {
+        const { days = 7, autoFix = false } = req.body;
+        const { extractCheckinEvents, normalizeJid } = await import('./backend/checkin-detector.js');
+
+        // 获取 WhatsApp 消息记录
+        const whatsappMessages = await dbModule.getWhatsAppMessages();
+
+        // 获取所有用户并构建映射
+        const users = await dbModule.getUsers();
+        const userMap = new Map();
+        users.forEach(u => {
+            if (u.whatsapp_contact_id) {
+                userMap.set(normalizeJid(u.whatsapp_contact_id), u);
+            }
+        });
+
+        // 获取所有打卡记录并构建索引
+        const endDate = new Date();
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - days);
+        const allCheckins = await dbModule.getCheckinRecords({
+            startDate: startDate.toISOString().split('T')[0],
+            endDate: endDate.toISOString().split('T')[0]
+        });
+
+        const checkinIndex = new Map();
+        allCheckins.forEach(c => {
+            const key = `${c.userId}_${c.date}`;
+            checkinIndex.set(key, c);
+        });
+
+        const issues = [];
+        const stats = {
+            totalMessages: 0,
+            messagesWithKeyword: 0,
+            userNotFound: 0,
+            missingCheckin: 0,
+            hasCheckin: 0
+        };
+
+        // 使用统一的解析逻辑处理每条消息
+        for (const msg of whatsappMessages) {
+            stats.totalMessages++;
+
+            const messageObj = {
+                id: msg.id,
+                chatId: msg.chatId,
+                from: { id: msg.from?.id, name: msg.from?.name },
+                message: msg.message,
+                timestamp: msg.timestamp
+            };
+
+            // 使用统一的事件提取逻辑
+            const events = await extractCheckinEvents(messageObj, {}, dbModule, userMap);
+
+            if (events.length > 0) {
+                stats.messagesWithKeyword++;
+            }
+
+            for (const event of events) {
+                if (!event.user) {
+                    issues.push({
+                        type: 'user_not_found',
+                        message: '发送者未关联到任何用户',
+                        details: {
+                            sender: event.senderName || event.senderJid,
+                            senderId: event.senderJid,
+                            extractedUserName: event.parsedUserName,
+                            date: event.date,
+                            content: event.line,
+                            timestamp: event.timestamp
+                        }
+                    });
+                    stats.userNotFound++;
+                    continue;
+                }
+
+                // 检查是否有对应的打卡记录
+                const checkinKey = `${event.user.id}_${event.date}`;
+                const hasCheckin = checkinIndex.has(checkinKey);
+
+                if (!hasCheckin) {
+                    issues.push({
+                        type: 'missing_checkin',
+                        message: '用户发送了"读经完成"但没有打卡记录',
+                        details: {
+                            userName: event.user.name,
+                            userId: event.user.id,
+                            sender: event.senderName || event.senderJid,
+                            senderId: event.senderJid,
+                            chatId: event.chatId,
+                            messageId: event.messageId,
+                            date: event.date,
+                            content: event.line,
+                            timestamp: event.timestamp
+                        }
+                    });
+                    stats.missingCheckin++;
+                } else {
+                    stats.hasCheckin++;
+                }
+            }
+        }
+
+        // 自动修复：为缺失的打卡记录创建记录
+        let fixedCount = 0;
+        if (autoFix) {
+            for (const issue of issues) {
+                if (issue.type === 'missing_checkin') {
+                    try {
+                        await dbModule.saveCheckinRecord({
+                            userId: issue.details.userId,
+                            userName: issue.details.userName,
+                            date: issue.details.date,
+                            whatsappId: issue.details.senderId,
+                            chatId: issue.details.chatId,
+                            messageId: issue.details.messageId,
+                            content: issue.details.content,
+                            source: 'audit-fix',
+                            timestamp: issue.details.timestamp,
+                            autoDetected: false
+                        });
+
+                        await dbModule.updateUserReadingStatus(issue.details.userId, issue.details.date, {
+                            is_read: true,
+                            completed: true,
+                            timestamp: issue.details.timestamp,
+                            source: 'audit-fix'
+                        });
+
+                        fixedCount++;
+                    } catch (error) {
+                        console.error(`创建打卡记录失败:`, error);
+                    }
+                }
+            }
+        }
+
+        res.json({
+            success: true,
+            stats,
+            issues,
+            fixed: autoFix ? fixedCount : undefined,
+            period: {
+                start: startDate.toISOString().split('T')[0],
+                end: endDate.toISOString().split('T')[0],
+                days
+            }
+        });
+    } catch (error) {
+        console.error('审核打卡记录失败:', error);
+        res.status(500).json({ error: '审核失败', message: error.message });
+    }
+});
+
 // 新增API路由 - 在SPA路由之前
 // 每日读经计划API
-app.get('/api/daily-plan', async (req, res) => {
+app.get('/api/daily-plan', requireAdminAuth, async (req, res) => {
     try {
         const { date: queryDate, type } = req.query;
 
@@ -684,7 +994,7 @@ app.get('/api/daily-plan', async (req, res) => {
 });
 
 // 用户读经状态API
-app.get('/api/user-reading-status', async (req, res) => {
+app.get('/api/user-reading-status', requireAdminAuth, async (req, res) => {
     try {
         const { date } = req.query;
         const userId = req.headers['user-id']; // 从请求头获取用户ID
@@ -701,7 +1011,7 @@ app.get('/api/user-reading-status', async (req, res) => {
     }
 });
 
-app.post('/api/user-reading-status', async (req, res) => {
+app.post('/api/user-reading-status', requireAdminAuth, async (req, res) => {
     try {
         const { date } = req.body;
         const userId = req.headers['user-id']; // 从请求头获取用户ID
@@ -723,15 +1033,7 @@ app.post('/api/user-reading-status', async (req, res) => {
 });
 
 // 管理员内容管理API
-app.post('/api/admin/content', async (req, res) => {
-    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-    const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET;
-    const appPassword = process.env.APP_PASSWORD;
-
-    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
-        return res.status(401).json({ error: '未授权的访问' });
-    }
+app.post('/api/admin/content', requireAdminAuth, async (req, res) => {
 
     try {
         // 批量导入读经计划
@@ -754,48 +1056,7 @@ app.post('/api/admin/content', async (req, res) => {
 });
 
 // 管理员获取一周读经计划并保存到数据库
-app.post('/api/admin/week-plan', async (req, res) => {
-    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-    const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET;
-    const appPassword = process.env.APP_PASSWORD;
-
-    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
-        return res.status(401).json({ error: '未授权的访问' });
-    }
-
-    try {
-        const { startDate } = req.body;
-        if (!startDate) {
-            return res.status(400).json({ error: '缺少开始日期参数' });
-        }
-
-        console.log(`开始获取从 ${startDate} 开始的一周读经计划...`);
-        const plans = await scraperModule.getBibleReadingPlanForWeek(startDate);
-
-        // 确保将获取到的一周计划保存到数据库中
-        if (plans && plans.length > 0) {
-            await dbModule.saveBibleReadingPlans(plans);
-        }
-
-        res.status(200).json({ message: `从 ${startDate} 开始的一周读经计划获取并保存完成`, count: plans.length });
-    } catch (error) {
-        console.error('获取一周读经计划失败:', error);
-        res.status(500).json({ error: '服务器错误' });
-    }
-});
-
-// 管理员获取一周读经计划并保存到数据库
-app.post('/api/admin/week-plan', async (req, res) => {
-    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-    const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET;
-    const appPassword = process.env.APP_PASSWORD;
-
-    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
-        return res.status(401).json({ error: '未授权的访问' });
-    }
-
+app.post('/api/admin/week-plan', requireAdminAuth, async (req, res) => {
     try {
         const { startDate } = req.body;
         if (!startDate) {
@@ -818,15 +1079,7 @@ app.post('/api/admin/week-plan', async (req, res) => {
 });
 
 // 管理员获取全年读经计划并保存到数据库
-app.post('/api/admin/full-year-plan', async (req, res) => {
-    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-    const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET;
-    const appPassword = process.env.APP_PASSWORD;
-
-    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
-        return res.status(401).json({ error: '未授权的访问' });
-    }
+app.post('/api/admin/full-year-plan', requireAdminAuth, async (req, res) => {
 
     try {
         const { year } = req.body;
@@ -849,10 +1102,10 @@ app.post('/api/admin/full-year-plan', async (req, res) => {
     }
 });
 
-// 手动发送今日读经计划到群组（自动唤醒 WhatsApp）
-app.post('/api/send-daily-plan', async (req, res) => {
+// 手动发送今日读经计划到群组（使用增强连接管理）
+app.post('/api/send-daily-plan', requireAdminAuth, async (req, res) => {
     try {
-        const service = await initWhatsAppService();
+        const service = await ensureConnected();
         const today = new Date().toISOString().split('T')[0];
         const data = await dbModule.getBibleReadingPlan(today);
         const calendar = await dbModule.getSaintCalendar(today);
@@ -886,15 +1139,7 @@ app.post('/api/send-daily-plan', async (req, res) => {
     }
 });
 
-app.get('/api/admin/content', async (req, res) => {
-    // 验证管理员权限 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-    const authHeader = req.headers['authorization'];
-    const adminSecret = process.env.ADMIN_SECRET;
-    const appPassword = process.env.APP_PASSWORD;
-
-    if (authHeader !== `Bearer ${adminSecret}` && authHeader !== `Bearer ${appPassword}`) {
-        return res.status(401).json({ error: '未授权的访问' });
-    }
+app.get('/api/admin/content', requireAdminAuth, async (req, res) => {
 
     try {
         // 获取特定日期的读经计划
@@ -917,11 +1162,8 @@ app.get('/api/admin/content', async (req, res) => {
 });
 
 // 定期消息管理 API
-const scheduledMessagesHandler = await import('./api/scheduled-messages.js');
-app.get('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.post('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.put('/api/scheduled-messages', scheduledMessagesHandler.default);
-app.delete('/api/scheduled-messages', scheduledMessagesHandler.default);
+const scheduledMessagesRoutes = await import('./api/scheduled-messages-routes.js');
+app.use('/api/scheduled-messages', scheduledMessagesRoutes.default);
 
 // 即时消息API
 const instantMessageHandler = await import('./api/instant-message.js');
@@ -944,92 +1186,109 @@ app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
 const PORT = process.env.PORT || 3001; // 使用环境变量PORT，如果未设置则使用3001
 
 // 初始化所有组件
-async function initializeComponents() {
-  console.log('🚀 初始化系统组件...');
 
-  // 1. 初始化读经报告解析器
-  try {
+async function initializeComponents() {
+  console.log('?? ???????...');
+
+  const criticalFailures = [];
+  const runCritical = async (name, runner) => {
+    try {
+      await runner();
+    } catch (error) {
+      criticalFailures.push({ name, error });
+      console.error(`?${name} ?????:`, error);
+    }
+  };
+
+  await runCritical('readingReportParser', async () => {
     const ReadingReportParser = await getReadingReportParserModule();
     const readingReportParser = new ReadingReportParser(dbModule);
     await readingReportParser.loadConfig();
     global.readingReportParser = readingReportParser;
-    console.log('✅ 读经报告解析器已初始化');
-  } catch (error) {
-    console.error('❌ 初始化读经报告解析器失败:', error);
-  }
+    console.log('????????????');
+  });
 
-  // 2. 初始化定期消息调度器
-  try {
+  await runCritical('messageScheduler', async () => {
     const MessageScheduler = await getMessageSchedulerModule();
     const messageScheduler = MessageScheduler.getInstance();
-
-    // 设置依赖
     const service = await initWhatsAppService();
     messageScheduler.setDependencies(service, dbModule);
-
-    // 加载配置并启动
     const configPath = path.join(process.cwd(), 'data', 'scheduled-messages.json');
     await messageScheduler.loadConfig(configPath);
     await messageScheduler.start();
-
     global.messageScheduler = messageScheduler;
-    console.log('✅ 定期消息调度器已启动');
-  } catch (error) {
-    console.error('❌ 初始化定期消息调度器失败:', error);
-  }
+    console.log('???????????');
+  });
 
-  // 3. 将解析器注入到 WhatsApp 服务
   try {
     const service = await initWhatsAppService();
     if (service && global.readingReportParser) {
       service.readingReportParser = global.readingReportParser;
-      console.log('✅ 读经报告解析器已注入到 WhatsApp 服务');
+      console.log('????????????WhatsApp??');
     }
   } catch (error) {
-    console.error('❌ 注入读经报告解析器失败:', error);
+    console.error('????????????:', error);
   }
 
-  // 4. 初始化自动打卡服务
-  try {
+  await runCritical('autoCheckinService', async () => {
     const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;
     const service = await initWhatsAppService();
     const autoCheckinService = new AutoCheckinService(dbModule, service);
     await autoCheckinService.start();
     global.autoCheckinService = autoCheckinService;
-    console.log('✅ 自动打卡服务已启动');
-  } catch (error) {
-    console.error('❌ 初始化自动打卡服务失败:', error);
-  }
+    console.log('??????????');
+  });
 
-  // 5. 启动智能调试器调度服务（静默模式，自动运行）
   try {
     const debugScheduler = await getDebugSchedulerModule();
-    debugScheduler.start(); // 默认静默模式，自动根据时段启用/禁用调试
+    debugScheduler.start();
     global.debugScheduler = debugScheduler;
   } catch (error) {
-    console.error('❌ 初始化智能调试器失败:', error);
+    console.error('???????????:', error);
   }
 
-  // 6. 根据环境变量自动连接 WhatsApp
   if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
     try {
-      console.log('🔗 自动连接 WhatsApp...');
-      const service = await initWhatsAppService();
-      if (!service.isConnected()) {
-        await service.connect();
-      }
+      console.log('?? ???? WhatsApp...');
+      await ensureConnected();
     } catch (error) {
-      console.error('❌ 自动连接 WhatsApp 失败:', error);
+      console.error('????? WhatsApp ??:', error);
     }
   }
 
-  console.log('✅ 系统组件初始化完成');
-}
+  await runCritical('backupScheduler', async () => {
+    startScheduler();
+    console.log('?????????');
+  });
 
-app.listen(PORT, async () => {
-  console.log(`Server is running on port ${PORT}`);
-  await initializeComponents();
-});
+  if (criticalFailures.length) {
+    const detail = criticalFailures.map(item => `${item.name}:${item.error?.message || 'unknown'}`).join('; ');
+    const aggregated = new Error(`???????: ${detail}`);
+    aggregated.causes = criticalFailures;
+    throw aggregated;
+  }
+
+  console.log('??????????');
+}
+// 设置全局错误处理
+setupGlobalErrorHandlers();
+
+// 错误处理中间件（必须放在所有路由之后）
+app.use(errorHandler);
+
+if (process.env.NODE_ENV !== 'test') {
+  serverInstance = app.listen(PORT, async () => {
+    console.log(`Server is running on port ${PORT}`);
+    try {
+      await initializeComponents();
+    } catch (error) {
+      console.error('关键初始化失败，服务即将退出:', error);
+      await gracefulShutdown('init_failure', 1);
+    }
+  });
+} else {
+  console.log('Server initialized in test mode');
+}
 
 // 导出 app 用于测试或本地模块化使用
 export default app;

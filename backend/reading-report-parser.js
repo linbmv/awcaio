@@ -1,10 +1,30 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-// 缓存配置和编译后的正则
+// 默认关键词与缓存
+const DEFAULT_KEYWORDS = [
+  '读经完成',
+  '日读经完成',
+  '天读经完成',
+  '补读完成',
+  '天补读完成',
+  '日补读完成'
+];
 let cachedConfig = null;
 let cachedMtime = 0;
 let compiledPatterns = [];
+
+// 从环境变量读取默认监测群组
+function getDefaultMonitoredGroups() {
+  const groups = [];
+  for (let i = 1; i <= 3; i++) {
+    const group = process.env[`WHATSAPP_GROUP_${i}`];
+    if (group && group.trim()) {
+      groups.push(group.trim());
+    }
+  }
+  return groups;
+}
 
 class ReadingReportParser {
   constructor(dbModule) {
@@ -15,6 +35,7 @@ class ReadingReportParser {
 
   // 加载配置并预编译正则
   async loadConfig() {
+    const defaultGroups = getDefaultMonitoredGroups();
     try {
       const stat = await fs.stat(this.configPath);
 
@@ -25,9 +46,11 @@ class ReadingReportParser {
 
       const content = await fs.readFile(this.configPath, 'utf8');
       const config = JSON.parse(content);
+      const mergedKeywords = [...new Set([...DEFAULT_KEYWORDS, ...(config.keywords || [])])];
+      const monitoredGroups = config.monitoredGroups?.length > 0 ? config.monitoredGroups : defaultGroups;
 
       // 预编译正则表达式
-      compiledPatterns = (config.keywords || []).map(keyword => {
+      compiledPatterns = mergedKeywords.map(keyword => {
         try {
           return new RegExp(keyword, 'i');
         } catch (error) {
@@ -36,17 +59,17 @@ class ReadingReportParser {
         }
       }).filter(Boolean);
 
-      cachedConfig = config;
+      cachedConfig = { ...config, keywords: mergedKeywords, monitoredGroups };
       cachedMtime = stat.mtimeMs;
 
       console.log(`✅ 已加载读经报告配置，${compiledPatterns.length} 个关键词`);
-      return config;
+      return cachedConfig;
     } catch (error) {
       console.error('❌ 加载读经报告配置失败:', error.message);
       cachedConfig = {
         enabled: false,
-        monitoredGroups: [],
-        keywords: ['读经完成']
+        monitoredGroups: defaultGroups,
+        keywords: [...DEFAULT_KEYWORDS]
       };
       return cachedConfig;
     }
@@ -215,6 +238,11 @@ class ReadingReportParser {
       return false;
     }
 
+    // 空数组表示监控所有群组
+    if (cachedConfig.monitoredGroups.length === 0) {
+      return true;
+    }
+
     return cachedConfig.monitoredGroups.includes(groupId);
   }
 
@@ -336,15 +364,31 @@ class ReadingReportParser {
     };
   }
 
-  // 根据用户名查找用户ID
+  // 根据用户名查找用户ID（支持连续两字符模糊匹配）
   async findUserIdByName(userName) {
     try {
       const users = await this.dbModule.getUsers();
-      const user = users.find(u =>
-        u.name === userName ||
-        u.username === userName ||
-        u.nickname === userName
-      );
+      const normalize = value => String(value || '').trim();
+      const target = normalize(userName);
+
+      const user = users.find(u => {
+        const candidates = [u.name, u.username, u.nickname]
+          .map(normalize)
+          .filter(Boolean);
+
+        return candidates.some(candidate => {
+          // 精确匹配
+          if (candidate === target) return true;
+
+          // 连续两字符模糊匹配（双向）
+          if (target.length >= 2 && candidate.length >= 2) {
+            return candidate.includes(target) || target.includes(candidate);
+          }
+
+          return false;
+        });
+      });
+
       return user ? user.id : null;
     } catch (error) {
       console.error('查找用户失败:', error);

@@ -24,6 +24,7 @@ RUN apk add --no-cache \
     harfbuzz \
     ca-certificates \
     ttf-freefont \
+    tzdata \
     && rm -rf /var/cache/apk/*
 
 # 设置时区为中国标准时间
@@ -35,9 +36,9 @@ ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
-RUN npm install -g pnpm
-COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --prod
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev --no-audit --no-fund && \
+    npm cache clean --force
 
 # 创建非 root 用户
 RUN addgroup -g 1001 -S nodejs &&\

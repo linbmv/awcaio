@@ -1,0 +1,28 @@
+{
+  \"questions\": [
+    {
+      \"id\": 1,
+      \"priority\": \"high\",
+      \"question\": \"Chapter progression now subtracts only based on weeks since start; how does this interact with sentCount persistence and manual adjustments in data/scheduled-messages.json?\",
+      \"blockingReason\": \"Determines whether fix truly solves wrong chapter issue without regressions\"
+    },
+    {
+      \"id\": 2,
+      \"priority\": \"high\",
+      \"question\": \"Meeting-day based {DATE} uses Chinese weekday char input¡ªwhat happens when UI saves \"weekday\" as number or a user types 'ÖÜÎå' vs '5'?\",
+      \"blockingReason\": \"Incorrect meeting day will break date calculation\"
+    },
+    {
+      \"id\": 3,
+      \"priority\": \"medium\",
+      \"question\": \"Template editor removed weekly schedule fields but composable still expects weeklySchedule for applyTemplate; does backend/templates rely on these fields?\",
+      \"blockingReason\": \"Potential runtime errors or undefined placeholders\"
+    },
+    {
+      \"id\": 4,
+      \"priority\": \"medium\",
+      \"question\": \"DataCloneError fix uses JSON deep clone; will it break templates containing functions or large attachments?\",
+      \"blockingReason\": \"Need to confirm fix covers real cases without data loss\"
+    }
+  ]
+}

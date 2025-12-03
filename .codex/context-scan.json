@@ -1,0 +1,96 @@
+{
+  \"task\": \"Review recent fixes for scheduler/template/editor issues\",
+  \"modules\": [
+    {
+      \"name\": \"MessageScheduler backend\",
+      \"path\": \"backend/scheduler.js\",
+      \"purpose\": \"Loads scheduled messages, replaces template variables, manages cron jobs\",
+      \"currentImplementation\": [
+        \"Uses node-cron per message with Asia/Shanghai default timezone\",
+        \"Chapter math now derives from startDate weeks (falls back to sentCount)\",
+        \"{DATE} placeholder derived from next meeting day vs today\",
+        \"Still persists sentCount back into config after sending\"
+      ],
+      \"similarImplementations\": [
+        { \"path\": \"backend/debug-scheduler.js\", \"note\": \"Alternative debug scheduler referencing same API\" },
+        { \"path\": \"test-send-all.js\", \"note\": \"Integration harness uses MessageScheduler for e2e validation\" }
+      ],
+      \"techStack\": [\"Node.js 20\", \"node-cron\", \"ES modules\", \"fs/promises\"],
+      \"testsOrVerification\": [\"test-send-all.js manual harness\", \"/api/scheduler endpoints in server.js\"],
+      \"observations\": [
+        \"calculateWeeksFromStart uses current wall clock at execution, which may diverge from queued send time\",
+        \"meeting day map expects Chinese characters; missing validation/defaults\",
+        \"replaceTemplateVariables triggers DB fetch when includeDailyPlan but lacks rate limiting\"
+      ]
+    },
+    {
+      \"name\": \"Template composable\",
+      \"path\": \"frontend/src/composables/use-message-sender.js\",
+      \"purpose\": \"Drives template CRUD, group loading, schedule forms, send logic\",
+      \"currentImplementation\": [
+        \"normalizeTemplate merges template/template content fallback\",
+        \"Template editor default weeklySchedule still present though UI hides it\",
+        \"Schedule form pre-fills from current message and recipients\",
+        \"toggleSchedule, triggerSchedule rely on backend REST endpoints\"
+      ],
+      \"similarImplementations\": [
+        { \"path\": \"frontend/src/views/AdminPage.vue\", \"note\": \"Legacy management UI referencing similar template data\" },
+        { \"path\": \"frontend/src/components/ScheduleForm.vue\", \"note\": \"(if exists) handles forms; not found -> no reuse\" }
+      ],
+      \"techStack\": [\"Vue 3 composition API\", \"fetch API\", \"localStorage\"],
+      \"testsOrVerification\": [\"No frontend unit tests located; rely on manual QA\"],
+      \"observations\": [
+        \"Still references weeklySchedule for applyTemplate even though UI removed weekly inputs\",
+        \"Date placeholder replacement still uses today on client side\",
+        \"No validation to ensure meetingDay matches backend expectation\"
+      ]
+    },
+    {
+      \"name\": \"MessageSender view\",
+      \"path\": \"frontend/src/views/MessageSender.vue\",
+      \"purpose\": \"Primary UI for sending messages, scheduling, template editing\",
+      \"currentImplementation\": [
+        \"Introduced two-column modal for schedule editor with preview\",
+        \"Group selection separated into tabs and tag pills\",
+        \"Template editor simplified to name/content fields\",
+        \"Phone manager modal for contact mapping\"
+      ],
+      \"similarImplementations\": [
+        { \"path\": \"frontend/src/views/AdminPage.vue\", \"note\": \"Contains other modals and watchers for similar data\" },
+        { \"path\": \"frontend/src/components/ScheduleList.vue\", \"note\": \"(not found) -> indicates bespoke layout\" }
+      ],
+      \"techStack\": [\"Vue 3 SFC\", \"scoped CSS\", \"Composition API (script setup)\"],
+      \"testsOrVerification\": [\"No Cypress/unit tests; manual evaluation only\"],
+      \"observations\": [
+        \"Template modal inline styles hamper responsiveness/accessibility\",
+        \"No virtualization for large group lists\",
+        \"Instant send recipients default to empty string and not validated\"
+      ]
+    },
+    {
+      \"name\": \"Routing & Docker\",
+      \?path\": \"frontend/src/router/index.js, Dockerfile\",
+      \"purpose\": \"Redirect root to message-sender, optimize Docker build for Node20\",
+      \"currentImplementation\": [
+        \"Router now redirects base path to /message-sender\",
+        \"Docker uses multi-stage build, installs pnpm prod deps with store cleanup\",
+        \"Chromium & timezone packages installed to prevent puppeteer crash\"
+      ],
+      \"similarImplementations\": [
+        { \"path\": \"docker/docker-compose.yaml\", \"note\": \"Defines runtime env referencing same image\" },
+        { \"path\": \"server.js\", \"note\": \"Express entrypoint expecting /frontend/dist\" }
+      ],
+      \"techStack\": [\"Vue Router\", \"Docker multi-stage with Alpine Node 20\"],
+      \"testsOrVerification\": [\"docker-entrypoint.sh for runtime smoke tests\"],
+      \"observations\": [
+        \"No routing guard for root redirect loops\",
+        \"Docker image still bundles dev dependencies from backend\"
+      ]
+    }
+  ],
+  \"globalObservations\": [
+    \"Need clarity on meetingDay input format (Chinese char vs english)\",
+    \"Front-end template placeholder logic diverges from backend replacements\",
+    \"No explicit tests ensure template editing/backcompat\"
+  ]
+}

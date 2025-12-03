@@ -105,16 +105,32 @@ class MessageScheduler {
 
   // 替换模板变量
   async replaceTemplateVariables(template, variables = {}, messageId = null) {
-    const sentCount = variables.sentCount || 0;
-    const currentChapter = (variables.startChapter || 1) + sentCount;
-
-    // 计算下次发送日期（基于当前日期）
+    // 计算聚会日期（而不是今天的日期）
     const now = new Date();
     const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
-    const nextDate = new Date(beijingTime);
+
+    // 根据meetingDay计算下次聚会日期
+    const meetingDayMap = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 0 };
+    const targetDay = meetingDayMap[variables.meetingDay] ?? 5; // 默认周五
+    const currentDay = beijingTime.getDay();
+    let daysUntilMeeting = targetDay - currentDay;
+    if (daysUntilMeeting < 0) daysUntilMeeting += 7; // 只有已过才计算下周
+
+    const meetingDate = new Date(beijingTime);
+    meetingDate.setDate(meetingDate.getDate() + daysUntilMeeting);
+
+    // 使用聚会日期计算章节（而不是今天）
+    let currentChapter = variables.startChapter || 1;
+    if (variables.startDate) {
+      const start = new Date(variables.startDate);
+      const diffTime = meetingDate - start;
+      const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+      const weeks = Math.max(0, Math.floor(diffDays / 7));
+      currentChapter = (variables.startChapter || 1) + weeks;
+    }
 
     let result = template;
-    result = result.replace(/{DATE}/g, this.formatDateChinese(nextDate));
+    result = result.replace(/{DATE}/g, this.formatDateChinese(meetingDate));
     result = result.replace(/{WEEKDAY}/g, variables.meetingDay || '五');
     result = result.replace(/{CHAPTER}/g, currentChapter);
     result = result.replace(/{YEAR}/g, new Date().getFullYear());
@@ -260,6 +276,9 @@ class MessageScheduler {
       console.log('⚠️ 没有配置定期消息');
       return;
     }
+
+    // 先停止所有现有任务，防止重复
+    this.stop();
 
     for (const message of this.config.messages) {
       if (message.enabled) {
