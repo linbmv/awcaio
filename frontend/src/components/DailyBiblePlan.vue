@@ -34,14 +34,27 @@ export default {
       return new Date().getFullYear()
     })
 
-    // 计算属性：格式化日期
+    // 格式化日期（使用北京时间，与后端保持一致）
     const formatDate = (dateStr) => {
-      const date = dateStr ? new Date(dateStr) : new Date()
-      const month = date.getMonth() + 1
-      const day = date.getDate()
+      let month, day, weekdayIndex
+      if (dateStr && dateStr.includes('-')) {
+        // 直接从日期字符串解析，避免时区问题
+        const parts = dateStr.split('-')
+        month = parseInt(parts[1], 10)
+        day = parseInt(parts[2], 10)
+        // 计算星期几（使用UTC避免时区偏移）
+        const date = new Date(Date.UTC(parseInt(parts[0], 10), month - 1, day))
+        weekdayIndex = date.getUTCDay()
+      } else {
+        // 获取当前北京时间
+        const now = new Date()
+        const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+        month = beijingTime.getUTCMonth() + 1
+        day = beijingTime.getUTCDate()
+        weekdayIndex = beijingTime.getUTCDay()
+      }
       const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-      const weekday = weekdays[date.getDay()]
-      return `${month}月${day}日 (${weekday})`
+      return `${month}月${day}日 (${weekdays[weekdayIndex]})`
     }
 
     // 计算属性：获取读经章节
@@ -52,11 +65,17 @@ export default {
       return readingPlan.value.chapters.join(' ')
     })
 
+    // 获取北京时间日期字符串
+    const getBeijingDateStr = () => {
+      const now = new Date()
+      const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
+      return beijingTime.toISOString().split('T')[0]
+    }
+
     const loadPlan = async () => {
       loading.value = true
       try {
-        const today = new Date()
-        const dateStr = today.toISOString().split('T')[0]
+        const dateStr = getBeijingDateStr()
         currentDate.value = dateStr
 
         const controller = new AbortController();
@@ -88,11 +107,11 @@ export default {
       }
     }
 
-    // 检查日期是否变化的函数
+    // 检查日期是否变化的函数（使用北京时间）
     const checkDateChange = () => {
-      const today = new Date().toISOString().split('T')[0]
+      const today = getBeijingDateStr()
       if (currentDate.value !== today) {
-        loadPlan() // 日期变化时重新加载
+        loadPlan()
       }
     }
 
