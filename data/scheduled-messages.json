@@ -8,7 +8,9 @@
       "time": "04:01",
       "timezone": "Asia/Shanghai",
       "recipients": [
-        "120363402186536633@g.us"
+        "${WHATSAPP_GROUP_1}",
+        "${WHATSAPP_GROUP_2}",
+        "${WHATSAPP_GROUP_3}"
       ],
       "template": "{READING}",
       "variables": {
@@ -23,7 +25,9 @@
       "time": "04:02",
       "timezone": "Asia/Shanghai",
       "recipients": [
-        "120363402186536633@g.us"
+        "${WHATSAPP_GROUP_1}",
+        "${WHATSAPP_GROUP_2}",
+        "${WHATSAPP_GROUP_3}"
       ],
       "template": "{SAINT}",
       "variables": {
@@ -38,7 +42,9 @@
       "time": "01:41",
       "timezone": "Asia/Shanghai",
       "recipients": [
-        "120363402186536633@g.us"
+        "${WHATSAPP_GROUP_1}",
+        "${WHATSAPP_GROUP_2}",
+        "${WHATSAPP_GROUP_3}"
       ],
       "template": "亲爱的弟兄姐妹们，\n\n{DATE}周五晚上，我们将在泛亚会所分组交通分享，《出埃及记》第{CHAPTER}章，请大家及早准备预读，默想神的话。\n\n周五晚聚会的时间如下：\n\n7.00 晚餐\n8.00 查经聚会",
       "variables": {
