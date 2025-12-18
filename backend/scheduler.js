@@ -150,15 +150,39 @@ class MessageScheduler {
       if (!reading || !calendar || reading.date !== today || calendar.date !== today) {
         console.log(`⚠️ 数据库缺少 ${today} 的数据，正在获取最新数据...`);
         try {
-          const fetch = (await import('node-fetch')).default;
-          const response = await fetch('http://localhost:3001/api/test-cron', { method: 'POST' });
-          if (response.ok) {
+          let fetched = false;
+
+          // 直接调用 scraper，避免 localhost:3001 HTTP 自调用依赖
+          const scraperModule = await import('./scraper.js');
+          const scraper = scraperModule.default || scraperModule;
+
+          if (!reading || reading.date !== today) {
+            if (typeof scraper.getBibleReadingPlanFromWebsite === 'function') {
+              const latestReading = await scraper.getBibleReadingPlanFromWebsite(today);
+              if (latestReading && typeof this.dbModule.saveBibleReadingPlans === 'function') {
+                await this.dbModule.saveBibleReadingPlans([latestReading]);
+                fetched = true;
+              }
+            }
+          }
+
+          if (!calendar || calendar.date !== today) {
+            if (typeof scraper.getSaintCalendarFromWebsite === 'function') {
+              const latestCalendar = await scraper.getSaintCalendarFromWebsite(today);
+              if (latestCalendar && typeof this.dbModule.saveSaintCalendar === 'function') {
+                await this.dbModule.saveSaintCalendar([latestCalendar]);
+                fetched = true;
+              }
+            }
+          }
+
+          if (fetched) {
             console.log(`✅ 已成功获取并存储 ${today} 的数据`);
             // 重新查询数据库
             reading = await this.dbModule.getBibleReadingPlan(today);
             calendar = await this.dbModule.getSaintCalendar(today);
           } else {
-            console.error(`❌ 获取数据失败: ${response.status}`);
+            console.error(`❌ 获取数据失败: scraper 函数不可用`);
           }
         } catch (error) {
           console.error(`❌ 触发数据获取失败:`, error.message);

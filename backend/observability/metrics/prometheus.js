@@ -23,8 +23,7 @@ export const httpRequestDuration = new client.Histogram({
 
 export const whatsappConnectionStatus = new client.Gauge({
   name: 'whatsapp_connection_status',
-  help: 'WhatsApp 连接状态（1=connected，0=disconnected）',
-  labelNames: ['status']
+  help: 'WhatsApp 连接状态（1=connected，0=disconnected）'
 });
 
 export const whatsappMessagesSent = new client.Counter({

@@ -4,6 +4,10 @@ import * as baileys from 'baileys';
 import path from 'path';
 import { promises as fs } from 'fs';
 
+// 内存缓存限制配置
+const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
+const MAX_MENTION_STATS_ENTRIES = parseInt(process.env.MAX_MENTION_STATS_ENTRIES ?? '5000', 10);
+
 // 导入数据库模块
 const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
 let db;
@@ -364,6 +368,11 @@ class EnhancedWhatsAppService {
         // 保留最近2天的消息（用于验证打卡记录）
         const twoDaysAgo = Date.now() - (2 * 24 * 60 * 60 * 1000);
         this.messageHistory = this.messageHistory.filter(msg => msg.timestamp >= twoDaysAgo);
+
+        // 强制限制消息历史数量，防止内存无界增长
+        if (this.messageHistory.length > MAX_HISTORY_MESSAGES) {
+          this.messageHistory = this.messageHistory.slice(-MAX_HISTORY_MESSAGES);
+        }
 
         // 保存到数据库
         try {
@@ -987,6 +996,13 @@ class EnhancedWhatsAppService {
     const stats = this.userMentionCounts.get(key);
     stats.count++;
     stats.lastMentioned = new Date();
+
+    // 限制提及统计条目数量，防止内存无界增长
+    if (this.userMentionCounts.size > MAX_MENTION_STATS_ENTRIES) {
+      // 删除最旧的条目（Map 保持插入顺序）
+      const oldestKey = this.userMentionCounts.keys().next().value;
+      this.userMentionCounts.delete(oldestKey);
+    }
   }
 
   // 加载群组聊天 - 添加频率限制保护

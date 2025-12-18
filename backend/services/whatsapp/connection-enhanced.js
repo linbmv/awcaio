@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import EventEmitter from 'events';
 import { setTimeout as sleep } from 'timers/promises';
+import { DisconnectReason } from 'baileys';
 
 import logger from '../../observability/logger/index.js';
 import { incrementCounter } from '../../observability/metrics/counter.js';
@@ -9,15 +10,32 @@ import { sendAlert } from '../../observability/alerts/notifier.js';
 const statusEmitter = new EventEmitter();
 
 const DEFAULT_HEARTBEAT_INTERVAL = parseInt(process.env.WHATSAPP_HEARTBEAT_MS ?? '300000', 10); // 5min
+const RETRY_BASE_MS = parseInt(process.env.WHATSAPP_RETRY_BASE_MS ?? '1000', 10);
+const MAX_RETRY_ATTEMPTS = parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10);
 const MAX_BACKOFF_MS = parseInt(process.env.WHATSAPP_MAX_BACKOFF_MS ?? '600000', 10); // 10min
 
 let serviceInstance = null;
 let injectedDeps = null;
 let heartbeatTimer = null;
 let reconnecting = false;
+let connectPromise = null;
 let currentSocket = null;
 let detachConnectionListener = null;
 let intentionalDisconnect = false; // 标记是否为有意断开
+
+function getStatusCode(error) {
+  return error?.output?.statusCode;
+}
+
+function isLoggedOutError(error) {
+  return getStatusCode(error) === DisconnectReason.loggedOut;
+}
+
+function computeBackoffMs(attempt) {
+  const exponent = Math.min(MAX_BACKOFF_MS, RETRY_BASE_MS * (2 ** Math.max(0, attempt)));
+  const jittered = Math.floor(exponent * (0.5 + Math.random() * 0.5));
+  return Math.max(RETRY_BASE_MS, jittered);
+}
 
 const handleConnectionUpdate = async (update) => {
   if (update.connection === 'close') {
