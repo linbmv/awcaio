@@ -107,7 +107,10 @@
       "Bash(start:*)",
       "Bash(Where-Object:*)",
       "Bash(measure-object)",
-      "Bash(select-object -expandproperty Count)"
+      "Bash(select-object -expandproperty Count)",
+      "Bash(docker compose:*)",
+      "Bash(npm --version)",
+      "Bash(\"c:\\Users\\LinHome\\Documents\\Github\\awcaio\\.claude\\implementation-guide.md\")"
     ],
     "deny": [],
     "ask": []

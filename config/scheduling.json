@@ -1,0 +1,19 @@
+{
+  "dailyMessage": {
+    "enabled": true,
+    "schedule": "1 4 * * *",
+    "timezone": "Asia/Shanghai",
+    "retryAttempts": 3,
+    "retryDelay": 300000
+  },
+  "contentSources": {
+    "bibleReading": {
+      "url": "https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt",
+      "cacheTime": 86400000
+    },
+    "dailyWord": {
+      "url": "https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt",
+      "cacheTime": 86400000
+    }
+  }
+}

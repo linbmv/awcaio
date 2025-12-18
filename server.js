@@ -103,6 +103,12 @@ async function gracefulShutdown(reason, exitCode = 0) {
   }
 
   try {
+    global.dailyMessageService?.stop?.();
+  } catch (error) {
+    console.error('停止每日消息发送失败:', error);
+  }
+
+  try {
     global.autoCheckinService?.stop?.();
   } catch (error) {
     console.error('停止自动打卡失败:', error);
@@ -1259,6 +1265,16 @@ async function initializeComponents() {
   await runCritical('backupScheduler', async () => {
     startScheduler();
     console.log('?????????');
+  });
+
+  await runCritical('dailyMessageService', async () => {
+    const DailyMessageService = (await import('./backend/services/MessageScheduler.js')).default;
+    const service = await initWhatsAppService();
+    const dailyMessageService = new DailyMessageService();
+    await dailyMessageService.initialize(service);
+    dailyMessageService.start();
+    global.dailyMessageService = dailyMessageService;
+    console.log('定时消息发送服务已启动');
   });
 
   if (criticalFailures.length) {

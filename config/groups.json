@@ -1,0 +1,24 @@
+{
+  "targetGroups": [
+    {
+      "id": "",
+      "name": "读经群1",
+      "enabled": true,
+      "priority": 1
+    },
+    {
+      "id": "",
+      "name": "读经群2",
+      "enabled": false,
+      "priority": 2
+    },
+    {
+      "id": "",
+      "name": "读经群3",
+      "enabled": false,
+      "priority": 3
+    }
+  ],
+  "sendInterval": 2000,
+  "maxRetries": 3
+}
