@@ -38,14 +38,23 @@ export default {
     const formatDate = (dateStr) => {
       let month, day, weekdayIndex
       if (dateStr && dateStr.includes('-')) {
-        // 直接从日期字符串解析，避免时区问题
         const parts = dateStr.split('-')
-        month = parseInt(parts[1], 10)
-        day = parseInt(parts[2], 10)
-        // 计算星期几（使用UTC避免时区偏移）
-        const date = new Date(Date.UTC(parseInt(parts[0], 10), month - 1, day))
-        weekdayIndex = date.getUTCDay()
-      } else {
+        if (parts.length === 3) {
+          // YYYY-MM-DD 格式
+          month = parseInt(parts[1], 10)
+          day = parseInt(parts[2], 10)
+          const date = new Date(Date.UTC(parseInt(parts[0], 10), month - 1, day))
+          weekdayIndex = date.getUTCDay()
+        } else if (parts.length === 2) {
+          // MM-DD 格式（数据库格式）
+          month = parseInt(parts[0], 10)
+          day = parseInt(parts[1], 10)
+          const year = new Date().getFullYear()
+          const date = new Date(Date.UTC(year, month - 1, day))
+          weekdayIndex = date.getUTCDay()
+        }
+      }
+      if (!month || !day || weekdayIndex === undefined) {
         // 获取当前北京时间
         const now = new Date()
         const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
