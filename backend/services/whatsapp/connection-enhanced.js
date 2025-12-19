@@ -164,12 +164,33 @@ export async function injectDependencies(deps = {}) {
 /**
  * 确保连接（可传入强制重连 flag）
  */
+let autoDisconnectTimer = null;
+
 export async function ensureConnected(force = false) {
   const service = await getService();
   attachServiceHandlers(service);
+
   if (!service.isConnected() || force) {
     await connectWithRetry(service);
+
+    // 清除旧的自动断开定时器
+    if (autoDisconnectTimer) {
+      clearTimeout(autoDisconnectTimer);
+    }
+
+    // 15分钟后自动断开
+    autoDisconnectTimer = setTimeout(async () => {
+      try {
+        if (service.isConnected()) {
+          console.log('⏰ 15分钟连接窗口结束，自动断开');
+          await disconnect();
+        }
+      } catch (error) {
+        console.error('❌ 自动断开失败:', error);
+      }
+    }, 15 * 60 * 1000);
   }
+
   return service;
 }
 

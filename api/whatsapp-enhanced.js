@@ -64,12 +64,24 @@ class EnhancedWhatsAppService {
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
     this._connectionDisabled = false; // 是否禁用连接
     this._disableUntil = 0; // 禁用连接直到某时间
+    this._connecting = false; // 连接中标志
     this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
     this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
   }
 
   // 初始化连接 - 添加连接禁用检查
   async connect() {
+    // 防重入保护
+    if (this._connecting) {
+      console.log('⏳ 连接正在进行中，跳过重复调用');
+      return;
+    }
+
+    if (this.isConnected()) {
+      console.log('✅ 已连接，跳过');
+      return;
+    }
+
     // 检查是否被禁用连接
     const now = Date.now();
     if (this._connectionDisabled && now < this._disableUntil) {
@@ -82,10 +94,12 @@ class EnhancedWhatsAppService {
       this.retryCount = 0;
     }
 
+    this._connecting = true;
     console.log('正在连接到WhatsApp (增强版)...');
 
-    // 从数据库加载用户关联信息
-    await this.loadUserMappingsFromDatabase();
+    try {
+      // 从数据库加载用户关联信息
+      await this.loadUserMappingsFromDatabase();
 
     const authDir = './whatsapp_auth';
     try {
@@ -146,6 +160,12 @@ class EnhancedWhatsAppService {
     this.setupEventListeners();
 
     console.log('WhatsApp增强版服务初始化完成');
+    } catch (error) {
+      console.error('❌ WhatsApp连接失败:', error);
+      throw error;
+    } finally {
+      this._connecting = false;
+    }
   }
 
   // 设置事件监听器
@@ -167,6 +187,7 @@ class EnhancedWhatsAppService {
         if (connection === 'open') {
           console.log('✅ 已成功连接到WhatsApp');
           this.isReady = true;
+          this._connecting = false;
           this.qrCode = null; // 连接成功后清除二维码
           this.retryCount = 0; // 重置重连计数
           await this.loadGroupChats();
@@ -177,6 +198,7 @@ class EnhancedWhatsAppService {
         } else if (connection === 'close') {
           console.log('⚠️ 与WhatsApp断开连接');
           this.isReady = false;
+          this._connecting = false;
           // 清除保活定时器
           this.stopKeepAlive();
 
@@ -1059,13 +1081,13 @@ class EnhancedWhatsAppService {
     // 检查频率限制
     const now = Date.now();
     if (this._loadingGroups) {
-      console.log('ℹ️ 群组正在加载中，返回缓存数据');
+      // 群组正在加载中，返回缓存数据
       return Array.from(this.groupChats.values());
     }
     // 检查是否在频率限制冷却期内
     if (this._nextGroupLoadAllowed && now < this._nextGroupLoadAllowed) {
       const remainingSeconds = Math.ceil((this._nextGroupLoadAllowed - now) / 1000);
-      console.log(`⌛ 频率限制冷却中，使用缓存数据（${remainingSeconds}秒后可重试）`);
+      // 频率限制冷却中，使用缓存数据
       return Array.from(this.groupChats.values());
     }
 
@@ -1168,7 +1190,7 @@ class EnhancedWhatsAppService {
           this.jidToUserIdMap.set(phoneJid, user.id);
         }
 
-        console.log(`✅ 已加载用户${user.id} 与WhatsApp ${jid} 的关联`);
+        // 已加载用户关联
       }
 
       console.log(`📊 总共加载了${mappedUsers.length} 个用户关联`);
@@ -1290,7 +1312,7 @@ class EnhancedWhatsAppService {
     this.cacheRefreshInterval = setInterval(async () => {
       if (this.isConnected()) {
         try {
-          console.log('🔄 自动刷新本地缓存...');
+          // 自动刷新本地缓存
           await this.saveContactsAndGroups();
         } catch (error) {
           console.warn('自动刷新缓存失败:', error.message);
@@ -1298,8 +1320,7 @@ class EnhancedWhatsAppService {
       }
     }, 5 * 60 * 1000); // 5分钟
 
-    console.log('🚀 保活机制已启动（30秒一次）');
-    console.log('🚀 缓存自动刷新已启动（5分钟一次）');
+    // 保活机制已启动
   }
 
   // 停止保活机制
@@ -1307,12 +1328,12 @@ class EnhancedWhatsAppService {
     if (this.keepAliveInterval) {
       clearInterval(this.keepAliveInterval);
       this.keepAliveInterval = null;
-      console.log('⏹️ 保活机制已停止');
+      // 保活机制已停止
     }
     if (this.cacheRefreshInterval) {
       clearInterval(this.cacheRefreshInterval);
       this.cacheRefreshInterval = null;
-      console.log('⏹️ 缓存自动刷新已停止');
+      // 缓存自动刷新已停止
     }
   }
 
@@ -1388,16 +1409,8 @@ class EnhancedWhatsAppService {
 
   // 发送消息（入队，自动唤醒）
   async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
-    // 如果未连接，自动连接
     if (!this.isConnected()) {
-      console.log('⚠️ WhatsApp 未连接，正在自动连接...');
-      try {
-        await this.connect();
-        console.log('✅ 自动连接成功');
-      } catch (error) {
-        console.error('❌ 自动连接失败:', error);
-        throw new Error('WhatsApp 自动连接失败，请稍后重试');
-      }
+      throw new Error('WhatsApp未连接，请先调用ensureConnected()');
     }
 
     return new Promise((resolve, reject) => {
@@ -1717,7 +1730,7 @@ class EnhancedWhatsAppService {
         lastUpdate: new Date().toISOString()
       }, null, 2));
 
-      console.log(`✅ 已保存${groups.length} 个群组和 ${contacts.length} 个联系人到本地`);
+      // 已保存联系人和群组到本地
     } catch (error) {
       console.error('保存联系人信息失败', error);
     }
