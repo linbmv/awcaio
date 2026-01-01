@@ -28,7 +28,6 @@ const getWhatsAppRoutes = async () => {
   const whatsappRoutesModule = await import('./api/whatsapp-api.js');
   return whatsappRoutesModule.default;
 };
-const getScraperModule = async () => await import('./backend/scraper.js');
 const getWhatsAppEnhancedModule = async () => {
   const whatsappModule = await import('./api/whatsapp-enhanced.js');
   return whatsappModule.default || whatsappModule;
@@ -49,7 +48,6 @@ const utilsModule = await getUtilsModule();
 const { generateStatisticsText, validateUser } = utilsModule;
 const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 const whatsappRoutes = await getWhatsAppRoutes();
-const scraperModule = await getScraperModule();
 
 // 导入增强连接管理模块
 import {
@@ -536,7 +534,7 @@ app.post('/api/auto-checkin/disable', requireAdminAuth, async (req, res) => {
 });
 
 // --- 定时任务 ---
-const { getBibleReadingPlanForWeek, getBibleReadingPlanForYear, getBibleReadingPlanFromWebsite, getSaintCalendarFromWebsite } = scraperModule;
+// scraperModule 已移除，现在使用本地静态数据和 Gist
 
 async function runCronJob() {
     try {
@@ -584,10 +582,10 @@ async function runCronJob() {
             const todayStr = today.toISOString().split('T')[0];
             console.log(`开始获取今日(${todayStr})的读经计划数据...`);
 
-            const todayPlan = await scraperModule.getBibleReadingPlanFromWebsite(todayStr);
+            // 使用本地静态数据，不再需要 scraper
+            const todayPlan = await dbModule.getBibleReadingPlan(todayStr);
             if (todayPlan) {
-                await dbModule.saveBibleReadingPlans([todayPlan]);
-                console.log(`今日(${todayStr})读经计划数据获取并保存完成`);
+                console.log(`今日(${todayStr})读经计划数据已从本地获取`);
             } else {
                 console.warn(`今日(${todayStr})读经计划数据获取失败`);
             }
@@ -656,11 +654,11 @@ cron.schedule('1 4 * * *', async () => {
         }
 
         if (!calendar) {
-            console.log(`⚠️ 数据库中没有 ${today} 的圣徒日历，尝试从网站获取...`);
-            calendar = await getSaintCalendarFromWebsite(today);
+            console.log(`⚠️ 数据库中没有 ${today} 的圣徒日历，尝试从 Gist 获取...`);
+            // 圣徒日历现在通过 getSaintCalendar 从 Gist 静态获取
+            calendar = await dbModule.getSaintCalendar(today);
             if (calendar) {
-                await dbModule.saveSaintCalendar([calendar]);
-                console.log(`✅ 已从网站获取并保存 ${today} 的圣徒日历`);
+                console.log(`✅ 已从 Gist 获取 ${today} 的圣徒日历`);
             }
         }
 
@@ -750,11 +748,10 @@ cron.schedule('15 0 * * *', async () => {
             console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
         }
 
-        // 获取今天的圣徒日历数据（仅获取今天的圣徒日历）
-        const saintCalendarDataToday = await getSaintCalendarFromWebsite(todayDate);
+        // 获取今天的圣徒日历数据（从 Gist 静态获取）
+        const saintCalendarDataToday = await dbModule.getSaintCalendar(todayDate);
         if (saintCalendarDataToday) {
-            await dbModule.saveSaintCalendar([saintCalendarDataToday]);
-            console.log(`今天(${todayDate})的圣徒日历数据获取并保存完成`);
+            console.log(`今天(${todayDate})的圣徒日历数据获取完成`);
         }
     } catch (error) {
         console.error('数据获取定时任务执行失败:', error);
@@ -1062,6 +1059,7 @@ app.post('/api/admin/content', requireAdminAuth, async (req, res) => {
 });
 
 // 管理员获取一周读经计划并保存到数据库
+// 注意：现在使用静态数据，此 API 已废弃，保留仅为兼容性
 app.post('/api/admin/week-plan', requireAdminAuth, async (req, res) => {
     try {
         const { startDate } = req.body;
@@ -1069,15 +1067,19 @@ app.post('/api/admin/week-plan', requireAdminAuth, async (req, res) => {
             return res.status(400).json({ error: '缺少开始日期参数' });
         }
 
-        console.log(`开始获取从 ${startDate} 开始的一周读经计划...`);
-        const plans = await scraperModule.getBibleReadingPlanForWeek(startDate);
-
-        // 确保将获取到的一周计划保存到数据库中
-        if (plans && plans.length > 0) {
-            await dbModule.saveBibleReadingPlans(plans);
+        // 从本地静态数据获取一周计划
+        console.log(`从本地静态数据获取从 ${startDate} 开始的一周读经计划...`);
+        const plans = [];
+        const start = new Date(startDate);
+        for (let i = 0; i < 7; i++) {
+            const date = new Date(start);
+            date.setDate(date.getDate() + i);
+            const dateStr = date.toISOString().split('T')[0];
+            const plan = await dbModule.getBibleReadingPlan(dateStr);
+            if (plan) plans.push(plan);
         }
 
-        res.status(200).json({ message: `从 ${startDate} 开始的一周读经计划获取并保存完成`, count: plans.length });
+        res.status(200).json({ message: `从 ${startDate} 开始的一周读经计划获取完成`, count: plans.length, plans });
     } catch (error) {
         console.error('获取一周读经计划失败:', error);
         res.status(500).json({ error: '服务器错误' });
