@@ -1301,7 +1301,6 @@ class EnhancedWhatsAppService {
         try {
           // 重置重连计数
           this.retryCount = 0;
-          console.debug('🔄 保活检查：连接正常');
         } catch (error) {
           console.warn('保活检查失败', error.message);
         }

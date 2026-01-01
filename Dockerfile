@@ -11,29 +11,20 @@ ENV VITE_STATS_GROUP_ID=${VITE_STATS_GROUP_ID}
 ENV VITE_API_BASE=${VITE_API_BASE}
 RUN rm -rf dist && pnpm run build && rm -rf node_modules
 
-# 阶段2: 运行时镜像
+# 阶段2: 运行时镜像（精简版，无 Puppeteer/Chromium）
 FROM node:20-alpine
 
 WORKDIR /app
 
-# 安装运行 Puppeteer 所需的最小依赖集合
+# 仅安装必要的运行时依赖（已移除 Chromium 相关依赖）
 RUN apk add --no-cache \
-    chromium \
-    nss \
-    freetype \
-    harfbuzz \
     ca-certificates \
-    ttf-freefont \
     tzdata \
     && rm -rf /var/cache/apk/*
 
 # 设置时区为中国标准时间
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
-
-# 设置 Puppeteer 使用的 Chromium 路径
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
 COPY package.json package-lock.json* ./

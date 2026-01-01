@@ -16,7 +16,7 @@ let initialized = false;
 /**
  * 初始化函数：注入依赖 + 注册连接窗口 + 可选任务
  */
-export async function initialize({ db, scraper, messageScheduler, readingReportParser, autoCheckinService, groups = [], config = {} } = {}) {
+export async function initialize({ db, messageScheduler, readingReportParser, autoCheckinService, groups = [], config = {} } = {}) {
   if (initialized) {
     console.log('[WhatsApp] 服务已初始化，跳过重复初始化');
     return;
@@ -34,9 +34,9 @@ export async function initialize({ db, scraper, messageScheduler, readingReportP
   scheduleConnectionWindows(mergedConfig.connectionWindows, mergedConfig.timezone);
   console.log('[WhatsApp] 连接窗口已配置:', mergedConfig.connectionWindows);
 
-  // 注册每日广播任务
-  if (groups.length && db && scraper) {
-    tasks.scheduleDailyBroadcast({ db, scraper, groups, timezone: mergedConfig.timezone });
+  // 注册每日广播任务（使用静态数据）
+  if (groups.length && db) {
+    tasks.scheduleDailyBroadcast({ db, groups, timezone: mergedConfig.timezone });
     console.log('[WhatsApp] 每日广播任务已配置');
   }
 

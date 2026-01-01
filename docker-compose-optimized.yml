@@ -27,9 +27,6 @@ services:
       - JWT_ACCESS_TTL=7d
       - JWT_REFRESH_TTL=30d
 
-      # 浏览器配置
-      - PUPPETEER_HEADLESS_MODE=true
-
       # 优化的日志配置
       - LOG_LEVEL=info
       - CONSOLE_LOG_LEVEL=info
@@ -77,15 +74,15 @@ services:
       retries: 3
       start_period: 40s
 
-    # 资源限制
+    # 资源限制（精简版，无浏览器）
     deploy:
       resources:
         limits:
-          memory: 2G
+          memory: 1G
           cpus: '1.0'
         reservations:
-          memory: 512M
-          cpus: '0.5'
+          memory: 256M
+          cpus: '0.25'
 
     networks:
       - D_Home

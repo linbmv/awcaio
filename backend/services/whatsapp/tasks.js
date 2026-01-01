@@ -4,25 +4,18 @@ import { sendReadingPackages } from './messaging.js';
 
 /**
  * 注册每日广播任务（读经/圣徒日历）
+ * 注意：现在使用静态数据，不再需要 scraper 参数
  */
-export function scheduleDailyBroadcast({ db, scraper, groups, timezone = 'Asia/Shanghai', sendAt = '1 4 * * *' }) {
+export function scheduleDailyBroadcast({ db, groups, timezone = 'Asia/Shanghai', sendAt = '1 4 * * *' }) {
   cron.schedule(sendAt, async () => {
     try {
       console.log('[WhatsApp] 开始每日广播任务');
       await ensureConnected();
 
       const today = new Date().toISOString().split('T')[0];
-      let plan = await db.getBibleReadingPlan(today);
-      if (!plan) {
-        plan = await scraper.getBibleReadingPlanFromWebsite(today);
-        if (plan) await db.saveBibleReadingPlans([plan]);
-      }
-
-      let calendar = await db.getSaintCalendar(today);
-      if (!calendar) {
-        calendar = await scraper.getSaintCalendarFromWebsite(today);
-        if (calendar) await db.saveSaintCalendar([calendar]);
-      }
+      // 使用静态数据，db 会自动从本地文件或 Gist 获取
+      const plan = await db.getBibleReadingPlan(today);
+      const calendar = await db.getSaintCalendar(today);
 
       await sendReadingPackages({
         groups,

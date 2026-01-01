@@ -343,7 +343,9 @@ async function detectAndSave(messageObj, config, db, userMap) {
     return {
       success: true,
       saved: totalSaved,
-      results: allResults
+      results: allResults,
+      userName: events[0]?.user?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
+      mode: events[0]?.mode || 'self'
     };
   } catch (error) {
     return {

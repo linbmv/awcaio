@@ -2,12 +2,11 @@
 const fs = require('fs').promises;
 const path = require('path');
 const fsSync = require('fs'); // 同步版本用于检查目录是否存在
-const scraper = require('./scraper');
 const fetch = require('node-fetch');
 
 // --- Network Data Source ---
 const BIBLE_PLAN_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt';
-const SAINT_CALENDAR_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
+const SAINT_CALENDAR_GIST_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
 
 // 移除缓存机制，直接从数据库读取
 
@@ -245,7 +244,7 @@ const db = {
 
   // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
-    const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
+    const localDataPath = path.join(__dirname, '../data/reading-plans.json');
 
     // 1. 优先从本地JSON文件读取
     try {
@@ -272,15 +271,13 @@ const db = {
       console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. 本地无数据，从网络获取
-    console.log('本地无数据，从网络获取...');
-    let plan = await scraper.getBibleReadingPlanFromWebsite(date);
+    // 2. 本地无数据，从 Gist 获取（静态数据，无需 Puppeteer）
+    console.log('本地无数据，从 Gist 获取...');
+    let plan = null;
 
-    if (!plan) {
-      const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
-      if (gistData) {
-        plan = gistData.find(p => p.date === date || p.id === date);
-      }
+    const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
+    if (gistData) {
+      plan = gistData.find(p => p.date === date || p.id === date);
     }
 
     // 3. 获取成功后保存到JSON文件
@@ -309,7 +306,12 @@ const db = {
   },
 
   async getSaintCalendar(date) {
-    const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
+    const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
+
+    // 解析请求日期
+    const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const requestMonth = dateMatch ? parseInt(dateMatch[2]) : null;
+    const requestDay = dateMatch ? parseInt(dateMatch[3]) : null;
 
     // 1. 优先从本地JSON文件读取
     try {
@@ -331,15 +333,42 @@ const db = {
       console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. 本地无数据，从网络获取
-    console.log('本地无数据，从网络获取...');
-    let calendar = await scraper.getSaintCalendarFromWebsite(date);
+    // 2. 本地无数据，从 Gist 获取（纯文本格式，无需 Puppeteer）
+    console.log('本地无数据，从 Gist 获取圣徒日历...');
+    let calendar = null;
 
-    if (!calendar) {
-      const gistData = await fetchWithRetry(SAINT_CALENDAR_URL);
-      if (gistData) {
-        calendar = gistData.find(c => c.date === date || c.id === date);
+    try {
+      const response = await fetch(SAINT_CALENDAR_GIST_URL);
+      if (response.ok) {
+        const content = await response.text();
+
+        // 解析 Gist 内容中的日期，检查是否匹配
+        const gistDateMatch = content.match(/🌹圣徒日历 (\d{1,2})\.(\d{1,2})🌹/);
+        if (gistDateMatch) {
+          const gistMonth = parseInt(gistDateMatch[1]);
+          const gistDay = parseInt(gistDateMatch[2]);
+
+          // 只有日期匹配时才使用
+          if (requestMonth === gistMonth && requestDay === gistDay) {
+            calendar = {
+              id: date,
+              date: date,
+              year: dateMatch ? parseInt(dateMatch[1]) : new Date().getFullYear(),
+              month: gistMonth,
+              day: gistDay,
+              content: content.trim(),
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              source: 'gist'
+            };
+            console.log('✅ 从 Gist 获取圣徒日历成功');
+          } else {
+            console.log(`⚠️ Gist 日期 (${gistMonth}.${gistDay}) 与请求日期 (${requestMonth}.${requestDay}) 不匹配`);
+          }
+        }
       }
+    } catch (error) {
+      console.warn('从 Gist 获取圣徒日历失败:', error.message);
     }
 
     // 3. 获取成功后保存到JSON文件
@@ -369,7 +398,7 @@ const db = {
 
   async saveBibleReadingPlans(plans = []) {
     try {
-      const filePath = path.join(__dirname, '..', 'data', 'reading-plans-2025.json');
+      const filePath = path.join(__dirname, '..', 'data', 'reading-plans.json');
       await fs.mkdir(path.dirname(filePath), { recursive: true });
 
       let existing = { data: [] };
@@ -398,7 +427,7 @@ const db = {
 
   async saveSaintCalendar(items = []) {
     try {
-      const filePath = path.join(__dirname, '..', 'data', 'saint-calendar-2025.json');
+      const filePath = path.join(__dirname, '..', 'data', 'saint-calendar.json');
       await fs.mkdir(path.dirname(filePath), { recursive: true });
 
       let existing = { data: [] };
