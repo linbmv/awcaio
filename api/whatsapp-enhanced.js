@@ -171,8 +171,6 @@ class EnhancedWhatsAppService {
   // 设置事件监听器
   setupEventListeners() {
     this.sock.ev.process(async (events) => {
-      // 添加调试日志来看事件
-      console.log('📡 收到事件:', Object.keys(events));
 
       // 连接更新
       if (events['connection.update']) {

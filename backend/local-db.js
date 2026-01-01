@@ -244,7 +244,7 @@ const db = {
 
   // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
-    const localDataPath = path.join(__dirname, '../data/reading-plans.json');
+    const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
 
     // 1. 优先从本地JSON文件读取
     try {
@@ -306,7 +306,7 @@ const db = {
   },
 
   async getSaintCalendar(date) {
-    const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
+    const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
 
     // 解析请求日期
     const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
