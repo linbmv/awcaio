@@ -2,7 +2,7 @@ name: Build and Push Docker Image
 
 on:
   push:
-    branches: [ main, feature/ui-improvements ]
+    branches: [ main, feature/ui-improvements, feature/daily-message-service ]
   workflow_dispatch:
 
 env:
