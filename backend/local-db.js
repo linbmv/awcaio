@@ -1,8 +1,12 @@
 // /backend/local-db.js - 本地开发环境数据存储逻辑
-const fs = require('fs').promises;
-const path = require('path');
-const fsSync = require('fs'); // 同步版本用于检查目录是否存在
-const fetch = require('node-fetch');
+import fs from 'fs/promises';
+import path from 'path';
+import fsSync from 'fs';
+import fetch from 'node-fetch';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 // --- Network Data Source ---
 const BIBLE_PLAN_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt';
@@ -1166,6 +1170,11 @@ async function cleanupOldReadingStatus() {
 cleanupOldReadingStatus();
 
 // 每天凌晨3点清理
-setInterval(cleanupOldReadingStatus, 24 * 60 * 60 * 1000);
+const cleanupInterval = setInterval(cleanupOldReadingStatus, 24 * 60 * 60 * 1000);
 
-module.exports = { db, upsertUserJid, listUserJids, cleanupOldReadingStatus };
+export function stopLocalDbTasks() {
+  clearInterval(cleanupInterval);
+}
+
+export { db, upsertUserJid, listUserJids, cleanupOldReadingStatus };
+export default { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks };

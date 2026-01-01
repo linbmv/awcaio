@@ -356,7 +356,18 @@ async function detectAndSave(messageObj, config, db, userMap) {
   }
 }
 
-module.exports = {
+export {
+  parseMessage,
+  resolveUser,
+  detectAndSave,
+  extractCheckinEvents,
+  validateMessageForProcessing,
+  normalizeTimestamp,
+  toISODate,
+  normalizeJid
+};
+
+export default {
   parseMessage,
   resolveUser,
   detectAndSave,
