@@ -631,35 +631,27 @@ cron.schedule('1 4 * * *', async () => {
         }
 
         const now = new Date();
-        // 使用北京时区的日期（避免UTC时区问题）
-        const beijingDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Shanghai' }));
-        const year = beijingDate.getFullYear();
-        const month = String(beijingDate.getMonth() + 1).padStart(2, '0');
-        const day = String(beijingDate.getDate()).padStart(2, '0');
-        const today = `${year}-${month}-${day}`;
+        // 使用 Intl.DateTimeFormat 获取北京时区日期（更可靠）
+        const today = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Shanghai',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).format(now);
+        const year = today.split('-')[0];
 
         console.log(`📅 当前日期: ${today}, 年份: ${year}`);
 
         let data = await dbModule.getBibleReadingPlan(today);
         let calendar = await dbModule.getSaintCalendar(today);
 
-        // 如果数据库中没有今天的数据，尝试从网站获取
+        // 日志记录数据获取状态
         if (!data) {
-            console.log(`⚠️ 数据库中没有 ${today} 的读经计划，尝试从网站获取...`);
-            data = await getBibleReadingPlanFromWebsite(today);
-            if (data) {
-                await dbModule.saveBibleReadingPlans([data]);
-                console.log(`✅ 已从网站获取并保存 ${today} 的读经计划`);
-            }
+            console.log(`⚠️ 无法获取 ${today} 的读经计划（本地和 Gist 均无数据）`);
         }
 
         if (!calendar) {
-            console.log(`⚠️ 数据库中没有 ${today} 的圣徒日历，尝试从 Gist 获取...`);
-            // 圣徒日历现在通过 getSaintCalendar 从 Gist 静态获取
-            calendar = await dbModule.getSaintCalendar(today);
-            if (calendar) {
-                console.log(`✅ 已从 Gist 获取 ${today} 的圣徒日历`);
-            }
+            console.log(`⚠️ 无法获取 ${today} 的圣徒日历（本地和 Gist 均无数据）`);
         }
 
         const groups = [
@@ -729,11 +721,10 @@ cron.schedule('15 0 * * *', async () => {
         const todayDate = today.toISOString().split('T')[0];
         console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
 
-        // 获取今天的读经计划数据
-        const readingPlanDataToday = await getBibleReadingPlanFromWebsite(todayDate);
+        // 获取今天的读经计划数据（从本地或 Gist）
+        const readingPlanDataToday = await dbModule.getBibleReadingPlan(todayDate);
         if (readingPlanDataToday) {
-            await dbModule.saveBibleReadingPlans([readingPlanDataToday]);
-            console.log(`今天(${todayDate})的读经计划数据获取并保存完成`);
+            console.log(`今天(${todayDate})的读经计划数据获取完成`);
         }
 
         // 获取明天的读经计划数据
@@ -742,13 +733,12 @@ cron.schedule('15 0 * * *', async () => {
         const tomorrowDate = tomorrow.toISOString().split('T')[0];
         console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
 
-        const readingPlanDataTomorrow = await getBibleReadingPlanFromWebsite(tomorrowDate);
+        const readingPlanDataTomorrow = await dbModule.getBibleReadingPlan(tomorrowDate);
         if (readingPlanDataTomorrow) {
-            await dbModule.saveBibleReadingPlans([readingPlanDataTomorrow]);
-            console.log(`明天(${tomorrowDate})的读经计划数据获取并保存完成`);
+            console.log(`明天(${tomorrowDate})的读经计划数据获取完成`);
         }
 
-        // 获取今天的圣徒日历数据（从 Gist 静态获取）
+        // 获取今天的圣徒日历数据（从本地或 Gist）
         const saintCalendarDataToday = await dbModule.getSaintCalendar(todayDate);
         if (saintCalendarDataToday) {
             console.log(`今天(${todayDate})的圣徒日历数据获取完成`);

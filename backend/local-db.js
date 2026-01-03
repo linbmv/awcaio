@@ -9,20 +9,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // --- Network Data Source ---
-const BIBLE_PLAN_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/bible_reading_plan.txt';
 const SAINT_CALENDAR_GIST_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
 
 // 移除缓存机制，直接从数据库读取
 
-async function fetchWithRetry(url, retries = 3, delay = 1000) {
+async function fetchTextWithRetry(url, retries = 3, delay = 1000) {
   for (let i = 0; i < retries; i++) {
     try {
       console.log(`Attempting to fetch data from: ${url} (Attempt ${i + 1})`);
       const response = await fetch(url);
       if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-      const data = await response.json();
+      const text = await response.text();
       console.log(`Successfully fetched data from: ${url}`);
-      return data;
+      return text;
     } catch (error) {
       console.error(`Attempt ${i + 1} for ${url} failed: ${error.message}`);
       if (i < retries - 1) {
@@ -248,21 +247,26 @@ const db = {
 
   // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
-    const localDataPath = path.join(__dirname, '../data/reading-plans-2025.json');
+    const localDataPath = path.join(__dirname, '../data/reading-plans.json');
 
     // 1. 优先从本地JSON文件读取
     try {
       if (fsSync.existsSync(localDataPath)) {
         const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
+        const localData = Array.isArray(localDataRaw)
+          ? localDataRaw
+          : Array.isArray(localDataRaw?.data)
+            ? localDataRaw.data
+            : [];
 
-        const dateFormats = [
-          date,
-          date.replace(/^(\d{4})-(\d{1,2})-(\d{1,2})$/, '$2-$3'),
-          date.replace(/^(\d{4})-0?(\d{1})-0?(\d{1})$/, '$2-$3'),
-          date.replace(/^(\d{4})-0?(\d{1})-(\d{2})$/, '$2-$3'),
-          date.replace(/^(\d{4})-(\d{2})-0?(\d{1})$/, '$2-$3')
-        ];
+        const dateFormats = [date];
+        const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+        if (dateMatch) {
+          const m = parseInt(dateMatch[2], 10);
+          const d = parseInt(dateMatch[3], 10);
+          dateFormats.push(`${m}-${d}`);
+          dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+        }
 
         for (const dateFormat of dateFormats) {
           const localPlan = localData.find(p => p.id === dateFormat || p.date === dateFormat);
@@ -275,42 +279,13 @@ const db = {
       console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. 本地无数据，从 Gist 获取（静态数据，无需 Puppeteer）
-    console.log('本地无数据，从 Gist 获取...');
-    let plan = null;
-
-    const gistData = await fetchWithRetry(BIBLE_PLAN_URL);
-    if (gistData) {
-      plan = gistData.find(p => p.date === date || p.id === date);
-    }
-
-    // 3. 获取成功后保存到JSON文件
-    if (plan) {
-      try {
-        let allPlans = [];
-        if (fsSync.existsSync(localDataPath)) {
-          const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-          allPlans = Array.isArray(existing) ? existing : existing.data || [];
-        }
-
-        const exists = allPlans.some(p => (p.id && p.id === plan.id) || (p.date && p.date === plan.date));
-        if (!exists) {
-          allPlans.push(plan);
-          await fs.writeFile(localDataPath, JSON.stringify(allPlans, null, 2), 'utf-8');
-          console.log('✅ 读经计划已保存到本地文件');
-        }
-      } catch (error) {
-        console.error('保存读经计划失败:', error.message);
-      }
-      return plan;
-    }
-
-    console.error('所有数据源均失败');
+    // 读经计划只从本地文件读取，不从 Gist 获取
+    console.error(`⚠️ 本地文件中没有 ${date} 的读经计划`);
     return null;
   },
 
   async getSaintCalendar(date) {
-    const localDataPath = path.join(__dirname, '../data/saint-calendar-2025.json');
+    const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
 
     // 解析请求日期
     const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -321,11 +296,18 @@ const db = {
     try {
       if (fsSync.existsSync(localDataPath)) {
         const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        const localData = Array.isArray(localDataRaw) ? localDataRaw : localDataRaw.data;
-        const dateFormats = [
-          date,
-          date.replace(/^(\d{4})-(\d{1,2})-(\d{1,2})$/, '$2-$3')
-        ];
+        const localData = Array.isArray(localDataRaw)
+          ? localDataRaw
+          : Array.isArray(localDataRaw?.data)
+            ? localDataRaw.data
+            : [];
+        const dateFormats = [date];
+        if (dateMatch) {
+          const m = parseInt(dateMatch[2], 10);
+          const d = parseInt(dateMatch[3], 10);
+          dateFormats.push(`${m}-${d}`);
+          dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+        }
         for (const dateFormat of dateFormats) {
           const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
           if (localCalendar) {
@@ -337,42 +319,36 @@ const db = {
       console.warn('读取本地文件失败:', error.message);
     }
 
-    // 2. 本地无数据，从 Gist 获取（纯文本格式，无需 Puppeteer）
+    // 2. 本地无数据，从 Gist 获取（纯文本格式）
     console.log('本地无数据，从 Gist 获取圣徒日历...');
     let calendar = null;
 
-    try {
-      const response = await fetch(SAINT_CALENDAR_GIST_URL);
-      if (response.ok) {
-        const content = await response.text();
+    const content = await fetchTextWithRetry(SAINT_CALENDAR_GIST_URL);
+    if (content) {
+      // 解析 Gist 内容中的日期，检查是否匹配
+      const gistDateMatch = content.match(/🌹圣徒日历 (\d{1,2})\.(\d{1,2})🌹/);
+      if (gistDateMatch) {
+        const gistMonth = parseInt(gistDateMatch[1]);
+        const gistDay = parseInt(gistDateMatch[2]);
 
-        // 解析 Gist 内容中的日期，检查是否匹配
-        const gistDateMatch = content.match(/🌹圣徒日历 (\d{1,2})\.(\d{1,2})🌹/);
-        if (gistDateMatch) {
-          const gistMonth = parseInt(gistDateMatch[1]);
-          const gistDay = parseInt(gistDateMatch[2]);
-
-          // 只有日期匹配时才使用
-          if (requestMonth === gistMonth && requestDay === gistDay) {
-            calendar = {
-              id: date,
-              date: date,
-              year: dateMatch ? parseInt(dateMatch[1]) : new Date().getFullYear(),
-              month: gistMonth,
-              day: gistDay,
-              content: content.trim(),
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-              source: 'gist'
-            };
-            console.log('✅ 从 Gist 获取圣徒日历成功');
-          } else {
-            console.log(`⚠️ Gist 日期 (${gistMonth}.${gistDay}) 与请求日期 (${requestMonth}.${requestDay}) 不匹配`);
-          }
+        // 只有日期匹配时才使用
+        if (requestMonth === gistMonth && requestDay === gistDay) {
+          calendar = {
+            id: date,
+            date: date,
+            year: dateMatch ? parseInt(dateMatch[1]) : new Date().getFullYear(),
+            month: gistMonth,
+            day: gistDay,
+            content: content.trim(),
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+            source: 'gist'
+          };
+          console.log('✅ 从 Gist 获取圣徒日历成功');
+        } else {
+          console.log(`⚠️ Gist 日期 (${gistMonth}.${gistDay}) 与请求日期 (${requestMonth}.${requestDay}) 不匹配`);
         }
       }
-    } catch (error) {
-      console.warn('从 Gist 获取圣徒日历失败:', error.message);
     }
 
     // 3. 获取成功后保存到JSON文件
