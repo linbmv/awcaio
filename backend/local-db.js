@@ -288,10 +288,23 @@ const db = {
   },
 
   async getSaintCalendar(date) {
-    // 优先级：static-data（Docker 打包）> data（volume 挂载）
-    const staticDataPath = path.join(__dirname, '../static-data/saint-calendar.json');
-    const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
-    const pathsToTry = [staticDataPath, localDataPath];
+    // 从环境变量读取激活的属灵书籍，默认为 kuangye
+    const activeBook = process.env.DEVOTIONAL_BOOK || 'kuangye';
+
+    // 加载书籍配置
+    const booksConfigPath = path.join(__dirname, '../static-data/devotional-books.json');
+    let bookInfo = null;
+    try {
+      if (fsSync.existsSync(booksConfigPath)) {
+        const booksConfig = JSON.parse(await fs.readFile(booksConfigPath, 'utf-8'));
+        bookInfo = booksConfig[activeBook];
+        if (bookInfo) {
+          console.log(`📖 当前激活书籍: ${bookInfo.name} (${activeBook})`);
+        }
+      }
+    } catch (error) {
+      console.warn('读取书籍配置失败:', error.message);
+    }
 
     // 解析请求日期
     const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -306,8 +319,37 @@ const db = {
       dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     }
 
-    // 1. 优先从本地JSON文件读取（先检查 static-data，再检查 data）
-    for (const dataPath of pathsToTry) {
+    // 1. 优先从激活书籍的本地JSON文件读取
+    if (bookInfo?.file) {
+      const bookFilePath = path.join(__dirname, '../static-data', bookInfo.file);
+      try {
+        if (fsSync.existsSync(bookFilePath)) {
+          const bookDataRaw = JSON.parse(await fs.readFile(bookFilePath, 'utf-8'));
+          const bookData = Array.isArray(bookDataRaw)
+            ? bookDataRaw
+            : Array.isArray(bookDataRaw?.data)
+              ? bookDataRaw.data
+              : [];
+          for (const dateFormat of dateFormats) {
+            const entry = bookData.find(c => c.id === dateFormat || c.date === dateFormat);
+            if (entry) {
+              console.log(`✅ 从本地 ${bookInfo.name} 获取 ${date} 成功`);
+              return entry;
+            }
+          }
+          console.warn(`⚠️ ${bookInfo.name} 中没有找到 ${date} 的内容`);
+        }
+      } catch (error) {
+        console.warn(`读取 ${bookInfo.file} 失败:`, error.message);
+      }
+    }
+
+    // 2. 兼容旧版：从原 saint-calendar.json 读取
+    const legacyPaths = [
+      path.join(__dirname, '../static-data/saint-calendar.json'),
+      path.join(__dirname, '../data/saint-calendar.json')
+    ];
+    for (const dataPath of legacyPaths) {
       try {
         if (fsSync.existsSync(dataPath)) {
           const localDataRaw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
@@ -328,14 +370,14 @@ const db = {
       }
     }
 
-    // 2. 本地无数据，从 Gist 获取（纯文本格式）
+    // 3. 本地无数据，从 Gist 获取（纯文本格式）作为最后备用
     console.log('本地无数据，从 Gist 获取圣徒日历...');
     let calendar = null;
 
     const content = await fetchTextWithRetry(SAINT_CALENDAR_GIST_URL);
     if (content) {
       // 解析 Gist 内容中的日期，检查是否匹配
-      const gistDateMatch = content.match(/🌹圣徒日历 (\d{1,2})\.(\d{1,2})🌹/);
+      const gistDateMatch = content.match(/[🌹🌿🏜️🌾🌅][^\n]+ (\d{1,2})\.(\d{1,2})[🌹🌿🏜️🌾🌅]/);
       if (gistDateMatch) {
         const gistMonth = parseInt(gistDateMatch[1]);
         const gistDay = parseInt(gistDateMatch[2]);
@@ -353,7 +395,7 @@ const db = {
             updated_at: new Date().toISOString(),
             source: 'gist'
           };
-          console.log('✅ 从 Gist 获取圣徒日历成功');
+          console.log('✅ 从 Gist 获取成功');
         } else {
           console.log(`⚠️ Gist 日期 (${gistMonth}.${gistDay}) 与请求日期 (${requestMonth}.${requestDay}) 不匹配`);
         }
@@ -362,6 +404,7 @@ const db = {
 
     // 3. 获取成功后保存到JSON文件
     if (calendar) {
+      const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
       try {
         let allCalendars = [];
         if (fsSync.existsSync(localDataPath)) {
