@@ -1,0 +1,30 @@
+name: Fetch Saint Calendar
+
+on:
+  schedule:
+    - cron: '10 16 * * *'  # 每日 UTC 16:10 = 北京时间 00:10
+  workflow_dispatch:
+
+jobs:
+  fetch-calendar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install pytz requests playwright
+          playwright install chromium
+
+      - name: Run fetch script
+        env:
+          GITHUB_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GIST_ID: ${{ secrets.GIST_ID }}
+        run: python scripts/fetch-saint-calendar.py
