@@ -247,76 +247,85 @@ const db = {
 
   // --- Data Access with Network Fetch and Cache ---
   async getBibleReadingPlan(date) {
+    // 优先级：static-data（Docker 打包）> data（volume 挂载）
+    const staticDataPath = path.join(__dirname, '../static-data/reading-plans.json');
     const localDataPath = path.join(__dirname, '../data/reading-plans.json');
+    const pathsToTry = [staticDataPath, localDataPath];
 
-    // 1. 优先从本地JSON文件读取
-    try {
-      if (fsSync.existsSync(localDataPath)) {
-        const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        const localData = Array.isArray(localDataRaw)
-          ? localDataRaw
-          : Array.isArray(localDataRaw?.data)
-            ? localDataRaw.data
-            : [];
-
-        const dateFormats = [date];
-        const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-        if (dateMatch) {
-          const m = parseInt(dateMatch[2], 10);
-          const d = parseInt(dateMatch[3], 10);
-          dateFormats.push(`${m}-${d}`);
-          dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
-        }
-
-        for (const dateFormat of dateFormats) {
-          const localPlan = localData.find(p => p.id === dateFormat || p.date === dateFormat);
-          if (localPlan) {
-            return localPlan;
-          }
-        }
-      }
-    } catch (error) {
-      console.warn('读取本地文件失败:', error.message);
+    const dateFormats = [date];
+    const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (dateMatch) {
+      const m = parseInt(dateMatch[2], 10);
+      const d = parseInt(dateMatch[3], 10);
+      dateFormats.push(`${m}-${d}`);
+      dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     }
 
-    // 读经计划只从本地文件读取，不从 Gist 获取
-    console.error(`⚠️ 本地文件中没有 ${date} 的读经计划`);
+    for (const dataPath of pathsToTry) {
+      try {
+        if (fsSync.existsSync(dataPath)) {
+          const localDataRaw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+          const localData = Array.isArray(localDataRaw)
+            ? localDataRaw
+            : Array.isArray(localDataRaw?.data)
+              ? localDataRaw.data
+              : [];
+
+          for (const dateFormat of dateFormats) {
+            const localPlan = localData.find(p => p.id === dateFormat || p.date === dateFormat);
+            if (localPlan) {
+              return localPlan;
+            }
+          }
+        }
+      } catch (error) {
+        console.warn(`读取 ${dataPath} 失败:`, error.message);
+      }
+    }
+
+    console.error(`⚠️ 没有找到 ${date} 的读经计划（已检查 static-data 和 data 目录）`);
     return null;
   },
 
   async getSaintCalendar(date) {
+    // 优先级：static-data（Docker 打包）> data（volume 挂载）
+    const staticDataPath = path.join(__dirname, '../static-data/saint-calendar.json');
     const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
+    const pathsToTry = [staticDataPath, localDataPath];
 
     // 解析请求日期
     const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
     const requestMonth = dateMatch ? parseInt(dateMatch[2]) : null;
     const requestDay = dateMatch ? parseInt(dateMatch[3]) : null;
 
-    // 1. 优先从本地JSON文件读取
-    try {
-      if (fsSync.existsSync(localDataPath)) {
-        const localDataRaw = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        const localData = Array.isArray(localDataRaw)
-          ? localDataRaw
-          : Array.isArray(localDataRaw?.data)
-            ? localDataRaw.data
-            : [];
-        const dateFormats = [date];
-        if (dateMatch) {
-          const m = parseInt(dateMatch[2], 10);
-          const d = parseInt(dateMatch[3], 10);
-          dateFormats.push(`${m}-${d}`);
-          dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
-        }
-        for (const dateFormat of dateFormats) {
-          const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
-          if (localCalendar) {
-            return localCalendar;
+    const dateFormats = [date];
+    if (dateMatch) {
+      const m = parseInt(dateMatch[2], 10);
+      const d = parseInt(dateMatch[3], 10);
+      dateFormats.push(`${m}-${d}`);
+      dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    }
+
+    // 1. 优先从本地JSON文件读取（先检查 static-data，再检查 data）
+    for (const dataPath of pathsToTry) {
+      try {
+        if (fsSync.existsSync(dataPath)) {
+          const localDataRaw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+          const localData = Array.isArray(localDataRaw)
+            ? localDataRaw
+            : Array.isArray(localDataRaw?.data)
+              ? localDataRaw.data
+              : [];
+          for (const dateFormat of dateFormats) {
+            const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
+            if (localCalendar) {
+              return localCalendar;
+            }
           }
         }
+      } catch (error) {
+        console.warn(`读取 ${dataPath} 失败:`, error.message);
       }
-    } catch (error) {
-      console.warn('读取本地文件失败:', error.message);
     }
 
     // 2. 本地无数据，从 Gist 获取（纯文本格式）

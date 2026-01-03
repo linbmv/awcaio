@@ -38,6 +38,9 @@ RUN addgroup -g 1001 -S nodejs &&\
 # 复制应用代码
 COPY --chown=nextjs:nodejs . .
 
+# 复制静态数据到独立目录（不会被 volume 挂载覆盖）
+COPY --chown=nextjs:nodejs static-data/ ./static-data/
+
 # 从构建阶段复制前端构建产物
 COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
 
