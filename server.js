@@ -1076,30 +1076,6 @@ app.post('/api/admin/week-plan', requireAdminAuth, async (req, res) => {
     }
 });
 
-// 管理员获取全年读经计划并保存到数据库
-app.post('/api/admin/full-year-plan', requireAdminAuth, async (req, res) => {
-
-    try {
-        const { year } = req.body;
-        if (!year || isNaN(year)) {
-            return res.status(400).json({ error: '缺少有效的年份参数' });
-        }
-
-        console.log(`开始获取并保存 ${year} 年的读经计划...`);
-        const plans = await getBibleReadingPlanForYear(parseInt(year));
-
-        // 确保将获取到的全年计划保存到数据库中
-        if (plans && plans.length > 0) {
-            await dbModule.saveBibleReadingPlans(plans);
-        }
-
-        res.status(200).json({ message: `${year} 年读经计划获取并保存完成`, count: plans.length });
-    } catch (error) {
-        console.error('获取全年读经计划失败:', error);
-        res.status(500).json({ error: '服务器错误' });
-    }
-});
-
 // 手动发送今日读经计划到群组（使用增强连接管理）
 app.post('/api/send-daily-plan', requireAdminAuth, async (req, res) => {
     try {
