@@ -37,11 +37,40 @@ async function fetchTextWithRetry(url, retries = 3, delay = 1000) {
 
 // 数据文件路径
 const DATA_FILE = path.join(__dirname, '..', 'data', 'local-data.json');
+const CHECKINS_FILE = path.join(__dirname, '..', 'data', 'checkin-records.json');
 
 // 确保数据目录存在
 const DATA_DIR = path.join(__dirname, '..', 'data');
 if (!fsSync.existsSync(DATA_DIR)) {
   fsSync.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+async function readCheckinRecords() {
+  try {
+    if (!fsSync.existsSync(CHECKINS_FILE)) {
+      return [];
+    }
+    const content = await fs.readFile(CHECKINS_FILE, 'utf-8');
+    if (!content || !content.trim()) {
+      console.warn('⚠️ checkin-records.json 文件为空，返回空数组');
+      return [];
+    }
+    const parsed = JSON.parse(content);
+    if (!Array.isArray(parsed)) {
+      console.warn('⚠️ checkin-records.json 内容不是数组，返回空数组');
+      return [];
+    }
+    return parsed;
+  } catch (error) {
+    console.error('❌ 读取打卡记录文件失败:', error.message);
+    return [];
+  }
+}
+
+async function writeCheckinRecords(records) {
+  const tempFile = CHECKINS_FILE + '.tmp';
+  await fs.writeFile(tempFile, JSON.stringify(records, null, 2), 'utf-8');
+  await fs.rename(tempFile, CHECKINS_FILE);
 }
 
 // 读取数据的辅助函数
@@ -764,35 +793,26 @@ const db = {
   // 保存打卡记录
   async saveCheckinRecord(record) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-      let checkins = [];
-
-      if (fsSync.existsSync(checkinsFile)) {
-        const content = await fs.readFile(checkinsFile, 'utf-8');
-        checkins = JSON.parse(content);
-      }
+      let checkins = await readCheckinRecords();
 
       const checkinId = record.id || Date.now().toString();
       checkins.push({
         id: checkinId,
         userId: record.userId,
-        // 保留当时的用户名称快照（用于后续展示，即使用户改名也能还原）
         userName: record.userName || null,
         whatsappId: record.whatsappId,
         date: record.date,
         messageId: record.messageId,
         content: record.content,
         days: record.days ?? null,
-        // 选填: 群组ID（若存在）
         chatId: record.chatId || null,
         timestamp: record.timestamp || Date.now(),
         autoDetected: record.autoDetected || false,
-        // 记录来源（如 whatsapp-auto / whatsapp-auto-proxy / manual 等）
         source: record.source || (record.autoDetected ? 'whatsapp-auto' : 'manual'),
-        locked: record.locked || false  // 添加locked字段
+        locked: record.locked || false
       });
 
-      await fs.writeFile(checkinsFile, JSON.stringify(checkins, null, 2), 'utf-8');
+      await writeCheckinRecords(checkins);
       return { success: true, checkinId };
     } catch (error) {
       console.error('保存打卡记录失败:', error);
@@ -803,78 +823,32 @@ const db = {
   // 获取打卡记录
   async getCheckinRecords(filters = {}) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-
-      console.log('[调试] getCheckinRecords - 文件路径:', checkinsFile);
-      console.log('[调试] getCheckinRecords - 文件是否存在:', fsSync.existsSync(checkinsFile));
-
-      if (!fsSync.existsSync(checkinsFile)) {
-        console.log('[调试] getCheckinRecords - 文件不存在，返回空数组');
-        return [];
-      }
-
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      let checkins = JSON.parse(content);
-
+      let checkins = await readCheckinRecords();
       console.log('[调试] getCheckinRecords - 原始记录数量:', checkins.length);
-      console.log('[调试] getCheckinRecords - 过滤条件:', filters);
-
-      const beforeFilter = checkins.length;
 
       if (filters.userId) {
         checkins = checkins.filter(c => c.userId === filters.userId);
-        console.log(`[调试] getCheckinRecords - userId 过滤后: ${beforeFilter} -> ${checkins.length}`);
       }
-
       if (filters.whatsappId) {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.whatsappId === filters.whatsappId);
-        console.log(`[调试] getCheckinRecords - whatsappId 过滤后: ${before} -> ${checkins.length}`);
       }
-
       if (filters.chatId) {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.chatId === filters.chatId);
-        console.log(`[调试] getCheckinRecords - chatId 过滤后: ${before} -> ${checkins.length}`);
-        if (checkins.length === 0 && before > 0) {
-          console.log('[调试] getCheckinRecords - chatId 过滤导致结果为空，检查原始记录的 chatId:');
-          const sample = JSON.parse(content).slice(0, 3);
-          sample.forEach((r, i) => {
-            console.log(`[调试]   记录${i+1} chatId:`, r.chatId, '查询 chatId:', filters.chatId);
-          });
-        }
       }
-
       if (filters.date) {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.date === filters.date);
-        console.log(`[调试] getCheckinRecords - date 过滤后: ${before} -> ${checkins.length}`);
       }
-
       if (filters.fromDate) {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.date >= filters.fromDate);
-        console.log(`[调试] getCheckinRecords - fromDate 过滤后: ${before} -> ${checkins.length}`);
       }
-
       if (filters.toDate) {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.date <= filters.toDate);
-        console.log(`[调试] getCheckinRecords - toDate 过滤后: ${before} -> ${checkins.length}`);
       }
-
-      // 来源类型过滤：auto | manual
       if (filters.sourceType === 'auto') {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.autoDetected === true || String(c.source || '').startsWith('whatsapp-auto'));
-        console.log(`[调试] getCheckinRecords - sourceType=auto 过滤后: ${before} -> ${checkins.length}`);
       } else if (filters.sourceType === 'manual') {
-        const before = checkins.length;
         checkins = checkins.filter(c => c.autoDetected !== true && !String(c.source || '').startsWith('whatsapp-auto'));
-        console.log(`[调试] getCheckinRecords - sourceType=manual 过滤后: ${before} -> ${checkins.length}`);
       }
-
-      console.log('[调试] getCheckinRecords - 最终返回记录数量:', checkins.length);
 
       return checkins;
     } catch (error) {
@@ -886,23 +860,14 @@ const db = {
   // 删除单条打卡记录
   async deleteCheckinRecord(recordId) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-
-      if (!fsSync.existsSync(checkinsFile)) {
-        return { success: true, deletedCount: 0 };
-      }
-
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      const checkins = JSON.parse(content);
+      const checkins = await readCheckinRecords();
       const originalLength = checkins.length;
-
       const filtered = checkins.filter(c => c.id !== recordId);
 
-      await fs.writeFile(checkinsFile, JSON.stringify(filtered, null, 2), 'utf-8');
+      await writeCheckinRecords(filtered);
 
       const deletedCount = originalLength - filtered.length;
       console.log(`✅ 删除打卡记录: ${deletedCount} 条 (ID: ${recordId})`);
-
       return { success: true, deletedCount };
     } catch (error) {
       console.error('删除打卡记录失败:', error);
@@ -913,31 +878,19 @@ const db = {
   // 去重：同一用户同一天只保留最早的记录
   async deduplicateCheckins(userId, date) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-
-      if (!fsSync.existsSync(checkinsFile)) {
-        return { success: true, deletedCount: 0 };
-      }
-
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      const checkins = JSON.parse(content);
-
-      // 找到该用户该日期的所有记录
+      const checkins = await readCheckinRecords();
       const targetRecords = checkins.filter(c => c.userId === userId && c.date === date);
 
       if (targetRecords.length <= 1) {
         return { success: true, deletedCount: 0 };
       }
 
-      // 按 timestamp 排序，保留最早的
       targetRecords.sort((a, b) => a.timestamp - b.timestamp);
       const keepRecord = targetRecords[0];
       const deleteIds = targetRecords.slice(1).map(r => r.id);
-
-      // 过滤掉要删除的记录
       const filtered = checkins.filter(c => !deleteIds.includes(c.id));
 
-      await fs.writeFile(checkinsFile, JSON.stringify(filtered, null, 2), 'utf-8');
+      await writeCheckinRecords(filtered);
 
       console.log(`✅ 去重打卡记录: 用户 ${userId} 日期 ${date}，删除 ${deleteIds.length} 条重复记录`);
 
@@ -951,26 +904,14 @@ const db = {
   // 获取最近N天的打卡记录
   async getRecentCheckins(days = 2) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-
-      if (!fsSync.existsSync(checkinsFile)) {
-        return [];
-      }
-
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      const checkins = JSON.parse(content);
-
-      // 计算日期范围
+      const checkins = await readCheckinRecords();
       const today = new Date();
       const cutoffDate = new Date(today);
-      cutoffDate.setDate(cutoffDate.getDate() - days + 1); // 包含今天
+      cutoffDate.setDate(cutoffDate.getDate() - days + 1);
       const cutoffDateStr = cutoffDate.toISOString().split('T')[0];
 
-      // 过滤出最近N天的记录
       const recentCheckins = checkins.filter(c => c.date >= cutoffDateStr);
-
       console.log(`📊 获取最近 ${days} 天的打卡记录: ${recentCheckins.length} 条`);
-
       return recentCheckins;
     } catch (error) {
       console.error('获取最近打卡记录失败:', error);
@@ -1036,30 +977,22 @@ const db = {
   // 清除所有打卡记录的锁定状态（在每日重置时调用）
   async clearCheckinRecordLocks() {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-
-      if (!fsSync.existsSync(checkinsFile)) {
+      const checkins = await readCheckinRecords();
+      if (checkins.length === 0) {
         return { success: true, cleared: 0 };
       }
 
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      const checkins = JSON.parse(content);
-
-      // 重置所有记录的锁定状态
       let updatedCount = 0;
       const updatedCheckins = checkins.map(checkin => {
         if (checkin.locked) {
           updatedCount++;
-          return {
-            ...checkin,
-            locked: false
-          };
+          return { ...checkin, locked: false };
         }
         return checkin;
       });
 
       if (updatedCount > 0) {
-        await fs.writeFile(checkinsFile, JSON.stringify(updatedCheckins, null, 2), 'utf-8');
+        await writeCheckinRecords(updatedCheckins);
       }
 
       return { success: true, cleared: updatedCount };
@@ -1072,12 +1005,10 @@ const db = {
   // 原位更新指定用户某日的锁定状态，避免重复写入
   async updateCheckinRecordLock(whatsappId, date, locked) {
     try {
-      const checkinsFile = path.join(__dirname, '..', 'data', 'checkin-records.json');
-      if (!fsSync.existsSync(checkinsFile)) {
+      const checkins = await readCheckinRecords();
+      if (checkins.length === 0) {
         return { success: false, error: 'no_records' };
       }
-      const content = await fs.readFile(checkinsFile, 'utf-8');
-      const checkins = JSON.parse(content);
 
       let updated = 0;
       const updatedCheckins = checkins.map(c => {
@@ -1089,7 +1020,7 @@ const db = {
       });
 
       if (updated > 0) {
-        await fs.writeFile(checkinsFile, JSON.stringify(updatedCheckins, null, 2), 'utf-8');
+        await writeCheckinRecords(updatedCheckins);
       }
 
       return { success: true, updated };
