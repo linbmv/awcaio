@@ -362,8 +362,57 @@ class EnhancedWhatsAppService {
           number: senderId.split('@')[0]
         };
 
-        // 提取文本消息
-        const textContent = message.message?.conversation || message.message?.extendedTextMessage?.text || '';
+        // 解包装消息（处理 ephemeral、viewOnce 等包装类型）
+        const unwrapMessage = (msg) => {
+          if (!msg) return msg;
+          return (
+            msg.ephemeralMessage?.message ||
+            msg.viewOnceMessage?.message ||
+            msg.viewOnceMessageV2?.message ||
+            msg.viewOnceMessageV2Extension?.message ||
+            msg.documentWithCaptionMessage?.message ||
+            msg.editedMessage?.message ||
+            msg
+          );
+        };
+
+        // UTF-8 安全转换
+        const toUtf8String = (value) => {
+          if (value == null) return '';
+          if (typeof value === 'string') return value;
+          if (Buffer.isBuffer(value)) return value.toString('utf8');
+          if (value instanceof Uint8Array) return Buffer.from(value).toString('utf8');
+          return String(value);
+        };
+
+        // 检测 mojibake（UTF-8 被当作 latin1 解码的乱码）
+        const looksLikeMojibake = (s) =>
+          /[ÃÂÐÑÒÓÔÕÖØÙÚÛÜÝÞàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ]/.test(s);
+
+        // 修复 UTF-8 编码问题
+        const preferUtf8 = (value) => {
+          const str = toUtf8String(value);
+          if (!str || !looksLikeMojibake(str)) return str;
+          // 修复"UTF-8 被当作 latin1 解码"导致的中文乱码
+          const repaired = Buffer.from(str, 'latin1').toString('utf8');
+          const hanCount = (x) => (x.match(/\p{Script=Han}/gu) || []).length;
+          return hanCount(repaired) >= hanCount(str) ? repaired : str;
+        };
+
+        // 解包装并提取文本消息
+        const unwrappedMsg = unwrapMessage(message.message);
+        const textContent =
+          preferUtf8(unwrappedMsg?.conversation) ||
+          preferUtf8(unwrappedMsg?.extendedTextMessage?.text) ||
+          '';
+
+        // 调试：输出原始消息结构（用于排查编码问题）
+        if (process.env.DEBUG_MESSAGE_DECODE) {
+          console.log('[DEBUG] 原始消息结构:', JSON.stringify(message.message, null, 2));
+          if (textContent) {
+            console.log('[DEBUG] 文本内容字节:', Buffer.from(textContent, 'utf8').toString('hex'));
+          }
+        }
 
         // 只处理文本消息
         if (!textContent) continue;
