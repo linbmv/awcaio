@@ -523,8 +523,25 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
       return res.status(400).json({ error: '无效的WhatsApp JID格式' });
     }
 
+    // 自动提取手机号（解决 @lid 与 @s.whatsapp.net 格式不兼容问题）
+    let whatsappPhone = null;
+    if (whatsappId.includes('@s.whatsapp.net')) {
+      whatsappPhone = whatsappId.split('@')[0].replace(/\D/g, '');
+    } else if (whatsappId.includes('@lid') && enhancedWhatsAppService.isConnected()) {
+      // @lid 格式：尝试从联系人列表获取手机号
+      const contacts = enhancedWhatsAppService.getContacts?.() || [];
+      const contact = contacts.find(c => c.jid === whatsappId || c.id === whatsappId);
+      if (contact?.number) {
+        whatsappPhone = String(contact.number).replace(/\D/g, '');
+      }
+    }
+
     // 始终保存到数据库（离线也可以关联）
-    const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: whatsappId });
+    const updateData = { whatsapp_contact_id: whatsappId };
+    if (whatsappPhone) {
+      updateData.whatsapp_phone = whatsappPhone;
+    }
+    const updatedUser = await db.updateUser(readingUserId, updateData);
 
     if (!updatedUser) {
       return res.status(404).json({ error: '用户不存在' });
@@ -560,7 +577,7 @@ router.delete('/link-contact', requireAdminAuth, async (req, res) => {
     }
 
     // 始终从数据库中清除关联信息（离线也可以取消关联）
-    const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: null });
+    const updatedUser = await db.updateUser(readingUserId, { whatsapp_contact_id: null, whatsapp_phone: null });
 
     if (!updatedUser) {
       return res.status(404).json({ error: '用户不存在' });
