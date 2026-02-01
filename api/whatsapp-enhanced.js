@@ -67,6 +67,11 @@ class EnhancedWhatsAppService {
     this._connecting = false; // 连接中标志
     this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
     this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
+    this._incomingMessageQueue = Promise.resolve(); // 串行化 messages.upsert，避免并发导致的丢处理/竞态
+    this._autoCheckinConfigCache = null;
+    this._autoCheckinConfigCacheAt = 0;
+    this._userMapCache = null;
+    this._userMapCacheAt = 0;
   }
 
   // 初始化连接 - 添加连接禁用检查
@@ -171,6 +176,7 @@ class EnhancedWhatsAppService {
   // 设置事件监听器
   setupEventListeners() {
     this.sock.ev.process(async (events) => {
+      try {
 
       // 连接更新
       if (events['connection.update']) {
@@ -293,17 +299,19 @@ class EnhancedWhatsAppService {
         await this.saveContactsAndGroups();
       }
 
-      // 消息接收
+      // 消息接收 - 使用队列串行化处理
       if (events['messages.upsert']) {
-        try {
-          await this.handleIncomingMessage(events['messages.upsert']);
-        } catch (error) {
-          console.error('处理消息时出错', error.message);
-          // 如果是XML解析错误，记录并继续
-          if (error.message?.includes('xml-not-well-formed')) {
-            console.warn('忽略XML解析错误，继续处理其他消息');
+        this._incomingMessageQueue = this._incomingMessageQueue.then(async () => {
+          try {
+            await this.handleIncomingMessage(events['messages.upsert']);
+          } catch (error) {
+            console.error('处理消息时出错', error.message);
+            // 如果是XML解析错误，记录并继续
+            if (error.message?.includes('xml-not-well-formed')) {
+              console.warn('忽略XML解析错误，继续处理其他消息');
+            }
           }
-        }
+        }).catch(err => console.error('消息队列处理失败:', err));
       }
 
       // 群组更新
@@ -341,6 +349,9 @@ class EnhancedWhatsAppService {
             }
           }
         }
+      }
+      } catch (error) {
+        console.error('❌ 事件处理失败:', error);
       }
     });
   }
@@ -514,7 +525,7 @@ class EnhancedWhatsAppService {
     return mentions;
   }
 
-  // 处理群组消息
+  // 处理读经报告
   async processGroupMessage(messageInfo) {
     const { chatId, mentionedUsers, from, message } = messageInfo;
 
@@ -536,12 +547,32 @@ class EnhancedWhatsAppService {
       try {
         const senderJid = from.id;
         const senderName = from.name || from.id;
+
+        // 尝试通过 JID 查找用户ID，支持多种格式匹配
+        let userId = this.jidToUserIdMap.get(senderJid);
+
+        // 如果直接匹配失败，尝试通过电话号码匹配
+        if (!userId && senderJid.includes('@s.whatsapp.net')) {
+          const phone = senderJid.split('@')[0];
+          // 遍历 userMapping 查找匹配的电话号码
+          for (const [uid, mapping] of this.userMapping.entries()) {
+            if (mapping.phone === phone) {
+              userId = uid;
+              // 动态添加映射以加速后续查找
+              this.jidToUserIdMap.set(senderJid, uid);
+              console.log(`🔗 动态建立映射: ${senderJid} -> 用户 ${uid}`);
+              break;
+            }
+          }
+        }
+
+        // 如果仍未找到，传递原始 jidToUserIdMap
         const result = await this.readingReportParser.processReport(
           chatId,
           senderJid,
           senderName,
           message,
-          this.jidToUserIdMap
+          userId ? new Map([[senderJid, userId]]) : this.jidToUserIdMap
         );
 
         if (result && result.success) {
@@ -1204,10 +1235,11 @@ class EnhancedWhatsAppService {
       const mappedUsers = allUsers.filter(user => user.whatsapp_contact_id);
 
       for (const user of mappedUsers) {
-        // 规范化JID，过滤无效的whatsapp_contact_id（如包含@lid等）
-        const jid = this.normalizeJid(user.whatsapp_contact_id);
+        const rawJid = user.whatsapp_contact_id;
+        // 规范化JID
+        const jid = this.normalizeJid(rawJid);
         if (!jid) {
-          console.warn(`⚠️ 用户 ${user.id} 的 whatsapp_contact_id 无效: ${user.whatsapp_contact_id}`);
+          console.warn(`⚠️ 用户 ${user.id} 的 whatsapp_contact_id 无效: ${rawJid}`);
           continue;
         }
 
@@ -1229,7 +1261,11 @@ class EnhancedWhatsAppService {
         }
 
         // 建立JID到用户ID的反向映射，用于读经报告识别
+        // 同时存储原始JID和规范化后的JID
         this.jidToUserIdMap.set(jid, user.id);
+        if (rawJid !== jid) {
+          this.jidToUserIdMap.set(rawJid, user.id);
+        }
 
         // 如果有电话号码，也建立电话号码格式的映射
         if (phone) {
