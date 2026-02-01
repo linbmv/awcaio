@@ -328,15 +328,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
             isRead: true
           });
         } else {
-          // 计算新的未读天数
-          let newUnreadDays = Math.max(0, user.unreadDays - event.days);
-
-          // 如果用户报告的天数 > 1，说明是补读历史，今天还没读
-          // 应该至少保留 1 天（今天）
-          if (event.days > 1 && newUnreadDays === 0) {
-            newUnreadDays = 1;
-          }
-
+          const newUnreadDays = Math.max(0, user.unreadDays - event.days);
           await db.updateUser(event.user.id, {
             unreadDays: newUnreadDays,
             isRead: newUnreadDays === 0
