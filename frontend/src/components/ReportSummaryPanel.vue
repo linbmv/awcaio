@@ -478,11 +478,11 @@ async function loadContacts() {
 
 async function linkUser(userId, whatsappContactId) {
   try {
-    // JID校验 - 允许个人用户JID、群组JID和LID
+    // JID校验 - 允许个人用户JID、群组JID和LID（LID格式：数字:数字@lid 或 数字@lid）
     const valid = /^[0-9]{6,20}@s\.whatsapp\.net$/.test(whatsappContactId) ||
                   /^[0-9]{6,20}@c\.us$/.test(whatsappContactId) ||
                   /^[0-9-]{6,30}@g\.us$/.test(whatsappContactId) ||
-                  /^[0-9-]{6,30}@lid$/.test(whatsappContactId);
+                  /^[0-9:]{6,40}@lid$/.test(whatsappContactId);
     if (!valid) {
       alert('无效的WhatsApp JID格式，支持的格式：\n' +
             '- 个人用户：@s.whatsapp.net 或 @c.us\n' +

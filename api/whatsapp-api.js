@@ -23,7 +23,7 @@ function isValidJid(jid) {
   const individual = /^[0-9]{6,20}@s\.whatsapp\.net$/;
   const individualAlt = /^[0-9]{6,20}@c\.us$/;
   const group = /^[0-9-]{6,30}@g\.us$/;
-  const lid = /^[0-9-]{6,30}@lid$/; // 添加对 @lid 的支持
+  const lid = /^[0-9:]{6,40}@lid$/; // LID格式：数字:数字@lid
   return individual.test(jid) || individualAlt.test(jid) || group.test(jid) || lid.test(jid);
 }
 
