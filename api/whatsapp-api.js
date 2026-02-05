@@ -529,10 +529,16 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
       whatsappPhone = whatsappId.split('@')[0].replace(/\D/g, '');
     } else if (whatsappId.includes('@lid') && enhancedWhatsAppService.isConnected()) {
       // @lid 格式：尝试从联系人列表获取手机号
-      const contacts = enhancedWhatsAppService.getContacts?.() || [];
-      const contact = contacts.find(c => c.jid === whatsappId || c.id === whatsappId);
-      if (contact?.number) {
-        whatsappPhone = String(contact.number).replace(/\D/g, '');
+      try {
+        const contacts = await enhancedWhatsAppService.getContacts?.() || [];
+        if (Array.isArray(contacts)) {
+          const contact = contacts.find(c => c.jid === whatsappId || c.id === whatsappId);
+          if (contact?.number || contact?.waid) {
+            whatsappPhone = String(contact.number || contact.waid).replace(/\D/g, '');
+          }
+        }
+      } catch (e) {
+        console.warn('获取联系人失败，跳过手机号提取:', e.message);
       }
     }
 
