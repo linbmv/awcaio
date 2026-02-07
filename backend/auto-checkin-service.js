@@ -77,13 +77,21 @@ class AutoCheckinService {
         console.log('⚠️  WhatsApp未连接，跳过消息拉取，使用本地缓存消息');
       }
 
-      // 步骤2：获取所有用户并建立映射
+      // 步骤2：获取所有用户并建立映射（支持多种 JID 格式）
       const users = await this.db.getUsers();
       const userMap = new Map();
 
       users.forEach(user => {
+        // 主键：whatsapp_contact_id（可能是 @lid 或 @s.whatsapp.net 格式）
         if (user.whatsapp_contact_id) {
           userMap.set(user.whatsapp_contact_id, user);
+        }
+        // 备用键：whatsapp_phone 转换为 @s.whatsapp.net 格式
+        if (user.whatsapp_phone) {
+          const phoneJid = `${user.whatsapp_phone}@s.whatsapp.net`;
+          if (!userMap.has(phoneJid)) {
+            userMap.set(phoneJid, user);
+          }
         }
       });
 

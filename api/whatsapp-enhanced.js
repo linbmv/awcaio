@@ -616,12 +616,20 @@ class EnhancedWhatsAppService {
         timestamp: processedTimestamp
       };
 
-      // 构建用户映射
+      // 构建用户映射（支持多种 JID 格式匹配）
       const users = await db.getUsers();
       const userMap = new Map();
       users.forEach(u => {
+        // 主键：whatsapp_contact_id（可能是 @lid 或 @s.whatsapp.net 格式）
         if (u.whatsapp_contact_id) {
           userMap.set(u.whatsapp_contact_id, u);
+        }
+        // 备用键：whatsapp_phone 转换为 @s.whatsapp.net 格式
+        if (u.whatsapp_phone) {
+          const phoneJid = `${u.whatsapp_phone}@s.whatsapp.net`;
+          if (!userMap.has(phoneJid)) {
+            userMap.set(phoneJid, u);
+          }
         }
       });
 
