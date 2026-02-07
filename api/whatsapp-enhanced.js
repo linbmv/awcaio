@@ -638,6 +638,20 @@ class EnhancedWhatsAppService {
 
       if (result.success) {
         console.log(`✅[自动打卡分析 - ${source}] 成功处理 ${result.saved} 条打卡记录`);
+
+        // 自动补充 whatsapp_phone：如果用户通过 @s.whatsapp.net 格式发送消息
+        // 且该用户的 whatsapp_phone 为空，则自动保存电话号码
+        if (result.user && senderId.includes('@s.whatsapp.net')) {
+          const phone = senderId.split('@')[0];
+          if (phone && !result.user.whatsapp_phone) {
+            try {
+              await db.updateUser(result.user.id, { whatsapp_phone: phone });
+              console.log(`📱 自动补充用户 ${result.user.name} 的电话号码: ${phone}`);
+            } catch (e) {
+              console.warn('自动补充电话号码失败:', e.message);
+            }
+          }
+        }
       } else {
         console.log(`[自动打卡分析 - ${source}] 未处理 ${result.reason}`);
       }
