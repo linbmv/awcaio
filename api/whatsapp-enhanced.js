@@ -397,9 +397,9 @@ class EnhancedWhatsAppService {
         };
 
         // 检测 mojibake（UTF-8 被当作 latin1 解码的乱码）
-        // 只检测典型的 UTF-8 mojibake 序列（如 Ã¤ Ã© 等），避免误判正常重音字符
+        // 检测典型的 UTF-8 mojibake 序列（如 Ã¤ Ã© 等），避免误判正常重音字符
         const looksLikeMojibake = (s) =>
-          /Ã[€-¿]|Â[€-¿]|Ð[€-¿]|Ñ[€-¿]/.test(s);
+          /Ã[\x80-\xBF]|Â[\x80-\xBF]/.test(s);
 
         // 修复 UTF-8 编码问题
         const preferUtf8 = (value) => {
