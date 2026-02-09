@@ -1012,6 +1012,9 @@ async function loadKeywords() {
     const res = await fetch(`${baseURL}/reading-report-config`, {
       headers: getAuthHeaders()
     });
+    if (res.status === 401) {
+      throw new Error('会话已过期，请重新登录');
+    }
     if (!res.ok) {
       throw new Error('加载关键词失败');
     }
@@ -1054,6 +1057,10 @@ async function saveKeywords() {
       },
       body: JSON.stringify(updatedConfig)
     });
+    if (res.status === 401) {
+      alert('会话已过期，请重新登录');
+      return;
+    }
     if (res.ok) {
       alert('关键词已保存');
       closeKeywordsModal();

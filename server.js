@@ -1149,8 +1149,8 @@ app.post('/api/trigger-message', triggerMessageHandler.default);
 
 // 读经报告配置 API
 const readingReportConfigHandler = await import('./api/reading-report-config.js');
-app.get('/api/reading-report-config', readingReportConfigHandler.default);
-app.put('/api/reading-report-config', readingReportConfigHandler.default);
+app.get('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
+app.put('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
 
 // SPA路由 - 在所有API路由之后
 app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {

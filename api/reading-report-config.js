@@ -11,18 +11,6 @@ const DEFAULT_KEYWORDS = [
   '日补读完成'
 ];
 
-// 身份验证 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
-function isAdmin(req) {
-  const adminSecret = process.env.ADMIN_SECRET;
-  const appPassword = process.env.APP_PASSWORD;
-  const authHeader = req.headers['authorization'];
-
-  if (!authHeader) return false;
-
-  const token = authHeader.replace('Bearer ', '');
-  return token === adminSecret || token === appPassword;
-}
-
 // 从环境变量读取默认监测群组
 function getDefaultMonitoredGroups() {
   const groups = [];
@@ -60,11 +48,6 @@ async function saveConfig(config) {
 
 export default async (req, res) => {
   const { method } = req;
-
-  // 身份验证
-  if (!isAdmin(req)) {
-    return res.status(401).json({ error: '未授权的访问' });
-  }
 
   try {
     // GET - 获取配置
