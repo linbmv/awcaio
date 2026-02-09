@@ -397,17 +397,23 @@ class EnhancedWhatsAppService {
         };
 
         // 检测 mojibake（UTF-8 被当作 latin1 解码的乱码）
+        // 只检测典型的 UTF-8 mojibake 序列（如 Ã¤ Ã© 等），避免误判正常重音字符
         const looksLikeMojibake = (s) =>
-          /[ÃÂÐÑÒÓÔÕÖØÙÚÛÜÝÞàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ]/.test(s);
+          /Ã[€-¿]|Â[€-¿]|Ð[€-¿]|Ñ[€-¿]/.test(s);
 
         // 修复 UTF-8 编码问题
         const preferUtf8 = (value) => {
           const str = toUtf8String(value);
           if (!str || !looksLikeMojibake(str)) return str;
           // 修复"UTF-8 被当作 latin1 解码"导致的中文乱码
-          const repaired = Buffer.from(str, 'latin1').toString('utf8');
-          const hanCount = (x) => (x.match(/\p{Script=Han}/gu) || []).length;
-          return hanCount(repaired) >= hanCount(str) ? repaired : str;
+          try {
+            const repaired = Buffer.from(str, 'latin1').toString('utf8');
+            const hanCount = (x) => (x.match(/\p{Script=Han}/gu) || []).length;
+            // 只有当修复后中文字符数量明显增加时才使用修复结果
+            return hanCount(repaired) > hanCount(str) ? repaired : str;
+          } catch {
+            return str;
+          }
         };
 
         // 解包装并提取文本消息

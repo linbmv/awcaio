@@ -26,3 +26,13 @@ data/local-data.json
 data/whatsapp-contacts.json
 data/whatsapp-messages.json
 data/reading-status_*.json
+.ace-tool/
+
+# 日志审计文件（运行时生成）
+logs/*-audit.json
+
+# 临时文件夹
+temp/
+
+# 本地 Claude 配置
+.claude/settings.local.json
