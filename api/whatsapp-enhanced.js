@@ -314,6 +314,17 @@ class EnhancedWhatsAppService {
         }).catch(err => console.error('消息队列处理失败:', err));
       }
 
+      // 消息编辑 - messages.update 事件包含编辑后的消息
+      if (events['messages.update']) {
+        this._incomingMessageQueue = this._incomingMessageQueue.then(async () => {
+          try {
+            await this.handleMessageUpdate(events['messages.update']);
+          } catch (error) {
+            console.error('处理编辑消息时出错', error.message);
+          }
+        }).catch(err => console.error('编辑消息队列处理失败:', err));
+      }
+
       // 群组更新
       if (events['groups.update']) {
         try {
@@ -373,9 +384,13 @@ class EnhancedWhatsAppService {
           number: senderId.split('@')[0]
         };
 
-        // 解包装消息（处理 ephemeral、viewOnce 等包装类型）
-        const unwrapMessage = (msg) => {
-          if (!msg) return msg;
+        // 解包装消息（处理 ephemeral、viewOnce、编辑消息等包装类型）
+        const unwrapMessage = (msg, depth = 0) => {
+          if (!msg || depth > 5) return msg;
+          // 编辑消息：protocolMessage.editedMessage 本身即 IMessage
+          if (msg.protocolMessage?.editedMessage) {
+            return unwrapMessage(msg.protocolMessage.editedMessage, depth + 1);
+          }
           return (
             msg.ephemeralMessage?.message ||
             msg.viewOnceMessage?.message ||
@@ -493,6 +508,58 @@ class EnhancedWhatsAppService {
     }
   }
 
+  // 处理消息编辑事件
+  async handleMessageUpdate(updates) {
+    for (const update of updates) {
+      try {
+        const protocolMsg = update.update?.message?.protocolMessage;
+        if (!protocolMsg?.editedMessage) continue;
+
+        // 检查消息类型：3 = MESSAGE_EDIT，其他类型（如 MESSAGE_REVOKE）应忽略
+        // 参考：Baileys WAProto.ProtocolMessage.Type
+        if (protocolMsg.type !== undefined && protocolMsg.type !== 3) {
+          console.log(`⏭️ 跳过非编辑类型的 protocolMessage (type=${protocolMsg.type})`);
+          continue;
+        }
+
+        const key = update.key;
+        if (key.fromMe) continue;
+
+        const jid = key.remoteJid;
+        const isGroup = jid?.endsWith('@g.us');
+        const senderId = isGroup ? key.participant : jid;
+        if (!senderId || !jid) continue;
+
+        const editedMsg = protocolMsg.editedMessage;
+        const textContent =
+          editedMsg?.conversation ||
+          editedMsg?.extendedTextMessage?.text ||
+          '';
+
+        if (!textContent) continue;
+
+        const messageInfo = {
+          id: key.id,
+          from: { id: senderId, name: update.pushName || senderId.split('@')[0] },
+          chatId: jid,
+          chatName: isGroup ? '群组' : '私聊',
+          isGroup,
+          message: textContent,
+          timestamp: Date.now(),
+          mentionedUsers: []
+        };
+
+        console.log('✏️ 收到编辑消息:');
+        console.log(`  来自: ${messageInfo.from.name} (${senderId})`);
+        console.log(`  内容: ${textContent}`);
+
+        await this.processAutoCheckin(messageInfo);
+      } catch (error) {
+        console.error('处理编辑消息时出错', error);
+      }
+    }
+  }
+
   // 提取@用户
   async extractMentions(message) {
     const mentions = [];
@@ -548,46 +615,8 @@ class EnhancedWhatsAppService {
       await this.generateAndSendStatistic(chatId, messageInfo.from);
     }
 
-    // 处理读经报告
-    if (this.readingReportParser) {
-      try {
-        const senderJid = from.id;
-        const senderName = from.name || from.id;
-
-        // 尝试通过 JID 查找用户ID，支持多种格式匹配
-        let userId = this.jidToUserIdMap.get(senderJid);
-
-        // 如果直接匹配失败，尝试通过电话号码匹配
-        if (!userId && senderJid.includes('@s.whatsapp.net')) {
-          const phone = senderJid.split('@')[0];
-          // 遍历 userMapping 查找匹配的电话号码
-          for (const [uid, mapping] of this.userMapping.entries()) {
-            if (mapping.phone === phone) {
-              userId = uid;
-              // 动态添加映射以加速后续查找
-              this.jidToUserIdMap.set(senderJid, uid);
-              console.log(`🔗 动态建立映射: ${senderJid} -> 用户 ${uid}`);
-              break;
-            }
-          }
-        }
-
-        // 如果仍未找到，传递原始 jidToUserIdMap
-        const result = await this.readingReportParser.processReport(
-          chatId,
-          senderJid,
-          senderName,
-          message,
-          userId ? new Map([[senderJid, userId]]) : this.jidToUserIdMap
-        );
-
-        if (result && result.success) {
-          console.log(`📊 读经报告处理成功: ${result.userName}, ${result.days}天`);
-        }
-      } catch (error) {
-        console.error('处理读经报告失败:', error);
-      }
-    }
+    // 注意：打卡处理已由 processAutoCheckin() 统一处理
+    // readingReportParser 已废弃，使用 checkin-detector 统一检测引擎
   }
 
   // 核心打卡分析与创建函数（可重用）
