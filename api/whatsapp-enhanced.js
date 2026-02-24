@@ -64,6 +64,7 @@ class EnhancedWhatsAppService {
     this._loadingGroups = false; // 是否正在加载群组
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
     this._connecting = false; // 连接中标志
+    this._connectionResolver = null; // connect() Promise resolver
     this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
     this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
     this._incomingMessageQueue = Promise.resolve(); // 串行化 messages.upsert，避免并发导致的丢处理/竞态
@@ -148,8 +149,21 @@ class EnhancedWhatsAppService {
       console.log('内存存储已绑定到socket');
     }
 
-    // 设置事件监听器
+    // 设置事件监听器（必须在 Promise 前，因为 ev.process 是独占的）
     this.setupEventListeners();
+
+    // 等待 QR 码或连接建立
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        reject(new Error('连接超时：60秒内未生成二维码或建立连接'));
+      }, 60000);
+
+      // 使用 _connectionResolver 在 setupEventListeners 中触发
+      this._connectionResolver = () => {
+        clearTimeout(timeout);
+        resolve();
+      };
+    });
 
     console.log('WhatsApp增强版服务初始化完成');
     } catch (error) {
@@ -176,6 +190,11 @@ class EnhancedWhatsAppService {
           if (typeof printQRInTerminal === 'function') {
             printQRInTerminal(qr);
           }
+          // 触发 connect() 的 Promise resolver
+          if (this._connectionResolver) {
+            this._connectionResolver();
+            this._connectionResolver = null;
+          }
         }
 
         if (connection === 'open') {
@@ -183,6 +202,11 @@ class EnhancedWhatsAppService {
           this.isReady = true;
           this._connecting = false;
           this.qrCode = null; // 连接成功后清除二维码
+          // 触发 connect() 的 Promise resolver（如果还未触发）
+          if (this._connectionResolver) {
+            this._connectionResolver();
+            this._connectionResolver = null;
+          }
           await this.loadGroupChats();
           // 保存联系人和群组信息到本地
           await this.saveContactsAndGroups();
