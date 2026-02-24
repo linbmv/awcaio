@@ -43,9 +43,12 @@ const showQRModal = ref(false);
 const qrCodeDataURL = ref('');
 const dialogRef = ref(null);
 let statusCheckInterval = null;
+let lastQRString = '';
 
 const handleClick = async () => {
   if (!isConnected.value) {
+    lastQRString = '';
+    qrCodeDataURL.value = '';
     showQRModal.value = true;
     await loadQRCode();
     startQRCodeRefresh();
@@ -67,14 +70,14 @@ const loadQRCode = async () => {
     });
     const result = await response.json();
 
-    if (result.hasQR && result.qrCode) {
+    if (result.hasQR && result.qrCode && result.qrCode !== lastQRString) {
+      lastQRString = result.qrCode;
       qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
         width: 400,
         margin: 2,
         color: { dark: '#000000', light: '#ffffff' }
       });
     }
-    // 没有 QR 时保持现有图片，不自动重置（避免触发后端重连导致闪烁）
   } catch (error) {
     console.error('获取二维码失败:', error);
   }
@@ -202,6 +205,11 @@ onUnmounted(() => {
 .qr-content {
   text-align: center;
   position: relative;
+  background: rgba(30, 30, 30, 0.95);
+  border-radius: 16px;
+  padding: 40px 30px 30px;
+  max-width: min(480px, 95vw);
+  width: 100%;
 }
 
 .btn-close-top {
