@@ -22,7 +22,9 @@ let connectPromise = null;
 let currentSocket = null;
 let detachConnectionListener = null;
 let intentionalDisconnect = false;
-let disconnectRetrying = false;
+
+let disconnectRetryPromise = null;
+let disconnectRetryAbortId = 0;
 
 const MAX_DISCONNECT_RETRIES = 3;
 
@@ -55,15 +57,18 @@ const handleConnectionUpdate = async (update) => {
     logger.warn('[WhatsApp] Connection closed', { reason, statusCode, intentional: intentionalDisconnect });
     incrementCounter('whatsapp_connection_closed_total');
 
+    if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+
     if (intentionalDisconnect) {
       intentionalDisconnect = false;
+      disconnectRetryAbortId++; // 中止任何正在进行的重试
       return;
     }
 
     updateState({ status: 'disconnected', lastError: reason });
 
     if (NON_RETRYABLE_CODES.has(statusCode)) {
-      if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+      disconnectRetryAbortId++;
       await sendAlert({
         title: 'WhatsApp 连接已终止',
         message: reason || `断开原因码: ${statusCode}，请重新扫码登录`,
@@ -73,49 +78,47 @@ const handleConnectionUpdate = async (update) => {
     }
 
     // 可重试断线：后台指数退避重试，不通知用户
-    if (disconnectRetrying) return;
-    disconnectRetrying = true;
+    if (disconnectRetryPromise) return; // 已有重试在进行
+    const abortId = ++disconnectRetryAbortId;
 
     const service = serviceInstance;
-    if (!service) { disconnectRetrying = false; return; }
+    if (!service) return;
 
-    ;(async () => {
+    disconnectRetryPromise = (async () => {
       for (let attempt = 1; attempt <= MAX_DISCONNECT_RETRIES; attempt++) {
-        const delayMs = Math.min(
-          computeBackoffMs(attempt - 1),
-          MAX_BACKOFF_MS
-        );
+        const delayMs = Math.min(computeBackoffMs(attempt - 1), MAX_BACKOFF_MS);
         logger.info(`[WhatsApp] 断线重试 ${attempt}/${MAX_DISCONNECT_RETRIES}，等待 ${delayMs}ms`);
         await sleep(delayMs);
 
-        if (intentionalDisconnect) {
-          logger.info('[WhatsApp] 重试期间收到有意断开信号，中止重试');
-          break;
+        if (disconnectRetryAbortId !== abortId) {
+          logger.info('[WhatsApp] 断线重试已中止（新断线或有意断开）');
+          return;
         }
 
         try {
           await service.connect();
-          // connection.update 'open' 会触发 onConnected()，重置心跳
+          // connection.update 'open' 会触发 onConnected()
           logger.info('[WhatsApp] 断线重试成功');
-          disconnectRetrying = false;
           return;
         } catch (err) {
           logger.warn(`[WhatsApp] 断线重试 ${attempt} 失败`, { error: err.message });
         }
       }
 
-      disconnectRetrying = false;
+      if (disconnectRetryAbortId !== abortId) return;
       if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
       await sendAlert({
         title: 'WhatsApp 断线，无法重连',
         message: `重试 ${MAX_DISCONNECT_RETRIES} 次后仍无法连接，请手动重新扫码`,
         severity: 'critical',
       });
-    })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }));
+    })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }))
+      .finally(() => { disconnectRetryPromise = null; });
   }
 
   if (update.connection === 'open') {
-    disconnectRetrying = false;
+    disconnectRetryAbortId++; // 中止任何正在进行的重试
+    disconnectRetryPromise = null;
     onConnected();
     intentionalDisconnect = false;
   }
