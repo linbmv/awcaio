@@ -101,6 +101,17 @@ const handleConnectionUpdate = async (update) => {
           logger.info('[WhatsApp] 断线重试成功');
           return;
         } catch (err) {
+          const errCode = getStatusCode(err);
+          if (NON_RETRYABLE_CODES.has(errCode)) {
+            if (disconnectRetryAbortId === abortId) {
+              await sendAlert({
+                title: 'WhatsApp 连接已终止',
+                message: err.message || `断开原因码: ${errCode}，请重新扫码登录`,
+                severity: 'critical',
+              });
+            }
+            return;
+          }
           logger.warn(`[WhatsApp] 断线重试 ${attempt} 失败`, { error: err.message });
         }
       }
