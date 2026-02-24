@@ -46,24 +46,44 @@ router.get('/status', async (req, res) => {
   }
 });
 
-// 获取二维码
-router.get('/qr', (req, res) => {
+// 获取二维码（改进版：自动触发连接）
+router.get('/qr', async (req, res) => {
   try {
-    // 获取二维码数据（如果有的话）
+    // 如果未连接且未在连接中，自动触发连接
+    if (!enhancedWhatsAppService.isConnected() && !enhancedWhatsAppService._connecting) {
+      console.log('[QR API] 自动触发连接...');
+      try {
+        await enhancedWhatsAppService.connect();
+      } catch (connectError) {
+        // 连接失败时，QR 码可能仍然生成了（比如超时但 QR 已有）
+        console.warn('[QR API] 连接过程异常，尝试获取 QR:', connectError.message);
+      }
+    }
+
+    // 获取二维码数据
     const qrData = enhancedWhatsAppService.getQRCode();
 
     if (qrData) {
       res.json({
         hasQR: true,
-        qrCode: qrData
+        qrCode: qrData,
+        message: '二维码已生成，请使用 WhatsApp 扫描'
+      });
+    } else if (enhancedWhatsAppService.isConnected()) {
+      res.json({
+        hasQR: false,
+        connected: true,
+        message: '已连接，无需扫码'
       });
     } else {
       res.json({
         hasQR: false,
-        message: '请在服务器控制台中查看并扫描二维码'
+        connected: false,
+        message: '等待二维码生成中...'
       });
     }
   } catch (error) {
+    console.error('[QR API] 获取二维码失败:', error);
     res.status(500).json({
       hasQR: false,
       error: error.message
