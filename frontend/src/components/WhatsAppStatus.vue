@@ -50,6 +50,11 @@ const handleClick = async () => {
     lastQRString = '';
     qrCodeDataURL.value = '';
     showQRModal.value = true;
+    // 异步触发连接（不等待），让后端开始生成 QR
+    const baseURL = import.meta.env.VITE_API_BASE || '/api';
+    fetch(`${baseURL}/whatsapp/connect`, { method: 'POST', headers: getAuthHeaders() }).catch(() => {});
+    // 稍等后端建立连接
+    await new Promise(r => setTimeout(r, 2000));
     await loadQRCode();
     startQRCodeRefresh();
   }
@@ -129,7 +134,7 @@ const startQRCodeRefresh = () => {
     if (showQRModal.value && !isConnected.value) {
       loadQRCode();
     }
-  }, 15000);
+  }, 5000);
 };
 
 const stopQRCodeRefresh = () => {
