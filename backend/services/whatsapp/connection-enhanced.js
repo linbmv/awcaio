@@ -15,7 +15,6 @@ const MAX_RETRY_ATTEMPTS = parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10);
 const MAX_BACKOFF_MS = parseInt(process.env.WHATSAPP_MAX_BACKOFF_MS ?? '600000', 10); // 10min
 
 let serviceInstance = null;
-let injectedDeps = null;
 let heartbeatTimer = null;
 let reconnecting = false;
 let currentSocket = null;
@@ -60,7 +59,7 @@ const handleConnectionUpdate = async (update) => {
       return;
     }
 
-    updateState({ status: 'disconnected', lastError: reason });
+    updateState({ status: 'disconnected', since: Date.now(), lastError: reason });
 
     if (NON_RETRYABLE_CODES.has(statusCode)) {
       disconnectRetryAbortId++;
@@ -222,7 +221,6 @@ function attachServiceHandlers(service) {
  */
 export async function injectDependencies(deps = {}) {
   const service = await getService();
-  injectedDeps = { ...(injectedDeps || {}), ...deps };
 
   if (deps.readingReportParser) {
     service.readingReportParser = deps.readingReportParser;
@@ -290,6 +288,16 @@ async function connectWithRetry(service) {
       connectionState.lastError = err.message;
       incrementCounter('whatsapp_connection_retry_total');
       logger.error('[WhatsApp] Connect failed', { attempt, error: err.message });
+      if (NON_RETRYABLE_CODES.has(getStatusCode(err))) {
+        reconnecting = false;
+        updateState({ status: 'disconnected', lastError: err.message });
+        await sendAlert({
+          title: 'WhatsApp 连接已终止',
+          message: err.message || `连接失败，请重新扫码登录`,
+          severity: 'critical',
+        });
+        throw err;
+      }
       await sleep(Math.min(delay, MAX_BACKOFF_MS));
       delay *= 2; // 指数退避
     }
@@ -325,6 +333,8 @@ export async function disconnect() {
     intentionalDisconnect = false; // 若 end() 抛出，重置标志避免下次 close 被静默
     throw err;
   } finally {
+    // 无 socket 时不会有 close 事件，确保标志被重置
+    if (!serviceInstance.sock) intentionalDisconnect = false;
     updateState({ status: 'disconnected', since: Date.now() });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
   }
