@@ -18,7 +18,6 @@ let serviceInstance = null;
 let injectedDeps = null;
 let heartbeatTimer = null;
 let reconnecting = false;
-let connectPromise = null;
 let currentSocket = null;
 let detachConnectionListener = null;
 let intentionalDisconnect = false;
@@ -37,10 +36,6 @@ const NON_RETRYABLE_CODES = new Set([
 
 function getStatusCode(error) {
   return error?.output?.statusCode;
-}
-
-function isLoggedOutError(error) {
-  return getStatusCode(error) === DisconnectReason.loggedOut;
 }
 
 function computeBackoffMs(attempt) {
@@ -124,7 +119,10 @@ const handleConnectionUpdate = async (update) => {
         severity: 'critical',
       });
     })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }))
-      .finally(() => { disconnectRetryPromise = null; });
+      .finally(() => {
+        // 仅当此次重试仍是最新一次时才清空（防止覆盖新启动的重试）
+        if (disconnectRetryAbortId === abortId) disconnectRetryPromise = null;
+      });
   }
 
   if (update.connection === 'open') {
@@ -279,7 +277,7 @@ async function connectWithRetry(service) {
 
   updateState({ status: 'connecting', since: Date.now(), reconnectAttempts: attempt });
 
-  while (attempt < (parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10))) {
+  while (attempt < MAX_RETRY_ATTEMPTS) {
     try {
       logger.info('[WhatsApp] Attempting to connect', { attempt: attempt + 1 });
       await service.connect();
@@ -320,10 +318,12 @@ function onConnected() {
  */
 export async function disconnect() {
   if (!serviceInstance) return;
+  intentionalDisconnect = true;
   try {
-    // 标记为有意断开
-    intentionalDisconnect = true;
     await serviceInstance.sock?.end();
+  } catch (err) {
+    intentionalDisconnect = false; // 若 end() 抛出，重置标志避免下次 close 被静默
+    throw err;
   } finally {
     updateState({ status: 'disconnected', since: Date.now() });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
