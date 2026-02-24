@@ -32,8 +32,11 @@ const {
   useMultiFileAuthState,
   jidNormalizedUser,
   proto,
-  getContentType
+  getContentType,
+  toBuffer
 } = baileys;
+
+const printQRInTerminal = baileys.default?.printQRInTerminal || baileys.printQRInTerminal;
 
 // 尝试从baileys的默认导出中获取makeInMemoryStore
 const makeInMemoryStore = baileys.default?.makeInMemoryStore || baileys.makeInMemoryStore;
@@ -170,6 +173,9 @@ class EnhancedWhatsAppService {
         if (qr) {
           this.qrCode = qr;
           console.log('二维码已获取，等待扫码...');
+          if (typeof printQRInTerminal === 'function') {
+            printQRInTerminal(qr);
+          }
         }
 
         if (connection === 'open') {
