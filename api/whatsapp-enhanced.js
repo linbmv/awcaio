@@ -55,15 +55,11 @@ class EnhancedWhatsAppService {
     this.messageHistory = []; // 存储消息历史用于分析
     this.qrCode = null; // 存储二维码
     this.keepAliveInterval = null; // 保活定时器
-    this.retryCount = 0; // 重连次数
     this.sendQueue = []; // 发送队列
     this.isProcessingQueue = false; // 队列处理标志
     this.readingReportParser = null; // 读经报告解析器
-    // 添加频率限制相关属性
     this._loadingGroups = false; // 是否正在加载群组
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
-    this._connectionDisabled = false; // 是否禁用连接
-    this._disableUntil = 0; // 禁用连接直到某时间
     this._connecting = false; // 连接中标志
     this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
     this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
@@ -85,18 +81,6 @@ class EnhancedWhatsAppService {
     if (this.isConnected()) {
       console.log('✅ 已连接，跳过');
       return;
-    }
-
-    // 检查是否被禁用连接
-    const now = Date.now();
-    if (this._connectionDisabled && now < this._disableUntil) {
-      const remainingMinutes = Math.ceil((this._disableUntil - now) / 60000);
-      console.log(`⏸️ WhatsApp连接已禁用，${remainingMinutes}分钟后自动重试`);
-      return;
-    } else if (this._connectionDisabled && now >= this._disableUntil) {
-      console.log('🔄 连接禁用时间已过，重新启用连接');
-      this._connectionDisabled = false;
-      this.retryCount = 0;
     }
 
     this._connecting = true;
@@ -193,7 +177,6 @@ class EnhancedWhatsAppService {
           this.isReady = true;
           this._connecting = false;
           this.qrCode = null; // 连接成功后清除二维码
-          this.retryCount = 0; // 重置重连计数
           await this.loadGroupChats();
           // 保存联系人和群组信息到本地
           await this.saveContactsAndGroups();
@@ -203,68 +186,7 @@ class EnhancedWhatsAppService {
           console.log('⚠️ 与WhatsApp断开连接');
           this.isReady = false;
           this._connecting = false;
-          // 清除保活定时器
           this.stopKeepAlive();
-
-          // 检查断开连接的具体原因
-          const lastDisconnectError = lastDisconnect?.error;
-          const statusCode = lastDisconnectError?.output?.statusCode;
-          const errorMessage = lastDisconnectError?.message || lastDisconnectError?.toString?.() || 'Unknown error';
-
-          // 特别处理xml-not-well-formed错误
-          if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
-            console.log('⚠️ 检测到XML解析错误，准备重连...');
-          }
-
-          const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
-          if (shouldReconnect) {
-            // 智能重连：指数退避策略，针对不同错误使用不同延迟
-            const retryCount = this.retryCount || 0;
-            let delay;
-
-            // QR码超时错误，使用更长延迟
-            if (errorMessage.includes('QR refs attempts ended')) {
-              delay = Math.min(300000, 60000 * Math.pow(1.5, retryCount)); // 最长5分钟，起始60秒
-            }
-            // XML解析错误
-            else if (errorMessage.includes('xml-not-well-formed') || errorMessage.includes('Stream Errored')) {
-              delay = Math.min(60000, 10000 * Math.pow(1.5, retryCount)); // 最长60秒，起始10秒
-            }
-            // 其他错误
-            else {
-              delay = Math.min(30000, 5000 * Math.pow(1.5, retryCount)); // 最长30秒
-            }
-
-            // 限制最大重试次数，避免无限循环
-            if (retryCount >= 10) {
-              console.log('⚠️ 已达到最大重试次数，禁用连接30分钟以避免频率限制');
-              this.retryCount = 0; // 重置计数
-              this._connectionDisabled = true;
-              this._disableUntil = Date.now() + 1800000; // 30分钟后重试
-              // 添加自动重连调度
-              setTimeout(() => {
-                console.log('🔄 30分钟禁用期已过，尝试重新连接...');
-                this.connect();
-              }, 1800000);
-              return;
-            }
-
-            console.log(`🔄 将在 ${delay/1000} 秒后重连... (重试次数: ${retryCount + 1}, 原因: ${errorMessage})`);
-            this.retryCount = retryCount + 1;
-            setTimeout(() => this.connect(), delay);
-          } else {
-            console.log('ℹ️ 账户已登出，需要重新扫描二维码');
-            this.retryCount = 0; // 重置重连计数
-            // 删除认证文件并重连以生成新的二维码
-            const authDir = './whatsapp_auth';
-            try {
-              await fs.rm(authDir, { recursive: true, force: true });
-              console.log('✅ 已清除旧的认证文件');
-            } catch (error) {
-              console.warn('清除认证文件失败:', error.message);
-            }
-            setTimeout(() => this.connect(), 2000);
-          }
         }
       }
 
@@ -1439,8 +1361,7 @@ class EnhancedWhatsAppService {
     this.keepAliveInterval = setInterval(async () => {
       if (this.isConnected()) {
         try {
-          // 重置重连计数
-          this.retryCount = 0;
+          // no-op: 连接正常
         } catch (error) {
           console.warn('保活检查失败', error.message);
         }
