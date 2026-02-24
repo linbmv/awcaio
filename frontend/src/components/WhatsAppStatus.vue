@@ -59,9 +59,6 @@ watch(showQRModal, async (newVal) => {
   }
 });
 
-let resetAttempts = 0;
-const MAX_RESET_ATTEMPTS = 3;
-
 const loadQRCode = async () => {
   try {
     const baseURL = import.meta.env.VITE_API_BASE || '/api';
@@ -76,18 +73,10 @@ const loadQRCode = async () => {
         margin: 2,
         color: { dark: '#000000', light: '#ffffff' }
       });
-      resetAttempts = 0; // 成功后重置计数
-    } else if (resetAttempts < MAX_RESET_ATTEMPTS) {
-      console.log(`⚠️ 未获取到二维码，尝试重置连接 (${resetAttempts + 1}/${MAX_RESET_ATTEMPTS})...`);
-      resetAttempts++;
-      await resetAndReconnect();
-    } else {
-      console.warn('⚠️ 已达到最大重置次数，请手动点击"重置连接"按钮');
-      qrCodeDataURL.value = '';
     }
+    // 没有 QR 时保持现有图片，不自动重置（避免触发后端重连导致闪烁）
   } catch (error) {
     console.error('获取二维码失败:', error);
-    qrCodeDataURL.value = '';
   }
 };
 
@@ -137,7 +126,7 @@ const startQRCodeRefresh = () => {
     if (showQRModal.value && !isConnected.value) {
       loadQRCode();
     }
-  }, 30000);
+  }, 15000);
 };
 
 const stopQRCodeRefresh = () => {
