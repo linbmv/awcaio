@@ -767,6 +767,9 @@ console.log('  - 03:50-04:30 (40分钟)');
 console.log('  - 09:50-10:20 (30分钟)');
 console.log('  - 22:20-23:10 (50分钟)');
 
+// 启动时立即连接（生成二维码供扫码）
+ensureConnected().catch(err => console.error('WhatsApp 启动连接失败:', err.message));
+
 // 每天 02:00 备份认证文件
 cron.schedule('0 2 * * *', async () => {
     console.log('⏰ [02:00] 备份 WhatsApp 认证文件...');
