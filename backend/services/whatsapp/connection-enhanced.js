@@ -43,17 +43,21 @@ const handleConnectionUpdate = async (update) => {
     logger.warn('[WhatsApp] Connection closed', { reason, intentional: intentionalDisconnect });
     incrementCounter('whatsapp_connection_closed_total');
 
-    // 只有非有意断开才尝试重连
-    if (!intentionalDisconnect) {
-      await attemptReconnect(update.lastDisconnect?.error);
-    } else {
-      // 重置有意断开标志
+    if (intentionalDisconnect) {
       intentionalDisconnect = false;
+    } else {
+      // 非有意断开：通知用户，不自动重连
+      updateState({ status: 'disconnected', lastError: reason });
+      await sendAlert({
+        title: 'WhatsApp 已断开',
+        message: reason || '连接意外断开，请手动重新连接',
+        severity: 'critical',
+      });
     }
   }
   if (update.connection === 'open') {
     onConnected();
-    intentionalDisconnect = false; // 连接成功后重置标志
+    intentionalDisconnect = false;
   }
 };
 
@@ -81,11 +85,12 @@ const resetHeartbeat = () => {
     } catch (err) {
       incrementCounter('whatsapp_heartbeat_failure_total');
       logger.warn('[WhatsApp] Heartbeat failed', { error: err.message });
-      try {
-        await attemptReconnect(err);
-      } catch (reconnectError) {
-        logger.error('[WhatsApp] Heartbeat reconnect failed', { error: reconnectError.message });
-      }
+      updateState({ status: 'disconnected', lastError: err.message });
+      await sendAlert({
+        title: 'WhatsApp 心跳检测失败',
+        message: err.message || '连接已断开，请手动重新连接',
+        severity: 'critical',
+      });
     } finally {
       // Always reset heartbeat regardless of success/failure
       resetHeartbeat();
@@ -231,18 +236,6 @@ async function connectWithRetry(service) {
     metadata: { attempts: connectionState.reconnectAttempts }
   });
   throw error;
-}
-
-async function attemptReconnect(lastError) {
-  if (reconnecting) return;
-  updateState({ status: 'disconnected', lastError: lastError?.message });
-  incrementCounter('whatsapp_connection_reconnect_total');
-  await sendAlert({
-    title: 'WhatsApp 断开，尝试重连',
-    message: lastError?.message || '未知原因',
-    severity: 'warning'
-  });
-  await ensureConnected(true);
 }
 
 function onConnected() {
