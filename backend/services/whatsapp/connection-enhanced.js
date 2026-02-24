@@ -21,7 +21,17 @@ let reconnecting = false;
 let connectPromise = null;
 let currentSocket = null;
 let detachConnectionListener = null;
-let intentionalDisconnect = false; // 标记是否为有意断开
+let intentionalDisconnect = false;
+let disconnectRetrying = false;
+
+const MAX_DISCONNECT_RETRIES = 3;
+
+const NON_RETRYABLE_CODES = new Set([
+  DisconnectReason.loggedOut,      // 401
+  DisconnectReason.forbidden,      // 403
+  DisconnectReason.badSession,     // 500
+  DisconnectReason.connectionReplaced, // 440
+]);
 
 function getStatusCode(error) {
   return error?.output?.statusCode;
@@ -39,23 +49,73 @@ function computeBackoffMs(attempt) {
 
 const handleConnectionUpdate = async (update) => {
   if (update.connection === 'close') {
-    const reason = update.lastDisconnect?.error?.message;
-    logger.warn('[WhatsApp] Connection closed', { reason, intentional: intentionalDisconnect });
+    const error = update.lastDisconnect?.error;
+    const reason = error?.message;
+    const statusCode = getStatusCode(error);
+    logger.warn('[WhatsApp] Connection closed', { reason, statusCode, intentional: intentionalDisconnect });
     incrementCounter('whatsapp_connection_closed_total');
 
     if (intentionalDisconnect) {
       intentionalDisconnect = false;
-    } else {
-      // 非有意断开：通知用户，不自动重连
-      updateState({ status: 'disconnected', lastError: reason });
+      return;
+    }
+
+    updateState({ status: 'disconnected', lastError: reason });
+
+    if (NON_RETRYABLE_CODES.has(statusCode)) {
+      if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
       await sendAlert({
-        title: 'WhatsApp 已断开',
-        message: reason || '连接意外断开，请手动重新连接',
+        title: 'WhatsApp 连接已终止',
+        message: reason || `断开原因码: ${statusCode}，请重新扫码登录`,
         severity: 'critical',
       });
+      return;
     }
+
+    // 可重试断线：后台指数退避重试，不通知用户
+    if (disconnectRetrying) return;
+    disconnectRetrying = true;
+
+    const service = serviceInstance;
+    if (!service) { disconnectRetrying = false; return; }
+
+    ;(async () => {
+      for (let attempt = 1; attempt <= MAX_DISCONNECT_RETRIES; attempt++) {
+        const delayMs = Math.min(
+          computeBackoffMs(attempt - 1),
+          MAX_BACKOFF_MS
+        );
+        logger.info(`[WhatsApp] 断线重试 ${attempt}/${MAX_DISCONNECT_RETRIES}，等待 ${delayMs}ms`);
+        await sleep(delayMs);
+
+        if (intentionalDisconnect) {
+          logger.info('[WhatsApp] 重试期间收到有意断开信号，中止重试');
+          break;
+        }
+
+        try {
+          await service.connect();
+          // connection.update 'open' 会触发 onConnected()，重置心跳
+          logger.info('[WhatsApp] 断线重试成功');
+          disconnectRetrying = false;
+          return;
+        } catch (err) {
+          logger.warn(`[WhatsApp] 断线重试 ${attempt} 失败`, { error: err.message });
+        }
+      }
+
+      disconnectRetrying = false;
+      if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+      await sendAlert({
+        title: 'WhatsApp 断线，无法重连',
+        message: `重试 ${MAX_DISCONNECT_RETRIES} 次后仍无法连接，请手动重新扫码`,
+        severity: 'critical',
+      });
+    })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }));
   }
+
   if (update.connection === 'open') {
+    disconnectRetrying = false;
     onConnected();
     intentionalDisconnect = false;
   }
@@ -78,22 +138,19 @@ const resetHeartbeat = () => {
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   heartbeatTimer = setTimeout(async () => {
     try {
-      const service = await ensureConnected();
+      const service = await getService();
       if (!service.isConnected()) throw new Error('Heartbeat detected offline state');
       connectionState.lastHeartbeat = Date.now();
       incrementCounter('whatsapp_heartbeat_success_total');
+      resetHeartbeat(); // 仅成功时继续调度
     } catch (err) {
       incrementCounter('whatsapp_heartbeat_failure_total');
       logger.warn('[WhatsApp] Heartbeat failed', { error: err.message });
-      updateState({ status: 'disconnected', lastError: err.message });
-      await sendAlert({
-        title: 'WhatsApp 心跳检测失败',
-        message: err.message || '连接已断开，请手动重新连接',
-        severity: 'critical',
+      // 心跳失败时主动触发断线重试（Baileys 不一定会发出 close 事件）
+      handleConnectionUpdate({
+        connection: 'close',
+        lastDisconnect: { error: err }
       });
-    } finally {
-      // Always reset heartbeat regardless of success/failure
-      resetHeartbeat();
     }
   }, DEFAULT_HEARTBEAT_INTERVAL);
 };
