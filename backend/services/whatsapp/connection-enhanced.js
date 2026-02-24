@@ -28,10 +28,11 @@ let disconnectRetryAbortId = 0;
 const MAX_DISCONNECT_RETRIES = 3;
 
 const NON_RETRYABLE_CODES = new Set([
-  DisconnectReason.loggedOut,      // 401
-  DisconnectReason.forbidden,      // 403
-  DisconnectReason.badSession,     // 500
-  DisconnectReason.connectionReplaced, // 440
+  DisconnectReason.loggedOut,           // 401
+  DisconnectReason.forbidden,           // 403
+  DisconnectReason.badSession,          // 500
+  DisconnectReason.connectionReplaced,  // 440
+  405,                                  // Connection Failure / session invalid
 ]);
 
 function getStatusCode(error) {
