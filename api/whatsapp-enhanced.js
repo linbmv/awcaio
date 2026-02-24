@@ -3,6 +3,7 @@
 import * as baileys from 'baileys';
 import path from 'path';
 import { promises as fs } from 'fs';
+import qrcodeTerminal from 'qrcode-terminal';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -191,17 +192,18 @@ class EnhancedWhatsAppService {
           console.log('🔍 QR 码内容（前50字符）:', qr.substring(0, 50) + '...');
 
           // 尝试在终端打印二维码
-          if (typeof printQRInTerminal === 'function') {
-            console.log('📱 正在终端打印二维码...');
-            try {
-              printQRInTerminal(qr);
-            } catch (err) {
-              console.error('❌ 终端打印二维码失败:', err.message);
-            }
-          } else {
-            console.warn('⚠️ printQRInTerminal 函数不可用，无法在终端显示二维码');
-            console.log('💡 请访问前端页面获取二维码，或手动使用 QR 生成器');
+          console.log('📱 正在终端打印二维码...');
+          console.log('');
+          console.log('='.repeat(50));
+          try {
+            qrcodeTerminal.generate(qr, { small: true });
+            console.log('='.repeat(50));
+            console.log('✅ 请使用 WhatsApp 扫描上方二维码');
+          } catch (err) {
+            console.error('❌ 终端打印二维码失败:', err.message);
+            console.log('🔗 QR 码原始数据:', qr);
           }
+          console.log('');
 
           // 触发 connect() 的 Promise resolver
           if (this._connectionResolver) {
