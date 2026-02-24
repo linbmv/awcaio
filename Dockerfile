@@ -26,8 +26,9 @@ RUN apk add --no-cache \
 ENV TZ=Asia/Shanghai
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
-# 复制 package 文件并安装生产依赖
+# 复制 package 文件及 postinstall 脚本，然后安装生产依赖
 COPY package.json package-lock.json* ./
+COPY scripts/patch-baileys.js ./scripts/
 RUN npm ci --omit=dev --no-audit --no-fund && \
     npm cache clean --force
 
