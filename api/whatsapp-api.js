@@ -91,6 +91,26 @@ router.get('/qr', async (req, res) => {
   }
 });
 
+// 调试端点：直接查看 QR 码原始数据
+router.get('/qr/debug', async (req, res) => {
+  try {
+    const qrData = enhancedWhatsAppService.getQRCode();
+    const isConnected = enhancedWhatsAppService.isConnected();
+    const isConnecting = enhancedWhatsAppService._connecting;
+
+    res.json({
+      hasQR: !!qrData,
+      qrLength: qrData ? qrData.length : 0,
+      qrPreview: qrData ? qrData.substring(0, 100) + '...' : null,
+      isConnected,
+      isConnecting,
+      timestamp: new Date().toISOString()
+    });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // 重置连接（清除认证并重新生成二维码）
 router.post('/reset', requireAdminAuth, async (req, res) => {
   try {
