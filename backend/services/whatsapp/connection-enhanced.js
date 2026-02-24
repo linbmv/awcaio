@@ -15,6 +15,7 @@ const MAX_RETRY_ATTEMPTS = parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10);
 const MAX_BACKOFF_MS = parseInt(process.env.WHATSAPP_MAX_BACKOFF_MS ?? '600000', 10); // 10min
 
 let serviceInstance = null;
+let serviceInitPromise = null;
 let heartbeatTimer = null;
 let reconnecting = false;
 let currentSocket = null;
@@ -149,8 +150,7 @@ const resetHeartbeat = () => {
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   heartbeatTimer = setTimeout(async () => {
     try {
-      const service = await getService();
-      if (!service.isConnected()) throw new Error('Heartbeat detected offline state');
+      if (!serviceInstance?.isConnected()) throw new Error('Heartbeat detected offline state');
       connectionState.lastHeartbeat = Date.now();
       incrementCounter('whatsapp_heartbeat_success_total');
       resetHeartbeat(); // 仅成功时继续调度
@@ -170,14 +170,17 @@ const resetHeartbeat = () => {
  * 动态导入增强 WhatsApp 服务并保持单例
  */
 export async function getService() {
-  if (!serviceInstance) {
-    // 使用相对路径和import.meta.url实现跨平台兼容
-    const moduleUrl = new URL('../../../api/whatsapp-enhanced.js', import.meta.url);
-    const module = await import(moduleUrl.href);
-    serviceInstance = module.default || module;
-    patchServiceConnect(serviceInstance);
-    attachServiceHandlers(serviceInstance);
+  if (serviceInstance) return serviceInstance;
+  if (!serviceInitPromise) {
+    serviceInitPromise = (async () => {
+      const moduleUrl = new URL('../../../api/whatsapp-enhanced.js', import.meta.url);
+      const module = await import(moduleUrl.href);
+      serviceInstance = module.default || module;
+      patchServiceConnect(serviceInstance);
+      attachServiceHandlers(serviceInstance);
+    })().finally(() => { serviceInitPromise = null; });
   }
+  await serviceInitPromise;
   return serviceInstance;
 }
 
@@ -335,6 +338,7 @@ export async function disconnect() {
   } finally {
     // 无 socket 时不会有 close 事件，确保标志被重置
     if (!serviceInstance.sock) intentionalDisconnect = false;
+    if (autoDisconnectTimer) { clearTimeout(autoDisconnectTimer); autoDisconnectTimer = null; }
     updateState({ status: 'disconnected', since: Date.now() });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
   }
