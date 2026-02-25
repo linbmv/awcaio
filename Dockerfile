@@ -52,6 +52,9 @@ RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 # 暴露端口
 EXPOSE 3001
 
+# 健康检查（与 docker-compose-optimized.yml 对齐）
+HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 CMD ["node", "-e", "fetch('http://localhost:3001/api/whatsapp/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
 # 使用启动脚本
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["npm", "start"]

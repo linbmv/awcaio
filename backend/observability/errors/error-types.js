@@ -1,7 +1,9 @@
 export class AppError extends Error {
-  constructor({ message, statusCode = 500, code = 'APP_ERROR', metadata = {}, severity = 'error' }) {
+  constructor({ message, statusCode = 500, code = 'APP_ERROR', metadata = {}, severity = 'error' } = {}) {
     super(message);
+    this.name = this.constructor.name;
     this.statusCode = statusCode;
+    this.status = statusCode;
     this.code = code;
     this.metadata = metadata;
     this.severity = severity;

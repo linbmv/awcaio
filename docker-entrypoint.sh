@@ -2,8 +2,10 @@
 set -e
 
 # 确保数据目录存在并有正确权限
-mkdir -p /app/data /app/whatsapp_auth
-chmod -R 755 /app/data /app/whatsapp_auth
+mkdir -p /app/data /app/whatsapp_auth /app/logs
+if [ "$(id -u)" = "0" ]; then
+  chmod -R 755 /app/data /app/whatsapp_auth /app/logs
+fi
 
 # 初始化自动打卡配置文件（如果不存在）
 if [ ! -f /app/data/auto-checkin-config.json ]; then

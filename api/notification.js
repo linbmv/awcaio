@@ -3,6 +3,7 @@
 
 // 导入新的短连接WhatsApp服务
 import whatsappShortService from './whatsapp-short.js';
+import logger, { getCurrentTraceId } from '../backend/observability/logger/index.js';
 
 // 统一的消息推送服务
 class NotificationService {
@@ -17,12 +18,12 @@ class NotificationService {
         const recipient = recipientGroupId || recipientPhone;
 
         if (!baileysEnabled || !recipient) {
-            console.warn('WhatsApp Baileys 配置未设置 (WHATSAPP_BAILEYS_ENABLED=true, WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID 或 WHATSAPP_BAILEYS_RECIPIENT_PHONE)');
+            logger.warn('WhatsApp Baileys 配置未设置 (WHATSAPP_BAILEYS_ENABLED=true, WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID 或 WHATSAPP_BAILEYS_RECIPIENT_PHONE)');
             return;
         }
 
         try {
-            console.log('📤 使用短连接模式发送WhatsApp消息到:', recipient);
+            logger.info('使用短连接模式发送WhatsApp消息到:', { recipient });
 
             // 使用新的短连接服务（每次发送创建新连接，发送后关闭）
             const result = await whatsappShortService.sendMessage(
@@ -31,10 +32,10 @@ class NotificationService {
                 2000  // 2秒延迟（参考用户脚本）
             );
 
-            console.log('✅ WhatsApp消息发送成功');
+            logger.info('WhatsApp消息发送成功');
             return result;
         } catch (error) {
-            console.error('❌ 发送 WhatsApp 消息失败:', error.message);
+            logger.error('发送 WhatsApp 消息失败:', { error: error.message });
             throw error;
         }
     }
@@ -42,7 +43,7 @@ class NotificationService {
     // 获取聊天记录功能
     async fetchChatMessages(groupId, options = {}) {
         try {
-            console.log('📚 开始获取聊天记录...');
+            logger.info('开始获取聊天记录...');
 
             const result = await whatsappShortService.fetchAndMarkMessages({
                 groupId,
@@ -51,10 +52,10 @@ class NotificationService {
                 since: options.since || null
             });
 
-            console.log(`✅ 获取到 ${result.count} 条消息`);
+            logger.info(`获取到 ${result.count} 条消息`);
             return result;
         } catch (error) {
-            console.error('❌ 获取聊天记录失败:', error.message);
+            logger.error('获取聊天记录失败:', { error: error.message });
             throw error;
         }
     }
@@ -62,13 +63,13 @@ class NotificationService {
     // 获取增量消息（只获取新消息）
     async fetchNewMessages(groupId) {
         try {
-            console.log('🔄 获取新消息...');
+            logger.debug('获取新消息...');
 
             const result = await whatsappShortService.fetchNewMessages(groupId);
 
             return result;
         } catch (error) {
-            console.error('❌ 获取新消息失败:', error.message);
+            logger.error('获取新消息失败:', { error: error.message });
             throw error;
         }
     }
@@ -79,7 +80,7 @@ class NotificationService {
         const barkUrl = process.env.BARK_URL;
 
         if (!barkKey) {
-            console.warn('Bark 配置未设置 (BARK_KEY)');
+            logger.warn('Bark 配置未设置 (BARK_KEY)');
             return;
         }
 
@@ -108,14 +109,14 @@ class NotificationService {
             }
 
             const result = await response.json();
-            console.log('Bark通知发送成功:', result);
+            logger.info('Bark通知发送成功:', result);
             return result;
         } catch (error) {
             if (error.name === 'AbortError') {
-                console.error('发送 Bark 通知超时:', error.message);
+                logger.error('发送 Bark 通知超时:', { error: error.message });
                 throw new Error('发送通知超时');
             }
-            console.error('发送 Bark 通知失败:', error.message);
+            logger.error('发送 Bark 通知失败:', { error: error.message });
             throw error;
         }
     }
@@ -125,7 +126,7 @@ class NotificationService {
         const webhookUrl = process.env.WEBHOOK_URL;
 
         if (!webhookUrl) {
-            console.warn('Webhook 配置未设置 (WEBHOOK_URL)');
+            logger.warn('Webhook 配置未设置 (WEBHOOK_URL)');
             return;
         }
 
@@ -151,21 +152,21 @@ class NotificationService {
             }
 
             const result = await response.json();
-            console.log('Webhook通知发送成功:', result);
+            logger.info('Webhook通知发送成功:', result);
             return result;
         } catch (error) {
             if (error.name === 'AbortError') {
-                console.error('发送 Webhook 通知超时:', error.message);
+                logger.error('发送 Webhook 通知超时:', { error: error.message });
                 throw new Error('发送通知超时');
             }
-            console.error('发送 Webhook 通知失败:', error.message);
+            logger.error('发送 Webhook 通知失败:', { error: error.message });
             throw error;
         }
     }
 
     // 统一的消息发送接口
     async send(channel, message) {
-        console.log(`开始通过渠道 ${channel} 发送消息...`);
+        logger.info(`开始通过渠道 ${channel} 发送消息...`);
 
         switch (channel) {
             case 'whatsapp':
@@ -180,7 +181,7 @@ class NotificationService {
 
             case 'notification':
             default:
-                console.log('默认通知渠道:', message);
+                logger.debug('默认通知渠道:', { message });
                 return { success: true, message: '消息已处理', channel };
         }
     }
@@ -195,6 +196,15 @@ const handler = async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    const traceId =
+        req.traceId ||
+        req.headers?.['x-trace-id'] ||
+        req.headers?.['x-request-id'] ||
+        getCurrentTraceId();
+
+    if (!res.getHeader('X-Trace-Id')) {
+        res.setHeader('X-Trace-Id', traceId);
+    }
 
     // Handle preflight request
     if (req.method === 'OPTIONS') {
@@ -203,14 +213,14 @@ const handler = async (req, res) => {
 
     // Only allow POST requests
     if (req.method !== 'POST') {
-        return res.status(405).json({ error: 'Method not allowed' });
+        return res.status(405).json({ error: 'Method not allowed', traceId });
     }
 
     try {
         const { channel, message } = req.body;
 
         if (!message) {
-            return res.status(400).json({ error: '缺少message参数' });
+            return res.status(400).json({ error: '缺少message参数', traceId });
         }
 
         const notificationService = new NotificationService();
@@ -218,11 +228,12 @@ const handler = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: `消息已通过渠道 ${channel || 'notification'} 发送`
+            message: `消息已通过渠道 ${channel || 'notification'} 发送`,
+            traceId
         });
     } catch (error) {
-        console.error('Notification发送失败:', error);
-        res.status(500).json({ error: error.message });
+        logger.error('Notification发送失败:', { traceId, error: error.message, stack: error.stack });
+        res.status(500).json({ error: error.message, traceId });
     }
 };
 

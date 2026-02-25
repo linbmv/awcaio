@@ -5,6 +5,7 @@ import path, { dirname } from 'path';
 import cron from 'node-cron';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
+import { v4 as uuid } from 'uuid';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { signTokens } from './backend/auth/jwt.js';
 import { validateEnvOrExit } from './config/env-validator.js';
@@ -145,6 +146,21 @@ const app = express();
 app.use(cors());
 // 显式设置UTF-8编码以支持中文
 app.use(express.json({ encoding: 'utf-8' }));
+
+// 轻量 traceId：用于串联错误响应与日志（优先复用上游请求头）
+app.use((req, res, next) => {
+  const headerTraceId = req.headers['x-trace-id'] || req.headers['x-request-id'];
+  const candidate = Array.isArray(headerTraceId) ? headerTraceId[0] : headerTraceId;
+  const traceId = typeof candidate === 'string' && candidate.trim() ? candidate : uuid();
+
+  req.traceId = traceId;
+
+  if (!res.getHeader('X-Trace-Id')) {
+    res.setHeader('X-Trace-Id', traceId);
+  }
+
+  next();
+});
 
 // 添加Prometheus监控中间件
 app.use(prometheusHttpMetrics);
