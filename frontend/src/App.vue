@@ -37,7 +37,15 @@
       <div class="stats-header">
         <button
           class="send-stats-btn"
-          :disabled="!canSendStatistics"
+          :disabled="!canRunUpdate || updateLoading"
+          @click="runUpdateWorkflow"
+          title="更新"
+        >
+          <span class="btn-text">{{ updateLoading ? '更新中...' : '更新' }}</span>
+        </button>
+        <button
+          class="send-stats-btn"
+          :disabled="!canSendStatistics || updateLoading"
           @click="sendStatistics"
           title="统计"
         >
@@ -95,6 +103,7 @@ const isAuthenticated = computed(() => authStore.isAuthenticated)
 const userRole = computed(() => authStore.role)
 const canManageUsers = computed(() => authStore.role === 'admin')
 const canSendStatistics = computed(() => ['admin', 'assistant'].includes(authStore.role))
+const canRunUpdate = computed(() => ['admin', 'assistant'].includes(authStore.role))
 
 // Route state
 const route = useRoute()
@@ -106,6 +115,7 @@ const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
+const updateLoading = ref(false)
 
 watch(
   () => authStore.isAuthenticated,
@@ -303,6 +313,42 @@ async function addUsers(names) {
   }
   await userStore.addUsers(names)
   showAddUserModal.value = false
+}
+
+async function requestAuditCheckins(autoFix = false) {
+  const response = await apiService.auditCheckins(autoFix, 7)
+  const data = response?.data || {}
+  if (data?.success === false) {
+    throw new Error(data?.message || (autoFix ? '修复失败' : '审核失败'))
+  }
+  return data
+}
+
+async function runUpdateWorkflow() {
+  if (!canRunUpdate.value || updateLoading.value) {
+    return
+  }
+
+  updateLoading.value = true
+  try {
+    await userStore.fetchUsers()
+    const auditData = await requestAuditCheckins(false)
+
+    let fixedCount = 0
+    if ((auditData?.stats?.missingCheckin || 0) > 0) {
+      const fixedData = await requestAuditCheckins(true)
+      fixedCount = Number(fixedData?.fixed || 0)
+      showSuccess(`已自动修复 ${fixedCount} 条记录`)
+    }
+
+    await userStore.fetchUsers()
+    const reviewedCount = Number(auditData?.stats?.messagesWithKeyword || 0)
+    showSuccess(`更新完成：审核 ${reviewedCount} 条，修复 ${fixedCount} 条`)
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
+  } finally {
+    updateLoading.value = false
+  }
 }
 
 // 发送统计信息

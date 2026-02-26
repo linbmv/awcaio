@@ -14,10 +14,24 @@
           </option>
         </select>
       </div>
-      <button :disabled="!selectedGroupId || checkLoading" @click="checkAndRefresh" class="btn-primary">
+      <button :disabled="!selectedGroupId || checkLoading || updateLoading" @click="checkAndRefresh" class="btn-primary">
         {{ checkLoading ? '正在检查...' : '检查' }}
       </button>
-      <button @click="auditCheckins" class="btn-secondary" :disabled="auditLoading">
+      <button
+        :disabled="!selectedGroupId || updateLoading || checkLoading || auditLoading || fixLoading"
+        @click="runUpdateWorkflow"
+        class="btn-secondary"
+      >
+        {{ updateLoading ? '更新中...' : '更新' }}
+      </button>
+      <button
+        :disabled="statisticsLoading || updateLoading"
+        @click="sendStatisticsWithClipboard"
+        class="btn-primary"
+      >
+        {{ statisticsLoading ? '统计中...' : '统计' }}
+      </button>
+      <button @click="auditCheckins" class="btn-secondary" :disabled="auditLoading || updateLoading">
         {{ auditLoading ? '审核中...' : '🔍 审核打卡' }}
       </button>
       <button @click="showKeywordsModal = true" class="btn-secondary">⚙️ 关键词</button>
@@ -41,6 +55,13 @@
       </div>
     </div>
 
+    <div
+      v-if="workflowSummary"
+      class="workflow-summary"
+      :class="{ 'workflow-summary--fade': workflowSummaryFading }"
+    >
+      {{ workflowSummary }}
+    </div>
     <div v-if="statisticsError" class="error" style="margin-bottom: 20px;">{{ statisticsError }}</div>
 
     <!-- 审核结果模态框 -->
@@ -211,7 +232,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch, onBeforeUnmount, nextTick } from 'vue';
-import { getAuthHeaders } from '../services/api';
+import apiService, { getAuthHeaders } from '../services/api';
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
 
@@ -250,6 +271,13 @@ const showAuditModal = ref(false);
 const auditLoading = ref(false);
 const auditResult = ref(null);
 const fixLoading = ref(false);
+const updateLoading = ref(false);
+const workflowSummary = ref('');
+const workflowSummaryFading = ref(false);
+const WORKFLOW_SUMMARY_FADE_DELAY_MS = 3500;
+const WORKFLOW_SUMMARY_CLEAR_DELAY_MS = 4500;
+let workflowSummaryFadeTimer = null;
+let workflowSummaryClearTimer = null;
 
 // 设备管理相关
 const devices = ref([]);
@@ -456,6 +484,7 @@ onBeforeUnmount(() => {
   if (saveTimeout) {
     clearTimeout(saveTimeout);
   }
+  clearWorkflowSummaryTimers();
 });
 
 // 拖动功能已禁用 - 模态框居中固定
@@ -559,22 +588,20 @@ function associateSender(message) {
   openMappingModal(null);
 }
 
+async function requestAuditCheckins(autoFix = false) {
+  const response = await apiService.auditCheckins(autoFix, 7);
+  const data = response?.data || {};
+  if (data?.success === false || !data?.stats) {
+    throw new Error(data?.message || (autoFix ? '修复失败' : '审核接口请求失败'));
+  }
+  return data;
+}
+
 // 审核打卡记录
 async function auditCheckins() {
   auditLoading.value = true;
   try {
-    const res = await fetch(`${baseURL}/audit-checkins`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders()
-      },
-      body: JSON.stringify({ days: 7 })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.success === false) {
-      throw new Error(data?.message || '审核接口请求失败');
-    }
+    const data = await requestAuditCheckins(false);
     auditResult.value = data;
     showAuditModal.value = true;
   } catch (error) {
@@ -588,25 +615,95 @@ async function auditCheckins() {
 async function fixMissingCheckins() {
   fixLoading.value = true;
   try {
-    const res = await fetch(`${baseURL}/audit-checkins`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders()
-      },
-      body: JSON.stringify({ days: 7, autoFix: true })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data?.success === false) {
-      throw new Error(data?.message || '修复失败');
-    }
+    const data = await requestAuditCheckins(true);
     auditResult.value = data;
     alert(`✅ 成功修复 ${data.fixed} 条记录`);
+    await checkAndRefresh();
   } catch (error) {
     console.error('修复失败:', error);
     alert('修复失败: ' + error.message);
   } finally {
     fixLoading.value = false;
+  }
+}
+
+function clearWorkflowSummaryTimers() {
+  if (workflowSummaryFadeTimer) {
+    clearTimeout(workflowSummaryFadeTimer);
+    workflowSummaryFadeTimer = null;
+  }
+  if (workflowSummaryClearTimer) {
+    clearTimeout(workflowSummaryClearTimer);
+    workflowSummaryClearTimer = null;
+  }
+}
+
+function showWorkflowSummary(message) {
+  clearWorkflowSummaryTimers();
+  workflowSummaryFading.value = false;
+  workflowSummary.value = message;
+
+  workflowSummaryFadeTimer = setTimeout(() => {
+    workflowSummaryFading.value = true;
+  }, WORKFLOW_SUMMARY_FADE_DELAY_MS);
+
+  workflowSummaryClearTimer = setTimeout(() => {
+    workflowSummary.value = '';
+    workflowSummaryFading.value = false;
+    clearWorkflowSummaryTimers();
+  }, WORKFLOW_SUMMARY_CLEAR_DELAY_MS);
+}
+
+async function runUpdateWorkflow() {
+  if (!canQuery.value || updateLoading.value) return;
+  updateLoading.value = true;
+  workflowSummary.value = '';
+  workflowSummaryFading.value = false;
+  clearWorkflowSummaryTimers();
+  try {
+    await checkAndRefresh();
+
+    const auditData = await requestAuditCheckins(false);
+    auditResult.value = auditData;
+    showAuditModal.value = true;
+
+    const reviewedCount = Number(auditData?.stats?.messagesWithKeyword || 0);
+    let fixedCount = 0;
+
+    if ((auditData?.stats?.missingCheckin || 0) > 0) {
+      const fixedData = await requestAuditCheckins(true);
+      auditResult.value = fixedData;
+      fixedCount = Number(fixedData?.fixed || 0);
+      showWorkflowSummary(`已自动修复 ${fixedCount} 条记录`);
+    }
+
+    await checkAndRefresh();
+    showWorkflowSummary(`更新完成：审核 ${reviewedCount} 条，修复 ${fixedCount} 条。`);
+  } catch (error) {
+    console.error('更新流程失败:', error);
+    workflowSummary.value = '';
+    workflowSummaryFading.value = false;
+    clearWorkflowSummaryTimers();
+    showWorkflowSummary('更新失败: ' + error.message);
+  } finally {
+    updateLoading.value = false;
+  }
+}
+
+async function sendStatisticsWithClipboard() {
+  if (statisticsLoading.value) return;
+  statisticsLoading.value = true;
+  try {
+    await triggerStatistics(false);
+    const text = await copyStatisticsSummary();
+    if (!text) {
+      throw new Error('当前没有可复制的统计内容');
+    }
+  } catch (error) {
+    console.error('统计发送失败:', error);
+    alert('统计发送失败: ' + error.message);
+  } finally {
+    statisticsLoading.value = false;
   }
 }
 
@@ -875,9 +972,11 @@ async function loadRecords() {
 }
 
 // 触发统计分析
-async function triggerStatistics() {
+async function triggerStatistics(manageLoading = true) {
   statisticsError.value = '';
-  statisticsLoading.value = true;
+  if (manageLoading) {
+    statisticsLoading.value = true;
+  }
   try {
     const finalGroupId = selectedGroupId.value || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';
     if (!finalGroupId) {
@@ -895,12 +994,45 @@ async function triggerStatistics() {
     if (!res.ok || !data.success) {
       throw new Error(data.message || '统计请求失败');
     }
-    // 可选：在这里显示一个成功提示
   } catch (e) {
     statisticsError.value = e.message || '执行统计时出错';
+    throw e;
   } finally {
-    statisticsLoading.value = false;
+    if (manageLoading) {
+      statisticsLoading.value = false;
+    }
   }
+}
+
+async function copyStatisticsSummary() {
+  const res = await fetch(`${baseURL}/statistics`, {
+    headers: getAuthHeaders()
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.message || '获取统计内容失败');
+  }
+
+  const text = String(data?.text || data?.statistics || '').trim();
+  if (!text) {
+    return '';
+  }
+
+  if (navigator.clipboard && window.isSecureContext) {
+    await navigator.clipboard.writeText(text);
+  } else {
+    const textArea = document.createElement('textarea');
+    textArea.value = text;
+    textArea.style.position = 'fixed';
+    textArea.style.opacity = '0';
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textArea);
+  }
+
+  return text;
 }
 
 // 检查并刷新数据（自动统计）
@@ -1584,6 +1716,24 @@ button:disabled {
   background: #5a6268;
   transform: translateY(-1px);
   box-shadow: 0 2px 8px rgba(108, 117, 125, 0.3);
+}
+
+.workflow-summary {
+  margin-bottom: 20px;
+  color: #0f5132;
+  padding: 10px 12px;
+  background: #d1e7dd;
+  border: 1px solid #badbcc;
+  border-radius: 6px;
+  font-size: 13px;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.6s ease, transform 0.6s ease;
+}
+
+.workflow-summary--fade {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 
 .error {

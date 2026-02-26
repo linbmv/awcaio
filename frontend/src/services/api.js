@@ -92,6 +92,14 @@ export const apiService = {
     return await api.get('/statistics');
   },
 
+  // 审核打卡记录（可选自动修复）
+  async auditCheckins(autoFix = false, days = 7) {
+    return await api.post('/audit-checkins', {
+      days,
+      ...(autoFix ? { autoFix: true } : {})
+    });
+  },
+
   // 登录获取token
   async login(password) {
     return await api.post('/auth/login', { password });

@@ -725,7 +725,7 @@ console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 const connectionWindows = [
   { connectAt: '50 3 * * *', disconnectAt: '30 4 * * *' }, // 03:50-04:30
   { connectAt: '50 9 * * *', disconnectAt: '20 10 * * *' }, // 09:50-10:20
-  { connectAt: '20 22 * * *', disconnectAt: '10 23 * * *' }  // 22:20-23:10
+  { connectAt: '30 22 * * *', disconnectAt: '59 23 * * *' }  // 22:30-23:59
 ];
 
 // 启动定时连接窗口
@@ -734,7 +734,7 @@ scheduleConnectionWindows(connectionWindows, process.env.TIMEZONE || 'Asia/Shang
 console.log('WhatsApp 定时连接任务已配置:');
 console.log('  - 03:50-04:30 (40分钟)');
 console.log('  - 09:50-10:20 (30分钟)');
-console.log('  - 22:20-23:10 (50分钟)');
+console.log('  - 22:30-23:59 (89分钟)');
 
 // 启动时立即连接（生成二维码供扫码）
 ensureConnected().catch(err => console.error('WhatsApp 启动连接失败:', err.message));
