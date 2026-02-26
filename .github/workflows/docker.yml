@@ -2,7 +2,7 @@ name: Build and Push Docker Image
 
 on:
   push:
-    branches: [ main, feature/ui-improvements, feature/daily-message-service ]
+    branches: [ main, feature/ui-improvements, feature/daily-message-service, 'release/**' ]
   workflow_dispatch:
 
 env:
@@ -22,14 +22,20 @@ jobs:
           node-version: '20'
           cache: npm
 
-      - name: Install dependencies
+      - name: Install backend dependencies
         run: npm ci
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
 
       - name: Run backend targeted tests
         run: npm run test:backend -- tests/backend/whatsapp/messaging.test.js
 
       - name: Build frontend assets
-        run: npm run build
+        run: pnpm --dir frontend run build
 
   build-and-push:
     runs-on: ubuntu-latest
