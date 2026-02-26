@@ -1,148 +1,211 @@
 <template>
   <div class="whatsapp-status">
-    <!-- 状态图标 -->
     <div
       class="status-icon"
-      :class="{ connected: isConnected, disconnected: !isConnected }"
-      @click="handleClick"
-      :title="isConnected ? 'WhatsApp 已连接' : 'WhatsApp 未连接，点击扫码'"
+      :class="iconClass"
+      :title="iconTitle"
+      @click="handleIconClick"
     >
       📱
     </div>
 
-    <!-- 二维码全屏显示 -->
-    <div v-if="showQRModal" ref="dialogRef" class="qr-fullscreen" role="dialog" aria-modal="true" aria-labelledby="qr-dialog-title" tabindex="-1" @click="showQRModal = false" @keydown.esc="showQRModal = false">
-      <div class="qr-content" @click.stop>
-        <!-- 关闭按钮移到右上角 -->
-        <button @click="showQRModal = false" class="btn-close-top" aria-label="关闭弹窗">×</button>
+    <Teleport to="body">
+      <div
+        v-if="showQRModal"
+        ref="dialogRef"
+        class="qr-fullscreen"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="qr-dialog-title"
+        tabindex="-1"
+        @keydown.esc="closeQRModal"
+      >
+        <div class="qr-content" @click.stop>
+          <button class="btn-close-top" aria-label="关闭弹窗" @click="closeQRModal">×</button>
 
-        <h3 id="qr-dialog-title">📱 扫描二维码登录 WhatsApp</h3>
-        <div v-if="qrCodeDataURL" class="qr-image">
-          <img :src="qrCodeDataURL" alt="WhatsApp QR Code" />
-        </div>
-        <div v-else class="qr-placeholder">
-          <span class="qr-icon">📱</span>
-          <p>正在生成二维码...</p>
-        </div>
-        <div class="qr-actions">
-          <button @click="resetAndReconnect" class="btn-reset">重置连接</button>
-          <button @click="showQRModal = false" class="btn-close">关闭</button>
+          <h3 id="qr-dialog-title">扫码登录 WhatsApp</h3>
+          <p class="qr-subtitle">请在手机 WhatsApp 中打开“设置 → 已连接设备”，选择“连接设备”后扫码。</p>
+
+          <div class="qr-frame">
+            <img v-if="qrCodeDataURL" :src="qrCodeDataURL" alt="WhatsApp QR Code" class="qr-image" />
+            <div v-else class="qr-placeholder">
+              <span class="qr-icon">📱</span>
+              <p>{{ status.connected ? '已连接，正在同步状态...' : '正在生成二维码...' }}</p>
+            </div>
+          </div>
+
+          <div class="qr-tips">
+            <span>状态：{{ statusText }}</span>
+            <span>二维码会自动刷新</span>
+          </div>
+
+          <div class="qr-actions">
+            <button class="btn-close" @click="closeQRModal">先关闭</button>
+            <button class="btn-reset" @click="resetAndReconnect">重置并重新生成</button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue';
+import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import QRCode from 'qrcode';
 import { getAuthHeaders } from '../services/api';
 
-const isConnected = ref(false);
 const showQRModal = ref(false);
 const qrCodeDataURL = ref('');
 const dialogRef = ref(null);
-let statusCheckInterval = null;
-let lastQRString = '';
 
-const handleClick = async () => {
-  if (!isConnected.value) {
-    lastQRString = '';
-    qrCodeDataURL.value = '';
-    showQRModal.value = true;
-    // 异步触发连接（不等待），让后端开始生成 QR
-    const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    fetch(`${baseURL}/whatsapp/connect`, { method: 'POST', headers: getAuthHeaders() }).catch(() => {});
-    // 稍等后端建立连接
-    await new Promise(r => setTimeout(r, 2000));
-    await loadQRCode();
-    startQRCodeRefresh();
-  }
-};
-
-watch(showQRModal, async (newVal) => {
-  if (newVal) {
-    await nextTick();
-    dialogRef.value?.focus();
-  }
+const status = ref({
+  connected: false,
+  phase: 'disconnected',
+  hasQR: false,
+  isConnecting: false
 });
 
-const loadQRCode = async () => {
+let statusCheckInterval = null;
+let qrRefreshInterval = null;
+let lastQRString = '';
+
+const baseURL = import.meta.env.VITE_API_BASE || '/api';
+
+const iconClass = computed(() => {
+  if (showQRModal.value) return 'scanning';
+  return status.value.connected ? 'connected' : 'disconnected';
+});
+
+const iconTitle = computed(() => {
+  if (status.value.connected) return 'WhatsApp 已连接';
+  if (showQRModal.value) return '扫码登录进行中';
+  return 'WhatsApp 未连接，点击扫码';
+});
+
+const statusText = computed(() => {
+  if (status.value.connected) return '已连接';
+  if (status.value.phase === 'connecting') return '连接中';
+  if (status.value.phase === 'qr_ready') return '等待扫码';
+  return '未连接';
+});
+
+async function checkStatus() {
   try {
-    const baseURL = import.meta.env.VITE_API_BASE || '/api';
+    const response = await fetch(`${baseURL}/whatsapp/status`, {
+      headers: getAuthHeaders()
+    });
+    const result = await response.json();
+
+    status.value = {
+      connected: !!result.connected,
+      phase: result.phase || 'disconnected',
+      hasQR: !!result.hasQR,
+      isConnecting: !!result.isConnecting
+    };
+
+    if (status.value.connected && showQRModal.value) {
+      closeQRModal();
+    }
+  } catch (error) {
+    console.error('检查状态失败:', error);
+  }
+}
+
+async function loadQRCode() {
+  try {
     const response = await fetch(`${baseURL}/whatsapp/qr`, {
       headers: getAuthHeaders()
     });
     const result = await response.json();
 
+    if (result.connected) {
+      status.value.connected = true;
+      closeQRModal();
+      return;
+    }
+
     if (result.hasQR && result.qrCode && result.qrCode !== lastQRString) {
       lastQRString = result.qrCode;
       qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
-        width: 400,
-        margin: 2,
+        width: 340,
+        margin: 1,
         color: { dark: '#000000', light: '#ffffff' }
       });
     }
   } catch (error) {
     console.error('获取二维码失败:', error);
   }
-};
+}
 
-const resetAndReconnect = async () => {
-  try {
-    const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const response = await fetch(`${baseURL}/whatsapp/reset`, {
-      method: 'POST',
-      headers: getAuthHeaders()
-    });
-
-    if (response.ok) {
-      setTimeout(() => loadQRCode(), 2000);
-    } else {
-      console.error('重置连接失败:', response.status);
-      qrCodeDataURL.value = '';
-    }
-  } catch (error) {
-    console.error('重置连接失败:', error);
-    qrCodeDataURL.value = '';
-  }
-};
-
-const checkStatus = async () => {
-  try {
-    const baseURL = import.meta.env.VITE_API_BASE || '/api';
-    const response = await fetch(`${baseURL}/whatsapp/status`, {
-      headers: getAuthHeaders()
-    });
-    const result = await response.json();
-    isConnected.value = result.connected;
-
-    if (result.connected && showQRModal.value) {
-      showQRModal.value = false;
-      stopQRCodeRefresh();
-    }
-  } catch (error) {
-    console.error('检查状态失败:', error);
-  }
-};
-
-let qrRefreshInterval = null;
-
-const startQRCodeRefresh = () => {
+function startQRCodeRefresh() {
   if (qrRefreshInterval) return;
-  qrRefreshInterval = setInterval(() => {
-    if (showQRModal.value && !isConnected.value) {
-      loadQRCode();
+  qrRefreshInterval = setInterval(async () => {
+    if (!showQRModal.value || status.value.connected) return;
+    await checkStatus();
+    if (!status.value.connected) {
+      await loadQRCode();
     }
-  }, 5000);
-};
+  }, 4000);
+}
 
-const stopQRCodeRefresh = () => {
+function stopQRCodeRefresh() {
   if (qrRefreshInterval) {
     clearInterval(qrRefreshInterval);
     qrRefreshInterval = null;
   }
-};
+}
+
+async function handleIconClick() {
+  if (status.value.connected) return;
+
+  showQRModal.value = true;
+  qrCodeDataURL.value = '';
+  lastQRString = '';
+
+  fetch(`${baseURL}/whatsapp/connect`, {
+    method: 'POST',
+    headers: getAuthHeaders()
+  }).catch(() => {});
+
+  await nextTick();
+  dialogRef.value?.focus();
+
+  await checkStatus();
+  await loadQRCode();
+  startQRCodeRefresh();
+}
+
+function closeQRModal() {
+  showQRModal.value = false;
+  stopQRCodeRefresh();
+}
+
+async function resetAndReconnect() {
+  try {
+    await fetch(`${baseURL}/whatsapp/reset`, {
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
+
+    qrCodeDataURL.value = '';
+    lastQRString = '';
+
+    fetch(`${baseURL}/whatsapp/connect`, {
+      method: 'POST',
+      headers: getAuthHeaders()
+    }).catch(() => {});
+
+    await checkStatus();
+    await loadQRCode();
+    startQRCodeRefresh();
+  } catch (error) {
+    console.error('重置连接失败:', error);
+  }
+}
+
+watch(showQRModal, (visible) => {
+  document.body.style.overflow = visible ? 'hidden' : '';
+});
 
 onMounted(() => {
   checkStatus();
@@ -152,6 +215,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (statusCheckInterval) clearInterval(statusCheckInterval);
   stopQRCodeRefresh();
+  document.body.style.overflow = '';
 });
 </script>
 
@@ -169,152 +233,174 @@ onUnmounted(() => {
   justify-content: center;
   font-size: 20px;
   cursor: pointer;
-  transition: all 0.3s;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+  transition: all 0.2s;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
 .status-icon.connected {
-  background: #25D366;
+  background: #25d366;
 }
 
 .status-icon.disconnected {
   background: #e74c3c;
-  animation: pulse 2s infinite;
+}
+
+.status-icon.scanning {
+  background: #f59e0b;
 }
 
 .status-icon:hover {
-  transform: scale(1.1);
-  box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.7; }
+  transform: scale(1.08);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
 }
 
 .qr-fullscreen {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0,0,0,0.85);
+  inset: 0;
+  background: rgba(15, 23, 42, 0.74);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 99999;
-  overflow: auto;
-  padding: 20px;
+  z-index: 2147483000;
+  padding: 1rem;
 }
 
 .qr-content {
-  text-align: center;
   position: relative;
-  background: rgba(30, 30, 30, 0.95);
-  border-radius: 16px;
-  padding: 40px 30px 30px;
-  max-width: min(480px, 95vw);
-  width: 100%;
+  width: min(460px, calc(100vw - 2rem));
+  background: #ffffff;
+  border-radius: 20px;
+  padding: 2rem 1.5rem 1.5rem;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.22);
+  text-align: center;
 }
 
 .btn-close-top {
   position: absolute;
-  top: -10px;
-  right: -10px;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.9);
-  border: 2px solid #e74c3c;
-  color: #e74c3c;
+  top: 0.75rem;
+  right: 0.75rem;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
   font-size: 20px;
-  font-weight: bold;
+  line-height: 1;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.3s ease;
-  z-index: 1;
-}
-
-.btn-close-top:hover {
-  background: #e74c3c;
-  color: white;
-  transform: scale(1.1);
 }
 
 .qr-content h3 {
-  color: white;
-  font-size: 24px;
-  margin-bottom: 30px;
+  margin: 0;
+  font-size: 1.25rem;
+  color: #0f172a;
 }
 
-.qr-image img {
-  width: min(400px, 90vw);
-  height: auto;
-  max-height: 70vh;
-  border: 4px solid white;
-  border-radius: 12px;
-  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+.qr-subtitle {
+  margin: 0.625rem auto 1rem;
+  max-width: 360px;
+  color: #475569;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.qr-frame {
+  width: 340px;
+  height: 340px;
+  margin: 0 auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qr-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .qr-placeholder {
-  width: min(400px, 90vw);
-  height: min(400px, 70vh);
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border: 4px dashed rgba(255,255,255,0.5);
-  border-radius: 12px;
-  background: rgba(255,255,255,0.1);
+  background: #f8fafc;
 }
 
 .qr-icon {
-  font-size: 64px;
-  margin-bottom: 20px;
+  font-size: 52px;
+  margin-bottom: 0.75rem;
 }
 
 .qr-placeholder p {
-  color: white;
-  font-size: 18px;
+  margin: 0;
+  color: #475569;
+  font-size: 0.9375rem;
+}
+
+.qr-tips {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  color: #64748b;
+  font-size: 0.8125rem;
 }
 
 .qr-actions {
+  margin-top: 1.25rem;
   display: flex;
-  gap: 15px;
+  gap: 0.75rem;
   justify-content: center;
-  margin-top: 30px;
 }
 
 .btn-reset,
 .btn-close {
-  padding: 12px 30px;
-  border: 2px solid white;
-  border-radius: 8px;
+  min-height: 40px;
+  padding: 0.625rem 1rem;
+  border-radius: 10px;
   cursor: pointer;
-  font-size: 16px;
-  font-weight: bold;
-  transition: all 0.3s;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .btn-reset {
-  background: rgba(243, 156, 18, 0.9);
-  color: white;
-}
-
-.btn-reset:hover {
-  background: #f39c12;
-  transform: scale(1.05);
+  background: #2563eb;
+  color: #ffffff;
+  border: none;
 }
 
 .btn-close {
-  background: rgba(255, 255, 255, 0.2);
-  color: white;
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
 }
 
-.btn-close:hover {
-  background: rgba(255, 255, 255, 0.3);
-  transform: scale(1.05);
+@media (max-width: 640px) {
+  .qr-content {
+    padding: 1.75rem 1rem 1rem;
+    border-radius: 16px;
+  }
+
+  .qr-frame {
+    width: min(340px, calc(100vw - 4rem));
+    height: min(340px, calc(100vw - 4rem));
+  }
+
+  .qr-actions {
+    flex-direction: column;
+  }
+
+  .btn-reset,
+  .btn-close {
+    width: 100%;
+  }
 }
 </style>
