@@ -436,15 +436,26 @@ const db = {
       const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
       try {
         let allCalendars = [];
+        let currentVersion = 0;
         if (fsSync.existsSync(localDataPath)) {
           const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
           allCalendars = Array.isArray(existing) ? existing : existing.data || [];
+          currentVersion = Number(Array.isArray(existing) ? 0 : existing?.meta?.version || 0) || 0;
         }
 
         const exists = allCalendars.some(c => (c.id && c.id === calendar.id) || (c.date && c.date === calendar.date));
         if (!exists) {
           allCalendars.push(calendar);
-          await fs.writeFile(localDataPath, JSON.stringify(allCalendars, null, 2), 'utf-8');
+          const payload = {
+            data: allCalendars,
+            total_count: allCalendars.length,
+            meta: {
+              version: currentVersion + 1,
+              updated_at: new Date().toISOString(),
+              source: 'gist-sync'
+            }
+          };
+          await fs.writeFile(localDataPath, JSON.stringify(payload, null, 2), 'utf-8');
           console.log('✅ 圣徒日历已保存到本地文件');
         }
       } catch (error) {
@@ -476,6 +487,12 @@ const db = {
           (a.id || a.date).localeCompare(b.id || b.date)
         );
         existing.total_count = existing.data.length;
+        const currentVersion = Number(existing?.meta?.version || 0) || 0;
+        existing.meta = {
+          version: currentVersion + 1,
+          updated_at: new Date().toISOString(),
+          source: 'api-import'
+        };
         await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
       }
 
@@ -505,6 +522,12 @@ const db = {
           (a.id || a.date).localeCompare(b.id || b.date)
         );
         existing.total_count = existing.data.length;
+        const currentVersion = Number(existing?.meta?.version || 0) || 0;
+        existing.meta = {
+          version: currentVersion + 1,
+          updated_at: new Date().toISOString(),
+          source: 'api-import'
+        };
         await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
       }
 

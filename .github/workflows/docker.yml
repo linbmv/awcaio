@@ -10,8 +10,30 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run backend targeted tests
+        run: npm run test:backend -- tests/backend/whatsapp/messaging.test.js
+
+      - name: Build frontend assets
+        run: npm run build
+
   build-and-push:
     runs-on: ubuntu-latest
+    needs: validate
     permissions:
       contents: read
       packages: write

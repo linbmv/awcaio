@@ -30,6 +30,19 @@ async function resolveMentionsAndText(service, groupId, text) {
 
 export async function sendText(to, message) {
   const service = await ensureConnected();
+
+  if (!service.isConnected()) {
+    const state = typeof service.getConnectionStatus === 'function'
+      ? service.getConnectionStatus()
+      : null;
+    const phase = state?.phase || 'disconnected';
+
+    const err = new Error(`WhatsApp not ready_for_send (phase=${phase})`);
+    err.code = 'WHATSAPP_NOT_READY_FOR_SEND';
+    err.phase = phase;
+    throw err;
+  }
+
   const { text, mentionedJids } = await resolveMentionsAndText(service, to, message);
   return service.sendMessage(to, text, 3, 60000, mentionedJids);
 }

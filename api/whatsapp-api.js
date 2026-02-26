@@ -7,12 +7,16 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 
 // 统一发送入口
 import { sendText } from './_lib/message-sender.js';
+import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
 
 // 导入统一认证中间件
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from '../backend/middleware/auth.js';
 
 // 导入输入校验中间件
 import { validateBodyCollect, validators as v } from '../backend/middleware/validation.js';
+
+// 导入日志
+import logger from '../backend/observability/logger/enhanced.js';
 
 // 创建路由器
 const router = express.Router();
@@ -30,16 +34,26 @@ function isValidJid(jid) {
 // 检查WhatsApp连接状态（增强服务）
 router.get('/status', async (req, res) => {
   try {
-    // 使用增强服务检查连接状态
-    const isConnected = enhancedWhatsAppService.isConnected();
+    const state = enhancedWhatsAppService.getConnectionStatus();
+    const statusMessageMap = {
+      disconnected: 'WhatsApp服务未连接',
+      connecting: 'WhatsApp连接中',
+      qr_ready: '二维码已就绪，等待扫码',
+      ready_for_send: 'WhatsApp服务可用'
+    };
+
     res.json({
-      connected: isConnected,
-      message: isConnected ? 'WhatsApp服务可用' : 'WhatsApp服务未就绪',
-      mode: 'enhanced-service'  // 标识使用增强服务模式
+      connected: state.connected,
+      phase: state.phase,
+      hasQR: state.hasQR,
+      isConnecting: state.isConnecting,
+      message: statusMessageMap[state.phase] || 'WhatsApp状态未知',
+      mode: 'enhanced-service'
     });
   } catch (error) {
     res.status(500).json({
       connected: false,
+      phase: 'error',
       error: error.message,
       mode: 'enhanced-service'
     });
@@ -49,41 +63,48 @@ router.get('/status', async (req, res) => {
 // 获取二维码（改进版：自动触发连接）
 router.get('/qr', async (req, res) => {
   try {
+    const stateBeforeConnect = enhancedWhatsAppService.getConnectionStatus();
+
     // 如果未连接且未在连接中，自动触发连接
-    if (!enhancedWhatsAppService.isConnected() && !enhancedWhatsAppService._connecting) {
-      console.log('[QR API] 自动触发连接...');
+    if (!stateBeforeConnect.connected && !stateBeforeConnect.isConnecting) {
+      logger.info('[QR API] 自动触发连接...');
       try {
         await enhancedWhatsAppService.connect();
       } catch (connectError) {
         // 连接失败时，QR 码可能仍然生成了（比如超时但 QR 已有）
-        console.warn('[QR API] 连接过程异常，尝试获取 QR:', connectError.message);
+        logger.warn('[QR API] 连接过程异常，尝试获取 QR:', { error: connectError.message });
       }
     }
 
     // 获取二维码数据
     const qrData = enhancedWhatsAppService.getQRCode();
+    const currentState = enhancedWhatsAppService.getConnectionStatus();
 
     if (qrData) {
       res.json({
         hasQR: true,
+        phase: 'qr_ready',
+        connected: false,
         qrCode: qrData,
         message: '二维码已生成，请使用 WhatsApp 扫描'
       });
-    } else if (enhancedWhatsAppService.isConnected()) {
+    } else if (currentState.connected) {
       res.json({
         hasQR: false,
+        phase: 'ready_for_send',
         connected: true,
         message: '已连接，无需扫码'
       });
     } else {
       res.json({
         hasQR: false,
+        phase: currentState.phase,
         connected: false,
-        message: '等待二维码生成中...'
+        message: currentState.phase === 'connecting' ? '连接中，等待二维码生成...' : '等待二维码生成中...'
       });
     }
   } catch (error) {
-    console.error('[QR API] 获取二维码失败:', error);
+    logger.error('[QR API] 获取二维码失败:', { error: error.message });
     res.status(500).json({
       hasQR: false,
       error: error.message
@@ -95,15 +116,15 @@ router.get('/qr', async (req, res) => {
 router.get('/qr/debug', async (req, res) => {
   try {
     const qrData = enhancedWhatsAppService.getQRCode();
-    const isConnected = enhancedWhatsAppService.isConnected();
-    const isConnecting = enhancedWhatsAppService._connecting;
+    const state = enhancedWhatsAppService.getConnectionStatus();
 
     res.json({
       hasQR: !!qrData,
       qrLength: qrData ? qrData.length : 0,
       qrPreview: qrData ? qrData.substring(0, 100) + '...' : null,
-      isConnected,
-      isConnecting,
+      phase: state.phase,
+      connected: state.connected,
+      isConnecting: state.isConnecting,
       timestamp: new Date().toISOString()
     });
   } catch (error) {
@@ -128,7 +149,7 @@ router.post('/reset', requireAdminAuth, async (req, res) => {
       });
     }
   } catch (error) {
-    console.error('重置连接失败:', error);
+    logger.error('重置连接失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -159,14 +180,14 @@ router.get('/groups', requireAdminAuth, async (req, res) => {
         lastUpdate: cache.lastUpdate
       });
     } catch (cacheError) {
-      console.error('读取缓存失败:', cacheError);
+      logger.error('读取缓存失败:', { error: cacheError.message });
       res.status(503).json({
         error: 'WhatsApp服务未连接且无可用缓存',
         details: cacheError.message
       });
     }
   } catch (error) {
-    console.error('获取群组列表失败:', error);
+    logger.error('获取群组列表失败:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -204,7 +225,7 @@ router.post('/groups/:groupId/statistic', requireAdminAuth, async (req, res) => 
       message: '统计消息已发送'
     });
   } catch (error) {
-    console.error('发送统计失败:', error);
+    logger.error('发送统计失败:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -251,7 +272,7 @@ router.get('/statistics', requireAssistantAuth, async (req, res) => {
       mentionMessages: Object.values(report.mentionStats).reduce((sum, stats) => sum + stats.count, 0)
     });
   } catch (error) {
-    console.error('获取统计数据失败:', error);
+    logger.error('获取统计数据失败:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -264,7 +285,7 @@ router.post('/send', requireAdminAuth, validateBodyCollect({
   try {
     const { to, message } = req.body;
 
-    console.log('📤 API收到发送请求:', { to, messageLength: message.length });
+    logger.info('API收到发送请求:', { to, messageLength: message.length });
 
     // 统一发送（自动连接 + mentions 处理 + 队列）
     const result = await sendText(to, message);
@@ -276,9 +297,11 @@ router.post('/send', requireAdminAuth, validateBodyCollect({
       mode: 'enhanced-unified'
     });
   } catch (error) {
-    console.error('发送消息失败:', error);
-    res.status(500).json({
+    const status = error?.code === 'WHATSAPP_NOT_READY_FOR_SEND' ? 503 : 500;
+    logger.error('发送消息失败:', { error: error.message, phase: error?.phase, status });
+    res.status(status).json({
       error: error.message,
+      phase: error?.phase,
       mode: 'enhanced-unified'
     });
   }
@@ -309,14 +332,14 @@ router.get('/contacts', requireAdminAuth, async (req, res) => {
         lastUpdate: cache.lastUpdate
       });
     } catch (cacheError) {
-      console.error('读取缓存失败:', cacheError);
+      logger.error('读取缓存失败:', { error: cacheError.message });
       res.status(503).json({
         error: 'WhatsApp服务未连接且无可用缓存',
         details: cacheError.message
       });
     }
   } catch (error) {
-    console.error('获取联系人失败:', error);
+    logger.error('获取联系人失败:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -345,9 +368,9 @@ router.post('/stats-report', async (req, res) => {
         // 使用短连接服务发送消息
         await whatsappShortService.sendMessage(groupId, statsMessage, 3, 60000);
 
-        console.log('✅ 统计报告已成功发送到群组');
+        logger.info(' 统计报告已成功发送到群组');
       } catch (statsError) {
-        console.error('发送统计报告失败:', statsError);
+        logger.error('发送统计报告失败:', statsError);
         return res.status(500).json({
           success: false,
           error: `启用统计报告失败: ${statsError.message}`,
@@ -366,7 +389,7 @@ router.post('/stats-report', async (req, res) => {
       }
     });
   } catch (error) {
-    console.error('配置统计报告失败:', error);
+    logger.error('配置统计报告失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message,
@@ -396,7 +419,7 @@ router.get('/messages/:jid', async (req, res) => {
       messages: messages
     });
   } catch (error) {
-    console.error('获取聊天记录失败:', error);
+    logger.error('获取聊天记录失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -426,7 +449,7 @@ router.get('/messages/new/:jid', async (req, res) => {
       mode: 'incremental'
     });
   } catch (error) {
-    console.error('增量获取新消息失败:', error);
+    logger.error('增量获取新消息失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -457,7 +480,7 @@ router.get('/groups/messages/new', async (req, res) => {
       mode: 'incremental-all'
     });
   } catch (error) {
-    console.error('获取所有群组新消息失败:', error);
+    logger.error('获取所有群组新消息失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -478,7 +501,7 @@ router.get('/messages/last-read/:jid', async (req, res) => {
       lastReadMessageId: lastReadId
     });
   } catch (error) {
-    console.error('获取最后已读消息ID失败:', error);
+    logger.error('获取最后已读消息ID失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -528,7 +551,7 @@ router.get('/message-history', async (req, res) => {
       messages: messages
     });
   } catch (error) {
-    console.error('获取消息历史失败:', error);
+    logger.error('获取消息历史失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -566,7 +589,7 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
     // 自动提取手机号（解决 @lid 与 @s.whatsapp.net 格式不兼容问题）
     let whatsappPhone = null;
     if (whatsappId.includes('@s.whatsapp.net')) {
-      whatsappPhone = whatsappId.split('@')[0].replace(/\D/g, '');
+      whatsappPhone = normalizePhoneForMapping(whatsappId.split('@')[0]);
     } else if (whatsappId.includes('@lid') && enhancedWhatsAppService.isConnected()) {
       // @lid 格式：尝试从联系人列表获取手机号
       try {
@@ -574,11 +597,11 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
         if (Array.isArray(contacts)) {
           const contact = contacts.find(c => c.jid === whatsappId || c.id === whatsappId);
           if (contact?.number || contact?.waid) {
-            whatsappPhone = String(contact.number || contact.waid).replace(/\D/g, '');
+            whatsappPhone = normalizePhoneForMapping(contact.number || contact.waid);
           }
         }
       } catch (e) {
-        console.warn('获取联系人失败，跳过手机号提取:', e.message);
+        logger.warn('获取联系人失败，跳过手机号提取:', e.message);
       }
     }
 
@@ -605,7 +628,7 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
       mode: enhancedWhatsAppService.isConnected() ? 'online' : 'offline'
     });
   } catch (error) {
-    console.error('关联联系人失败:', error);
+    logger.error('关联联系人失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -641,7 +664,7 @@ router.delete('/link-contact', requireAdminAuth, async (req, res) => {
       mode: enhancedWhatsAppService.isConnected() ? 'online' : 'offline'
     });
   } catch (error) {
-    console.error('取消关联联系人失败:', error);
+    logger.error('取消关联联系人失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message
@@ -657,7 +680,7 @@ router.get('/auto-checkin/config', requireAssistantAuth, async (req, res) => {
     const config = await db.getAutoCheckinConfig();
     res.json({ success: true, config });
   } catch (error) {
-    console.error('获取自动打卡配置失败:', error);
+    logger.error('获取自动打卡配置失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -673,7 +696,7 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
     await db.saveAutoCheckinConfig(config);
     res.json({ success: true, message: '配置已保存' });
   } catch (error) {
-    console.error('保存自动打卡配置失败:', error);
+    logger.error('保存自动打卡配置失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -716,7 +739,7 @@ router.post('/auto-checkin/fetch-messages', requireAdminAuth, async (req, res) =
       mode: mode
     });
   } catch (error) {
-    console.error('拉取消息失败:', error);
+    logger.error('拉取消息失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -729,13 +752,7 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
     const targetDate = date || new Date().toISOString().split('T')[0];
 
     const users = await db.getUsers();
-    const userMap = new Map();
-
-    users.forEach(user => {
-      if (user.whatsapp_contact_id) {
-        userMap.set(user.whatsapp_contact_id, user);
-      }
-    });
+    const userMap = buildUserLookupMap(users);
 
     let totalDetected = 0;
 
@@ -792,7 +809,7 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
       message: `检测到 ${totalDetected} 条打卡记录`
     });
   } catch (error) {
-    console.error('打卡检测失败:', error);
+    logger.error('打卡检测失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -811,19 +828,19 @@ router.get('/auto-checkin/records', requireAssistantAuth, async (req, res) => {
     if (chatId) filters.chatId = chatId;
     if (sourceType) filters.sourceType = sourceType;
 
-    console.log('[调试] 获取打卡记录 - 查询参数:', req.query);
-    console.log('[调试] 获取打卡记录 - 过滤条件:', filters);
+    logger.debug('[调试] 获取打卡记录 - 查询参数:', req.query);
+    logger.debug('[调试] 获取打卡记录 - 过滤条件:', filters);
 
     const records = await db.getCheckinRecords(filters);
 
-    console.log('[调试] 获取打卡记录 - 结果数量:', records.length);
+    logger.debug('[调试] 获取打卡记录 - 结果数量:', records.length);
     if (records.length > 0) {
-      console.log('[调试] 获取打卡记录 - 第一条记录示例:', JSON.stringify(records[0]));
+      logger.debug('[调试] 获取打卡记录 - 第一条记录示例:', JSON.stringify(records[0]));
     }
 
     res.json({ success: true, records, total: records.length });
   } catch (error) {
-    console.error('获取打卡记录失败:', error);
+    logger.error('获取打卡记录失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -839,19 +856,19 @@ router.get('/auto-checkin/messages', requireAssistantAuth, async (req, res) => {
     if (toDate) filters.toDate = toDate;
     if (limit) filters.limit = parseInt(limit);
 
-    console.log('[调试] 获取消息 - 查询参数:', req.query);
-    console.log('[调试] 获取消息 - 过滤条件:', filters);
+    logger.debug('[调试] 获取消息 - 查询参数:', req.query);
+    logger.debug('[调试] 获取消息 - 过滤条件:', filters);
 
     const messages = await db.getWhatsAppMessages(filters);
 
-    console.log('[调试] 获取消息 - 结果数量:', messages.length);
+    logger.debug('[调试] 获取消息 - 结果数量:', messages.length);
     if (messages.length > 0) {
-      console.log('[调试] 获取消息 - 第一条消息示例:', JSON.stringify(messages[0]));
+      logger.debug('[调试] 获取消息 - 第一条消息示例:', JSON.stringify(messages[0]));
     }
 
     res.json({ success: true, messages, total: messages.length });
   } catch (error) {
-    console.error('获取消息失败:', error);
+    logger.error('获取消息失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -876,7 +893,7 @@ router.post('/auto-checkin/toggle-lock', requireAdminAuth, async (req, res) => {
     }
     res.json({ success: true, message: `打卡记录锁定状态已${locked ? '设置' : '取消'}`, updated: result.updated });
   } catch (error) {
-    console.error('切换打卡记录锁定状态失败:', error);
+    logger.error('切换打卡记录锁定状态失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -933,7 +950,7 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
       skipped: skippedCount
     });
   } catch (error) {
-    console.error('更新打卡记录失败:', error);
+    logger.error('更新打卡记录失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -967,7 +984,7 @@ router.post('/statistics-session/start', async (req, res) => {
         }
       }
     } catch (e) {
-      console.warn('清理上一轮统计消息失败(可忽略):', e?.message || e);
+      logger.warn('清理上一轮统计消息失败(可忽略):', e?.message || e);
     }
 
     const startedAt = Date.now();
@@ -1009,7 +1026,7 @@ router.post('/statistics-session/start', async (req, res) => {
       upserted
     });
   } catch (error) {
-    console.error('统计会话启动失败:', error);
+    logger.error('统计会话启动失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });

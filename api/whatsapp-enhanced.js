@@ -4,6 +4,14 @@ import * as baileys from 'baileys';
 import path from 'path';
 import { promises as fs } from 'fs';
 import qrcodeTerminal from 'qrcode-terminal';
+import {
+  normalizeJid,
+  normalizePhoneForMapping,
+  formatPhoneNumber,
+  isLidFormat,
+  UserMappingManager,
+  buildUserLookupMap
+} from './_lib/user-mapping.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -37,8 +45,6 @@ const {
   toBuffer
 } = baileys;
 
-const printQRInTerminal = baileys.default?.printQRInTerminal || baileys.printQRInTerminal;
-
 // 尝试从baileys的默认导出中获取makeInMemoryStore
 const makeInMemoryStore = baileys.default?.makeInMemoryStore || baileys.makeInMemoryStore;
 
@@ -53,15 +59,13 @@ class EnhancedWhatsAppService {
     this.authDir = './whatsapp_auth'; // 认证目录路径
     this.groupChats = new Map(); // 存储群组聊天信息
     this.userMentionCounts = new Map(); // 存储@用户统计
-    this.userMapping = new Map(); // 存储读经用户ID与WhatsApp用户关联
-    this.usernameToJidMap = new Map(); // 存储用户名到WhatsApp JID的映射
-    this.jidToUserIdMap = new Map(); // 存储WhatsApp JID到用户ID的映射
+    this._mappingManager = new UserMappingManager(); // 用户映射管理器
     this.messageHistory = []; // 存储消息历史用于分析
     this.qrCode = null; // 存储二维码
+    this.connectionPhase = 'disconnected'; // disconnected | connecting | qr_ready | ready_for_send
     this.keepAliveInterval = null; // 保活定时器
     this.sendQueue = []; // 发送队列
     this.isProcessingQueue = false; // 队列处理标志
-    this.readingReportParser = null; // 读经报告解析器
     this._loadingGroups = false; // 是否正在加载群组
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
     this._connecting = false; // 连接中标志
@@ -69,11 +73,14 @@ class EnhancedWhatsAppService {
     this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
     this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
     this._incomingMessageQueue = Promise.resolve(); // 串行化 messages.upsert，避免并发导致的丢处理/竞态
-    this._autoCheckinConfigCache = null;
-    this._autoCheckinConfigCacheAt = 0;
-    this._userMapCache = null;
-    this._userMapCacheAt = 0;
+    this._savePending = false; // 是否有待保存的数据
+    this._lastSaveTime = 0; // 上次保存时间
   }
+
+  // 向后兼容：代理旧属性到 _mappingManager
+  get userMapping() { return this._mappingManager.userMapping; }
+  get usernameToJidMap() { return this._mappingManager.usernameToJidMap; }
+  get jidToUserIdMap() { return this._mappingManager.jidToUserIdMap; }
 
   // 初始化连接 - 添加连接禁用检查
   async connect() {
@@ -89,6 +96,7 @@ class EnhancedWhatsAppService {
     }
 
     this._connecting = true;
+    this.connectionPhase = 'connecting';
     console.log('正在连接到WhatsApp (增强版)...');
 
     try {
@@ -169,9 +177,13 @@ class EnhancedWhatsAppService {
     console.log('WhatsApp增强版服务初始化完成');
     } catch (error) {
       console.error('❌ WhatsApp连接失败:', error);
+      this.connectionPhase = 'disconnected';
       throw error;
     } finally {
       this._connecting = false;
+      if (this.connectionPhase === 'connecting') {
+        this.connectionPhase = this.isReady ? 'ready_for_send' : (this.qrCode ? 'qr_ready' : 'disconnected');
+      }
     }
   }
 
@@ -187,23 +199,16 @@ class EnhancedWhatsAppService {
         // 如果有二维码，保存它
         if (qr) {
           this.qrCode = qr;
+          this.connectionPhase = 'qr_ready';
           console.log('✅ 二维码已获取，等待扫码...');
-          console.log('📏 QR 码长度:', qr.length, '字符');
-          console.log('🔍 QR 码内容（前50字符）:', qr.substring(0, 50) + '...');
 
           // 尝试在终端打印二维码
-          console.log('📱 正在终端打印二维码...');
-          console.log('');
-          console.log('='.repeat(50));
           try {
             qrcodeTerminal.generate(qr, { small: true });
-            console.log('='.repeat(50));
             console.log('✅ 请使用 WhatsApp 扫描上方二维码');
           } catch (err) {
             console.error('❌ 终端打印二维码失败:', err.message);
-            console.log('🔗 QR 码原始数据:', qr);
           }
-          console.log('');
 
           // 触发 connect() 的 Promise resolver
           if (this._connectionResolver) {
@@ -217,6 +222,7 @@ class EnhancedWhatsAppService {
           this.isReady = true;
           this._connecting = false;
           this.qrCode = null; // 连接成功后清除二维码
+          this.connectionPhase = 'ready_for_send';
           // 触发 connect() 的 Promise resolver（如果还未触发）
           if (this._connectionResolver) {
             this._connectionResolver();
@@ -231,6 +237,7 @@ class EnhancedWhatsAppService {
           console.log('⚠️ 与WhatsApp断开连接');
           this.isReady = false;
           this._connecting = false;
+          this.connectionPhase = 'disconnected';
           this.stopKeepAlive();
         }
       }
@@ -449,18 +456,6 @@ class EnhancedWhatsAppService {
           console.warn('保存消息到数据库失败:', dbError.message);
         }
 
-        // 输出消息到日志
-        console.log('📨 收到消息:');
-        console.log(`  来自: ${senderInfo.name} (${senderId})`);
-        console.log(`  ${isGroup ? '群组' : '私聊'}: ${jid}`);
-        console.log(`  内容: ${messageInfo.message}`);
-        if (messageInfo.mentionedUsers.length > 0) {
-          const mentionPreview = messageInfo.mentionedUsers
-            .map(m => m.username || m.name || m.number || m.jid)
-            .join(', ');
-          console.log(`  @提及: ${mentionPreview}`);
-        }
-
         // 如果是群组消息，进行特殊处理
         if (isGroup) {
           await this.processGroupMessage(messageInfo);
@@ -515,10 +510,6 @@ class EnhancedWhatsAppService {
           timestamp: Date.now(),
           mentionedUsers: []
         };
-
-        console.log('✏️ 收到编辑消息:');
-        console.log(`  来自: ${messageInfo.from.name} (${senderId})`);
-        console.log(`  内容: ${textContent}`);
 
         await this.processAutoCheckin(messageInfo);
       } catch (error) {
@@ -581,9 +572,6 @@ class EnhancedWhatsAppService {
     if (this.isStatisticTrigger(messageInfo.message)) {
       await this.generateAndSendStatistic(chatId, messageInfo.from);
     }
-
-    // 注意：打卡处理已由 processAutoCheckin() 统一处理
-    // readingReportParser 已废弃，使用 checkin-detector 统一检测引擎
   }
 
   // 核心打卡分析与创建函数（可重用）
@@ -596,7 +584,6 @@ class EnhancedWhatsAppService {
     try {
       const config = await db.getAutoCheckinConfig();
       if (!skipEnabledCheck && source === '实时' && (!config || !config.enabled)) {
-        console.log(`[调试] analyzeAndCreateCheckin - 自动打卡未启用，跳过实时分析`);
         return;
       }
 
@@ -618,22 +605,9 @@ class EnhancedWhatsAppService {
         timestamp: processedTimestamp
       };
 
-      // 构建用户映射（支持多种 JID 格式匹配）
+      // 构建统一用户映射（集中复用 user-mapping）
       const users = await db.getUsers();
-      const userMap = new Map();
-      users.forEach(u => {
-        // 主键：whatsapp_contact_id（可能是 @lid 或 @s.whatsapp.net 格式）
-        if (u.whatsapp_contact_id) {
-          userMap.set(u.whatsapp_contact_id, u);
-        }
-        // 备用键：whatsapp_phone 转换为 @s.whatsapp.net 格式
-        if (u.whatsapp_phone) {
-          const phoneJid = `${u.whatsapp_phone}@s.whatsapp.net`;
-          if (!userMap.has(phoneJid)) {
-            userMap.set(phoneJid, u);
-          }
-        }
-      });
+      const userMap = buildUserLookupMap(users);
 
       // 使用统一检测引擎
       const result = await detectAndSave(messageObj, config || {}, db, userMap);
@@ -715,9 +689,6 @@ class EnhancedWhatsAppService {
       // 1. 使用最近24小时作为时间范围（忽略lastReportTimestamp，避免时间窗口过小）
       const startTimestamp = Date.now() - 24 * 3600 * 1000; // 固定追溯24小时
 
-      console.log(`[调试] 批量处理 - 时间范围: ${new Date(startTimestamp).toISOString()} 至 ${new Date(endTimestamp).toISOString()}`);
-      console.log(`[调试] 批量处理 - 时间戳范围: ${startTimestamp} 至 ${endTimestamp}`);
-
       // 2. 从数据库获取此时间段内的所有消息
       const messages = await db.getWhatsAppMessages({
         chatId: groupId,
@@ -725,17 +696,8 @@ class EnhancedWhatsAppService {
         toTimestamp: endTimestamp
       });
 
-      console.log(`[调试] 批量处理 - 查询到的消息数量: ${messages ? messages.length : 0}`);
-
       if (!messages || messages.length === 0) {
         console.log('[批量处理] 在指定时间范围内没有需要处理的消息');
-        // 尝试不带时间限制查询，看看有多少消息
-        const allMessages = await db.getWhatsAppMessages({ chatId: groupId });
-        console.log(`[调试] 批量处理 - 该群组总消息数: ${allMessages.length}`);
-        if (allMessages.length > 0) {
-          console.log(`[调试] 批量处理 - 最新消息时间: ${new Date(allMessages[0].timestamp).toISOString()}`);
-          console.log(`[调试] 批量处理 - 最旧消息时间: ${new Date(allMessages[allMessages.length-1].timestamp).toISOString()}`);
-        }
         return;
       }
 
@@ -1249,58 +1211,8 @@ class EnhancedWhatsAppService {
     try {
       console.log('🔄 从数据库加载用户关联信息...');
       const allUsers = await db.getUsers();
-
-      // 清空当前的内存映射
-      this.userMapping.clear();
-      this.usernameToJidMap.clear(); // 清空用户名到JID的映射
-      this.jidToUserIdMap.clear(); // 清空JID到用户ID的映射
-
-      // 只加载有whatsapp_contact_id的用户
-      const mappedUsers = allUsers.filter(user => user.whatsapp_contact_id);
-
-      for (const user of mappedUsers) {
-        const rawJid = user.whatsapp_contact_id;
-        // 规范化JID
-        const jid = this.normalizeJid(rawJid);
-        if (!jid) {
-          console.warn(`⚠️ 用户 ${user.id} 的 whatsapp_contact_id 无效: ${rawJid}`);
-          continue;
-        }
-
-        // 提取并规范化电话号码
-        const phone = this.normalizePhoneForMapping(
-          user.whatsapp_phone ||
-          (!jid.includes('@lid') ? jid.split('@')[0] : null)
-        );
-
-        this.userMapping.set(user.id, {
-          whatsappId: jid,
-          phone: phone,
-          linkedAt: new Date()
-        });
-
-        // 同时建立用户名到JID的映射，用于mentions功能
-        if (user.name) {
-          this.usernameToJidMap.set(user.name, jid);
-        }
-
-        // 建立JID到用户ID的反向映射，用于读经报告识别
-        // 同时存储原始JID和规范化后的JID
-        this.jidToUserIdMap.set(jid, user.id);
-        if (rawJid !== jid) {
-          this.jidToUserIdMap.set(rawJid, user.id);
-        }
-
-        // 如果有电话号码，也建立电话号码格式的映射
-        if (phone) {
-          const phoneJid = `${phone}@s.whatsapp.net`;
-          this.jidToUserIdMap.set(phoneJid, user.id);
-        }
-
-        // 已加载用户关联
-      }
-
-      console.log(`📊 总共加载了${mappedUsers.length} 个用户关联`);
+      const count = this._mappingManager.loadFromUsers(allUsers);
+      console.log(`📊 总共加载了${count} 个用户关联`);
     } catch (error) {
       console.error('❌ 从数据库加载用户关联信息失败:', error);
     }
@@ -1308,76 +1220,39 @@ class EnhancedWhatsAppService {
 
   // 关联读经用户
   async linkReadingUser(readingUserId, whatsappContactId, phoneOverride = null) {
-    // 从数据库获取用户信息以获取用户名
     const user = await db.getUserById(readingUserId);
-
-    // 规范化JID
-    const jid = this.normalizeJid(whatsappContactId);
-    if (!jid) {
-      console.error(`❌ 无效的 whatsappContactId: ${whatsappContactId}`);
-      return;
-    }
-
-    // 提取或推导电话号码
-    const derivedPhone = this.normalizePhoneForMapping(
-      phoneOverride ||
-      user?.whatsapp_phone ||
-      (!jid.includes('@lid') ? jid.split('@')[0] : null)
-    );
-
-    this.userMapping.set(readingUserId, {
-      whatsappId: jid,
-      phone: derivedPhone,
-      linkedAt: new Date()
+    const success = this._mappingManager.linkUser(readingUserId, whatsappContactId, {
+      username: user?.name,
+      phoneOverride: phoneOverride || user?.whatsapp_phone
     });
-
-    // 如果获取到用户信息，同时更新用户名到JID的映射
-    if (user && user.name) {
-      this.usernameToJidMap.set(user.name, jid);
+    if (success) {
+      const mapping = this._mappingManager.userMapping.get(readingUserId);
+      console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${mapping.whatsappId}${mapping.phone ? ` (phone: ${mapping.phone})` : ''}`);
+    } else {
+      console.error(`❌ 无效的 whatsappContactId: ${whatsappContactId}`);
     }
-
-    // **立即更新JID到用户ID的反向映射**
-    this.jidToUserIdMap.set(jid, readingUserId);
-    if (derivedPhone) {
-      const phoneJid = `${derivedPhone}@s.whatsapp.net`;
-      this.jidToUserIdMap.set(phoneJid, readingUserId);
-    }
-
-    console.log(`🔗 读经用户 ${readingUserId} 已关联到 WhatsApp ${jid}${derivedPhone ? ` (phone: ${derivedPhone})` : ''}`);
   }
 
-  // 规范化电话号码用于映射
+  // 向后兼容：委托到导入的函数
   normalizePhoneForMapping(input) {
-    if (!input) return null;
-    const digits = String(input).replace(/\D/g, '');
-    return digits || null;
+    return normalizePhoneForMapping(input);
   }
 
   // 取消关联读经用户
   unlinkReadingUser(readingUserId) {
-    // 从用户映射中获取当前的WhatsApp ID，以便从用户名映射中移除
-    const mapping = this.userMapping.get(readingUserId);
-    if (mapping) {
-      // 需要从数据库获取用户信息以获取用户名
-      // 由于这是同步方法，我们无法异步获取用户信息
-      // 因此我们暂时只移除ID映射，用户名映射的清理可能需要其他机制
-      this.userMapping.delete(readingUserId);
-    }
-
-    console.log(`.unlink 读经用户 ${readingUserId} 的WhatsApp关联已取消`);
+    this._mappingManager.unlinkUser(readingUserId);
+    console.log(`🔓 读经用户 ${readingUserId} 的WhatsApp关联已取消`);
   }
 
   // 获取统计报告
   async getStatisticsReport() {
-    const report = {
+    return {
       totalGroups: this.groupChats.size,
       totalMessages: this.messageHistory.length,
       mentionStats: Object.fromEntries(this.userMentionCounts),
-      userMapping: Object.fromEntries(this.userMapping),
+      ...this._mappingManager.exportMappings(),
       generatedAt: new Date()
     };
-
-    return report;
   }
 
   // 检查连接状态
@@ -1387,12 +1262,26 @@ class EnhancedWhatsAppService {
     return this.isReady && this.sock !== null;
   }
 
-  // 检查连接健康状态
-  async isConnectionHealthy() {
-    // 仅检查连接状态，不实际发送ping（避免兼容性问题）
-    return this.isConnected();
+  // 暴露统一连接状态，区分 qr_ready 与 ready_for_send
+  getConnectionStatus() {
+    const connected = this.isConnected();
+    const hasQR = Boolean(this.qrCode);
+    const phase = connected
+      ? 'ready_for_send'
+      : (this._connecting
+        ? (hasQR ? 'qr_ready' : 'connecting')
+        : (hasQR ? 'qr_ready' : 'disconnected'));
+
+    return {
+      phase,
+      connected,
+      hasQR,
+      isConnecting: this._connecting,
+      isReady: this.isReady
+    };
   }
 
+  // 检查连接健康状态
   // 启动保活机制
   startKeepAlive() {
     if (this.keepAliveInterval) {
@@ -1417,8 +1306,11 @@ class EnhancedWhatsAppService {
     this.cacheRefreshInterval = setInterval(async () => {
       if (this.isConnected()) {
         try {
-          // 自动刷新本地缓存
-          await this.saveContactsAndGroups();
+          // 如果有待保存的数据，强制保存
+          if (this._savePending) {
+            this._lastSaveTime = 0; // 重置时间，强制保存
+            await this.saveContactsAndGroups();
+          }
         } catch (error) {
           console.warn('自动刷新缓存失败:', error.message);
         }
@@ -1575,20 +1467,7 @@ class EnhancedWhatsAppService {
 
   // 查找联系人的电话号码 JID
   findPhoneJidForContact(jid) {
-    const userId = this.jidToUserIdMap.get(jid);
-    if (userId) {
-      const mapping = this.userMapping.get(userId);
-      if (mapping?.phone) {
-        return `${mapping.phone}@s.whatsapp.net`;
-      }
-    }
-
-    for (const mapping of this.userMapping.values()) {
-      if (mapping.whatsappId === jid && mapping.phone) {
-        return `${mapping.phone}@s.whatsapp.net`;
-      }
-    }
-    return null;
+    return this._mappingManager.findPhoneJidForContact(jid);
   }
 
   // 通过 userId 发送消息（支持 phone 或 whatsapp_contact_id）
@@ -1617,20 +1496,12 @@ class EnhancedWhatsAppService {
 
   // 直接发送消息（内部方法）
   async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
-    console.log('🔥 发送消息', { to, message });
-
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
     }
 
     // 解析目标 JID（支持@lid 回退）
     const targetJid = await this.resolveTargetJid(to);
-
-    if (targetJid !== to) {
-      console.log(`🔄 JID已转换 ${to} -> ${targetJid}`);
-    } else if (to.includes('@lid')) {
-      console.warn(`⚠️ 未找到${to} 的标准JID，回退使用原始LID`);
-    }
 
     const formattedNumber = this.formatPhoneNumber(targetJid);
     const cleanMessage = this.encodeMessage(message);
@@ -1651,7 +1522,6 @@ class EnhancedWhatsAppService {
         // 如果有提及的用户ID，添加到消息选项中
         if (mentionedJids && mentionedJids.length > 0) {
           messageOptions.mentions = mentionedJids;
-          console.log(`📝 准备提及 ${mentionedJids.length} 个用户`, mentionedJids);
         }
 
         const sendPromise = this.sock.sendMessage(formattedNumber, messageOptions);
@@ -1662,17 +1532,7 @@ class EnhancedWhatsAppService {
 
         // 检查发送结果
         if (result && result.key) {
-          console.log(`✅ 消息发送成功(尝试 ${attempt}/${maxRetries})`);
-          console.log(`📝 消息ID: ${result.key.id}`);
-          console.log(`📤 发送者JID: ${result.key.fromMe ? '自己' : '其他'}`);
-          console.log(`📥 接收者JID: ${result.key.remoteJid || '未知'}`);
-          console.log(`📊 消息状态 ${result.key.ack ? 'ACK确认' : '等待ACK'}`);
-
-          // 如果是LID格式，额外警告
-          if (to.includes('@lid')) {
-            console.warn(`⚠️ 发送到LID格式联系人，可能无法收到消息`);
-            console.log(`💡 建议：使用@s.whatsapp.net 或@c.us 格式的联系人`);
-          }
+          console.log(`✅ 消息发送成功`);
         } else {
           console.warn(`⚠️ 消息发送可能失败(尝试 ${attempt}/${maxRetries}):`, result);
         }
@@ -1734,12 +1594,15 @@ class EnhancedWhatsAppService {
     this.isReady = false;
 
     try {
-      // 关闭现有连接
+      // 干净地关闭现有连接
       if (this.sock) {
         try {
+          // 先调用 end() 清理事件监听器和内部状态
+          this.sock.end(undefined);
+          // 再关闭 WebSocket
           this.sock.ws?.close();
         } catch (e) {
-          // 忽略关闭错误
+          console.warn('⚠️ 关闭旧连接时出错:', e.message);
         }
         this.sock = null;
       }
@@ -1760,11 +1623,21 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 保存联系人和群组信息到本地
+  // 保存联系人和群组信息到本地（带防抖优化）
   async saveContactsAndGroups() {
+    // 防抖：60秒内最多保存一次
+    const now = Date.now();
+    const minInterval = 60000; // 1分钟
+
+    if (now - this._lastSaveTime < minInterval) {
+      // 标记有待保存的数据，稍后再保存
+      this._savePending = true;
+      return;
+    }
+
     try {
-      const fs = await import('fs/promises');
-      const path = await import('path');
+      this._lastSaveTime = now;
+      this._savePending = false;
 
       const dataDir = path.join(process.cwd(), 'data');
       const contactsFile = path.join(dataDir, 'whatsapp-contacts.json');
@@ -1862,31 +1735,14 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 规范化JID（用于群组）
+  // 向后兼容：委托到导入的函数
   normalizeJid(input) {
-    if (!input) return null;
-    const v = String(input).trim();
-    // 如果已经是完整JID（包含@g.us、@s.whatsapp.net或@lid），直接返回
-    if (v.includes('@g.us') || v.includes('@s.whatsapp.net') || v.includes('@lid')) return v;
-    // 提取纯数字
-    const digits = v.replace(/\D/g, '');
-    return digits ? `${digits}@s.whatsapp.net` : null;
+    return normalizeJid(input);
   }
 
-  // 格式化电话号码
+  // 向后兼容：委托到导入的函数
   formatPhoneNumber(phoneNumber) {
-    const v = String(phoneNumber || '').trim();
-    if (!v) throw new Error('Invalid recipient');
-    // 如果已经包含@符号，说明是完整的JID（可能是群组@g.us或个人@s.whatsapp.net），直接返回
-    if (v.includes('@')) return v;
-    // 否则按照原逻辑处理纯数字
-    const cleanNumber = v.replace(/\D/g, '');
-    if (!cleanNumber) throw new Error('Invalid recipient');
-    // 处理国内号码0开头转换为86
-    const withCc = cleanNumber.startsWith('0')
-      ? cleanNumber.replace(/^0/, '86')
-      : cleanNumber;
-    return `${withCc}@s.whatsapp.net`;
+    return formatPhoneNumber(phoneNumber);
   }
 
   // 获取联系人列表

@@ -10,7 +10,7 @@ const mockService = {
   isConnected: jest.fn().mockReturnValue(true),
 };
 
-jest.unstable_mockModule('../../../backend/services/whatsapp/connection.js', () => ({
+jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
   ensureConnected: jest.fn(async () => mockService)
 }));
 

@@ -1,4 +1,4 @@
-import { getService, ensureConnected, disconnect, injectDependencies, scheduleConnectionWindows } from './connection.js';
+import { getService, ensureConnected, disconnect, injectDependencies, scheduleConnectionWindows } from './connection-enhanced.js';
 import * as messaging from './messaging.js';
 import * as tasks from './tasks.js';
 

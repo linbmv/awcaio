@@ -1,13 +1,26 @@
 // 自动打卡服务 - 定时拉取群组消息并识别打卡
 import cron from 'node-cron';
 import checkinDetector from './checkin-detector.js';
+import { buildUserLookupMap } from '../api/_lib/user-mapping.js';
 
 class AutoCheckinService {
-  constructor(db, whatsappService) {
+  constructor(db, whatsappServiceProvider) {
     this.db = db;
-    this.whatsappService = whatsappService;
+    this.whatsappService = null;
+    this.getWhatsAppService =
+      typeof whatsappServiceProvider === 'function'
+        ? whatsappServiceProvider
+        : async () => whatsappServiceProvider;
     this.scheduledTask = null;
     this.isRunning = false;
+  }
+
+  async resolveWhatsAppService() {
+    const service = await this.getWhatsAppService?.();
+    if (service) {
+      this.whatsappService = service;
+    }
+    return this.whatsappService;
   }
 
   // 启动自动打卡服务
@@ -62,7 +75,8 @@ class AutoCheckinService {
       const today = new Date().toISOString().split('T')[0];
 
       // 步骤1：先拉取所有监控群组的最新消息
-      if (this.whatsappService && this.whatsappService.isConnected()) {
+      const whatsappService = await this.resolveWhatsAppService();
+      if (whatsappService?.isConnected()) {
         console.log('📥 拉取最新消息...');
         for (const groupId of config.monitoredGroups) {
           try {
@@ -77,23 +91,9 @@ class AutoCheckinService {
         console.log('⚠️  WhatsApp未连接，跳过消息拉取，使用本地缓存消息');
       }
 
-      // 步骤2：获取所有用户并建立映射（支持多种 JID 格式）
+      // 步骤2：获取所有用户并建立统一映射（集中复用 user-mapping）
       const users = await this.db.getUsers();
-      const userMap = new Map();
-
-      users.forEach(user => {
-        // 主键：whatsapp_contact_id（可能是 @lid 或 @s.whatsapp.net 格式）
-        if (user.whatsapp_contact_id) {
-          userMap.set(user.whatsapp_contact_id, user);
-        }
-        // 备用键：whatsapp_phone 转换为 @s.whatsapp.net 格式
-        if (user.whatsapp_phone) {
-          const phoneJid = `${user.whatsapp_phone}@s.whatsapp.net`;
-          if (!userMap.has(phoneJid)) {
-            userMap.set(phoneJid, user);
-          }
-        }
-      });
+      const userMap = buildUserLookupMap(users);
 
       let totalDetected = 0;
       let totalSkipped = 0;
@@ -151,13 +151,14 @@ class AutoCheckinService {
     try {
       console.log(`📥 拉取群组消息: ${groupId}`);
 
-      if (!this.whatsappService.isConnected()) {
+      const whatsappService = await this.resolveWhatsAppService();
+      if (!whatsappService?.isConnected()) {
         console.log('⚠️  WhatsApp未连接，无法拉取消息');
         return { success: false, error: 'WhatsApp未连接' };
       }
 
       // 使用WhatsApp服务拉取消息
-      const messages = await this.whatsappService.fetchMessages(groupId, limit);
+      const messages = await whatsappService.fetchMessages(groupId, limit);
 
       if (!messages || messages.length === 0) {
         console.log('  没有新消息');

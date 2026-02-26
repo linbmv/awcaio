@@ -11,11 +11,20 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 
 def load_local_json(filename):
     path = SCRIPT_DIR / filename
-    if path.exists():
-        with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    print(f"File not found: {path}")
-    return None
+    if not path.exists():
+        print(f"File not found: {path}")
+        return None
+
+    raw = path.read_bytes()
+    if raw.startswith(b'\xff\xfe'):
+        text = raw.decode('utf-16-le')
+    elif raw.startswith(b'\xfe\xff'):
+        text = raw.decode('utf-16-be')
+    elif raw.startswith(b'\xef\xbb\xbf'):
+        text = raw[3:].decode('utf-8')
+    else:
+        text = raw.decode('utf-8')
+    return json.loads(text.lstrip('\ufeff'))
 
 
 def get_today_from_json(filename, year_placeholder=False):

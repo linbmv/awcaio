@@ -1,13 +1,4 @@
-import { getService, ensureConnected } from './connection.js';
-
-/**
- * 发送文本消息（支持 mentions）
- */
-export async function sendText(jid, text) {
-  const service = await ensureConnected();
-  const { sendText } = await import('../../api/_lib/message-sender.js');
-  return sendText.call(service, jid, text);
-}
+import { ensureConnected } from './connection-enhanced.js';
 
 /**
  * 发送统计信息
@@ -15,6 +6,8 @@ export async function sendText(jid, text) {
 export async function sendStatistics({ groupId, customStats }) {
   const service = await ensureConnected();
   if (customStats && customStats.trim()) {
+    // 直接使用 message-sender 的 sendText
+    const { sendText } = await import('../../../api/_lib/message-sender.js');
     await sendText(groupId, customStats);
   } else {
     await service.generateAndSendStatistic(groupId, 'api-request');

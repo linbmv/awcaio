@@ -146,46 +146,26 @@ class MessageScheduler {
       let reading = await this.dbModule.getBibleReadingPlan(today);
       let calendar = await this.dbModule.getSaintCalendar(today);
 
-      // 如果数据不存在或日期不匹配，触发数据获取
+      // 如果数据不存在或日期不匹配，尝试重新获取（静态数据）
       if (!reading || !calendar || reading.date !== today || calendar.date !== today) {
-        console.log(`⚠️ 数据库缺少 ${today} 的数据，正在获取最新数据...`);
+        console.log(`⚠️ 数据库缺少 ${today} 的数据，正在从静态数据源获取...`);
         try {
-          let fetched = false;
-
-          // 直接调用 scraper，避免 localhost:3001 HTTP 自调用依赖
-          const scraperModule = await import('./scraper.js');
-          const scraper = scraperModule.default || scraperModule;
-
+          // 读经计划和圣徒日历现在都使用静态数据，重新查询即可触发 Gist 获取
           if (!reading || reading.date !== today) {
-            if (typeof scraper.getBibleReadingPlanFromWebsite === 'function') {
-              const latestReading = await scraper.getBibleReadingPlanFromWebsite(today);
-              if (latestReading && typeof this.dbModule.saveBibleReadingPlans === 'function') {
-                await this.dbModule.saveBibleReadingPlans([latestReading]);
-                fetched = true;
-              }
-            }
+            reading = await this.dbModule.getBibleReadingPlan(today);
           }
 
           if (!calendar || calendar.date !== today) {
-            if (typeof scraper.getSaintCalendarFromWebsite === 'function') {
-              const latestCalendar = await scraper.getSaintCalendarFromWebsite(today);
-              if (latestCalendar && typeof this.dbModule.saveSaintCalendar === 'function') {
-                await this.dbModule.saveSaintCalendar([latestCalendar]);
-                fetched = true;
-              }
-            }
+            calendar = await this.dbModule.getSaintCalendar(today);
           }
 
-          if (fetched) {
-            console.log(`✅ 已成功获取并存储 ${today} 的数据`);
-            // 重新查询数据库
-            reading = await this.dbModule.getBibleReadingPlan(today);
-            calendar = await this.dbModule.getSaintCalendar(today);
+          if (reading && calendar) {
+            console.log(`✅ 已成功获取 ${today} 的数据`);
           } else {
-            console.error(`❌ 获取数据失败: scraper 函数不可用`);
+            console.warn(`⚠️ 部分数据获取失败: reading=${!!reading}, calendar=${!!calendar}`);
           }
         } catch (error) {
-          console.error(`❌ 触发数据获取失败:`, error.message);
+          console.error(`❌ 获取数据失败:`, error.message);
         }
       }
 

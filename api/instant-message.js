@@ -1,5 +1,6 @@
 import express from 'express';
 import { sendText } from './_lib/message-sender.js';
+import logger from '../backend/observability/logger/enhanced.js';
 
 const router = express.Router();
 
@@ -23,7 +24,7 @@ router.post('/send-instant-message', async (req, res) => {
       }
     }
 
-    console.log(`📤 API收到即时消息发送请求，目标: ${recipients.length}个接收者`);
+    logger.info(`API收到即时消息发送请求，目标: ${recipients.length}个接收者`);
 
     // 逐个发送消息到每个接收者（统一增强通道）
     const results = [];
@@ -35,13 +36,16 @@ router.post('/send-instant-message', async (req, res) => {
           success: true,
           result: result
         });
-        console.log(`✅ 消息已发送到: ${recipient}`);
+        logger.info(`消息已发送到: ${recipient}`);
       } catch (sendError) {
-        console.error(`❌ 发送到 ${recipient} 失败:`, sendError);
+        const status = sendError?.code === 'WHATSAPP_NOT_READY_FOR_SEND' ? 503 : 500;
+        logger.error(`发送到 ${recipient} 失败:`, { error: sendError.message, phase: sendError?.phase, status });
         results.push({
           recipient: recipient,
           success: false,
-          error: sendError.message
+          error: sendError.message,
+          phase: sendError?.phase,
+          status
         });
       }
     }
@@ -51,8 +55,9 @@ router.post('/send-instant-message', async (req, res) => {
     const successfulSends = results.filter(r => r.success);
 
     if (failedSends.length > 0) {
-      return res.status(207).json({
-        success: true, // 部分成功，所以返回true
+      const allNotReady = failedSends.every(item => item.status === 503);
+      return res.status(allNotReady ? 503 : 207).json({
+        success: !allNotReady,
         message: `消息发送完成，成功: ${successfulSends.length}, 失败: ${failedSends.length}`,
         results: results
       });
@@ -65,7 +70,7 @@ router.post('/send-instant-message', async (req, res) => {
     });
 
   } catch (error) {
-    console.error('发送即时消息失败:', error);
+    logger.error('发送即时消息失败:', { error: error.message });
     res.status(500).json({
       success: false,
       error: error.message

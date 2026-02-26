@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import logger from '../backend/observability/logger/enhanced.js';
 
 const configPath = path.join(process.cwd(), 'data', 'reading-report-config.json');
 const DEFAULT_KEYWORDS = [
@@ -71,7 +72,7 @@ export default async (req, res) => {
 
     return res.status(405).json({ error: '方法不允许' });
   } catch (error) {
-    console.error('API 错误:', error);
+    logger.error('API 错误:', { error: error.message });
     return res.status(500).json({ error: error.message });
   }
 };

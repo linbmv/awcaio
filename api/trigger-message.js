@@ -1,3 +1,5 @@
+import logger from '../backend/observability/logger/enhanced.js';
+
 // 身份验证 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
 function isAdmin(req) {
   const adminSecret = process.env.ADMIN_SECRET;
@@ -32,7 +34,7 @@ export default async (req, res) => {
 
     return res.json({ success: true, message: '消息已发送' });
   } catch (error) {
-    console.error('触发消息失败:', error);
+    logger.error('触发消息失败:', { error: error.message });
     return res.status(500).json({ error: error.message });
   }
 };

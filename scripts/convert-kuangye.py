@@ -33,10 +33,9 @@ def is_date_line(line):
     return bool(re.match(chinese_pattern, stripped)) or bool(re.match(arabic_pattern, stripped))
 
 def format_body_with_newline(body_text):
-    """在经文和正文之间添加空行"""
+    """仅保留经文和正文，经文和正文之间添加空行"""
     lines = body_text.split('\n')
     if len(lines) >= 2:
-        # 第一行是经文，后面是正文，在它们之间加空行
         return lines[0] + '\n\n' + '\n'.join(lines[1:])
     return body_text
 

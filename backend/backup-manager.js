@@ -15,8 +15,8 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const IMPORTANT_FILES = [
   'local-data.json',
   'checkin-records.json',
-  'reading-plans-2025.json',
-  'saint-calendar-2025.json',
+  'reading-plans.json',
+  'saint-calendar.json',
   'whatsapp-contacts.json',
   'scheduled-messages.json',
   'auto-checkin-config.json',

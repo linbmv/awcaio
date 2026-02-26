@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import path, { dirname } from 'path';
-import cron from 'node-cron';
+import { schedulerRegistry } from './backend/scheduler/registry.js';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { v4 as uuid } from 'uuid';
@@ -12,6 +12,9 @@ import { validateEnvOrExit } from './config/env-validator.js';
 import { validateBodyCollect, validators as v } from './backend/middleware/validation.js';
 import { buildLoginRateLimiter } from './backend/middleware/rate-limit.js';
 import configDefault from './config/default.js';
+import { ingestManualCheckinEvent } from './backend/domain/checkin/event-service.js';
+import { buildStatistics } from './backend/domain/reporting/statistics-service.js';
+import { buildUserLookupMap } from './api/_lib/user-mapping.js';
 
 // For compatibility with CommonJS-style path operations
 const __filename = fileURLToPath(import.meta.url);
@@ -46,7 +49,7 @@ const getDebugSchedulerModule = async () => {
   return debugModule.default;
 };
 const utilsModule = await getUtilsModule();
-const { generateStatisticsText, validateUser } = utilsModule;
+const { validateUser } = utilsModule;
 const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 const whatsappRoutes = await getWhatsAppRoutes();
 
@@ -59,6 +62,10 @@ import {
   scheduleConnectionWindows,
   disconnect as disconnectWhatsApp
 } from './backend/services/whatsapp/connection-enhanced.js';
+import {
+  scheduleDailyBroadcast,
+  scheduleAuthBackup
+} from './backend/services/whatsapp/tasks.js';
 
 // 导入统一认证中间件
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
@@ -342,12 +349,18 @@ app.delete('/api/users/:id', requireAdminAuth, async (req, res) => {
     }
 });
 
-// 获取统计信息
+// 获取统计信息（统一后端聚合口径）
 app.get('/api/statistics', requireAssistantAuth, async (req, res) => {
     try {
         const users = await dbModule.getUsers();
-        const statsText = generateStatisticsText(users);
-        res.json({ statistics: statsText });
+        const statistics = buildStatistics(users);
+        res.json({
+            statistics: statistics.text,
+            text: statistics.text,
+            summary: statistics.summary,
+            breakdown: statistics.breakdown,
+            generatedAt: statistics.generatedAt
+        });
     } catch (error) {
         res.status(500).json({ error: '获取统计信息失败' });
     }
@@ -427,7 +440,10 @@ app.post('/api/statistics-to-channel', requireAssistantAuth, async (req, res) =>
             const { sendText } = await import('./api/_lib/message-sender.js');
             await sendText(groupId, customStats);
         } else {
-            await whatsappService.generateAndSendStatistic(groupId, 'api-request');
+            const users = await dbModule.getUsers();
+            const statistics = buildStatistics(users);
+            const { sendText } = await import('./api/_lib/message-sender.js');
+            await sendText(groupId, statistics.text);
         }
 
         // 记录消息发送成功指标
@@ -442,7 +458,11 @@ app.post('/api/statistics-to-channel', requireAssistantAuth, async (req, res) =>
         console.error('发送统计信息失败:', error);
         // 记录消息发送失败指标
         whatsappMessagesSent.inc({ result: 'failure' });
-        res.status(500).json({ error: error.message });
+        const status = error?.code === 'WHATSAPP_NOT_READY_FOR_SEND' ? 503 : 500;
+        res.status(status).json({
+            error: error.message,
+            phase: error?.phase
+        });
     }
 });
 
@@ -635,135 +655,68 @@ async function runCronJob() {
     }
 }
 
-// 04:01 发送读经计划和圣徒日历到群组
-cron.schedule('1 4 * * *', async () => {
-    console.log('⏰ [04:01] 发送每日读经计划和圣徒日历...');
-    try {
-        // 使用增强连接管理确保连接
-        const service = await ensureConnected();
-        if (!service.isConnected()) {
-            console.log('WhatsApp 未连接，跳过发送');
-            return;
-        }
-
-        const now = new Date();
-        // 使用 Intl.DateTimeFormat 获取北京时区日期（更可靠）
-        const today = new Intl.DateTimeFormat('en-CA', {
-            timeZone: 'Asia/Shanghai',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit'
-        }).format(now);
-        const year = today.split('-')[0];
-
-        console.log(`📅 当前日期: ${today}, 年份: ${year}`);
-
-        let data = await dbModule.getBibleReadingPlan(today);
-        let calendar = await dbModule.getSaintCalendar(today);
-
-        // 日志记录数据获取状态
-        if (!data) {
-            console.log(`⚠️ 无法获取 ${today} 的读经计划（本地和 Gist 均无数据）`);
-        }
-
-        if (!calendar) {
-            console.log(`⚠️ 无法获取 ${today} 的圣徒日历（本地和 Gist 均无数据）`);
-        }
-
-        const groups = [
-            process.env.WHATSAPP_GROUP_1,
-            process.env.WHATSAPP_GROUP_2,
-            process.env.WHATSAPP_GROUP_3
-        ].filter(Boolean);
-
-        const planContent = data?.content?.replace('{YEAR}', year) || '';
-        const calendarContent = calendar?.content || '';
-
-        console.log(`📝 准备发送消息到 ${groups.length} 个群组`);
-
-        let messagesSent = 0;
-        let messagesFailed = 0;
-
-        for (const groupId of groups) {
-            try {
-                // 发送读经计划
-                if (planContent) {
-                    await service.sendMessage(groupId, planContent);
-                    console.log(`✅ 已发送读经计划到群组: ${groupId}`);
-                    messagesSent++;
-                    await new Promise(resolve => setTimeout(resolve, 2000)); // 等待2秒
-                }
-
-                // 发送圣徒日历
-                if (calendarContent) {
-                    await service.sendMessage(groupId, calendarContent);
-                    console.log(`✅ 已发送圣徒日历到群组: ${groupId}`);
-                    messagesSent++;
-                }
-            } catch (error) {
-                console.error(`发送到群组 ${groupId} 失败:`, error);
-                messagesFailed++;
-            }
-        }
-
-        // 记录消息发送指标
-        for (let i = 0; i < messagesSent; i++) {
-            whatsappMessagesSent.inc({ result: 'success' });
-        }
-        for (let i = 0; i < messagesFailed; i++) {
-            whatsappMessagesSent.inc({ result: 'failure' });
-        }
-
-        // 记录cron任务成功执行
-        cronJobCounter.inc({ job: 'daily-digest', status: 'success' });
-    } catch (error) {
-        console.error('发送失败:', error);
-        cronJobCounter.inc({ job: 'daily-digest', status: 'failure' });
-    }
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+// 04:01 发送读经计划和圣徒日历到群组（统一由 tasks 模块注册）
+scheduleDailyBroadcast({
+    db: dbModule,
+    groups: [
+        process.env.WHATSAPP_GROUP_1,
+        process.env.WHATSAPP_GROUP_2,
+        process.env.WHATSAPP_GROUP_3
+    ].filter(Boolean),
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    sendAt: '1 4 * * *'
+});
 
 // 04:05 重置用户状态
-cron.schedule('5 4 * * *', runCronJob, {
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai'
+schedulerRegistry.registerCron({
+    id: 'daily-reset',
+    name: '每日重置用户状态',
+    cronTime: '5 4 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    handler: runCronJob
 });
 console.log('定时任务已配置: 04:01 发送消息, 04:05 重置用户状态');
 
 // 每天凌晨00:15获取当日与明日的读经计划和当日的圣徒日历
-cron.schedule('15 0 * * *', async () => {
-    console.log('开始执行数据获取定时任务 at', new Date().toISOString());
-    try {
-        // 获取今天的数据
-        const today = new Date();
-        const todayDate = today.toISOString().split('T')[0];
-        console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
+schedulerRegistry.registerCron({
+    id: 'daily-content-fetch',
+    name: '每日内容预取',
+    cronTime: '15 0 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    handler: async () => {
+        console.log('开始执行数据获取定时任务 at', new Date().toISOString());
+        try {
+            // 获取今天的数据
+            const today = new Date();
+            const todayDate = today.toISOString().split('T')[0];
+            console.log(`开始获取今天(${todayDate})的读经计划和圣徒日历数据...`);
 
-        // 获取今天的读经计划数据（从本地或 Gist）
-        const readingPlanDataToday = await dbModule.getBibleReadingPlan(todayDate);
-        if (readingPlanDataToday) {
-            console.log(`今天(${todayDate})的读经计划数据获取完成`);
+            // 获取今天的读经计划数据（从本地或 Gist）
+            const readingPlanDataToday = await dbModule.getBibleReadingPlan(todayDate);
+            if (readingPlanDataToday) {
+                console.log(`今天(${todayDate})的读经计划数据获取完成`);
+            }
+
+            // 获取明天的读经计划数据
+            const tomorrow = new Date();
+            tomorrow.setDate(tomorrow.getDate() + 1);
+            const tomorrowDate = tomorrow.toISOString().split('T')[0];
+            console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
+
+            const readingPlanDataTomorrow = await dbModule.getBibleReadingPlan(tomorrowDate);
+            if (readingPlanDataTomorrow) {
+                console.log(`明天(${tomorrowDate})的读经计划数据获取完成`);
+            }
+
+            // 获取今天的圣徒日历数据（从本地或 Gist）
+            const saintCalendarDataToday = await dbModule.getSaintCalendar(todayDate);
+            if (saintCalendarDataToday) {
+                console.log(`今天(${todayDate})的圣徒日历数据获取完成`);
+            }
+        } catch (error) {
+            console.error('数据获取定时任务执行失败:', error);
         }
-
-        // 获取明天的读经计划数据
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const tomorrowDate = tomorrow.toISOString().split('T')[0];
-        console.log(`开始获取明天(${tomorrowDate})的读经计划数据...`);
-
-        const readingPlanDataTomorrow = await dbModule.getBibleReadingPlan(tomorrowDate);
-        if (readingPlanDataTomorrow) {
-            console.log(`明天(${tomorrowDate})的读经计划数据获取完成`);
-        }
-
-        // 获取今天的圣徒日历数据（从本地或 Gist）
-        const saintCalendarDataToday = await dbModule.getSaintCalendar(todayDate);
-        if (saintCalendarDataToday) {
-            console.log(`今天(${todayDate})的圣徒日历数据获取完成`);
-        }
-    } catch (error) {
-        console.error('数据获取定时任务执行失败:', error);
     }
-}, {
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai'
 });
 console.log('Local data fetch cron job scheduled for 00:15 daily (00:15)');
 
@@ -786,16 +739,12 @@ console.log('  - 22:20-23:10 (50分钟)');
 // 启动时立即连接（生成二维码供扫码）
 ensureConnected().catch(err => console.error('WhatsApp 启动连接失败:', err.message));
 
-// 每天 02:00 备份认证文件
-cron.schedule('0 2 * * *', async () => {
-    console.log('⏰ [02:00] 备份 WhatsApp 认证文件...');
-    const { exec } = await import('child_process');
-    const scriptPath = path.join(__dirname, 'scripts', 'backup-whatsapp-auth.js');
-    exec(`node "${scriptPath}"`, (error, stdout, stderr) => {
-        if (error) console.error('备份失败:', error);
-        else console.log(stdout);
-    });
-}, { timezone: process.env.TIMEZONE || 'Asia/Shanghai' });
+// 每天 02:00 备份认证文件（统一由 tasks 模块注册）
+scheduleAuthBackup({
+    command: `node "${path.join(__dirname, 'scripts', 'backup-whatsapp-auth.js')}"`,
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    cronTime: '0 2 * * *'
+});
 console.log('WhatsApp 认证文件每日备份任务已配置 (02:00)');
 
 // Test endpoint to manually trigger cron job for testing
@@ -813,19 +762,14 @@ app.post('/api/test-cron', requireAdminAuth, async (req, res) => {
 app.post('/api/audit-checkins', requireAdminAuth, async (req, res) => {
     try {
         const { days = 7, autoFix = false } = req.body;
-        const { extractCheckinEvents, normalizeJid } = await import('./backend/checkin-detector.js');
+        const { extractCheckinEvents } = await import('./backend/checkin-detector.js');
 
         // 获取 WhatsApp 消息记录
         const whatsappMessages = await dbModule.getWhatsAppMessages();
 
         // 获取所有用户并构建映射
         const users = await dbModule.getUsers();
-        const userMap = new Map();
-        users.forEach(u => {
-            if (u.whatsapp_contact_id) {
-                userMap.set(normalizeJid(u.whatsapp_contact_id), u);
-            }
-        });
+        const userMap = buildUserLookupMap(users);
 
         // 获取所有打卡记录并构建索引
         const endDate = new Date();
@@ -1025,19 +969,51 @@ app.get('/api/user-reading-status', requireAdminAuth, async (req, res) => {
 
 app.post('/api/user-reading-status', requireAdminAuth, async (req, res) => {
     try {
-        const { date } = req.body;
+        const { date, days = 1 } = req.body;
         const userId = req.headers['user-id']; // 从请求头获取用户ID
 
         if (!userId || !date) {
             return res.status(400).json({ error: '缺少用户ID或日期参数' });
         }
 
-        const status = await dbModule.updateUserReadingStatus(userId, date, {
+        const user = await dbModule.getUserById(userId);
+        if (!user) {
+            return res.status(404).json({ error: '用户不存在' });
+        }
+
+        const config = await dbModule.getConfig();
+        const event = {
+            days,
+            date,
+            source: 'manual',
+            timestamp: Date.now()
+        };
+
+        const ingestResult = await ingestManualCheckinEvent({
+            db: dbModule,
+            user,
+            event,
+            config
+        });
+
+        const readingStatus = await dbModule.updateUserReadingStatus(userId, date, {
             is_read: true,
             read_time: new Date().toISOString()
         });
 
-        res.status(200).json(status);
+        const updatedUser = await dbModule.getUserById(userId);
+
+        res.status(200).json({
+            ...readingStatus,
+            source: 'manual',
+            userState: {
+                id: updatedUser?.id,
+                isRead: updatedUser?.isRead,
+                unreadDays: updatedUser?.unreadDays,
+                frozen: updatedUser?.frozen
+            },
+            ingest: ingestResult
+        });
     } catch (error) {
         console.error('更新用户读经状态失败:', error);
         res.status(500).json({ error: '服务器错误' });
@@ -1225,8 +1201,7 @@ async function initializeComponents() {
 
   await runCritical('autoCheckinService', async () => {
     const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;
-    const service = await initWhatsAppService();
-    const autoCheckinService = new AutoCheckinService(dbModule, service);
+    const autoCheckinService = new AutoCheckinService(dbModule, initWhatsAppService);
     await autoCheckinService.start();
     global.autoCheckinService = autoCheckinService;
     console.log('??????????');

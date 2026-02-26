@@ -1,5 +1,7 @@
 // 统一打卡检测引擎
 // 提供统一的消息解析、用户解析与保存逻辑，供实时/批量/手动检测复用
+import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
+import { normalizeJid } from '../api/_lib/user-mapping.js';
 
 // 中文数字映射
 const CN_NUM_MAP = {
@@ -62,17 +64,6 @@ function toISODate(msOrDateLike) {
   const ms = normalizeTimestamp(msOrDateLike);
   const date = ms !== null ? new Date(ms) : new Date(msOrDateLike);
   return date.toISOString().split('T')[0];
-}
-
-/**
- * 标准化WhatsApp JID
- */
-function normalizeJid(input) {
-  if (!input) return null;
-  const value = String(input).trim();
-  if (value.includes('@')) return value;
-  const digits = value.replace(/\D/g, '');
-  return digits ? `${digits}@s.whatsapp.net` : null;
 }
 
 /**
@@ -303,41 +294,22 @@ async function detectAndSave(messageObj, config, db, userMap) {
     const allResults = [];
 
     for (const event of events) {
-      await db.saveCheckinRecord({
-        userId: event.user?.id || null,
-        userName: event.user?.name || event.senderName || event.parsedUserName || event.senderJid || null,
-        whatsappId: event.senderJid,
-        chatId: event.chatId,
-        date: event.date,
-        messageId: event.messageId,
-        content: event.line,
-        days: event.days,
-        timestamp: event.timestamp,
-        autoDetected: true,
-        source: event.mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto'
+      const ingestResult = await ingestWhatsAppCheckinEvent({
+        db,
+        event,
+        config
       });
 
-      if (event.user) {
-        const user = await db.getUserById(event.user.id);
-        // 冻结用户打卡后解除冻结并标记为已读
-        if (user.frozen) {
-          console.log(`[解冻] 用户 ${user.name} 打卡后解除冻结`);
-          await db.updateUser(event.user.id, {
-            frozen: false,
-            unreadDays: 0,
-            isRead: true
-          });
-        } else {
-          const newUnreadDays = Math.max(0, user.unreadDays - event.days);
-          await db.updateUser(event.user.id, {
-            unreadDays: newUnreadDays,
-            isRead: newUnreadDays === 0
-          });
-        }
+      if (ingestResult.success) {
+        totalSaved++;
       }
 
-      totalSaved++;
-      allResults.push({ date: event.date, line: event.line, saved: true });
+      allResults.push({
+        date: event.date,
+        line: event.line,
+        saved: Boolean(ingestResult.success),
+        userUpdated: Boolean(ingestResult.userUpdated)
+      });
     }
 
     return {

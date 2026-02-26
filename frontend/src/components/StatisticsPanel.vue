@@ -3,7 +3,8 @@
 </template>
 
 <script setup>
-import { computed, watch, onMounted } from 'vue'
+import { watch, onMounted } from 'vue'
+import apiService from '../services/api'
 
 const props = defineProps({
   users: {
@@ -14,43 +15,38 @@ const props = defineProps({
 
 const emit = defineEmits(['update-statistics'])
 
-// 计算统计信息
-const computedStatistics = computed(() => {
-  let stats = ''
+let refreshTimer = null
 
-  // 今日未读
-  const todayUnread = props.users
-    .filter(u => !u.isRead && !u.frozen && u.unreadDays === 1)
-    .map(u => `@${u.name}`)
-    .join(' ')
-
-  if (todayUnread) stats += `${todayUnread}\n今日未读\n\n`
-
-  // 多日未读
-  for (let days = 2; days <= 7; days++) {
-    const daysUnread = props.users
-      .filter(u => !u.isRead && !u.frozen && u.unreadDays === days)
-      .map(u => `@${u.name}`)
-      .join(' ')
-
-    if (daysUnread) stats += `${daysUnread}\n${days}日未读\n\n`
+function scheduleRefresh(delay = 300) {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer)
   }
+  refreshTimer = setTimeout(() => {
+    refreshStatistics()
+  }, delay)
+}
 
-  return stats
-})
+async function refreshStatistics() {
+  try {
+    const response = await apiService.getStatistics()
+    const payload = response?.data || {}
+    emit('update-statistics', payload.text || payload.statistics || '')
+  } catch (error) {
+    console.error('获取后端统计失败:', error)
+    emit('update-statistics', '')
+  }
+}
 
-// 监听用户变化，更新统计
 watch(
   () => props.users,
   () => {
-    emit('update-statistics', computedStatistics.value)
+    scheduleRefresh()
   },
-  { deep: true, immediate: true }
+  { deep: true }
 )
 
-// 组件挂载时发送初始统计
-onMounted(() => {
-  emit('update-statistics', computedStatistics.value)
+onMounted(async () => {
+  await refreshStatistics()
 })
 </script>
 

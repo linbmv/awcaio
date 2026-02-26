@@ -46,6 +46,18 @@ function computeBackoffMs(attempt) {
 }
 
 const handleConnectionUpdate = async (update) => {
+  if (update.connection === 'connecting') {
+    updateState({
+      phase: update.qr ? 'qr_ready' : 'connecting',
+      since: Date.now(),
+      lastError: null
+    });
+  }
+
+  if (update.qr) {
+    updateState({ phase: 'qr_ready', since: Date.now(), lastError: null });
+  }
+
   if (update.connection === 'close') {
     const error = update.lastDisconnect?.error;
     const reason = error?.message;
@@ -61,7 +73,7 @@ const handleConnectionUpdate = async (update) => {
       return;
     }
 
-    updateState({ status: 'disconnected', since: Date.now(), lastError: reason });
+    updateState({ phase: 'disconnected', since: Date.now(), lastError: reason });
 
     if (NON_RETRYABLE_CODES.has(statusCode)) {
       disconnectRetryAbortId++;
@@ -93,7 +105,8 @@ const handleConnectionUpdate = async (update) => {
 
         try {
           await service.connect();
-          // connection.update 'open' 会触发 onConnected()
+          attachServiceHandlers(service);
+          syncPhaseFromService(service, { reconnectAttempts: attempt });
           logger.info('[WhatsApp] 断线重试成功');
           return;
         } catch (err) {
@@ -136,14 +149,37 @@ const handleConnectionUpdate = async (update) => {
 
 const connectionState = {
   status: 'disconnected', // 'connecting' | 'connected' | 'disconnected'
+  phase: 'disconnected', // 'disconnected' | 'connecting' | 'qr_ready' | 'ready_for_send'
   since: null,
   lastHeartbeat: null,
   reconnectAttempts: 0,
   lastError: null
 };
 
+const phaseToStatus = (phase) => {
+  if (phase === 'ready_for_send') return 'connected';
+  if (phase === 'disconnected') return 'disconnected';
+  return 'connecting';
+};
+
+const statusToPhase = (status) => {
+  if (status === 'connected') return 'ready_for_send';
+  if (status === 'disconnected') return 'disconnected';
+  return 'connecting';
+};
+
 const updateState = (partial) => {
-  Object.assign(connectionState, partial);
+  const normalized = { ...partial };
+
+  if (Object.prototype.hasOwnProperty.call(normalized, 'phase') && !Object.prototype.hasOwnProperty.call(normalized, 'status')) {
+    normalized.status = phaseToStatus(normalized.phase);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(normalized, 'status') && !Object.prototype.hasOwnProperty.call(normalized, 'phase')) {
+    normalized.phase = statusToPhase(normalized.status);
+  }
+
+  Object.assign(connectionState, normalized);
   statusEmitter.emit('status', { ...connectionState });
 };
 
@@ -185,12 +221,38 @@ export async function getService() {
   return serviceInstance;
 }
 
+function syncPhaseFromService(service, { reconnectAttempts } = {}) {
+  if (!service) return;
+
+  const serviceState = typeof service.getConnectionStatus === 'function'
+    ? service.getConnectionStatus()
+    : null;
+
+  const phase = serviceState?.phase
+    || (service.isConnected?.()
+      ? 'ready_for_send'
+      : (service.getQRCode?.() ? 'qr_ready' : 'connecting'));
+
+  if (phase === 'ready_for_send') {
+    onConnected();
+    return;
+  }
+
+  updateState({
+    phase,
+    since: Date.now(),
+    reconnectAttempts: typeof reconnectAttempts === 'number' ? reconnectAttempts : connectionState.reconnectAttempts,
+    lastError: null
+  });
+}
+
 function patchServiceConnect(service) {
   if (service.__connectionEnhancedPatched) return;
   const originalConnect = service.connect.bind(service);
   service.connect = async (...args) => {
     const result = await originalConnect(...args);
     attachServiceHandlers(service);
+    syncPhaseFromService(service);
     return result;
   };
   service.__connectionEnhancedPatched = true;
@@ -277,13 +339,14 @@ async function connectWithRetry(service) {
   let attempt = 0;
   let delay = 1000;
 
-  updateState({ status: 'connecting', since: Date.now(), reconnectAttempts: attempt });
+  updateState({ phase: 'connecting', since: Date.now(), reconnectAttempts: attempt });
 
   while (attempt < MAX_RETRY_ATTEMPTS) {
     try {
       logger.info('[WhatsApp] Attempting to connect', { attempt: attempt + 1 });
       await service.connect();
-      onConnected();
+      attachServiceHandlers(service);
+      syncPhaseFromService(service, { reconnectAttempts: attempt });
       reconnecting = false;
       return service;
     } catch (err) {
@@ -294,7 +357,7 @@ async function connectWithRetry(service) {
       logger.error('[WhatsApp] Connect failed', { attempt, error: err.message });
       if (NON_RETRYABLE_CODES.has(getStatusCode(err))) {
         reconnecting = false;
-        updateState({ status: 'disconnected', lastError: err.message });
+        updateState({ phase: 'disconnected', lastError: err.message });
         await sendAlert({
           title: 'WhatsApp 连接已终止',
           message: err.message || `连接失败，请重新扫码登录`,
@@ -309,7 +372,7 @@ async function connectWithRetry(service) {
 
   reconnecting = false;
   const error = new Error('WhatsApp connection failed after retries');
-  updateState({ status: 'disconnected', lastError: error.message });
+  updateState({ phase: 'disconnected', lastError: error.message });
   await sendAlert({
     title: 'WhatsApp 连接失败',
     message: error.message,
@@ -320,7 +383,7 @@ async function connectWithRetry(service) {
 }
 
 function onConnected() {
-  updateState({ status: 'connected', since: Date.now(), reconnectAttempts: 0, lastError: null });
+  updateState({ phase: 'ready_for_send', since: Date.now(), reconnectAttempts: 0, lastError: null });
   incrementCounter('whatsapp_connection_success_total');
   resetHeartbeat();
 }
@@ -340,7 +403,7 @@ export async function disconnect() {
     // 无 socket 时不会有 close 事件，确保标志被重置
     if (!serviceInstance.sock) intentionalDisconnect = false;
     if (autoDisconnectTimer) { clearTimeout(autoDisconnectTimer); autoDisconnectTimer = null; }
-    updateState({ status: 'disconnected', since: Date.now() });
+    updateState({ phase: 'disconnected', since: Date.now() });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
   }
 }
@@ -375,7 +438,12 @@ export function scheduleConnectionWindows(windows = [], timezone = 'Asia/Shangha
 
 // 状态查询
 export function getConnectionStatus() {
-  return { ...connectionState };
+  return {
+    ...connectionState,
+    connected: connectionState.phase === 'ready_for_send',
+    qrReady: connectionState.phase === 'qr_ready',
+    isConnecting: connectionState.phase === 'connecting' || connectionState.phase === 'qr_ready'
+  };
 }
 
 // 监听状态变化

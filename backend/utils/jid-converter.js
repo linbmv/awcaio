@@ -1,5 +1,6 @@
 // backend/utils/jid-converter.js
 // WhatsApp JID 格式转换工具
+import { normalizeJid as sharedNormalizeJid } from '../../api/_lib/user-mapping.js';
 
 /**
  * 将电话号码转换为 @s.whatsapp.net 格式
@@ -7,16 +8,7 @@
  * @returns {string} - JID 格式
  */
 export function phoneToJid(phone) {
-  if (!phone) return null;
-
-  // 如果已经是 JID 格式，直接返回
-  if (phone.includes('@')) return phone;
-
-  // 提取纯数字
-  const digits = phone.replace(/\D/g, '');
-  if (!digits) return null;
-
-  return `${digits}@s.whatsapp.net`;
+  return sharedNormalizeJid(phone);
 }
 
 /**
@@ -69,15 +61,7 @@ export function lidToPhoneJid(lid, contactMap) {
  * @returns {string} - 规范化后的 JID
  */
 export function normalizeJid(jid) {
-  if (!jid) return null;
-
-  // 如果是纯数字，转换为 @s.whatsapp.net 格式
-  if (/^\d+$/.test(jid)) {
-    return `${jid}@s.whatsapp.net`;
-  }
-
-  // 已经是 JID 格式，直接返回
-  return jid;
+  return sharedNormalizeJid(jid);
 }
 
 /**

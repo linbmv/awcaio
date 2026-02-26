@@ -3,6 +3,7 @@
 import express from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../backend/middleware/auth.js';
 import { readJSON, writeJSON } from '../backend/data-store.js';
+import logger from '../backend/observability/logger/enhanced.js';
 
 const router = express.Router();
 
@@ -24,7 +25,7 @@ router.get('/', requireAssistantAuth, async (req, res) => {
     const config = await loadConfig();
     res.json(config);
   } catch (error) {
-    console.error('API 错误:', error);
+    logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -74,7 +75,7 @@ router.put('/', requireAdminAuth, async (req, res) => {
 
     res.json({ success: true, message: config.messages[index] });
   } catch (error) {
-    console.error('API 错误:', error);
+    logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -141,7 +142,7 @@ router.post('/', requireAdminAuth, async (req, res) => {
 
     return res.json({ success: true, message: newMessage });
   } catch (error) {
-    console.error('API 错误:', error);
+    logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });
@@ -170,7 +171,7 @@ router.delete('/', requireAdminAuth, async (req, res) => {
 
     res.json({ success: true });
   } catch (error) {
-    console.error('API 错误:', error);
+    logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
   }
 });

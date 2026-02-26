@@ -49,6 +49,12 @@ export const cronJobCounter = new client.Counter({
   labelNames: ['job', 'status'] // success / failure
 });
 
+export const cronJobLastSuccessTimestamp = new client.Gauge({
+  name: 'cron_job_last_success_timestamp',
+  help: 'Cron 任务最后一次成功执行的时间戳（Unix 秒）',
+  labelNames: ['job']
+});
+
 // WhatsApp 连接相关指标
 export const whatsappHeartbeatSuccess = new client.Counter({
   name: 'whatsapp_heartbeat_success_total',
@@ -103,6 +109,7 @@ export function registerMetric(metric) {
   dbOperationsCounter,
   businessUserGauge,
   cronJobCounter,
+  cronJobLastSuccessTimestamp,
   whatsappHeartbeatSuccess,
   whatsappHeartbeatFailure,
   whatsappConnectionClosed,

@@ -4,6 +4,8 @@
 
 // 直接使用增强服务的连接
 import enhancedWhatsAppService from './whatsapp-enhanced.js';
+import logger from '../backend/observability/logger/enhanced.js';
+import { formatPhoneNumber } from './_lib/user-mapping.js';
 
 class WhatsAppShortService {
     // 编码处理函数：确保UTF-8编码正确（针对Windows环境）
@@ -19,11 +21,11 @@ class WhatsAppShortService {
 
     // 发送消息（复用增强服务的连接）
     async sendMessage(recipient, message, maxRetries = 3, timeoutMs = 60000) {
-        console.log(`📤 开始发送消息到: ${recipient}`);
-        console.log(`📝 消息内容: ${this.ensureUtf8(message).substring(0, 50)}...`);
+        logger.info(`开始发送消息到: ${recipient}`);
+        logger.debug(`消息内容: ${this.ensureUtf8(message).substring(0, 50)}...`);
 
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            console.log(`🔄 尝试 ${attempt}/${maxRetries}`);
+            logger.debug(`尝试 ${attempt}/${maxRetries}`);
 
             try {
                 // 检查增强服务连接是否可用
@@ -33,15 +35,15 @@ class WhatsAppShortService {
 
                 // 使用增强服务发送消息（但不启用复杂的重试逻辑）
                 const result = await this.sendWithEnhancedService(recipient, message, timeoutMs);
-                console.log('✅ 消息发送成功:', result?.key?.id);
+                logger.info('消息发送成功:', { messageId: result?.key?.id });
                 return result;
             } catch (error) {
-                console.error(`❌ 尝试 ${attempt} 失败:`, error.message);
+                logger.error(`尝试 ${attempt} 失败:`, { error: error.message });
 
                 // 判断是否应该重试
                 const shouldRetry = this.shouldRetryError(error) && attempt < maxRetries;
                 if (shouldRetry) {
-                    console.log('⏳ 等待 2 秒后重试...');
+                    logger.debug('等待 2 秒后重试...');
                     await this.delay(2000);
                 } else {
                     throw error;
@@ -76,7 +78,7 @@ class WhatsAppShortService {
                 // 如果有提及的用户，添加到消息选项中
                 if (mentionedJids && mentionedJids.length > 0) {
                     messageOptions.mentions = mentionedJids;
-                    console.log(`📝 准备提及 ${mentionedJids.length} 个用户:`, mentionedJids);
+                    logger.debug(`准备提及 ${mentionedJids.length} 个用户:`, { mentionedJids });
                 }
 
                 const result = await enhancedWhatsAppService.sock.sendMessage(formattedNumber, messageOptions);
@@ -108,7 +110,7 @@ class WhatsAppShortService {
 
             return { text, mentionedJids };
         } catch (error) {
-            console.error('处理mentions失败:', error);
+            logger.error('处理mentions失败:', { error: error.message });
             // 如果处理mentions失败，返回原始文本和空的mentions数组
             return { text, mentionedJids: [] };
         }
@@ -126,10 +128,7 @@ class WhatsAppShortService {
 
     // 格式化电话号码
     formatNumber(number) {
-        if (number.includes('@')) return number;
-        if (number.includes('g.us')) return number;
-        if (/^\d+$/.test(number)) return `${number}@s.whatsapp.net`;
-        return number;
+        return formatPhoneNumber(number);
     }
 
     // 延迟函数
