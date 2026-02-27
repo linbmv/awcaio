@@ -197,7 +197,7 @@ schedulerRegistry.registerCron({
 scheduleConnectionWindows([
     { connectAt: '50 3 * * *', disconnectAt: '30 4 * * *' },
     { connectAt: '50 9 * * *', disconnectAt: '20 10 * * *' },
-    { connectAt: '30 22 * * *', disconnectAt: '59 23 * * *' }
+    { connectAt: '30 22 * * *', disconnectAt: '30 23 * * *' }
 ], process.env.TIMEZONE || 'Asia/Shanghai');
 
 ensureConnected().catch(err => console.error('WhatsApp 启动连接失败:', err.message));

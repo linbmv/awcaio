@@ -85,8 +85,8 @@ const handleConnectionUpdate = async (update) => {
       return;
     }
 
-    // 可重试断线：后台指数退避重试，不通知用户
-    if (disconnectRetryPromise) return; // 已有重试在进行
+    // 可重试断线：后台指数退避重试
+    if (disconnectRetryPromise) return;
     const abortId = ++disconnectRetryAbortId;
 
     const service = serviceInstance;
@@ -96,6 +96,15 @@ const handleConnectionUpdate = async (update) => {
       for (let attempt = 1; attempt <= MAX_DISCONNECT_RETRIES; attempt++) {
         const delayMs = Math.min(computeBackoffMs(attempt - 1), MAX_BACKOFF_MS);
         logger.info(`[WhatsApp] 断线重试 ${attempt}/${MAX_DISCONNECT_RETRIES}，等待 ${delayMs}ms`);
+
+        if (attempt === 1) {
+          await sendAlert({
+            title: 'WhatsApp 连接断开',
+            message: `检测到连接断开，正在尝试重连（${attempt}/${MAX_DISCONNECT_RETRIES}）`,
+            severity: 'warning',
+          });
+        }
+
         await sleep(delayMs);
 
         if (disconnectRetryAbortId !== abortId) {
@@ -108,6 +117,11 @@ const handleConnectionUpdate = async (update) => {
           attachServiceHandlers(service);
           syncPhaseFromService(service, { reconnectAttempts: attempt });
           logger.info('[WhatsApp] 断线重试成功');
+          await sendAlert({
+            title: 'WhatsApp 重连成功',
+            message: `第 ${attempt} 次重试成功，连接已恢复`,
+            severity: 'info',
+          });
           return;
         } catch (err) {
           const errCode = getStatusCode(err);
@@ -134,7 +148,6 @@ const handleConnectionUpdate = async (update) => {
       });
     })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }))
       .finally(() => {
-        // 仅当此次重试仍是最新一次时才清空（防止覆盖新启动的重试）
         if (disconnectRetryAbortId === abortId) disconnectRetryPromise = null;
       });
   }
@@ -302,31 +315,12 @@ export async function injectDependencies(deps = {}) {
 /**
  * 确保连接（可传入强制重连 flag）
  */
-let autoDisconnectTimer = null;
-
 export async function ensureConnected(force = false) {
   const service = await getService();
   attachServiceHandlers(service);
 
   if (!service.isConnected() || force) {
     await connectWithRetry(service);
-
-    // 清除旧的自动断开定时器
-    if (autoDisconnectTimer) {
-      clearTimeout(autoDisconnectTimer);
-    }
-
-    // 15分钟后自动断开
-    autoDisconnectTimer = setTimeout(async () => {
-      try {
-        if (service.isConnected()) {
-          console.log('⏰ 15分钟连接窗口结束，自动断开');
-          await disconnect();
-        }
-      } catch (error) {
-        console.error('❌ 自动断开失败:', error);
-      }
-    }, 15 * 60 * 1000);
   }
 
   return service;
@@ -397,12 +391,10 @@ export async function disconnect() {
   try {
     await serviceInstance.sock?.end();
   } catch (err) {
-    intentionalDisconnect = false; // 若 end() 抛出，重置标志避免下次 close 被静默
+    intentionalDisconnect = false;
     throw err;
   } finally {
-    // 无 socket 时不会有 close 事件，确保标志被重置
     if (!serviceInstance.sock) intentionalDisconnect = false;
-    if (autoDisconnectTimer) { clearTimeout(autoDisconnectTimer); autoDisconnectTimer = null; }
     updateState({ phase: 'disconnected', since: Date.now() });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
   }

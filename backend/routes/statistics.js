@@ -38,8 +38,15 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
 
             const { ensureConnected } = await import('../../backend/services/whatsapp/connection-enhanced.js');
             const whatsappService = await ensureConnected();
+
             if (!whatsappService.isConnected()) {
                 return res.status(503).json({ error: 'WhatsApp 服务未连接，请稍后重试' });
+            }
+
+            await new Promise(resolve => setTimeout(resolve, 2000));
+
+            if (!whatsappService.isConnected()) {
+                return res.status(503).json({ error: 'WhatsApp 连接未就绪，请稍后重试' });
             }
 
             const { sendText } = await import('../../api/_lib/message-sender.js');
