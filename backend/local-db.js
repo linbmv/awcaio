@@ -4,6 +4,7 @@ import path from 'path';
 import fsSync from 'fs';
 import fetch from 'node-fetch';
 import { fileURLToPath } from 'url';
+import { readJSON, writeJSON } from './data-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,12 +36,12 @@ async function fetchTextWithRetry(url, retries = 3, delay = 1000) {
 }
 
 
-// 数据文件路径
-const DATA_FILE = path.join(__dirname, '..', 'data', 'local-data.json');
-const CHECKINS_FILE = path.join(__dirname, '..', 'data', 'checkin-records.json');
+// 数据文件路径（支持 DATA_DIR 环境变量覆盖，便于测试隔离）
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+const DATA_FILE = path.join(DATA_DIR, 'local-data.json');
+const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
 
 // 确保数据目录存在
-const DATA_DIR = path.join(__dirname, '..', 'data');
 if (!fsSync.existsSync(DATA_DIR)) {
   fsSync.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -68,9 +69,7 @@ async function readCheckinRecords() {
 }
 
 async function writeCheckinRecords(records) {
-  const tempFile = CHECKINS_FILE + '.tmp';
-  await fs.writeFile(tempFile, JSON.stringify(records, null, 2), 'utf-8');
-  await fs.rename(tempFile, CHECKINS_FILE);
+  await writeJSON(CHECKINS_FILE, records);
 }
 
 // 读取数据的辅助函数
@@ -89,13 +88,7 @@ async function readData() {
 
 // 写入数据的辅助函数
 async function writeData(users, config) {
-  try {
-    const data = { users, config };
-    await fs.writeFile(DATA_FILE, JSON.stringify(data, null, 2), 'utf8');
-  } catch (error) {
-    console.error('写入数据失败:', error);
-    throw error;
-  }
+  await writeJSON(DATA_FILE, { users, config });
 }
 
 /**
@@ -455,7 +448,7 @@ const db = {
               source: 'gist-sync'
             }
           };
-          await fs.writeFile(localDataPath, JSON.stringify(payload, null, 2), 'utf-8');
+          await writeJSON(localDataPath, payload);
           console.log('✅ 圣徒日历已保存到本地文件');
         }
       } catch (error) {
@@ -470,7 +463,7 @@ const db = {
 
   async saveBibleReadingPlans(plans = []) {
     try {
-      const filePath = path.join(__dirname, '..', 'data', 'reading-plans.json');
+      const filePath = path.join(DATA_DIR, 'reading-plans.json');
       await fs.mkdir(path.dirname(filePath), { recursive: true });
 
       let existing = { data: [] };
@@ -493,7 +486,7 @@ const db = {
           updated_at: new Date().toISOString(),
           source: 'api-import'
         };
-        await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
+        await writeJSON(filePath, existing);
       }
 
       return { added: toAdd.length, total: existing.data.length };
@@ -505,7 +498,7 @@ const db = {
 
   async saveSaintCalendar(items = []) {
     try {
-      const filePath = path.join(__dirname, '..', 'data', 'saint-calendar.json');
+      const filePath = path.join(DATA_DIR, 'saint-calendar.json');
       await fs.mkdir(path.dirname(filePath), { recursive: true });
 
       let existing = { data: [] };
@@ -528,7 +521,7 @@ const db = {
           updated_at: new Date().toISOString(),
           source: 'api-import'
         };
-        await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
+        await writeJSON(filePath, existing);
       }
 
       return { added: toAdd.length, total: existing.data.length };
@@ -541,11 +534,9 @@ const db = {
   // 更新用户读经状态（不递减 unreadDays，递减由调用方统一处理）
   async updateUserReadingStatus(userId, date, status) {
     try {
-      // 简化实现：将状态保存到内存或本地存储
-      // 替换冒号为下划线以避免Windows文件系统问题
-      const key = `reading-status_${userId}_${date}`;
+      const safeDate = String(date).replace(/[:/\\*?"<>|]/g, '_');
+      const key = `reading-status_${userId}_${safeDate}`;
       await this._writeToFile(key, JSON.stringify(status));
-
       return status;
     } catch (error) {
       console.error('更新用户读经状态失败:', error);
@@ -558,7 +549,8 @@ const db = {
     try {
       // 简化实现：从内存或本地存储读取状态
       // 替换冒号为下划线以避免Windows文件系统问题
-      const key = `reading-status_${userId}_${date}`;
+      const safeDate = String(date).replace(/[:/\\*?"<>|]/g, '_');
+      const key = `reading-status_${userId}_${safeDate}`;
       try {
         const content = await this._readFromFile(key);
         return content ? JSON.parse(content) : null;
@@ -574,13 +566,11 @@ const db = {
 
   async _writeToFile(key, content) {
     try {
-      const dataDir = path.join(__dirname, '..', 'data');
-      if (!fsSync.existsSync(dataDir)) {
-        fsSync.mkdirSync(dataDir, { recursive: true });
+      if (!fsSync.existsSync(DATA_DIR)) {
+        fsSync.mkdirSync(DATA_DIR, { recursive: true });
       }
-      const filePath = path.join(dataDir, `${key}.json`);
-      await fs.writeFile(filePath, content, 'utf8');
-      console.log('文件写入成功:', filePath);
+      const filePath = path.join(DATA_DIR, `${key}.json`);
+      await writeJSON(filePath, JSON.parse(content));
       return true;
     } catch (error) {
       console.error('写入文件失败:', error);
@@ -590,11 +580,10 @@ const db = {
 
   async _readFromFile(key) {
     try {
-      const dataDir = path.join(__dirname, '..', 'data');
-      if (!fsSync.existsSync(dataDir)) {
+      if (!fsSync.existsSync(DATA_DIR)) {
         return null;
       }
-      const filePath = path.join(dataDir, `${key}.json`);
+      const filePath = path.join(DATA_DIR, `${key}.json`);
       const content = await fs.readFile(filePath, 'utf8');
       return content;
     } catch (error) {
@@ -608,7 +597,7 @@ const db = {
   // 保存WhatsApp消息
   async saveWhatsAppMessage(message) {
     try {
-      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
       let messages = [];
 
       if (fsSync.existsSync(messagesFile)) {
@@ -626,7 +615,7 @@ const db = {
         raw: message.raw || null
       });
 
-      await fs.writeFile(messagesFile, JSON.stringify(messages, null, 2), 'utf-8');
+      await writeJSON(messagesFile, messages);
       return { success: true, messageId: message.id };
     } catch (error) {
       console.error('保存WhatsApp消息失败:', error);
@@ -637,7 +626,7 @@ const db = {
   // 批量保存WhatsApp消息
   async saveWhatsAppMessages(messages) {
     try {
-      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
       let existingMessages = [];
 
       if (fsSync.existsSync(messagesFile)) {
@@ -659,7 +648,7 @@ const db = {
           raw: m.raw || null
         })));
 
-        await fs.writeFile(messagesFile, JSON.stringify(existingMessages, null, 2), 'utf-8');
+        await writeJSON(messagesFile, existingMessages);
       }
 
       return { success: true, saved: newMessages.length, total: existingMessages.length };
@@ -672,7 +661,7 @@ const db = {
   // 获取WhatsApp消息
   async getWhatsAppMessages(filters = {}) {
     try {
-      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
 
       if (!fsSync.existsSync(messagesFile)) {
         return [];
@@ -745,7 +734,7 @@ const db = {
   // 清理24小时外的消息
   async cleanupOldMessages() {
     try {
-      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
 
       if (!fsSync.existsSync(messagesFile)) {
         return { success: true, deletedCount: 0 };
@@ -769,7 +758,7 @@ const db = {
         typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
       );
 
-      await fs.writeFile(messagesFile, JSON.stringify(recentMessages, null, 2), 'utf-8');
+      await writeJSON(messagesFile, recentMessages);
 
       const deletedCount = originalCount - recentMessages.length;
       console.log(`🗑️ 清理了 ${deletedCount} 条超过24小时的消息`);
@@ -784,7 +773,7 @@ const db = {
   // 按群组与时间阈值清理消息
   async cleanupMessagesBeforeTimestamp(chatId, beforeTimestamp) {
     try {
-      const messagesFile = path.join(__dirname, '..', 'data', 'whatsapp-messages.json');
+      const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
       if (!fsSync.existsSync(messagesFile)) {
         return { success: true, deletedCount: 0 };
       }
@@ -804,7 +793,7 @@ const db = {
         return true;
       });
       if (deletedCount > 0) {
-        await fs.writeFile(messagesFile, JSON.stringify(kept, null, 2), 'utf-8');
+        await writeJSON(messagesFile, kept);
       }
       return { success: true, deletedCount };
     } catch (error) {
@@ -945,8 +934,8 @@ const db = {
   // 保存自动打卡配置
   async saveAutoCheckinConfig(config) {
     try {
-      const configFile = path.join(__dirname, '..', 'data', 'auto-checkin-config.json');
-      await fs.writeFile(configFile, JSON.stringify(config, null, 2), 'utf-8');
+      const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
+      await writeJSON(configFile, config);
       return { success: true };
     } catch (error) {
       console.error('保存自动打卡配置失败:', error);
@@ -957,7 +946,7 @@ const db = {
   // 获取自动打卡配置
   async getAutoCheckinConfig() {
     try {
-      const configFile = path.join(__dirname, '..', 'data', 'auto-checkin-config.json');
+      const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
 
       if (!fsSync.existsSync(configFile)) {
         return {
@@ -984,7 +973,7 @@ const db = {
   },
 
   async getBatchProcessState() {
-    const filePath = path.join(__dirname, '..', 'data', 'batch-process-state.json');
+    const filePath = path.join(DATA_DIR, 'batch-process-state.json');
     if (!fsSync.existsSync(filePath)) {
       return { lastReportMessageId: null, lastReportTimestamp: null };
     }
@@ -993,8 +982,8 @@ const db = {
   },
 
   async updateBatchProcessState(state) {
-    const filePath = path.join(__dirname, '..', 'data', 'batch-process-state.json');
-    await fs.writeFile(filePath, JSON.stringify(state, null, 2), 'utf-8');
+    const filePath = path.join(DATA_DIR, 'batch-process-state.json');
+    await writeJSON(filePath, state);
   },
 
   // 清除所有打卡记录的锁定状态（在每日重置时调用）
@@ -1055,7 +1044,7 @@ const db = {
 };
 
 // 用户 JID 存储（用于 WhatsApp 用户记录）
-const USER_JIDS_FILE = path.join(__dirname, '..', 'data', 'user-jids.json');
+const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
 
 async function readUserJids() {
   try {
@@ -1067,7 +1056,7 @@ async function readUserJids() {
 }
 
 async function writeUserJids(jids) {
-  await fs.writeFile(USER_JIDS_FILE, JSON.stringify(jids, null, 2), 'utf8');
+  await writeJSON(USER_JIDS_FILE, jids);
 }
 
 /**

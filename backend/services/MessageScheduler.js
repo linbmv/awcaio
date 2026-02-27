@@ -1,8 +1,8 @@
-import cron from 'node-cron';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import ContentFetcher from './ContentFetcher.js';
+import { schedulerRegistry } from '../scheduler/registry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,7 +13,6 @@ class DailyMessageService {
     this.groupsConfig = null;
     this.contentFetcher = null;
     this.whatsappService = null;
-    this.cronJob = null;
     this.isRunning = false;
     this.stats = {
       totalSent: 0,
@@ -70,38 +69,25 @@ class DailyMessageService {
       return;
     }
 
-    if (this.cronJob) {
-      console.log('⚠️  定时任务已经在运行中');
-      return;
-    }
+    const { schedule, timezone } = this.schedulingConfig.dailyMessage;
+    schedulerRegistry.registerCron({
+      id: 'daily-message-service',
+      name: '每日消息发送',
+      cronTime: schedule,
+      timezone: timezone || 'Asia/Shanghai',
+      handler: () => this.executeDailyTask()
+    });
 
-    try {
-      this.cronJob = cron.schedule(
-        this.schedulingConfig.dailyMessage.schedule,
-        () => this.executeDailyTask(),
-        {
-          timezone: this.schedulingConfig.dailyMessage.timezone
-        }
-      );
-
-      this.isRunning = true;
-      console.log('🚀 定时消息发送服务已启动');
-      console.log(`   - Cron表达式: ${this.schedulingConfig.dailyMessage.schedule}`);
-      console.log(`   - 时区: ${this.schedulingConfig.dailyMessage.timezone}`);
-
-    } catch (error) {
-      console.error('启动定时任务失败:', error);
-      throw error;
-    }
+    this.isRunning = true;
+    console.log('🚀 定时消息发送服务已启动');
+    console.log(`   - Cron表达式: ${schedule}`);
+    console.log(`   - 时区: ${timezone}`);
   }
 
   stop() {
-    if (this.cronJob) {
-      this.cronJob.stop();
-      this.cronJob = null;
-      this.isRunning = false;
-      console.log('🛑 定时消息发送服务已停止');
-    }
+    schedulerRegistry.stopTask('daily-message-service');
+    this.isRunning = false;
+    console.log('🛑 定时消息发送服务已停止');
   }
 
   async executeDailyTask() {

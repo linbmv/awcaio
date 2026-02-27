@@ -1,20 +1,14 @@
 /* eslint-disable no-undef */
 // /api/notification.js - 消息推送API
 
-// 导入新的短连接WhatsApp服务
-import whatsappShortService from './whatsapp-short.js';
+import { sendText } from './_lib/message-sender.js';
 import logger, { getCurrentTraceId } from '../backend/observability/logger/index.js';
 
-// 统一的消息推送服务
 class NotificationService {
-    // 通过Baileys发送WhatsApp消息（短连接模式，参考用户脚本）
     async sendWhatsAppBaileys(message) {
-        // 支持群组或个人号发送
         const recipientGroupId = process.env.WHATSAPP_BAILEYS_RECIPIENT_GROUP_ID;
         const recipientPhone = process.env.WHATSAPP_BAILEYS_RECIPIENT_PHONE;
         const baileysEnabled = process.env.WHATSAPP_BAILEYS_ENABLED === 'true';
-
-        // 优先使用群组ID，如果没有则使用个人号
         const recipient = recipientGroupId || recipientPhone;
 
         if (!baileysEnabled || !recipient) {
@@ -23,53 +17,12 @@ class NotificationService {
         }
 
         try {
-            logger.info('使用短连接模式发送WhatsApp消息到:', { recipient });
-
-            // 使用新的短连接服务（每次发送创建新连接，发送后关闭）
-            const result = await whatsappShortService.sendMessage(
-                recipient,
-                message,
-                2000  // 2秒延迟（参考用户脚本）
-            );
-
+            logger.info('发送WhatsApp消息到:', { recipient });
+            const result = await sendText(recipient, message);
             logger.info('WhatsApp消息发送成功');
             return result;
         } catch (error) {
             logger.error('发送 WhatsApp 消息失败:', { error: error.message });
-            throw error;
-        }
-    }
-
-    // 获取聊天记录功能
-    async fetchChatMessages(groupId, options = {}) {
-        try {
-            logger.info('开始获取聊天记录...');
-
-            const result = await whatsappShortService.fetchAndMarkMessages({
-                groupId,
-                markAsRead: true,
-                limit: options.limit || 100,
-                since: options.since || null
-            });
-
-            logger.info(`获取到 ${result.count} 条消息`);
-            return result;
-        } catch (error) {
-            logger.error('获取聊天记录失败:', { error: error.message });
-            throw error;
-        }
-    }
-
-    // 获取增量消息（只获取新消息）
-    async fetchNewMessages(groupId) {
-        try {
-            logger.debug('获取新消息...');
-
-            const result = await whatsappShortService.fetchNewMessages(groupId);
-
-            return result;
-        } catch (error) {
-            logger.error('获取新消息失败:', { error: error.message });
             throw error;
         }
     }
