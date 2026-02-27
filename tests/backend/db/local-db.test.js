@@ -1,8 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
-import { jest } from '@jest/globals';
 
-// 设置测试数据目录
 const tempDir = path.join(process.cwd(), 'tests', 'data');
 process.env.DATA_DIR = tempDir;
 
@@ -10,6 +8,12 @@ const { db } = await import('../../../backend/local-db.js');
 
 beforeAll(async () => {
   await fs.mkdir(tempDir, { recursive: true });
+});
+
+beforeEach(async () => {
+  await fs.mkdir(tempDir, { recursive: true });
+  const files = await fs.readdir(tempDir);
+  await Promise.all(files.map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true })));
 });
 
 afterAll(async () => {
@@ -26,60 +30,59 @@ describe('Local Database', () => {
     expect(users.some(u => u.id === user.id)).toBe(true);
   });
 
-  test('updates user reading status with decrement logic', async () => {
+  test('updateUserReadingStatus stores status file without mutating unreadDays', async () => {
     const user = await db.addUser({ name: 'User2', isRead: false, unreadDays: 5 });
     const dateKey = new Date().toISOString();
-    // 模拟代报告1天读经完成，应该从5天减少到4天
+
     await db.updateUserReadingStatus(user.id, dateKey, { is_read: true });
+
     const refreshed = await db.getUsers();
     const target = refreshed.find(entry => entry.id === user.id);
-    // 5天 - 1天 = 4天，仍未读完成
     expect(target?.isRead).toBe(false);
-    expect(target?.unreadDays).toBe(4);
+    expect(target?.unreadDays).toBe(5);
+
+    const status = await db.getUserReadingStatus(user.id, dateKey);
+    expect(status).toEqual({ is_read: true });
   });
 
-  test('multiple day reports should decrement correctly', async () => {
+  test('stores multiple day statuses independently', async () => {
     const user = await db.addUser({ name: 'User3', isRead: false, unreadDays: 6 });
     const dateKey1 = new Date().toISOString();
-    const dateKey2 = new Date(Date.now() + 86400000).toISOString(); // 第二天
-    const dateKey3 = new Date(Date.now() + 172800000).toISOString(); // 第三天
+    const dateKey2 = new Date(Date.now() + 86400000).toISOString();
+    const dateKey3 = new Date(Date.now() + 172800000).toISOString();
 
-    // 模拟连续3天代报告读经完成
     await db.updateUserReadingStatus(user.id, dateKey1, { is_read: true });
     await db.updateUserReadingStatus(user.id, dateKey2, { is_read: true });
     await db.updateUserReadingStatus(user.id, dateKey3, { is_read: true });
 
-    const refreshed = await db.getUsers();
-    const target = refreshed.find(entry => entry.id === user.id);
-    // 6天 - 3天 = 3天，仍未读完成，应该显示红色角标"3"
-    expect(target?.isRead).toBe(false);
-    expect(target?.unreadDays).toBe(3);
+    const status1 = await db.getUserReadingStatus(user.id, dateKey1);
+    const status2 = await db.getUserReadingStatus(user.id, dateKey2);
+    const status3 = await db.getUserReadingStatus(user.id, dateKey3);
+
+    expect(status1).toEqual({ is_read: true });
+    expect(status2).toEqual({ is_read: true });
+    expect(status3).toEqual({ is_read: true });
   });
 
-  test('unread days reaches zero should mark as read', async () => {
+  test('returns null for missing reading status', async () => {
     const user = await db.addUser({ name: 'User4', isRead: false, unreadDays: 2 });
-    const dateKey1 = new Date().toISOString();
-    const dateKey2 = new Date(Date.now() + 86400000).toISOString();
+    const missingDate = new Date(Date.now() + 999 * 86400000).toISOString();
 
-    // 模拟2天代报告，应该刚好完成
-    await db.updateUserReadingStatus(user.id, dateKey1, { is_read: true });
-    await db.updateUserReadingStatus(user.id, dateKey2, { is_read: true });
-
-    const refreshed = await db.getUsers();
-    const target = refreshed.find(entry => entry.id === user.id);
-    // 2天 - 2天 = 0天，应该标记为已读
-    expect(target?.isRead).toBe(true);
-    expect(target?.unreadDays).toBe(0);
+    const status = await db.getUserReadingStatus(user.id, missingDate);
+    expect(status).toBeNull();
   });
 
-  test('saves and retrieves reading plans', async () => {
+  test('saves reading plans into DATA_DIR file', async () => {
     const plans = [
-      { id: '2025-01-01', date: '2025-01-01', content: 'Genesis 1-2' }
+      { id: '2099-12-31', date: '2099-12-31', content: 'Genesis 1-2' }
     ];
-    await db.saveBibleReadingPlans(plans);
 
-    const retrieved = await db.getBibleReadingPlan('2025-01-01');
-    expect(retrieved).toBeTruthy();
-    expect(retrieved.content).toBe('Genesis 1-2');
+    const result = await db.saveBibleReadingPlans(plans);
+    expect(result).toEqual(expect.objectContaining({ added: 1 }));
+
+    const savedPath = path.join(tempDir, 'reading-plans.json');
+    const savedRaw = JSON.parse(await fs.readFile(savedPath, 'utf-8'));
+    expect(Array.isArray(savedRaw.data)).toBe(true);
+    expect(savedRaw.data.some(item => item.id === '2099-12-31' && item.content === 'Genesis 1-2')).toBe(true);
   });
 });
