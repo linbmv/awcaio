@@ -1,4 +1,4 @@
-import { db as dbModule } from './backend/data-store.js';
+import { db as dbModule } from './backend/local-db.js';
 import {
     businessUserGauge,
     cronJobCounter

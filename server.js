@@ -19,7 +19,7 @@ const __dirname = dirname(__filename);
 validateEnvOrExit();
 console.log('✅ 必需环境变量已就绪: APP_PASSWORD, ADMIN_SECRET, JWT_SECRET');
 
-import { db as dbModule, stopLocalDbTasks } from './backend/data-store.js';
+import { db as dbModule, stopLocalDbTasks } from './backend/local-db.js';
 import { startScheduler, stopScheduler as stopBackupScheduler } from './backend/backup-manager.js';
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => (await import('./api/whatsapp-api.js')).default;
