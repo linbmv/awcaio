@@ -75,7 +75,6 @@ async function gracefulShutdown(reason, exitCode = 0) {
     console.log(`🛑 接收到 ${reason}，开始优雅关闭...`);
 
     try { global.messageScheduler?.stop?.(); } catch (e) { console.error('停止定时消息调度失败:', e); }
-    try { global.dailyMessageService?.stop?.(); } catch (e) { console.error('停止每日消息发送失败:', e); }
     try { global.autoCheckinService?.stop?.(); } catch (e) { console.error('停止自动打卡失败:', e); }
     try { stopBackupScheduler?.(); } catch (e) { console.error('停止备份调度失败:', e); }
     try { await disconnectWhatsApp(); } catch (e) { console.error('断开 WhatsApp 失败:', e); }
@@ -264,15 +263,6 @@ async function initializeComponents() {
     }
 
     await runCritical('backupScheduler', async () => { startScheduler(); });
-
-    await runCritical('dailyMessageService', async () => {
-        const DailyMessageService = (await import('./backend/services/MessageScheduler.js')).default;
-        const service = await initWhatsAppService();
-        const dailyMessageService = new DailyMessageService();
-        await dailyMessageService.initialize(service);
-        dailyMessageService.start();
-        global.dailyMessageService = dailyMessageService;
-    });
 
     if (criticalFailures.length) {
         const detail = criticalFailures.map(item => `${item.name}:${item.error?.message || 'unknown'}`).join('; ');
