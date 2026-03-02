@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import path from 'path';
+import { setTimeout as sleep } from 'timers/promises';
 import { requireAdminAuth } from '../middleware/auth.js';
 
 export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEvent, buildUserLookupMap }) {
@@ -217,7 +218,7 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
             for (const groupId of groups) {
                 if (planContent) {
                     await service.sendMessage(groupId, planContent);
-                    await new Promise(resolve => setTimeout(resolve, 2000));
+                    await sleep(2000);
                 }
                 if (calendarContent) await service.sendMessage(groupId, calendarContent);
                 results.push({ groupId, status: 'success' });

@@ -1,7 +1,8 @@
 // 自动打卡服务 - 定时拉取群组消息并识别打卡
-import cron from 'node-cron';
+import { setTimeout as sleep } from 'timers/promises';
 import checkinDetector from './checkin-detector.js';
 import { buildUserLookupMap } from '../api/_lib/user-mapping.js';
+import { schedulerRegistry } from './scheduler/registry.js';
 
 class AutoCheckinService {
   constructor(db, whatsappServiceProvider) {
@@ -11,7 +12,6 @@ class AutoCheckinService {
       typeof whatsappServiceProvider === 'function'
         ? whatsappServiceProvider
         : async () => whatsappServiceProvider;
-    this.scheduledTask = null;
     this.isRunning = false;
   }
 
@@ -36,16 +36,15 @@ class AutoCheckinService {
     console.log(`📅 计划时间: ${config.scheduleTime}`);
     console.log(`👥 监控群组: ${config.monitoredGroups.length} 个`);
 
-    // 解析时间 (格式: HH:mm)
     const [hour, minute] = config.scheduleTime.split(':');
-
-    // 创建cron表达式: 分 时 * * *
     const cronExpression = `${minute} ${hour} * * *`;
 
-    this.scheduledTask = cron.schedule(cronExpression, async () => {
-      await this.runCheckinDetection();
-    }, {
-      timezone: 'Asia/Shanghai'
+    schedulerRegistry.registerCron({
+      id: 'auto-checkin',
+      name: '自动打卡检测',
+      cronTime: cronExpression,
+      timezone: 'Asia/Shanghai',
+      handler: () => this.runCheckinDetection(),
     });
 
     console.log('✅ 自动打卡服务已启动');
@@ -53,11 +52,8 @@ class AutoCheckinService {
 
   // 停止自动打卡服务
   stop() {
-    if (this.scheduledTask) {
-      this.scheduledTask.stop();
-      this.scheduledTask = null;
-      console.log('⏹️  自动打卡服务已停止');
-    }
+    schedulerRegistry.stopTask('auto-checkin');
+    console.log('⏹️  自动打卡服务已停止');
   }
 
   // 执行打卡检测
@@ -82,7 +78,7 @@ class AutoCheckinService {
           try {
             await this.fetchAndSaveMessages(groupId, 50);
             // 每个群组之间延迟500ms，避免频率限制
-            await new Promise(resolve => setTimeout(resolve, 500));
+            await sleep(500);
           } catch (error) {
             console.warn(`⚠️  拉取群组 ${groupId} 消息失败:`, error.message);
           }
@@ -210,7 +206,7 @@ class AutoCheckinService {
         results.push({ groupId, ...result });
 
         // 每个群组之间延迟1秒
-        await new Promise(resolve => setTimeout(resolve, 1000));
+        await sleep(1000);
       }
 
       const totalSaved = results.reduce((sum, r) => sum + (r.saved || 0), 0);

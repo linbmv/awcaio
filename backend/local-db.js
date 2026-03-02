@@ -2,7 +2,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
-import fetch from 'node-fetch';
+import { setTimeout as sleep } from 'timers/promises';
 import { fileURLToPath } from 'url';
 import { readJSON, writeJSON } from './data-store.js';
 
@@ -14,7 +14,7 @@ const SAINT_CALENDAR_GIST_URL = 'https://gist.githubusercontent.com/linbmv/8adb1
 
 // 移除缓存机制，直接从数据库读取
 
-async function fetchTextWithRetry(url, retries = 3, delay = 1000) {
+async function fetchTextWithRetry(url, retries = 3, delayMs = 1000) {
   for (let i = 0; i < retries; i++) {
     try {
       console.log(`Attempting to fetch data from: ${url} (Attempt ${i + 1})`);
@@ -26,7 +26,7 @@ async function fetchTextWithRetry(url, retries = 3, delay = 1000) {
     } catch (error) {
       console.error(`Attempt ${i + 1} for ${url} failed: ${error.message}`);
       if (i < retries - 1) {
-        await new Promise(res => setTimeout(res, delay));
+        await sleep(delayMs);
       } else {
         console.error(`Failed to fetch from ${url} after ${retries} attempts.`);
         return null;

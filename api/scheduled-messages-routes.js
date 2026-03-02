@@ -4,6 +4,7 @@ import express from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../backend/middleware/auth.js';
 import { readJSON, writeJSON } from '../backend/data-store.js';
 import logger from '../backend/observability/logger/enhanced.js';
+import { isInConnectionWindow, nextWindowInfo } from '../backend/services/whatsapp/connection-windows.js';
 
 const router = express.Router();
 
@@ -23,7 +24,14 @@ async function saveConfig(config) {
 router.get('/', requireAssistantAuth, async (req, res) => {
   try {
     const config = await loadConfig();
-    res.json(config);
+    const inWindow = isInConnectionWindow();
+    res.json({
+      ...config,
+      connectionWindow: {
+        active: inWindow,
+        ...(inWindow ? {} : { next: nextWindowInfo() }),
+      },
+    });
   } catch (error) {
     logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
@@ -73,7 +81,15 @@ router.put('/', requireAdminAuth, async (req, res) => {
       await global.messageScheduler.reload();
     }
 
-    res.json({ success: true, message: config.messages[index] });
+    const inWindow = isInConnectionWindow();
+    res.json({
+      success: true,
+      message: config.messages[index],
+      connectionWindow: {
+        active: inWindow,
+        ...(inWindow ? {} : { next: nextWindowInfo() }),
+      },
+    });
   } catch (error) {
     logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });
@@ -140,7 +156,15 @@ router.post('/', requireAdminAuth, async (req, res) => {
       await global.messageScheduler.reload();
     }
 
-    return res.json({ success: true, message: newMessage });
+    const inWindow = isInConnectionWindow();
+    return res.json({
+      success: true,
+      message: newMessage,
+      connectionWindow: {
+        active: inWindow,
+        ...(inWindow ? {} : { next: nextWindowInfo() }),
+      },
+    });
   } catch (error) {
     logger.error('API 错误:', { error: error.message });
     res.status(500).json({ error: error.message });

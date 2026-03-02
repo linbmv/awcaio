@@ -1,6 +1,7 @@
-import cron from 'node-cron';
 import fs from 'fs/promises';
 import path from 'path';
+import { schedulerRegistry } from './scheduler/registry.js';
+import { sendAlert } from './observability/alerts/notifier.js';
 
 // 单例实例
 let instance = null;
@@ -181,38 +182,28 @@ class MessageScheduler {
     try {
       const { id, weekday, time, timezone } = message;
 
-      // 校验必要字段
       if (!id || !time) {
         console.warn(`⚠️ 跳过无效任务配置: ${JSON.stringify(message)}`);
         return;
       }
 
-      // 解析时间
       const [hour, minute] = time.split(':').map(n => parseInt(n, 10));
       if (isNaN(hour) || isNaN(minute)) {
         console.warn(`⚠️ 跳过无效时间配置: ${time}`);
         return;
       }
 
-      // 创建 cron 表达式
       const cronExpression = `${minute} ${hour} * * ${weekday}`;
 
-      // 验证 cron 表达式
-      if (!cron.validate(cronExpression)) {
-        console.warn(`⚠️ 无效的 cron 表达式: ${cronExpression}`);
-        return;
-      }
-
-      console.log(`📅 创建定时任务: ${message.name || id}`);
-      console.log(`   Cron: ${cronExpression} (时区: ${timezone || 'Asia/Shanghai'})`);
-
-      const job = cron.schedule(cronExpression, async () => {
-        await this.executeJob(message);
-      }, {
-        timezone: timezone || 'Asia/Shanghai'
+      schedulerRegistry.registerCron({
+        id: `scheduled-msg-${id}`,
+        name: message.name || id,
+        cronTime: cronExpression,
+        timezone: timezone || 'Asia/Shanghai',
+        handler: () => this.executeJob(message),
       });
 
-      this.jobs.set(id, job);
+      this.jobs.set(id, `scheduled-msg-${id}`);
     } catch (error) {
       console.error(`❌ 创建定时任务失败 (${message.id}):`, error.message);
     }
@@ -222,21 +213,24 @@ class MessageScheduler {
   async executeJob(message) {
     console.log(`⏰ 执行定时任务: ${message.name || message.id}`);
 
+    const alreadyConnected = this.whatsappService?.isConnected?.();
+    let tempConnected = false;
+
     try {
-      if (!this.whatsappService || !this.whatsappService.isConnected()) {
-        console.log('⚠️ WhatsApp 未连接，跳过发送');
-        return;
+      if (!alreadyConnected) {
+        console.log(`🔌 临时连接 WhatsApp 发送任务「${message.name || message.id}」`);
+        const { ensureConnected } = await import('./services/whatsapp/connection-enhanced.js');
+        this.whatsappService = await ensureConnected();
+        tempConnected = true;
       }
 
       const { template, variables, recipients } = message;
 
-      // 校验接收者
       if (!Array.isArray(recipients) || recipients.length === 0) {
         console.warn('⚠️ 没有配置接收者，跳过发送');
         return;
       }
 
-      // 渲染消息
       const content = await this.replaceTemplateVariables(template, variables);
 
       if (!content.trim()) {
@@ -246,10 +240,8 @@ class MessageScheduler {
 
       console.log(`📤 发送消息到 ${recipients.length} 个群组`);
 
-      // 使用统一发送工具
       const { sendText } = await import('../api/_lib/message-sender.js');
 
-      // 发送消息
       for (const groupId of recipients) {
         if (groupId) {
           try {
@@ -257,11 +249,15 @@ class MessageScheduler {
             console.log(`✅ 已发送到群组: ${groupId}`);
           } catch (error) {
             console.error(`❌ 发送失败 (${groupId}):`, error.message);
+            await sendAlert({
+              title: 'WhatsApp 定时消息发送失败',
+              message: `任务「${message.name || message.id}」发送到群组 ${groupId} 失败: ${error.message}`,
+              severity: 'error',
+            });
           }
         }
       }
 
-      // 发送成功后更新 sentCount
       if (variables.startChapter !== undefined) {
         variables.sentCount = (variables.sentCount || 0) + 1;
         await this.saveConfig(this.config);
@@ -269,6 +265,22 @@ class MessageScheduler {
       }
     } catch (error) {
       console.error(`❌ 执行定时任务失败 (${message.id}):`, error.message);
+      await sendAlert({
+        title: 'WhatsApp 定时任务执行失败',
+        message: `任务「${message.name || message.id}」执行失败: ${error.message}`,
+        severity: 'error',
+      });
+    } finally {
+      if (tempConnected) {
+        // 窗口外临时连接，发完立即断开，不影响正常连接调度
+        try {
+          const { disconnect } = await import('./services/whatsapp/connection-enhanced.js');
+          await disconnect();
+          console.log(`🔌 临时连接已断开（任务「${message.name || message.id}」完成）`);
+        } catch (e) {
+          console.warn('临时断开失败:', e.message);
+        }
+      }
     }
   }
 
@@ -296,15 +308,9 @@ class MessageScheduler {
   // 停止所有定时任务
   stop() {
     console.log('🛑 停止所有定时任务...');
-
-    for (const [id, job] of this.jobs) {
-      try {
-        job.stop();
-      } catch (error) {
-        console.error(`❌ 停止任务失败 (${id}):`, error.message);
-      }
+    for (const [, registryId] of this.jobs) {
+      schedulerRegistry.stopTask(registryId);
     }
-
     this.jobs.clear();
   }
 

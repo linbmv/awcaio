@@ -1,13 +1,9 @@
 /**
  * 智能调试器调度服务
  * 根据管理员使用规律和系统任务时段自动启用/禁用调试模式
- *
- * 特性：
- * - 完全自动化，零配置
- * - 静默运行，仅在必要时输出日志
- * - 智能预测，提前5分钟启动
- * - 自适应学习，根据实际使用调整时段
  */
+
+import { schedulerRegistry } from './scheduler/registry.js';
 
 class DebugScheduler {
   constructor(options = {}) {
@@ -82,16 +78,17 @@ class DebugScheduler {
    * 启动调试器调度
    */
   start() {
-    // 总是输出启动信息（即使静默模式）
     console.log('✅ 智能调试器已启动（自动模式）');
 
-    // 立即检查一次
     this.checkAndToggleDebug();
 
-    // 每分钟检查一次
-    this.interval = setInterval(() => {
-      this.checkAndToggleDebug();
-    }, 60000);
+    schedulerRegistry.registerCron({
+      id: 'debug-scheduler',
+      name: '智能调试器',
+      cronTime: '* * * * *',
+      timezone: 'Asia/Shanghai',
+      handler: () => this.checkAndToggleDebug(),
+    });
   }
 
   /**
@@ -169,10 +166,7 @@ class DebugScheduler {
    * 停止调度服务
    */
   stop() {
-    if (this.interval) {
-      clearInterval(this.interval);
-      this.interval = null;
-    }
+    schedulerRegistry.stopTask('debug-scheduler');
     if (this.debugEnabled) {
       this.disableDebug();
     }
