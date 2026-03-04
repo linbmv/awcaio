@@ -21,6 +21,7 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     days: event.days,
     timestamp: event.timestamp,
     autoDetected: true,
+    locked: Boolean(event.needsAdminReview),
     source: resolveCheckinSource(event)
   });
 

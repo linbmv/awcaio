@@ -77,6 +77,32 @@ function hasKeyword(text, config) {
   return keywords.some(k => lower.includes(String(k).toLowerCase()));
 }
 
+function resolveAdminReviewKeywords(config = {}) {
+  const configured = Array.isArray(config?.adminReviewKeywords)
+    ? config.adminReviewKeywords.map(k => String(k).trim()).filter(Boolean)
+    : [];
+
+  if (configured.length > 0) {
+    return [...new Set(configured)];
+  }
+
+  return ['补读完成'];
+}
+
+function shouldRequireAdminReview({ text, action, days, config = {} }) {
+  const parsedMinDays = Number(config?.adminReviewMinDays);
+  const minDays = Number.isFinite(parsedMinDays) && parsedMinDays > 0 ? parsedMinDays : 2;
+
+  if ((days || 1) < minDays) {
+    return false;
+  }
+
+  const content = String(text || action || '').toLowerCase();
+  const reviewKeywords = resolveAdminReviewKeywords(config);
+
+  return reviewKeywords.some(keyword => content.includes(String(keyword).toLowerCase()));
+}
+
 /**
  * 解析消息，提取用户名、天数、日期
  * @param {string} message - 消息内容
@@ -91,7 +117,8 @@ function parseMessage(message, config = {}) {
     userName: null,
     days: 1,
     date: null,
-    isProxy: false
+    isProxy: false,
+    needsAdminReview: false
   };
 
   const text = message.trim();
@@ -116,6 +143,7 @@ function parseMessage(message, config = {}) {
     return result; // 只有"读经完成"或"补读完成"，自己当天
   }
 
+  const action = match[2];
   let prefix = match[1].trim();
 
   // 移除日期部分
@@ -129,15 +157,27 @@ function parseMessage(message, config = {}) {
     result.days = 1;
     prefix = prefix.replace(/今日|今天/g, '').trim();
   } else {
-    const daysMatch = prefix.match(/([0-9零一二三四五六七八九十两〇○]+)\s*(日|天)/);
-    if (daysMatch) {
-      const token = daysMatch[1];
-      const days = chineseToNumber(token);
-      if (days && days > 0) {
-        result.days = days;
+    // 规则："28日读经完成"按 1 天处理（视作某日打卡）
+    if (action === '读经完成' && /^([0-9零一二三四五六七八九十两〇○]+)\s*日$/.test(prefix)) {
+      result.days = 1;
+      prefix = '';
+    } else {
+      const daysMatch = prefix.match(/([0-9零一二三四五六七八九十两〇○]+)\s*(日|天)/);
+      if (daysMatch) {
+        const token = daysMatch[1];
+        const days = chineseToNumber(token);
+        if (days && days > 0) {
+          result.days = days;
+        }
+
+        // 配置化关键字审核：满足最小天数且命中关键字时标记管理员审核
+        if (shouldRequireAdminReview({ text, action, days: result.days, config })) {
+          result.needsAdminReview = true;
+        }
+
+        // 移除天数部分，剩余为用户名
+        prefix = prefix.replace(daysMatch[0], '').trim();
       }
-      // 移除天数部分，剩余为用户名
-      prefix = prefix.replace(daysMatch[0], '').trim();
     }
   }
 
@@ -263,6 +303,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
       date: baseDate,
       days,
       parsedUserName: parsed.userName || null,
+      needsAdminReview: Boolean(parsed.needsAdminReview),
       senderJid: normalizeJid(messageObj.from.id),
       senderName: messageObj.from?.name || null,
       messageId: messageObj.id,

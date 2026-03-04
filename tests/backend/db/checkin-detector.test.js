@@ -1,0 +1,50 @@
+import { parseMessage, extractCheckinEvents } from '../../../backend/checkin-detector.js';
+
+describe('checkin-detector parse rules', () => {
+  test('treats "28日读经完成" as 1 day', () => {
+    const result = parseMessage('28日读经完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
+  test('uses default admin review keywords for "3日补读完成"', () => {
+    const result = parseMessage('3日补读完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(3);
+    expect(result.needsAdminReview).toBe(true);
+  });
+
+  test('supports custom admin review keywords', () => {
+    const result = parseMessage('3天读经完成', {
+      adminReviewKeywords: ['读经完成']
+    });
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(3);
+    expect(result.needsAdminReview).toBe(true);
+  });
+
+  test('respects adminReviewMinDays threshold', () => {
+    const result = parseMessage('3日补读完成', {
+      adminReviewMinDays: 4
+    });
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(3);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
+  test('propagates admin review flag into extracted events', async () => {
+    const messageObj = {
+      id: 'm1',
+      chatId: 'group@g.us',
+      from: { id: '8613800000000@s.whatsapp.net', name: '测试用户' },
+      message: '3日补读完成',
+      timestamp: Date.now()
+    };
+
+    const events = await extractCheckinEvents(messageObj, {}, null, new Map());
+    expect(events).toHaveLength(1);
+    expect(events[0].days).toBe(3);
+    expect(events[0].needsAdminReview).toBe(true);
+  });
+});
