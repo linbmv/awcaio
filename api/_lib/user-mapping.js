@@ -16,7 +16,18 @@ export function normalizeJid(input) {
   const value = String(input).trim();
   if (!value) return null;
 
-  if (value.includes('@')) return value;
+  if (value.includes('@')) {
+    const [localPartRaw, domainRaw] = value.split('@');
+    const localPart = String(localPartRaw || '').trim();
+    const domain = String(domainRaw || '').trim().toLowerCase();
+
+    if (domain === 's.whatsapp.net' || domain === 'c.us' || domain === 'lid') {
+      const baseLocalPart = localPart.split(':')[0];
+      return `${baseLocalPart}@${domain}`;
+    }
+
+    return `${localPart}@${domain}`;
+  }
 
   const digits = normalizePhoneForMapping(value);
   return digits ? `${digits}@s.whatsapp.net` : null;

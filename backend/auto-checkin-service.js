@@ -68,7 +68,10 @@ class AutoCheckinService {
 
     try {
       const config = await this.db.getAutoCheckinConfig();
-      const today = new Date().toISOString().split('T')[0];
+      const now = new Date();
+      const today = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Asia/Shanghai'
+      }).format(now);
 
       // 步骤1：先拉取所有监控群组的最新消息
       const whatsappService = await this.resolveWhatsAppService();
@@ -76,7 +79,7 @@ class AutoCheckinService {
         console.log('📥 拉取最新消息...');
         for (const groupId of config.monitoredGroups) {
           try {
-            await this.fetchAndSaveMessages(groupId, 50);
+            await this.fetchAndSaveMessages(groupId, 200);
             // 每个群组之间延迟500ms，避免频率限制
             await sleep(500);
           } catch (error) {
@@ -98,9 +101,12 @@ class AutoCheckinService {
       for (const groupId of config.monitoredGroups) {
         console.log(`📱 检查群组: ${groupId}`);
 
-        // 获取今天的消息（使用时间戳范围）
-        const todayStart = new Date(`${today}T00:00:00.000Z`).getTime();
-        const todayEnd = new Date(`${today}T23:59:59.999Z`).getTime();
+        // 获取今天（Asia/Shanghai）的消息（使用时间戳范围）
+        const [year, month, day] = today.split('-').map(Number);
+        const utcStart = Date.UTC(year, month - 1, day, 0, 0, 0, 0) - (8 * 60 * 60 * 1000);
+        const utcEnd = Date.UTC(year, month - 1, day, 23, 59, 59, 999) - (8 * 60 * 60 * 1000);
+        const todayStart = utcStart;
+        const todayEnd = utcEnd;
 
         const messages = await this.db.getWhatsAppMessages({
           chatId: groupId,
@@ -117,7 +123,8 @@ class AutoCheckinService {
           if (result.success) {
             totalDetected += result.saved || 0;
             totalSkipped += result.skipped || 0;
-            console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 天`);
+            const daysText = Number.isFinite(Number(result.days)) ? `${result.days} 天` : '未标注天数';
+            console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 条, 覆盖 ${daysText}`);
           } else if (result.reason === 'user_not_found') {
             console.log(`  ⚠️  未找到用户: ${result.extractedName || result.senderJid}`);
           }
