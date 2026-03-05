@@ -170,7 +170,14 @@ class MessageScheduler {
         }
       }
 
-      result = result.replace(/{READING}/g, reading?.content?.replace('{YEAR}', new Date().getFullYear()) || '');
+      const currentYear = String(new Date().getFullYear());
+      const readingContent = String(reading?.content || '')
+        .replace(/\{YEAR\}/g, currentYear)
+        .replace(/\{year\}/g, currentYear)
+        .replace(/\{Year\}/g, currentYear)
+        .replace(/\$\{YEAR\}/g, currentYear);
+
+      result = result.replace(/{READING}/g, readingContent);
       result = result.replace(/{SAINT}/g, calendar?.content || '');
     }
 
@@ -231,7 +238,13 @@ class MessageScheduler {
         return;
       }
 
-      const content = await this.replaceTemplateVariables(template, variables);
+      let content = await this.replaceTemplateVariables(template, variables);
+      const currentYear = String(new Date().getFullYear());
+      content = String(content)
+        .replace(/\{YEAR\}/g, currentYear)
+        .replace(/\{year\}/g, currentYear)
+        .replace(/\{Year\}/g, currentYear)
+        .replace(/\$\{YEAR\}/g, currentYear);
 
       if (!content.trim()) {
         console.warn('⚠️ 消息内容为空，跳过发送');
