@@ -40,6 +40,13 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
+  test('parses whitelist typo variant "2日读经己完成" as 2 days', () => {
+    const result = parseMessage('2日读经己完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(2);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
   test('propagates admin review flag into extracted events', async () => {
     const messageObj = {
       id: 'm1',

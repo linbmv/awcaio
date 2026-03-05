@@ -110,6 +110,24 @@ function shouldRequireAdminReview({ text, action, days, config = {} }) {
   return reviewKeywords.some(keyword => content.includes(String(keyword).toLowerCase()));
 }
 
+function normalizeCheckinTypos(input) {
+  const text = String(input || '');
+  const typoWhitelist = [
+    [/读经以完成/g, '读经已完成'],
+    [/读经己完成/g, '读经已完成'],
+    [/补读以完成/g, '补读已完成'],
+    [/补读己完成/g, '补读已完成'],
+    [/已读经完成/g, '读经已完成'],
+    [/以读经完成/g, '读经已完成']
+  ];
+
+  let normalized = text;
+  for (const [pattern, replacement] of typoWhitelist) {
+    normalized = normalized.replace(pattern, replacement);
+  }
+  return normalized;
+}
+
 /**
  * 解析消息，提取用户名、天数、日期
  * @param {string} message - 消息内容
@@ -118,7 +136,9 @@ function shouldRequireAdminReview({ text, action, days, config = {} }) {
  */
 function parseMessage(message, config = {}) {
   if (!message || typeof message !== 'string') return null;
-  if (!hasKeyword(message, config)) return null;
+
+  const text = normalizeCheckinTypos(message.trim());
+  if (!hasKeyword(text, config)) return null;
 
   const result = {
     userName: null,
@@ -127,8 +147,6 @@ function parseMessage(message, config = {}) {
     isProxy: false,
     needsAdminReview: false
   };
-
-  const text = message.trim();
 
   // 提取日期（YYYY-MM-DD / YYYY/MM/DD / MM-DD / MM/DD）
   const dateMatch = text.match(/(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})/);
