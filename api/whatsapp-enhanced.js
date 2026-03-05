@@ -612,8 +612,20 @@ class EnhancedWhatsAppService {
       // 使用统一检测引擎
       const result = await detectAndSave(messageObj, config || {}, db, userMap);
 
+      const logTime = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+      }).format(new Date(processedTimestamp));
+
       if (result.success) {
-        console.log(`✅[自动打卡分析 - ${source}] 成功处理 ${result.saved} 条打卡记录`);
+        const coveredDays = Number.isFinite(Number(result.days)) ? Number(result.days) : 1;
+        console.log(`✅[自动打卡分析 - ${source}] [${logTime}] chat=${chatId} messageId=${messageId} user=${result.userName} mode=${result.mode || 'self'} records=${result.saved || 0} days=${coveredDays}`);
 
         // 自动补充 whatsapp_phone：如果用户通过 @s.whatsapp.net 格式发送消息
         // 且该用户的 whatsapp_phone 为空，则自动保存电话号码
@@ -629,7 +641,7 @@ class EnhancedWhatsAppService {
           }
         }
       } else {
-        console.log(`[自动打卡分析 - ${source}] 未处理 ${result.reason}`);
+        console.log(`ℹ️[自动打卡分析 - ${source}] [${logTime}] chat=${chatId} messageId=${messageId} sender=${senderId} reason=${result.reason || 'unknown'}`);
       }
 
     } catch (error) {
