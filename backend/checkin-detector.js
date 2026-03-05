@@ -70,7 +70,14 @@ function toISODate(msOrDateLike) {
  * 检查消息是否包含关键词
  */
 function hasKeyword(text, config) {
-  const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成'];
+  const defaultKeywords = [
+    '读经完成', '读经已完成', '读经以完成',
+    '日读经完成', '日读经已完成', '日读经以完成',
+    '天读经完成', '天读经已完成', '天读经以完成',
+    '补读完成', '补读已完成', '补读以完成',
+    '天补读完成', '天补读已完成', '天补读以完成',
+    '日补读完成', '日补读已完成', '日补读以完成'
+  ];
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
   const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
   const lower = text.toLowerCase();
@@ -137,8 +144,8 @@ function parseMessage(message, config = {}) {
     }
   }
 
-  // 提取"读经完成"或"补读完成"前的内容
-  const match = text.match(/^(.+?)(读经完成|补读完成)/);
+  // 提取"读经完成/读经已完成/读经以完成"或"补读完成/补读已完成/补读以完成"前的内容
+  const match = text.match(/^(.+?)(读经(?:已|以)?完成|补读(?:已|以)?完成)/);
   if (!match) {
     return result; // 只有"读经完成"或"补读完成"，自己当天
   }
