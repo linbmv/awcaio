@@ -193,9 +193,10 @@ function parseMessage(message, config = {}) {
       const daysMatch = prefix.match(/([0-9零一二三四五六七八九十两〇○]+)\s*(日|天)/);
       if (daysMatch) {
         const token = daysMatch[1];
+        const unit = daysMatch[2];
         const days = chineseToNumber(token);
         if (days && days > 0) {
-          result.days = days;
+          result.days = unit === '日' && days >= 7 ? 1 : days;
         }
 
         // 配置化关键字审核：满足最小天数且命中关键字时标记管理员审核

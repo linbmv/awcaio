@@ -68,6 +68,27 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
+  test('treats "7日读经完成" as 1 day (date-like)', () => {
+    const result = parseMessage('7日读经完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
+  test('treats "8日读经完成" as 1 day (date-like)', () => {
+    const result = parseMessage('8日读经完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
+  test('treats "7天读经完成" as 7 days', () => {
+    const result = parseMessage('7天读经完成', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(7);
+    expect(result.needsAdminReview).toBe(false);
+  });
+
   test('propagates admin review flag into extracted events', async () => {
     const messageObj = {
       id: 'm1',
