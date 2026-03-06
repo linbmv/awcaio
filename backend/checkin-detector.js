@@ -80,8 +80,8 @@ function hasKeyword(text, config) {
   ];
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
   const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
-  const lower = text.toLowerCase();
-  return keywords.some(k => lower.includes(String(k).toLowerCase()));
+  const lower = normalizeCheckinTypos(String(text || '')).toLowerCase();
+  return keywords.some(k => lower.includes(normalizeCheckinTypos(String(k)).toLowerCase()));
 }
 
 function resolveAdminReviewKeywords(config = {}) {
@@ -113,6 +113,8 @@ function shouldRequireAdminReview({ text, action, days, config = {} }) {
 function normalizeCheckinTypos(input) {
   const text = String(input || '');
   const typoWhitelist = [
+    [/读経/g, '读经'],
+    [/讀經/g, '读经'],
     [/读经以完成/g, '读经已完成'],
     [/读经己完成/g, '读经已完成'],
     [/补读以完成/g, '补读已完成'],
@@ -183,7 +185,8 @@ function parseMessage(message, config = {}) {
     prefix = prefix.replace(/今日|今天/g, '').trim();
   } else {
     // 规则："28日读经完成"按 1 天处理（视作某日打卡）
-    if (action === '读经完成' && /^([0-9零一二三四五六七八九十两〇○]+)\s*日$/.test(prefix)) {
+    // 仅对两位阿拉伯数字生效，避免误伤“2日/二日/两日读经完成”
+    if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
       result.days = 1;
       prefix = '';
     } else {
