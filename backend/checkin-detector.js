@@ -1,6 +1,7 @@
 // 统一打卡检测引擎
 // 提供统一的消息解析、用户解析与保存逻辑，供实时/批量/手动检测复用
 import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
+import { resolveOperationalDate } from './domain/checkin/recompute-service.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
 
 // 中文数字映射
@@ -58,12 +59,12 @@ function normalizeTimestamp(ts) {
 }
 
 /**
- * 转换为ISO日期格式 YYYY-MM-DD
+ * 按业务日规则转换日期 YYYY-MM-DD
  */
-function toISODate(msOrDateLike) {
+function resolveCheckinDate(msOrDateLike, config = {}) {
   const ms = normalizeTimestamp(msOrDateLike);
-  const date = ms !== null ? new Date(ms) : new Date(msOrDateLike);
-  return date.toISOString().split('T')[0];
+  const normalizedInput = ms !== null ? ms : msOrDateLike;
+  return resolveOperationalDate(normalizedInput, config);
 }
 
 /**
@@ -322,7 +323,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
 
     const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
 
-    const baseDate = parsed.date || toISODate(messageObj.timestamp || Date.now());
+    const baseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
     const days = Math.max(1, parsed.days || 1);
 
     events.push({
@@ -361,6 +362,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
 
     const events = await extractCheckinEvents(messageObj, config, db, userMap);
     let totalSaved = 0;
+    let totalSkipped = 0;
     const allResults = [];
 
     for (const event of events) {
@@ -370,14 +372,18 @@ async function detectAndSave(messageObj, config, db, userMap) {
         config
       });
 
-      if (ingestResult.success) {
+      if (ingestResult.success && ingestResult.saved) {
         totalSaved++;
+      } else if (ingestResult.success && ingestResult.saved === false) {
+        totalSkipped++;
       }
 
       allResults.push({
         date: event.date,
         line: event.line,
-        saved: Boolean(ingestResult.success),
+        saved: Boolean(ingestResult.saved),
+        skipped: Boolean(ingestResult.success && ingestResult.saved === false),
+        reason: ingestResult.reason || null,
         userUpdated: Boolean(ingestResult.userUpdated)
       });
     }
@@ -385,6 +391,7 @@ async function detectAndSave(messageObj, config, db, userMap) {
     return {
       success: true,
       saved: totalSaved,
+      skipped: totalSkipped,
       results: allResults,
       user: events[0]?.user || null,
       userName: events[0]?.user?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
@@ -407,7 +414,7 @@ export {
   extractCheckinEvents,
   validateMessageForProcessing,
   normalizeTimestamp,
-  toISODate,
+  resolveCheckinDate,
   normalizeJid
 };
 
@@ -418,6 +425,6 @@ export default {
   extractCheckinEvents,
   validateMessageForProcessing,
   normalizeTimestamp,
-  toISODate,
+  resolveCheckinDate,
   normalizeJid
 };

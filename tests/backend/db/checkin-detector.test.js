@@ -1,4 +1,4 @@
-import { parseMessage, extractCheckinEvents } from '../../../backend/checkin-detector.js';
+import { parseMessage, extractCheckinEvents, resolveCheckinDate } from '../../../backend/checkin-detector.js';
 
 describe('checkin-detector parse rules', () => {
   test('treats "28日读经完成" as 1 day', () => {
@@ -102,5 +102,24 @@ describe('checkin-detector parse rules', () => {
     expect(events).toHaveLength(1);
     expect(events[0].days).toBe(3);
     expect(events[0].needsAdminReview).toBe(true);
+  });
+
+  test('resolveCheckinDate 在 resetHour 前回退到上一业务日', () => {
+    const result = resolveCheckinDate('2026-03-08T03:30:00+08:00', { resetHour: 4 });
+    expect(result).toBe('2026-03-07');
+  });
+
+  test('extractCheckinEvents 使用业务日而不是自然日', async () => {
+    const messageObj = {
+      id: 'm2',
+      chatId: 'group@g.us',
+      from: { id: '8613800000001@s.whatsapp.net', name: '凌晨用户' },
+      message: '读经完成',
+      timestamp: '2026-03-08T03:30:00+08:00'
+    };
+
+    const events = await extractCheckinEvents(messageObj, { resetHour: 4 }, null, new Map());
+    expect(events).toHaveLength(1);
+    expect(events[0].date).toBe('2026-03-07');
   });
 });

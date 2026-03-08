@@ -8,6 +8,8 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 // 统一发送入口
 import { sendText } from './_lib/message-sender.js';
 import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
+import { ingestWhatsAppCheckinEvent } from '../backend/domain/checkin/event-service.js';
+import { recomputeUserStateFromRecordChange } from '../backend/domain/checkin/recompute-service.js';
 
 // 导入统一认证中间件
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from '../backend/middleware/auth.js';
@@ -753,8 +755,10 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
 
     const users = await db.getUsers();
     const userMap = buildUserLookupMap(users);
+    const checkinDetector = await import('../backend/checkin-detector.js');
 
     let totalDetected = 0;
+    let totalSkipped = 0;
 
     for (const groupId of config.monitoredGroups) {
       const messages = await db.getWhatsAppMessages({
@@ -764,49 +768,27 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
       });
 
       for (const message of messages) {
-        const content = message.message.toLowerCase();
-        const hasKeyword = config.keywords.some(kw => content.includes(kw.toLowerCase()));
+        const messageObj = {
+          id: message?.id,
+          chatId: message?.chatId || groupId,
+          from: { id: message?.from?.id, name: message?.from?.name },
+          message: message?.message,
+          timestamp: message?.timestamp
+        };
 
-        if (!hasKeyword) continue;
-
-        const whatsappId = message.from.id;
-        const user = userMap.get(whatsappId);
-
-        if (!user) continue;
-
-        const existingCheckins = await db.getCheckinRecords({
-          userId: user.id,
-          date: targetDate
-        });
-
-        if (existingCheckins.length > 0) continue;
-
-        await db.saveCheckinRecord({
-          userId: user.id,
-          userName: user.name,
-          whatsappId: normalizeJid(whatsappId),
-          date: targetDate,
-          messageId: message.id,
-          content: message.message,
-          timestamp: message.timestamp,
-          autoDetected: true
-        });
-
-        await db.updateUserReadingStatus(user.id, targetDate, {
-          is_read: true,
-          completed: true,
-          timestamp: message.timestamp,
-          source: 'whatsapp-auto'
-        });
-
-        totalDetected++;
+        const result = await checkinDetector.detectAndSave(messageObj, config, db, userMap);
+        if (result?.success) {
+          totalDetected += result.saved || 0;
+          totalSkipped += result.skipped || 0;
+        }
       }
     }
 
     res.json({
       success: true,
       detected: totalDetected,
-      message: `检测到 ${totalDetected} 条打卡记录`
+      skipped: totalSkipped,
+      message: `检测到 ${totalDetected} 条打卡记录，跳过 ${totalSkipped} 条重复记录`
     });
   } catch (error) {
     logger.error('打卡检测失败:', { error: error.message });
@@ -876,22 +858,80 @@ router.get('/auto-checkin/messages', requireAssistantAuth, async (req, res) => {
 // 切换打卡记录锁定状态
 router.post('/auto-checkin/toggle-lock', requireAdminAuth, async (req, res) => {
   try {
-    const { groupId, whatsappId, date, locked } = req.body;
+    const { groupId, recordId, whatsappId, date, locked } = req.body;
 
-    if (!whatsappId || !date || typeof locked !== 'boolean') {
+    if ((!recordId && !whatsappId) || typeof locked !== 'boolean' || (!recordId && !date)) {
       return res.status(400).json({
         success: false,
-        error: '缺少必需参数：whatsappId, date, locked'
+        error: '缺少必需参数：recordId，或 whatsappId+date，以及 locked'
       });
     }
 
-    // 原位更新锁定状态，避免重复写入
-    const result = await db.updateCheckinRecordLock(whatsappId, date, locked);
+    const configData = await db.getConfig();
+
+    let targetRecord = null;
+    if (recordId) {
+      targetRecord = await db.getCheckinRecordById?.(recordId);
+      if (!targetRecord) {
+        return res.status(404).json({ success: false, error: 'not_found' });
+      }
+    } else {
+      const matches = await db.getCheckinRecords({ whatsappId, date, chatId: groupId || undefined });
+      if (Array.isArray(matches) && matches.length > 1) {
+        return res.status(409).json({
+          success: false,
+          error: 'ambiguous_lock_target',
+          message: 'whatsappId+date 命中多条记录，请改用 recordId',
+          total: matches.length
+        });
+      }
+      if (!matches || matches.length === 0) {
+        return res.status(404).json({ success: false, error: 'not_found' });
+      }
+      targetRecord = matches[0];
+    }
+
+    const result = await db.updateCheckinRecordLockById(targetRecord.id, locked);
     if (!result.success) {
-      const status = result.error === 'no_records' ? 404 : 500;
+      const status = result.error === 'no_records' || result.error === 'not_found' ? 404 : 500;
       return res.status(status).json({ success: false, error: result.error || '更新失败' });
     }
-    res.json({ success: true, message: `打卡记录锁定状态已${locked ? '设置' : '取消'}`, updated: result.updated });
+
+    const affectedUserId = result.record?.userId || result.previousRecord?.userId || targetRecord.userId;
+    let recompute = null;
+
+    if (affectedUserId) {
+      const relatedRecords = await db.getCheckinRecords({ userId: affectedUserId });
+      const beforeRecords = Array.isArray(relatedRecords)
+        ? relatedRecords.map(record => record?.id === targetRecord.id
+          ? { ...record, locked: Boolean(result.previousLocked) }
+          : record)
+        : [];
+      const afterRecords = Array.isArray(relatedRecords)
+        ? relatedRecords.map(record => record?.id === targetRecord.id
+          ? { ...record, locked: Boolean(locked) }
+          : record)
+        : [];
+
+      recompute = await recomputeUserStateFromRecordChange({
+        db,
+        userId: affectedUserId,
+        beforeRecords,
+        afterRecords,
+        affectedRecords: [result.record || targetRecord],
+        config: configData,
+        referenceTime: Date.now(),
+      });
+    }
+
+    res.json({
+      success: true,
+      recordId: targetRecord.id,
+      message: `打卡记录锁定状态已${locked ? '设置' : '取消'}`,
+      updated: result.updated,
+      userId: affectedUserId || null,
+      recompute,
+    });
   } catch (error) {
     logger.error('切换打卡记录锁定状态失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
@@ -910,44 +950,77 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
       });
     }
 
-    // 批量保存打卡记录，跳过已锁定的记录
+    const users = await db.getUsers();
+    const userMap = buildUserLookupMap(users);
+    const configData = await db.getConfig();
+
     let savedCount = 0;
     let skippedCount = 0;
+    const results = [];
 
     for (const record of records) {
-      // 检查是否已有相同日期和whatsappId的记录，并且是否被锁定
+      const normalizedWhatsappId = normalizeJid(record.whatsappId) || record.whatsappId || null;
       const existingRecords = await db.getCheckinRecords({
-        whatsappId: record.whatsappId || null,
-        date: record.date
+        whatsappId: normalizedWhatsappId,
+        date: record.date,
+        chatId: groupId,
       });
 
-      // 如果存在已锁定的记录，则跳过
-      if (existingRecords.length > 0 && existingRecords[0].locked) {
+      if (existingRecords.length > 0 && existingRecords.some(existingRecord => existingRecord?.locked)) {
         skippedCount++;
+        results.push({
+          date: record.date,
+          whatsappId: normalizedWhatsappId,
+          saved: false,
+          reason: 'locked_existing_record',
+        });
         continue;
       }
 
-      // 保存打卡记录到数据库
-      await db.saveCheckinRecord({
-        userId: record.userId || null,
-        userName: record.userName || null,
-        whatsappId: record.whatsappId || null,
-        date: record.date,
-        messageId: record.messageId || record.id,
-        content: record.content || null,
-        timestamp: record.timestamp,
-        autoDetected: record.autoDetected ?? false,
-        locked: existingRecords.length > 0 ? existingRecords[0].locked : false // 保留原有锁定状态
+      const mappedUser = record.userId
+        ? users.find(user => String(user.id) === String(record.userId))
+        : userMap.get(normalizedWhatsappId) || null;
+
+      const ingestResult = await ingestWhatsAppCheckinEvent({
+        db,
+        config: configData,
+        event: {
+          user: mappedUser,
+          mode: mappedUser ? 'self' : 'unmapped',
+          line: record.content || 'manual_import',
+          date: record.date,
+          days: Number.isFinite(Number(record.days)) ? Number(record.days) : 1,
+          parsedUserName: record.userName || mappedUser?.name || null,
+          needsAdminReview: !mappedUser,
+          senderJid: normalizedWhatsappId,
+          senderName: record.userName || mappedUser?.name || null,
+          messageId: record.messageId || record.id || null,
+          chatId: groupId,
+          timestamp: record.timestamp || Date.now(),
+          source: record.autoDetected === false ? 'manual-import' : 'whatsapp-auto-import',
+        },
       });
 
-      savedCount++;
+      if (ingestResult?.success && ingestResult.saved) {
+        savedCount++;
+      } else if (ingestResult?.success && ingestResult.saved === false) {
+        skippedCount++;
+      }
+
+      results.push({
+        date: record.date,
+        whatsappId: normalizedWhatsappId,
+        saved: Boolean(ingestResult?.saved),
+        reason: ingestResult?.reason || null,
+      });
     }
 
     res.json({
       success: true,
-      message: `成功更新 ${savedCount} 条打卡记录，跳过 ${skippedCount} 条已锁定记录`,
+      message: `成功更新 ${savedCount} 条打卡记录，跳过 ${skippedCount} 条记录`,
       updated: savedCount,
-      skipped: skippedCount
+      skipped: skippedCount,
+      results,
     });
   } catch (error) {
     logger.error('更新打卡记录失败:', { error: error.message });

@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 
-const tempDir = path.join(process.cwd(), 'tests', 'data');
+const tempDir = path.join(process.cwd(), 'tests', 'data-local-db');
 process.env.DATA_DIR = tempDir;
 
 const { db } = await import('../../../backend/local-db.js');
@@ -84,5 +84,33 @@ describe('Local Database', () => {
     const savedRaw = JSON.parse(await fs.readFile(savedPath, 'utf-8'));
     expect(Array.isArray(savedRaw.data)).toBe(true);
     expect(savedRaw.data.some(item => item.id === '2099-12-31' && item.content === 'Genesis 1-2')).toBe(true);
+  });
+
+  test('getCheckinRecordById returns copied record by id', async () => {
+    const saveResult = await db.saveCheckinRecord({
+      userId: 'u1',
+      userName: '用户A',
+      whatsappId: '8613800000000@s.whatsapp.net',
+      date: '2026-03-08',
+      messageId: 'msg-by-id',
+      content: '读经完成',
+      days: 1,
+      chatId: 'group@g.us',
+      timestamp: Date.parse('2026-03-08T12:00:00.000Z'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      locked: false,
+    });
+
+    const record = await db.getCheckinRecordById(saveResult.checkinId);
+    expect(record).toEqual(expect.objectContaining({
+      id: saveResult.checkinId,
+      messageId: 'msg-by-id',
+      date: '2026-03-08',
+    }));
+
+    record.locked = true;
+    const reread = await db.getCheckinRecordById(saveResult.checkinId);
+    expect(reread.locked).toBe(false);
   });
 });

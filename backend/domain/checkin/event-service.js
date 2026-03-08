@@ -1,8 +1,35 @@
 import { applyCheckinEvent } from './state-reducer.js';
+import { expandRecordCoverageDates } from './recompute-service.js';
 
 function resolveCheckinSource(event) {
   if (event?.source) return event.source;
   return event?.mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto';
+}
+
+async function syncReadingStatusFiles({ db, userId, savedRecord }) {
+  if (!db || !userId || !savedRecord || typeof db.updateUserReadingStatus !== 'function') {
+    return;
+  }
+
+  const coveredDates = expandRecordCoverageDates(savedRecord);
+  if (coveredDates.length === 0) {
+    return;
+  }
+
+  const timestamp = Number.isFinite(Number(savedRecord.timestamp))
+    ? Number(savedRecord.timestamp)
+    : Date.now();
+
+  for (const date of coveredDates) {
+    await db.updateUserReadingStatus(userId, date, {
+      is_read: true,
+      completed: true,
+      timestamp,
+      read_time: new Date(timestamp).toISOString(),
+      source: savedRecord.source || null,
+      messageId: savedRecord.messageId || null,
+    });
+  }
 }
 
 export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
@@ -10,7 +37,34 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     return { success: false, reason: 'invalid_input' };
   }
 
-  await db.saveCheckinRecord({
+  // 事件级幂等：避免同一消息同一事件重复入库与重复聚合更新
+  try {
+    const messageId = event?.messageId;
+    const date = event?.date;
+    const content = event?.line;
+    if (messageId && date && content && typeof db.getCheckinRecords === 'function') {
+      const filters = event?.user?.id
+        ? { userId: event.user.id, date }
+        : { whatsappId: event.senderJid, date };
+
+      const existing = await db.getCheckinRecords(filters);
+      const duplicated = Array.isArray(existing) && existing.some(r => {
+        if (!r) return false;
+        if (r.messageId !== messageId) return false;
+        if (r.content !== content) return false;
+        if (event.chatId && r.chatId && r.chatId !== event.chatId) return false;
+        return true;
+      });
+
+      if (duplicated) {
+        return { success: true, saved: false, userUpdated: false, reason: 'duplicate_message_event' };
+      }
+    }
+  } catch (error) {
+    return { success: false, reason: 'idempotency_check_failed', error: error?.message || String(error) };
+  }
+
+  const savedRecord = {
     userId: event.user?.id || null,
     userName: event.user?.name || event.senderName || event.parsedUserName || event.senderJid || null,
     whatsappId: event.senderJid,
@@ -23,9 +77,14 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     autoDetected: true,
     locked: Boolean(event.needsAdminReview),
     source: resolveCheckinSource(event)
-  });
+  };
 
-  if (!event.user?.id) {
+  const saveResult = await db.saveCheckinRecord(savedRecord);
+  if (saveResult?.checkinId) {
+    savedRecord.id = saveResult.checkinId;
+  }
+
+  if (event.needsAdminReview || !event.user?.id) {
     return { success: true, saved: true, userUpdated: false };
   }
 
@@ -36,6 +95,7 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
 
   const updates = applyCheckinEvent(latestUser, event, config);
   await db.updateUser(event.user.id, updates);
+  await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord });
 
   return {
     success: true,
@@ -68,7 +128,7 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     }
   }
 
-  await db.saveCheckinRecord({
+  const savedRecord = {
     userId: user.id,
     userName: user.name || null,
     whatsappId: event?.senderJid || null,
@@ -80,10 +140,16 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     timestamp: event?.timestamp || Date.now(),
     autoDetected: false,
     source: event?.source || 'manual'
-  });
+  };
+
+  const saveResult = await db.saveCheckinRecord(savedRecord);
+  if (saveResult?.checkinId) {
+    savedRecord.id = saveResult.checkinId;
+  }
 
   const updates = applyCheckinEvent(user, event, config);
   await db.updateUser(user.id, updates);
+  await syncReadingStatusFiles({ db, userId: user.id, savedRecord });
 
   return {
     success: true,

@@ -2,6 +2,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
+import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { fileURLToPath } from 'url';
 import { readJSON, writeJSON } from './data-store.js';
@@ -587,7 +588,9 @@ const db = {
       const content = await fs.readFile(filePath, 'utf8');
       return content;
     } catch (error) {
-      console.error('读取文件失败:', error);
+      if (error?.code !== 'ENOENT') {
+        console.error('读取文件失败:', error);
+      }
       return null;
     }
   },
@@ -807,7 +810,7 @@ const db = {
     try {
       let checkins = await readCheckinRecords();
 
-      const checkinId = record.id || Date.now().toString();
+      const checkinId = record.id || randomUUID();
       checkins.push({
         id: checkinId,
         userId: record.userId,
@@ -835,8 +838,15 @@ const db = {
   // 获取打卡记录
   async getCheckinRecords(filters = {}) {
     try {
+      // 兼容旧过滤键
+      if (filters?.startDate && !filters?.fromDate) {
+        filters = { ...filters, fromDate: filters.startDate };
+      }
+      if (filters?.endDate && !filters?.toDate) {
+        filters = { ...filters, toDate: filters.endDate };
+      }
+
       let checkins = await readCheckinRecords();
-      console.log('[调试] getCheckinRecords - 原始记录数量:', checkins.length);
 
       if (filters.userId) {
         checkins = checkins.filter(c => c.userId === filters.userId);
@@ -849,6 +859,9 @@ const db = {
       }
       if (filters.date) {
         checkins = checkins.filter(c => c.date === filters.date);
+      }
+      if (filters.messageId) {
+        checkins = checkins.filter(c => c.messageId === filters.messageId);
       }
       if (filters.fromDate) {
         checkins = checkins.filter(c => c.date >= filters.fromDate);
@@ -1010,6 +1023,60 @@ const db = {
       return { success: true, cleared: updatedCount };
     } catch (error) {
       console.error('清除打卡记录锁定状态失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  async getCheckinRecordById(recordId) {
+    try {
+      if (!recordId) return null;
+      const checkins = await readCheckinRecords();
+      const record = checkins.find(checkin => checkin?.id === recordId);
+      return record ? { ...record } : null;
+    } catch (error) {
+      console.error('按ID获取打卡记录失败:', error);
+      return null;
+    }
+  },
+
+  // 按记录ID更新锁定状态（推荐主键）
+  async updateCheckinRecordLockById(recordId, locked) {
+    try {
+      const checkins = await readCheckinRecords();
+      if (checkins.length === 0) {
+        return { success: false, error: 'no_records' };
+      }
+
+      const index = checkins.findIndex(c => c.id === recordId);
+      if (index === -1) {
+        return { success: false, error: 'not_found' };
+      }
+
+      const previousRecord = { ...checkins[index] };
+      const prevLocked = Boolean(previousRecord.locked);
+      const nextLocked = Boolean(locked);
+      if (prevLocked === nextLocked) {
+        return {
+          success: true,
+          updated: 0,
+          record: { ...previousRecord },
+          previousRecord,
+          previousLocked: prevLocked,
+        };
+      }
+
+      const updatedRecord = { ...previousRecord, locked: nextLocked };
+      checkins[index] = updatedRecord;
+      await writeCheckinRecords(checkins);
+      return {
+        success: true,
+        updated: 1,
+        record: updatedRecord,
+        previousRecord,
+        previousLocked: prevLocked,
+      };
+    } catch (error) {
+      console.error('按ID更新打卡记录锁定状态失败:', error);
       return { success: false, error: error.message };
     }
   },

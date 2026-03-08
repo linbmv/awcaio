@@ -23,13 +23,14 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
             const whatsappMessages = await db.getWhatsAppMessages();
             const users = await db.getUsers();
             const userMap = buildUserLookupMap(users);
+            const config = await db.getAutoCheckinConfig();
 
             const endDate = new Date();
             const startDate = new Date();
             startDate.setDate(startDate.getDate() - days);
             const allCheckins = await db.getCheckinRecords({
-                startDate: startDate.toISOString().split('T')[0],
-                endDate: endDate.toISOString().split('T')[0]
+                fromDate: startDate.toISOString().split('T')[0],
+                toDate: endDate.toISOString().split('T')[0]
             });
 
             const checkinIndex = new Map();
@@ -45,7 +46,7 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
                     from: { id: msg.from?.id, name: msg.from?.name },
                     message: msg.message, timestamp: msg.timestamp
                 };
-                const events = await extractCheckinEvents(messageObj, {}, db, userMap);
+                const events = await extractCheckinEvents(messageObj, config, db, userMap);
                 if (events.length > 0) stats.messagesWithKeyword++;
 
                 for (const event of events) {
@@ -75,20 +76,33 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
 
             let fixedCount = 0;
             if (autoFix) {
+                const configData = await db.getConfig();
                 for (const issue of issues.filter(i => i.type === 'missing_checkin')) {
                     try {
-                        await db.saveCheckinRecord({
-                            userId: issue.details.userId, userName: issue.details.userName,
-                            date: issue.details.date, whatsappId: issue.details.senderId,
-                            chatId: issue.details.chatId, messageId: issue.details.messageId,
-                            content: issue.details.content, source: 'audit-fix',
-                            timestamp: issue.details.timestamp, autoDetected: false
+                        const user = await db.getUserById(issue.details.userId);
+                        if (!user) {
+                            continue;
+                        }
+
+                        const ingestResult = await ingestManualCheckinEvent({
+                            db,
+                            user,
+                            event: {
+                                days: 1,
+                                date: issue.details.date,
+                                source: 'audit-fix',
+                                timestamp: issue.details.timestamp,
+                                chatId: issue.details.chatId,
+                                senderJid: issue.details.senderId,
+                                messageId: issue.details.messageId,
+                                line: issue.details.content,
+                            },
+                            config: configData,
                         });
-                        await db.updateUserReadingStatus(issue.details.userId, issue.details.date, {
-                            is_read: true, completed: true,
-                            timestamp: issue.details.timestamp, source: 'audit-fix'
-                        });
-                        fixedCount++;
+
+                        if (ingestResult?.success && ingestResult.saved) {
+                            fixedCount++;
+                        }
                     } catch (error) {
                         console.error('创建打卡记录失败:', error);
                     }
@@ -150,12 +164,10 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
             const ingestResult = await ingestManualCheckinEvent({
                 db, user, event: { days, date, source: 'manual', timestamp: Date.now() }, config
             });
-            const readingStatus = await db.updateUserReadingStatus(userId, date, {
-                is_read: true, read_time: new Date().toISOString()
-            });
+            const readingStatus = await db.getUserReadingStatus(userId, date);
             const updatedUser = await db.getUserById(userId);
             res.status(200).json({
-                ...readingStatus, source: 'manual',
+                ...(readingStatus || { is_read: false }), source: 'manual',
                 userState: { id: updatedUser?.id, isRead: updatedUser?.isRead, unreadDays: updatedUser?.unreadDays, frozen: updatedUser?.frozen },
                 ingest: ingestResult
             });

@@ -1,0 +1,205 @@
+import fs from 'fs/promises';
+import path from 'path';
+
+const tempDir = path.join(process.cwd(), 'tests', 'data-checkin-recompute');
+process.env.DATA_DIR = tempDir;
+
+const { db } = await import('../../../backend/local-db.js');
+const { ingestWhatsAppCheckinEvent, ingestManualCheckinEvent } = await import('../../../backend/domain/checkin/event-service.js');
+const { recomputeUserStateFromRecordChange, expandRecordCoverageDates } = await import('../../../backend/domain/checkin/recompute-service.js');
+
+beforeAll(async () => {
+  await fs.mkdir(tempDir, { recursive: true });
+});
+
+beforeEach(async () => {
+  await fs.mkdir(tempDir, { recursive: true });
+  const files = await fs.readdir(tempDir);
+  await Promise.all(files.map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true })));
+});
+
+afterAll(async () => {
+  await fs.rm(tempDir, { recursive: true, force: true });
+});
+
+describe('checkin recompute service', () => {
+  test('同步自动摄取覆盖日期的 reading-status 文件', async () => {
+    const user = await db.addUser({ name: '自动用户', isRead: false, unreadDays: 3, frozen: false, whatsapp_contact_id: '8613800000000@s.whatsapp.net' });
+
+    const ingestResult = await ingestWhatsAppCheckinEvent({
+      db,
+      config: { maxUnreadDays: 7 },
+      event: {
+        user,
+        mode: 'self',
+        line: '2日读经完成',
+        date: '2026-03-08',
+        days: 2,
+        parsedUserName: user.name,
+        needsAdminReview: false,
+        senderJid: '8613800000000@s.whatsapp.net',
+        senderName: user.name,
+        messageId: 'auto-msg-1',
+        chatId: 'group@g.us',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        source: 'whatsapp-auto',
+      },
+    });
+
+    expect(ingestResult.success).toBe(true);
+    expect(ingestResult.saved).toBe(true);
+
+    const currentDay = await db.getUserReadingStatus(user.id, '2026-03-08');
+    const previousDay = await db.getUserReadingStatus(user.id, '2026-03-07');
+    expect(currentDay).toEqual(expect.objectContaining({ is_read: true, completed: true, messageId: 'auto-msg-1' }));
+    expect(previousDay).toEqual(expect.objectContaining({ is_read: true, completed: true, messageId: 'auto-msg-1' }));
+  });
+
+  test('锁定记录后按未锁定记录重新计算用户状态与 reading-status', async () => {
+    const user = await db.addUser({ name: '回算用户', isRead: true, unreadDays: 0, frozen: false });
+    const config = { maxUnreadDays: 7, resetHour: 4 };
+
+    const first = await ingestManualCheckinEvent({
+      db,
+      user,
+      config,
+      event: {
+        date: '2026-03-07',
+        days: 1,
+        source: 'manual',
+        timestamp: Date.parse('2026-03-07T14:00:00.000Z'),
+        line: '1日读经完成',
+        messageId: 'manual-1',
+      },
+    });
+    expect(first.success).toBe(true);
+
+    const second = await ingestManualCheckinEvent({
+      db,
+      user: await db.getUserById(user.id),
+      config,
+      event: {
+        date: '2026-03-08',
+        days: 1,
+        source: 'manual-extra',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        line: '1日补录完成',
+        messageId: 'manual-2',
+      },
+    });
+    expect(second.success).toBe(true);
+
+    const records = await db.getCheckinRecords({ userId: user.id });
+    const secondRecord = records.find(record => record.messageId === 'manual-2');
+    expect(secondRecord).toBeTruthy();
+
+    const beforeRecords = records.map(record => ({ ...record }));
+    const afterRecords = records.map(record => record.id === secondRecord.id
+      ? { ...record, locked: true }
+      : { ...record });
+
+    const recomputeResult = await recomputeUserStateFromRecordChange({
+      db,
+      userId: user.id,
+      beforeRecords,
+      afterRecords,
+      affectedRecords: [{ ...secondRecord, locked: true }],
+      config,
+      referenceTime: Date.parse('2026-03-08T15:00:00.000Z'),
+    });
+
+    expect(recomputeResult.success).toBe(true);
+    expect(recomputeResult.updates).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+    }));
+
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+    }));
+
+    const lockedDayStatus = await db.getUserReadingStatus(user.id, '2026-03-08');
+    expect(lockedDayStatus).toEqual(expect.objectContaining({ is_read: false, completed: false }));
+  });
+
+  test('历史切锁按当前 referenceTime 回放到当前业务日', async () => {
+    const user = await db.addUser({ name: '历史回算用户', isRead: true, unreadDays: 0, frozen: false });
+    const config = { maxUnreadDays: 7, resetHour: 4 };
+
+    const first = await ingestManualCheckinEvent({
+      db,
+      user,
+      config,
+      event: {
+        date: '2026-03-07',
+        days: 1,
+        source: 'manual',
+        timestamp: Date.parse('2026-03-07T14:00:00.000Z'),
+        line: '1日读经完成',
+        messageId: 'history-1',
+      },
+    });
+    expect(first.success).toBe(true);
+
+    const second = await ingestManualCheckinEvent({
+      db,
+      user: await db.getUserById(user.id),
+      config,
+      event: {
+        date: '2026-03-08',
+        days: 1,
+        source: 'manual-history',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        line: '1日补录完成',
+        messageId: 'history-2',
+      },
+    });
+    expect(second.success).toBe(true);
+
+    const records = await db.getCheckinRecords({ userId: user.id });
+    const secondRecord = records.find(record => record.messageId === 'history-2');
+    expect(secondRecord).toBeTruthy();
+
+    const beforeRecords = records.map(record => ({ ...record }));
+    const afterRecords = records.map(record => record.id === secondRecord.id
+      ? { ...record, locked: true }
+      : { ...record });
+
+    const recomputeResult = await recomputeUserStateFromRecordChange({
+      db,
+      userId: user.id,
+      beforeRecords,
+      afterRecords,
+      affectedRecords: [{ ...secondRecord, locked: true }],
+      config,
+      referenceTime: Date.parse('2026-03-10T12:00:00.000Z'),
+    });
+
+    expect(recomputeResult.success).toBe(true);
+    expect(recomputeResult.window).toEqual(expect.objectContaining({ endDate: '2026-03-10' }));
+    expect(recomputeResult.updates).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 7,
+      frozen: true,
+    }));
+
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 7,
+      frozen: true,
+    }));
+  });
+
+  test('expandRecordCoverageDates 返回连续覆盖日期', () => {
+    expect(expandRecordCoverageDates({ date: '2026-03-08', days: 3 })).toEqual([
+      '2026-03-08',
+      '2026-03-07',
+      '2026-03-06',
+    ]);
+  });
+});
