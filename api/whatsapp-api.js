@@ -1069,7 +1069,7 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
 });
 
 // 统计会话起点
-router.post('/statistics-session/start', async (req, res) => {
+router.post('/statistics-session/start', requireAssistantAuth, async (req, res) => {
   try {
     const { groupId } = req.body || {};
     if (!groupId) {

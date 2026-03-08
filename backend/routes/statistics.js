@@ -23,8 +23,11 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
 
     router.post('/send-statistics', requireAdminAuth, async (req, res) => {
         try {
-            const { statistics } = req.body;
-            console.log('Sending statistics:', statistics);
+            const statistics = req.body?.statistics ?? req.body?.stats ?? '';
+            if (typeof statistics !== 'string' || !statistics.trim()) {
+                return res.status(400).json({ error: '缺少 statistics/stats 文本' });
+            }
+            console.log('Sending statistics:', { length: statistics.length });
             res.json({ success: true, message: '统计信息已发送' });
         } catch {
             res.status(500).json({ error: '发送统计信息失败' });
