@@ -1058,19 +1058,19 @@ async function toggleRecordLock(record) {
       headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         groupId: selectedGroupId.value,
+        recordId: record.id,
         whatsappId: record.whatsappId,
         date: record.date,
         locked: record.locked
       })
     });
 
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       // 如果API请求失败，回滚本地更改
       record.locked = !record.locked;
-      throw new Error('更新锁定状态失败');
+      throw new Error(data.message || data.error || '更新锁定状态失败');
     }
-
-    const data = await res.json();
     if (!data.success) {
       // 如果API返回失败，回滚本地更改
       record.locked = !record.locked;
