@@ -9,6 +9,10 @@ export const validators = {
       throw new ValidationError(`${name} 必填`, name);
     }
   },
+  optional: (rule) => (v, name) => {
+    if (v === undefined || v === null || v === '') return;
+    return rule(v, name);
+  },
   string: (v, name) => {
     if (typeof v !== 'string') {
       throw new ValidationError(`${name} 必须是字符串`, name);

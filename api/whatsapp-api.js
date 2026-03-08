@@ -689,14 +689,54 @@ router.get('/auto-checkin/config', requireAssistantAuth, async (req, res) => {
 
 // 更新自动打卡配置
 router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
-  enabled: [v.boolean],
-  groupId: [v.string],
-  checkTime: [v.string]
+  enabled: [v.optional(v.boolean)],
+  groupId: [v.optional(v.string)],
+  monitoredGroups: [v.optional(v.array)],
+  checkTime: [v.optional(v.timeHHMM)],
+  scheduleTime: [v.optional(v.timeHHMM)],
+  keywords: [v.optional(v.array)],
+  adminReviewKeywords: [v.optional(v.array)],
+  adminReviewMinDays: [v.optional(v.number)]
 }), async (req, res) => {
   try {
-    const config = req.body;
-    await db.saveAutoCheckinConfig(config);
-    res.json({ success: true, message: '配置已保存' });
+    const existing = await db.getAutoCheckinConfig();
+    const input = req.body || {};
+
+    const monitoredGroups = Array.isArray(input.monitoredGroups) && input.monitoredGroups.length
+      ? input.monitoredGroups.filter(Boolean)
+      : (typeof input.groupId === 'string' && input.groupId.trim())
+        ? [input.groupId.trim()]
+        : (existing?.monitoredGroups || []);
+
+    const scheduleTime = (typeof input.scheduleTime === 'string' && input.scheduleTime.trim())
+      ? input.scheduleTime.trim()
+      : (typeof input.checkTime === 'string' && input.checkTime.trim())
+        ? input.checkTime.trim()
+        : (existing?.scheduleTime || '23:00');
+
+    const normalized = {
+      ...(existing || {}),
+      enabled: typeof input.enabled === 'boolean' ? input.enabled : Boolean(existing?.enabled),
+      monitoredGroups,
+      scheduleTime,
+      keywords: Array.isArray(input.keywords) ? input.keywords.filter(Boolean) : (existing?.keywords || []),
+      adminReviewKeywords: Array.isArray(input.adminReviewKeywords) ? input.adminReviewKeywords.filter(Boolean) : (existing?.adminReviewKeywords || []),
+      adminReviewMinDays: Number.isFinite(input.adminReviewMinDays) ? input.adminReviewMinDays : existing?.adminReviewMinDays
+    };
+
+    await db.saveAutoCheckinConfig(normalized);
+
+    try {
+      const service = global.autoCheckinService;
+      if (service) {
+        if (normalized.enabled) await service.start();
+        else service.stop?.();
+      }
+    } catch (reloadError) {
+      logger.warn('自动打卡服务重载失败(可忽略):', { error: reloadError?.message || String(reloadError) });
+    }
+
+    res.json({ success: true, message: '配置已保存', config: normalized });
   } catch (error) {
     logger.error('保存自动打卡配置失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
