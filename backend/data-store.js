@@ -42,12 +42,20 @@ export async function readJSON(relPath, { useCache = true, ttlMs = DEFAULT_TTL_M
 export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAULT_TTL_MS } = {}) {
   const filePath = resolvePath(relPath);
   const dir = path.dirname(filePath);
-  const tempFile = `${filePath}.tmp`;
 
   const task = async () => {
+    const tempFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(tempFile, JSON.stringify(data, null, 2), 'utf8');
-    await fs.rename(tempFile, filePath);
+    try {
+      await fs.rename(tempFile, filePath);
+    } catch (error) {
+      if (!['EPERM', 'EEXIST', 'EACCES'].includes(error?.code)) {
+        throw error;
+      }
+      await fs.rm(filePath, { force: true });
+      await fs.rename(tempFile, filePath);
+    }
     if (useCache) setCache(filePath, data, ttlMs);
   };
 
