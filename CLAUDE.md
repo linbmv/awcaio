@@ -24,6 +24,53 @@
 
 ## 🤝 质量审查规范
 
+## 3.1 Codex 审查模板命令规范（强制）
+
+### 目标
+确保 Codex 审查任务“可调用、可回传、可续跑”，避免只启动不返回正文。
+
+### 项目内标准命令（唯一推荐入口）
+- `npm run review:codex:new`：新建会话审查
+- `npm run review:codex`：默认审查（可配合 SESSION 续跑）
+- `npm run review:codex:raw`：返回全量消息
+
+### 强制执行规则
+1. 触发审查时，优先执行 `npm run review:codex:new`。
+2. 命令完成后，必须校验输出 JSON 字段：
+   - `success === true`
+   - `SESSION_ID` 非空
+   - `agent_messages` 非空
+3. 若以上任一条件不满足，视为失败，不得进入“审查通过”结论。
+4. 失败时必须重试一次 `npm run review:codex:new`；仍失败则回报错误并改用 Gemini/本地审查兜底。
+5. 每次成功调用后，必须记录 `SESSION_ID`，用于后续续跑。
+
+### 续跑规则（多轮会话）
+- 使用环境变量传递会话：
+  - PowerShell: `$env:CODEX_SESSION_ID="<SESSION_ID>"`
+  - 然后执行：`npm run review:codex`
+- 若用户要求“继续上一轮 Codex 审查”，必须优先复用最近一次 `SESSION_ID`。
+
+### 事件流执行补充规则（强制）
+当通过 `codeagent-wrapper` 以后台任务方式启动 Codex 审查时，必须额外遵循以下规则：
+1. 启动命令必须使用**绝对路径 + HEREDOC**，确保提示词与项目路径可复现。
+2. 从 `tasks/<id>.output` 中**只提取 `Log:` 指向的日志路径**；不得把该文件中的启动信息、stderr 头部日志或 PID 信息当作审查正文。
+3. 审查正文必须从对应的 `codeagent-wrapper-xxxx.log` 中读取，并从事件流里解析 `item.completed.agent_message.text` 作为正文内容。
+4. 成功判定必须以日志中出现 `turn.completed` 为准，**不要等待任务自然退出**。
+5. 核心原则：**以事件完成判定成功，不以进程退出判定成功**。
+6. 若未发现 `turn.completed`，或无法解析出 `agent_message.text`，则本次 Codex 审查视为失败，必须按失败流程重试或兜底。
+
+### 结果回传规范（对用户）
+必须按以下结构输出：
+1. 审查摘要（1段）
+2. Critical / Major / Minor（分级）
+3. 每条问题的文件路径与函数/行号证据
+4. 可执行整改建议（按优先级）
+
+### 禁止事项
+- 禁止仅依据“任务已启动”判定审查成功。
+- 禁止仅返回 stderr 头部日志（如 Backend/PID）作为审查结果。
+- 禁止在未读取 `agent_messages` 的情况下声称“已完成 Codex 审查”。
+
 **审查职责（Claude Code 独立执行）：**
 - 使用 sequential-thinking 进行深度审查分析
 - 输出技术维度评分（代码质量、测试覆盖、规范遵循）
