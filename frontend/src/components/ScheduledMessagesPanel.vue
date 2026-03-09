@@ -52,20 +52,40 @@
     <div class="messages-list">
       <div v-for="msg in messages" :key="msg.id" class="message-card">
         <div class="message-header">
-          <h4>{{ msg.name }}</h4>
+          <div class="message-title-group">
+            <h4>{{ msg.name }}</h4>
+            <span v-if="isReservedMessage(msg)" class="reserved-badge">系统保留任务</span>
+          </div>
           <div class="message-actions">
             <button @click="toggleMessage(msg)" :class="msg.enabled ? 'btn-disable' : 'btn-enable'">
               {{ msg.enabled ? '禁用' : '启用' }}
             </button>
-            <button @click="editMessage(msg)" class="btn-edit">编辑</button>
+            <button
+              @click="editMessage(msg)"
+              class="btn-edit"
+              :disabled="isReservedMessage(msg)"
+              :title="isReservedMessage(msg) ? reservedMessageHint : ''"
+            >
+              编辑
+            </button>
             <button @click="triggerMessage(msg)" class="btn-trigger">立即发送</button>
-            <button @click="deleteMessage(msg)" class="btn-delete">删除</button>
+            <button
+              @click="deleteMessage(msg)"
+              class="btn-delete"
+              :disabled="isReservedMessage(msg)"
+              :title="isReservedMessage(msg) ? reservedMessageHint : ''"
+            >
+              删除
+            </button>
           </div>
         </div>
         <div class="message-info">
-          <p><strong>发送时间：</strong>每周{{ weekdayName(msg.weekday) }} {{ msg.time }}</p>
+          <p><strong>发送时间：</strong>{{ scheduleText(msg) }}</p>
           <p><strong>接收群组：</strong>{{ msg.recipients.length }} 个</p>
           <p><strong>状态：</strong><span :class="msg.enabled ? 'status-enabled' : 'status-disabled'">{{ msg.enabled ? '已启用' : '已禁用' }}</span></p>
+          <p v-if="isReservedMessage(msg)" class="reserved-hint">
+            系统保留任务：为避免误改，此任务仅允许“立即发送”测试；如需修改，请直接维护宿主机的 data/scheduled-messages.json。
+          </p>
         </div>
       </div>
     </div>
@@ -221,6 +241,9 @@ export default {
     authToken() {
       const token = localStorage.getItem('adminAccessToken') || localStorage.getItem('adminSecret');
       return token || '';
+    },
+    reservedMessageHint() {
+      return '系统保留任务，请通过宿主机的 data/scheduled-messages.json 维护';
     }
   },
   mounted() {
@@ -262,6 +285,15 @@ export default {
         console.error('加载群组失败：', error);
       }
     },
+    isReservedMessage(msg) {
+      return msg?.id === 'daily-reading-plan' || msg?.id === 'daily-saint-calendar';
+    },
+    scheduleText(msg) {
+      if (msg?.weekday === '*') {
+        return `每天 ${msg.time}`;
+      }
+      return `每周${this.weekdayName(msg.weekday)} ${msg.time}`;
+    },
     weekdayName(day) {
       const names = ['日', '一', '二', '三', '四', '五', '六'];
       return names[day];
@@ -290,6 +322,10 @@ export default {
       }
     },
     editMessage(msg) {
+      if (this.isReservedMessage(msg)) {
+        alert(this.reservedMessageHint);
+        return;
+      }
       this.editingMessage = msg;
       this.formData = {
         name: msg.name,
@@ -301,6 +337,10 @@ export default {
       };
     },
     async deleteMessage(msg) {
+      if (this.isReservedMessage(msg)) {
+        alert(this.reservedMessageHint);
+        return;
+      }
       if (!this.authToken) {
         alert('未检测到认证信息，请重新登录');
         return;
@@ -666,13 +706,31 @@ export default {
   margin-bottom: 10px;
 }
 
-.message-header h4 {
-  margin: 0;
+.message-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reserved-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fff3cd;
+  color: #8a6d3b;
+  font-size: 12px;
+  font-weight: bold;
 }
 
 .message-actions {
   display: flex;
   gap: 8px;
+}
+
+.message-header h4 {
+  margin: 0;
 }
 
 .message-actions button {
@@ -683,11 +741,25 @@ export default {
   font-size: 12px;
 }
 
+.message-actions button:disabled {
+  background: #d6d6d6;
+  color: #666;
+  cursor: not-allowed;
+}
+
 .btn-enable { background: #4CAF50; color: white; }
 .btn-disable { background: #f44336; color: white; }
 .btn-edit { background: #2196F3; color: white; }
 .btn-trigger { background: #FF9800; color: white; }
 .btn-delete { background: #9E9E9E; color: white; }
+
+.reserved-hint {
+  color: #8a6d3b;
+  background: #fff8e1;
+  border-left: 3px solid #f0c36d;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
 
 .message-info p {
   margin: 5px 0;
