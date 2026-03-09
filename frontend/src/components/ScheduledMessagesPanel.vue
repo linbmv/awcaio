@@ -57,7 +57,12 @@
             <span v-if="isReservedMessage(msg)" class="reserved-badge">系统保留任务</span>
           </div>
           <div class="message-actions">
-            <button @click="toggleMessage(msg)" :class="msg.enabled ? 'btn-disable' : 'btn-enable'">
+            <button
+              @click="toggleMessage(msg)"
+              :class="msg.enabled ? 'btn-disable' : 'btn-enable'"
+              :disabled="isReservedMessage(msg)"
+              :title="isReservedMessage(msg) ? reservedMessageHint : ''"
+            >
               {{ msg.enabled ? '禁用' : '启用' }}
             </button>
             <button
@@ -84,7 +89,7 @@
           <p><strong>接收群组：</strong>{{ msg.recipients.length }} 个</p>
           <p><strong>状态：</strong><span :class="msg.enabled ? 'status-enabled' : 'status-disabled'">{{ msg.enabled ? '已启用' : '已禁用' }}</span></p>
           <p v-if="isReservedMessage(msg)" class="reserved-hint">
-            系统保留任务：为避免误改，此任务仅允许“立即发送”测试；如需修改，请直接维护宿主机的 data/scheduled-messages.json。
+            系统保留任务：为避免误改，此任务仅允许"立即发送"测试；禁用/启用、编辑、删除均已锁定。如需修改，请直接维护宿主机的 data/scheduled-messages.json。
           </p>
         </div>
       </div>
@@ -299,6 +304,10 @@ export default {
       return names[day];
     },
     async toggleMessage(msg) {
+      if (this.isReservedMessage(msg)) {
+        alert(this.reservedMessageHint);
+        return;
+      }
       if (!this.authToken) {
         alert('未检测到认证信息，请重新登录');
         return;
