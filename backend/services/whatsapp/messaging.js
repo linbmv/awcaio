@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'timers/promises';
-import { ensureConnected } from './connection-enhanced.js';
+import { ensureConnected, releaseConnection } from './connection-enhanced.js';
 
 function replaceYearPlaceholders(content) {
   const currentYear = String(new Date().getFullYear());
@@ -11,34 +11,52 @@ function replaceYearPlaceholders(content) {
 }
 
 export async function sendStatistics({ groupId, customStats }) {
-  const service = await ensureConnected();
-  if (customStats && customStats.trim()) {
-    const { sendText } = await import('../../../api/_lib/message-sender.js');
-    await sendText(groupId, customStats);
-  } else {
+  const leaseReason = 'messaging:statistics';
+  const service = await ensureConnected(false, { reason: leaseReason });
+
+  try {
+    if (customStats && customStats.trim()) {
+      const { sendText } = await import('../../../api/_lib/message-sender.js');
+      await sendText(groupId, customStats);
+      return;
+    }
+
     await service.generateAndSendStatistic(groupId, 'api-request');
+  } finally {
+    releaseConnection(leaseReason);
   }
 }
 
 export async function sendReadingPackages({ groups, planContent, calendarContent, delayMs = 2000 }) {
-  const service = await ensureConnected();
+  const leaseReason = 'messaging:reading-packages';
+  const service = await ensureConnected(false, { reason: leaseReason });
   const normalizedPlanContent = replaceYearPlaceholders(planContent);
 
-  for (const groupId of groups) {
-    if (normalizedPlanContent) {
-      await service.sendMessage(groupId, normalizedPlanContent);
-      if (delayMs) await sleep(delayMs);
+  try {
+    for (const groupId of groups) {
+      if (normalizedPlanContent) {
+        await service.sendMessage(groupId, normalizedPlanContent);
+        if (delayMs) await sleep(delayMs);
+      }
+      if (calendarContent) {
+        await service.sendMessage(groupId, calendarContent);
+      }
     }
-    if (calendarContent) {
-      await service.sendMessage(groupId, calendarContent);
-    }
+  } finally {
+    releaseConnection(leaseReason);
   }
 }
 
 export async function broadcastText(groups, text, delayMs = 1000) {
-  const service = await ensureConnected();
-  for (const gid of groups) {
-    await service.sendMessage(gid, text);
-    if (delayMs) await sleep(delayMs);
+  const leaseReason = 'messaging:broadcast';
+  const service = await ensureConnected(false, { reason: leaseReason });
+
+  try {
+    for (const gid of groups) {
+      await service.sendMessage(gid, text);
+      if (delayMs) await sleep(delayMs);
+    }
+  } finally {
+    releaseConnection(leaseReason);
   }
 }

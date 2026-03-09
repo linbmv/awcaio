@@ -12,6 +12,7 @@ import {
   UserMappingManager,
   buildUserLookupMap
 } from './_lib/user-mapping.js';
+import { refreshConnectionActivity } from '../backend/services/whatsapp/connection-enhanced.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -32,6 +33,7 @@ if (isVercel) {
 
 // 导入统一打卡检测引擎
 const { detectAndSave } = await import('../backend/checkin-detector.js');
+const { default: AutoCheckinService } = await import('../backend/auto-checkin-service.js');
 
 // 解构导入的函数
 const {
@@ -463,6 +465,7 @@ class EnhancedWhatsAppService {
 
         // 实时处理自动打卡
         await this.processAutoCheckin(messageInfo);
+        refreshConnectionActivity('incoming-message');
 
       } catch (error) {
         console.error('处理消息时出错', error);
@@ -512,6 +515,7 @@ class EnhancedWhatsAppService {
         };
 
         await this.processAutoCheckin(messageInfo);
+        refreshConnectionActivity('incoming-message-update');
       } catch (error) {
         console.error('处理编辑消息时出错', error);
       }
@@ -695,35 +699,38 @@ class EnhancedWhatsAppService {
   }
 
   // 批量补录打卡记录
-  async processBatchCheckins(groupId, endTimestamp) {
-    console.log(`[批量处理] 开始为群组 ${groupId} 进行打卡记录补录...`);
-    try {
-      // 1. 使用最近24小时作为时间范围（忽略lastReportTimestamp，避免时间窗口过小）
-      const startTimestamp = Date.now() - 24 * 3600 * 1000; // 固定追溯24小时
+  async processBatchCheckins(groupId, referenceTime = Date.now()) {
+    console.log(`[批量处理] 开始为群组 ${groupId} 进行增量补偿...`);
 
-      // 2. 从数据库获取此时间段内的所有消息
-      const messages = await db.getWhatsAppMessages({
-        chatId: groupId,
-        fromTimestamp: startTimestamp,
-        toTimestamp: endTimestamp
+    try {
+      const autoCheckinService = global.autoCheckinService || new AutoCheckinService(db, () => this);
+      const config = await db.getAutoCheckinConfig();
+      const batchState = typeof db.getBatchProcessState === 'function'
+        ? await db.getBatchProcessState()
+        : { groups: {} };
+      const users = await db.getUsers();
+      const userMap = buildUserLookupMap(users);
+      const operationalContext = await autoCheckinService.resolveOperationalContext(referenceTime);
+
+      const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
+        service: this,
+        config,
+        userMap,
+        cursor: batchState?.groups?.[groupId] || null,
+        operationalContext,
+        referenceTime,
       });
 
-      if (!messages || messages.length === 0) {
-        console.log('[批量处理] 在指定时间范围内没有需要处理的消息');
-        return;
+      if (!result.success) {
+        console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败: ${result.error}`);
+        return result;
       }
 
-      console.log(`[批量处理] 找到 ${messages.length} 条消息进行分析..`);
-
-      // 3. 遍历消息并进行分析（跳过启用检查，批量处理总是执行）
-      for (const msg of messages) {
-        await this.analyzeAndCreateCheckin(msg, '批量', true);
-      }
-
-      console.log(`[批量处理] 群组 ${groupId} 的打卡记录补录完成。`);
-
+      console.log(`[批量处理] 群组 ${groupId} 业务日 ${result.businessDate} 窗口消息 ${result.fetched || 0} 条，增量检测 ${result.processed || 0} 条`);
+      return result;
     } catch (error) {
       console.error('❌[批量处理] 执行过程中发生错误', error);
+      return { success: false, error: error.message, fetched: 0, processed: 0, detected: 0, skipped: 0 };
     }
   }
 
@@ -845,22 +852,18 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法（批量分析并发送统计）');
+    console.log('📊 调用 generateAndSendStatistic 方法（增量补偿并发送统计）');
     try {
       // 0. 验证并清理打卡记录（在批量补录之前）
       await this.validateAndCleanupCheckins(groupId);
 
-      // 1. 核心流程: 执行批量补录
-      await this.processBatchCheckins(groupId, Date.now());
+      // 1. 核心流程: 执行业务日增量补偿
+      const batchResult = await this.processBatchCheckins(groupId, Date.now());
+      if (batchResult && batchResult.success === false) {
+        console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败，继续使用现有统计数据: ${batchResult.error}`);
+      }
 
-      // 2. 更新批量处理状态（记录本次分析时间）
-      await db.updateBatchProcessState({
-        lastReportMessageId: null,
-        lastReportTimestamp: Date.now()
-      });
-      console.log('[批量处理] 已更新处理状态锚点，准备发送统计消息');
-
-      // 3. 生成统计文案并构建mentions
+      // 2. 生成统计文案并构建mentions
       const statistic = await this.generateGroupStatistic(groupId);
       if (!statistic || !statistic.totalMessages) {
         console.warn(`📊 群组 ${groupId} 暂无统计数据，发送提示消息`);
@@ -1548,6 +1551,7 @@ class EnhancedWhatsAppService {
         } else {
           console.warn(`⚠️ 消息发送可能失败(尝试 ${attempt}/${maxRetries}):`, result);
         }
+        refreshConnectionActivity('send-message-direct');
         return result;
       } catch (error) {
         // 清理超时定时器

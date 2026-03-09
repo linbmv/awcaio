@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAdminAuth } from '../middleware/auth.js';
 
-export function buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, metrics }) {
+export function buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, disconnect, releaseConnection, metrics }) {
     const { whatsappConnectionSuccess, whatsappConnectionStatus } = metrics;
     const router = Router();
 
@@ -24,8 +24,11 @@ export function buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, m
     router.post('/connect', requireAdminAuth, async (req, res) => {
         try {
             const service = await initWhatsAppService();
-            if (service.isConnected()) return res.json({ success: true, message: '已经连接' });
-            await ensureConnected(true);
+            if (service.isConnected()) {
+                await ensureConnected(false, { reason: 'manual-connect', ttlMs: 30 * 60 * 1000 });
+                return res.json({ success: true, message: '已经连接' });
+            }
+            await ensureConnected(true, { reason: 'manual-connect', ttlMs: 30 * 60 * 1000 });
             whatsappConnectionSuccess.inc({ connection_type: 'manual' });
             whatsappConnectionStatus.set(1);
             res.json({ success: true, message: '连接成功' });
@@ -37,8 +40,8 @@ export function buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, m
 
     router.post('/logout', requireAdminAuth, async (req, res) => {
         try {
-            const service = await initWhatsAppService();
-            if (service.sock) await service.sock.logout();
+            releaseConnection?.('manual-connect');
+            await disconnect?.({ logout: true, reason: 'manual-logout' });
             whatsappConnectionStatus.set(0);
             res.json({ success: true, message: '已断开连接' });
         } catch (error) {

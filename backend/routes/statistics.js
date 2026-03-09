@@ -39,27 +39,12 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
             const { groupId, customStats } = req.body;
             if (!groupId) return res.status(400).json({ error: '必须提供 groupId' });
 
-            const { ensureConnected } = await import('../../backend/services/whatsapp/connection-enhanced.js');
-            const whatsappService = await ensureConnected();
-
-            if (!whatsappService.isConnected()) {
-                return res.status(503).json({ error: 'WhatsApp 服务未连接，请稍后重试' });
-            }
-
-            await new Promise(resolve => setTimeout(resolve, 2000));
-
-            if (!whatsappService.isConnected()) {
-                return res.status(503).json({ error: 'WhatsApp 连接未就绪，请稍后重试' });
-            }
-
             const { sendText } = await import('../../api/_lib/message-sender.js');
-            if (customStats && typeof customStats === 'string' && customStats.trim()) {
-                await sendText(groupId, customStats);
-            } else {
-                const users = await db.getUsers();
-                const statistics = buildStatistics(users);
-                await sendText(groupId, statistics.text);
-            }
+            const statsText = (typeof customStats === 'string' && customStats.trim())
+                ? customStats
+                : buildStatistics(await db.getUsers()).text;
+
+            await sendText(groupId, statsText);
             whatsappMessagesSent.inc({ result: 'success' });
             res.json({ success: true, message: `统计报告已成功发送到群组 ${groupId}。请在 WhatsApp 中查看。` });
         } catch (error) {

@@ -1,9 +1,8 @@
 import { Router } from 'express';
 import path from 'path';
-import { setTimeout as sleep } from 'timers/promises';
 import { requireAdminAuth } from '../middleware/auth.js';
 
-export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEvent, buildUserLookupMap }) {
+export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLookupMap }) {
     const router = Router();
 
     router.post('/test-cron', requireAdminAuth, async (req, res) => {
@@ -212,7 +211,7 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
 
     router.post('/send-daily-plan', requireAdminAuth, async (req, res) => {
         try {
-            const service = await ensureConnected();
+            const { sendReadingPackages } = await import('../../backend/services/whatsapp/messaging.js');
             const today = new Date().toISOString().split('T')[0];
             const [data, calendar] = await Promise.all([
                 db.getBibleReadingPlan(today),
@@ -223,19 +222,20 @@ export function buildContentRouter({ db, ensureConnected, ingestManualCheckinEve
                 process.env.WHATSAPP_GROUP_2,
                 process.env.WHATSAPP_GROUP_3
             ].filter(Boolean);
-            const year = new Date().getFullYear();
-            const planContent = data?.content?.replace('{YEAR}', year) || '';
+            const planContent = data?.content || '';
             const calendarContent = calendar?.content || '';
-            const results = [];
-            for (const groupId of groups) {
-                if (planContent) {
-                    await service.sendMessage(groupId, planContent);
-                    await sleep(2000);
-                }
-                if (calendarContent) await service.sendMessage(groupId, calendarContent);
-                results.push({ groupId, status: 'success' });
-            }
-            res.json({ success: true, results });
+
+            await sendReadingPackages({
+                groups,
+                planContent,
+                calendarContent,
+                delayMs: 2000,
+            });
+
+            res.json({
+                success: true,
+                results: groups.map(groupId => ({ groupId, status: 'success' })),
+            });
         } catch (error) {
             res.status(500).json({ error: error.message });
         }

@@ -33,9 +33,9 @@ const whatsappRoutes = await getWhatsAppRoutes();
 
 import {
     getService as getWhatsAppService,
-    ensureConnected,
     scheduleConnectionWindows,
-    disconnect as disconnectWhatsApp
+    disconnect as disconnectWhatsApp,
+    releaseConnection
 } from './backend/services/whatsapp/connection-enhanced.js';
 import { scheduleAuthBackup } from './backend/services/whatsapp/tasks.js';
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
@@ -107,7 +107,7 @@ app.use(prometheusHttpMetrics);
 // --- 路由挂载 ---
 const metricsApi = { whatsappConnectionSuccess, whatsappConnectionStatus, whatsappMessagesSent, getMetrics };
 
-app.use('/api/whatsapp', buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, metrics: metricsApi }));
+app.use('/api/whatsapp', buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, disconnect: disconnectWhatsApp, releaseConnection, metrics: metricsApi }));
 app.use('/api/whatsapp', whatsappRoutes);
 
 const notificationHandler = await (async () => (await import('./api/notification.js')).default)();
@@ -115,7 +115,7 @@ app.use('/api/notification', notificationHandler);
 
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi }));
-app.use('/api', buildContentRouter({ db: dbModule, ensureConnected, ingestManualCheckinEvent, buildUserLookupMap }));
+app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
 
 // Token 认证登录
 const loginRateLimiter = (await import('./backend/middleware/rate-limit.js')).buildLoginRateLimiter(configDefault.rateLimit?.login);
@@ -186,13 +186,7 @@ schedulerRegistry.registerCron({
     }
 });
 
-scheduleConnectionWindows([
-    { connectAt: '50 3 * * *', disconnectAt: '30 4 * * *' },
-    { connectAt: '50 9 * * *', disconnectAt: '20 10 * * *' },
-    { connectAt: '30 22 * * *', disconnectAt: '30 23 * * *' }
-], process.env.TIMEZONE || 'Asia/Shanghai');
-
-ensureConnected().catch(err => console.error('WhatsApp 启动连接失败:', err.message));
+scheduleConnectionWindows();
 
 scheduleAuthBackup({
     command: `node "${path.join(__dirname, 'scripts', 'backup-whatsapp-auth.js')}"`,
@@ -248,11 +242,6 @@ async function initializeComponents() {
         global.debugScheduler = debugScheduler;
     } catch (error) {
         console.error('调试器初始化失败:', error);
-    }
-
-    if (process.env.WHATSAPP_BAILEYS_AUTO_INIT === 'true') {
-        try { await ensureConnected(); }
-        catch (error) { console.error('初始化 WhatsApp 失败:', error); }
     }
 
     await runCritical('backupScheduler', async () => { startScheduler(); });

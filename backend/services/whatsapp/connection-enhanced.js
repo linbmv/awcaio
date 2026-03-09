@@ -13,6 +13,8 @@ const DEFAULT_HEARTBEAT_INTERVAL = parseInt(process.env.WHATSAPP_HEARTBEAT_MS ??
 const RETRY_BASE_MS = parseInt(process.env.WHATSAPP_RETRY_BASE_MS ?? '1000', 10);
 const MAX_RETRY_ATTEMPTS = parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10);
 const MAX_BACKOFF_MS = parseInt(process.env.WHATSAPP_MAX_BACKOFF_MS ?? '600000', 10); // 10min
+const DEFAULT_IDLE_DISCONNECT_MS = parseInt(process.env.WHATSAPP_IDLE_DISCONNECT_MS ?? '600000', 10); // 10min
+const DEFAULT_MANUAL_LEASE_MS = parseInt(process.env.WHATSAPP_MANUAL_LEASE_MS ?? '1800000', 10); // 30min
 
 let serviceInstance = null;
 let serviceInitPromise = null;
@@ -24,6 +26,9 @@ let intentionalDisconnect = false;
 
 let disconnectRetryPromise = null;
 let disconnectRetryAbortId = 0;
+let idleDisconnectTimer = null;
+let leaseSequence = 0;
+const activeLeases = new Map();
 
 const MAX_DISCONNECT_RETRIES = 3;
 
@@ -43,6 +48,100 @@ function computeBackoffMs(attempt) {
   const exponent = Math.min(MAX_BACKOFF_MS, RETRY_BASE_MS * (2 ** Math.max(0, attempt)));
   const jittered = Math.floor(exponent * (0.5 + Math.random() * 0.5));
   return Math.max(RETRY_BASE_MS, jittered);
+}
+
+function getLeaseCount() {
+  return activeLeases.size;
+}
+
+function clearIdleDisconnectTimer() {
+  if (idleDisconnectTimer) {
+    clearTimeout(idleDisconnectTimer);
+    idleDisconnectTimer = null;
+  }
+}
+
+function touchActivity(source = 'unknown') {
+  const now = Date.now();
+  updateState({ lastActivityAt: now, idleDisconnectAt: null });
+  logger.info('[WhatsApp] 活动时间已刷新', { source, activeLeases: getLeaseCount() });
+}
+
+function scheduleIdleDisconnect(reason = 'idle') {
+  clearIdleDisconnectTimer();
+
+  if (getLeaseCount() > 0) {
+    updateState({ idleDisconnectAt: null });
+    return;
+  }
+
+  const idleDisconnectAt = Date.now() + DEFAULT_IDLE_DISCONNECT_MS;
+  updateState({ idleDisconnectAt });
+  idleDisconnectTimer = setTimeout(async () => {
+    if (getLeaseCount() > 0) {
+      updateState({ idleDisconnectAt: null });
+      return;
+    }
+    if (!serviceInstance?.isConnected?.()) {
+      updateState({ idleDisconnectAt: null });
+      return;
+    }
+
+    try {
+      logger.info('[WhatsApp] 空闲断开触发', { reason, idleMs: DEFAULT_IDLE_DISCONNECT_MS });
+      await disconnect({ reason: 'idle-timeout' });
+    } catch (error) {
+      logger.warn('[WhatsApp] 空闲断开失败', { reason: error.message });
+    }
+  }, DEFAULT_IDLE_DISCONNECT_MS);
+}
+
+function acquireConnectionLease(reason = 'general', { ttlMs = null, metadata = null } = {}) {
+  clearIdleDisconnectTimer();
+  const leaseId = `lease-${++leaseSequence}`;
+  const createdAt = Date.now();
+  const expiresAt = Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
+    ? createdAt + Number(ttlMs)
+    : null;
+
+  const leaseRecord = {
+    leaseId,
+    reason,
+    metadata,
+    createdAt,
+    expiresAt,
+  };
+  activeLeases.set(leaseId, leaseRecord);
+  updateState({ activeLeaseCount: getLeaseCount(), idleDisconnectAt: null });
+  touchActivity(`lease:${reason}`);
+
+  if (expiresAt) {
+    leaseRecord.timer = setTimeout(() => {
+      releaseConnectionLease(leaseId, 'lease-expired');
+    }, Math.max(1, expiresAt - Date.now()));
+  }
+
+  logger.info('[WhatsApp] 已申请连接使用权', { leaseId, reason, activeLeases: getLeaseCount(), expiresAt });
+  return leaseId;
+}
+
+function releaseConnectionLease(leaseId, releaseReason = 'completed') {
+  const leaseRecord = activeLeases.get(leaseId);
+  if (!leaseRecord) return false;
+
+  if (leaseRecord.timer) {
+    clearTimeout(leaseRecord.timer);
+  }
+  activeLeases.delete(leaseId);
+  updateState({ activeLeaseCount: getLeaseCount() });
+  logger.info('[WhatsApp] 已释放连接使用权', {
+    leaseId,
+    reason: leaseRecord.reason,
+    releaseReason,
+    activeLeases: getLeaseCount(),
+  });
+  scheduleIdleDisconnect(releaseReason);
+  return true;
 }
 
 const handleConnectionUpdate = async (update) => {
@@ -66,6 +165,7 @@ const handleConnectionUpdate = async (update) => {
     incrementCounter('whatsapp_connection_closed_total');
 
     if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+    clearIdleDisconnectTimer();
 
     if (intentionalDisconnect) {
       intentionalDisconnect = false;
@@ -165,6 +265,9 @@ const connectionState = {
   phase: 'disconnected', // 'disconnected' | 'connecting' | 'qr_ready' | 'ready_for_send'
   since: null,
   lastHeartbeat: null,
+  lastActivityAt: null,
+  idleDisconnectAt: null,
+  activeLeaseCount: 0,
   reconnectAttempts: 0,
   lastError: null
 };
@@ -315,15 +418,29 @@ export async function injectDependencies(deps = {}) {
 /**
  * 确保连接（可传入强制重连 flag）
  */
-export async function ensureConnected(force = false) {
+export async function ensureConnected(force = false, options = {}) {
   const service = await getService();
   attachServiceHandlers(service);
 
-  if (!service.isConnected() || force) {
-    await connectWithRetry(service);
-  }
+  const reason = options.reason || (force ? 'force-connect' : 'general');
+  const leaseId = acquireConnectionLease(reason, {
+    ttlMs: options.ttlMs ?? null,
+    metadata: options.metadata ?? null,
+  });
 
-  return service;
+  try {
+    if (!service.isConnected() || force) {
+      await connectWithRetry(service);
+    } else {
+      touchActivity(`ensureConnected:${reason}`);
+      scheduleIdleDisconnect('ensure-connected');
+    }
+
+    return service;
+  } catch (error) {
+    releaseConnectionLease(leaseId, 'ensure-connected-failed');
+    throw error;
+  }
 }
 
 async function connectWithRetry(service) {
@@ -377,55 +494,75 @@ async function connectWithRetry(service) {
 }
 
 function onConnected() {
-  updateState({ phase: 'ready_for_send', since: Date.now(), reconnectAttempts: 0, lastError: null });
+  const now = Date.now();
+  updateState({
+    phase: 'ready_for_send',
+    since: now,
+    reconnectAttempts: 0,
+    lastError: null,
+    lastActivityAt: now,
+  });
   incrementCounter('whatsapp_connection_success_total');
   resetHeartbeat();
+  scheduleIdleDisconnect('connected');
 }
 
 /**
  * 主动断开连接
  */
-export async function disconnect() {
+export function refreshConnectionActivity(source = 'manual-refresh') {
+  touchActivity(source);
+  scheduleIdleDisconnect(source);
+}
+
+export function releaseConnection(reasonOrLeaseId = 'general') {
+  let released = false;
+
+  if (activeLeases.has(reasonOrLeaseId)) {
+    released = releaseConnectionLease(reasonOrLeaseId, 'explicit-release');
+  } else {
+    for (const [leaseId, lease] of activeLeases.entries()) {
+      if (lease.reason === reasonOrLeaseId) {
+        released = releaseConnectionLease(leaseId, 'explicit-release') || released;
+      }
+    }
+  }
+
+  if (!released) {
+    scheduleIdleDisconnect('explicit-release-miss');
+  }
+  return released;
+}
+
+export async function disconnect(options = {}) {
   if (!serviceInstance) return;
   intentionalDisconnect = true;
+  clearIdleDisconnectTimer();
   try {
-    await serviceInstance.sock?.end();
+    if (options.logout && typeof serviceInstance.sock?.logout === 'function') {
+      await serviceInstance.sock.logout();
+    } else {
+      await serviceInstance.sock?.end();
+    }
   } catch (err) {
     intentionalDisconnect = false;
     throw err;
   } finally {
     if (!serviceInstance.sock) intentionalDisconnect = false;
-    updateState({ phase: 'disconnected', since: Date.now() });
+    updateState({ phase: 'disconnected', since: Date.now(), idleDisconnectAt: null });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
+    heartbeatTimer = null;
+    activeLeases.clear();
+    updateState({ activeLeaseCount: 0 });
   }
 }
 
 /**
  * 注册定时连接/断开任务
  */
-export function scheduleConnectionWindows(windows = [], timezone = 'Asia/Shanghai') {
-  windows.forEach(({ connectAt, disconnectAt }) => {
-    if (connectAt) {
-      cron.schedule(connectAt, async () => {
-        try {
-          console.log(`[WhatsApp] 定时连接任务: ${connectAt}`);
-          await ensureConnected();
-        } catch (err) {
-          console.error('[WhatsApp] 连接任务失败:', err);
-        }
-      }, { timezone });
-    }
-    if (disconnectAt) {
-      cron.schedule(disconnectAt, async () => {
-        try {
-          console.log(`[WhatsApp] 定时断开任务: ${disconnectAt}`);
-          await disconnect();
-        } catch (err) {
-          console.error('[WhatsApp] 断开任务失败:', err);
-        }
-      }, { timezone });
-    }
-  });
+export function scheduleConnectionWindows() {
+  logger.info('[WhatsApp] 已禁用固定连接窗口，改为按需连接 + 空闲断开');
+  return [];
 }
 
 // 状态查询

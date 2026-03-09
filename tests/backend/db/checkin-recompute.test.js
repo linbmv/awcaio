@@ -4,9 +4,14 @@ import path from 'path';
 const tempDir = path.join(process.cwd(), 'tests', 'data-checkin-recompute');
 process.env.DATA_DIR = tempDir;
 
-const { db } = await import('../../../backend/local-db.js');
+const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 const { ingestWhatsAppCheckinEvent, ingestManualCheckinEvent } = await import('../../../backend/domain/checkin/event-service.js');
-const { recomputeUserStateFromRecordChange, expandRecordCoverageDates } = await import('../../../backend/domain/checkin/recompute-service.js');
+const {
+  recomputeUserStateFromRecordChange,
+  expandRecordCoverageDates,
+  resolveOperationalDayWindow,
+  resolveOperationalDate,
+} = await import('../../../backend/domain/checkin/recompute-service.js');
 
 beforeAll(async () => {
   await fs.mkdir(tempDir, { recursive: true });
@@ -19,6 +24,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  stopLocalDbTasks();
   await fs.rm(tempDir, { recursive: true, force: true });
 });
 
@@ -192,6 +198,20 @@ describe('checkin recompute service', () => {
       isRead: false,
       unreadDays: 7,
       frozen: true,
+    }));
+  });
+
+  test('03:59:59 与 04:00:00 落入不同业务日窗口', () => {
+    const config = { resetHour: 4 };
+
+    expect(resolveOperationalDate('2026-03-09T19:59:59.000Z', config)).toBe('2026-03-09');
+    expect(resolveOperationalDate('2026-03-09T20:00:00.000Z', config)).toBe('2026-03-10');
+
+    expect(resolveOperationalDayWindow('2026-03-09T19:59:59.000Z', config)).toEqual(expect.objectContaining({
+      businessDate: '2026-03-09',
+    }));
+    expect(resolveOperationalDayWindow('2026-03-09T20:00:00.000Z', config)).toEqual(expect.objectContaining({
+      businessDate: '2026-03-10',
     }));
   });
 

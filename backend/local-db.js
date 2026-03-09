@@ -6,6 +6,11 @@ import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { fileURLToPath } from 'url';
 import { readJSON, writeJSON } from './data-store.js';
+import {
+  resolveOperationalDate,
+  resolveOperationalDayWindow,
+  shiftOperationalDate,
+} from './domain/checkin/recompute-service.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,6 +124,126 @@ function normalizePhoneValue(value) {
   if (value === null || value === undefined) return '';
   const cleaned = String(value).trim().replace(/[+\s-]/g, '');
   return cleaned.replace(/\D/g, '');
+}
+
+const DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME = '03:50';
+
+function buildDefaultAutoCheckinConfig() {
+  return {
+    enabled: false,
+    monitoredGroups: [],
+    scheduleTime: DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME,
+    keywords: ['打卡', '已读', '完成'],
+    lastRun: null,
+  };
+}
+
+function normalizeAutoCheckinConfig(config = {}) {
+  const normalized = {
+    ...buildDefaultAutoCheckinConfig(),
+    ...(config && typeof config === 'object' ? config : {}),
+  };
+
+  if (!Array.isArray(normalized.monitoredGroups)) {
+    normalized.monitoredGroups = [];
+  }
+  if (!Array.isArray(normalized.keywords)) {
+    normalized.keywords = ['打卡', '已读', '完成'];
+  }
+  if (!normalized.scheduleTime || normalized.scheduleTime === '23:00') {
+    normalized.scheduleTime = DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME;
+  }
+
+  return normalized;
+}
+
+function buildDefaultBatchProcessState() {
+  return {
+    version: 2,
+    groups: {},
+    legacy: {
+      lastReportMessageId: null,
+      lastReportTimestamp: null,
+    },
+    lastReportMessageId: null,
+    lastReportTimestamp: null,
+  };
+}
+
+function normalizeBatchCursor(cursor = {}) {
+  if (!cursor || typeof cursor !== 'object') {
+    return {
+      lastMessageId: null,
+      lastTimestamp: null,
+      lastBusinessDate: null,
+      lastScanAt: null,
+    };
+  }
+
+  return {
+    lastMessageId: cursor.lastMessageId || null,
+    lastTimestamp: normalizeTimestamp(cursor.lastTimestamp),
+    lastBusinessDate: cursor.lastBusinessDate || null,
+    lastScanAt: cursor.lastScanAt || null,
+  };
+}
+
+function normalizeBatchProcessState(state = {}) {
+  const defaults = buildDefaultBatchProcessState();
+  if (!state || typeof state !== 'object') {
+    return defaults;
+  }
+
+  const isLegacyShape = 'lastReportMessageId' in state || 'lastReportTimestamp' in state;
+  if (isLegacyShape && !state.groups) {
+    const legacyTimestamp = normalizeTimestamp(state.lastReportTimestamp);
+    return {
+      ...defaults,
+      legacy: {
+        lastReportMessageId: state.lastReportMessageId || null,
+        lastReportTimestamp: legacyTimestamp,
+      },
+      lastReportMessageId: state.lastReportMessageId || null,
+      lastReportTimestamp: legacyTimestamp,
+    };
+  }
+
+  const groups = Object.fromEntries(
+    Object.entries(state.groups || {}).map(([groupId, cursor]) => [groupId, normalizeBatchCursor(cursor)])
+  );
+
+  const legacyTimestamp = normalizeTimestamp(state.legacy?.lastReportTimestamp ?? state.lastReportTimestamp);
+  const legacyMessageId = state.legacy?.lastReportMessageId || state.lastReportMessageId || null;
+
+  return {
+    version: 2,
+    groups,
+    legacy: {
+      lastReportMessageId: legacyMessageId,
+      lastReportTimestamp: legacyTimestamp,
+    },
+    lastReportMessageId: legacyMessageId,
+    lastReportTimestamp: legacyTimestamp,
+  };
+}
+
+async function getOperationalConfig() {
+  const data = await readData();
+  return data?.config || { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null };
+}
+
+async function resolveRecentBusinessDateRange(days = 2) {
+  const config = await getOperationalConfig();
+  const normalizedDays = Number.isFinite(Number(days)) && Number(days) > 0
+    ? Math.floor(Number(days))
+    : 2;
+  const { businessDate } = resolveOperationalDayWindow(Date.now(), config);
+  return {
+    config,
+    businessDate,
+    startDate: shiftOperationalDate(businessDate, -(normalizedDays - 1)),
+    normalizedDays,
+  };
 }
 
 const db = {
@@ -734,7 +859,7 @@ const db = {
     }
   },
 
-  // 清理24小时外的消息
+  // 清理过期业务日窗口外的消息（保留最近两个业务日）
   async cleanupOldMessages() {
     try {
       const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
@@ -746,25 +871,23 @@ const db = {
       const content = await fs.readFile(messagesFile, 'utf-8');
       const rawMessages = JSON.parse(content);
 
-      // 标准化时间戳
       const messages = rawMessages.map(m => ({
         ...m,
         timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
       }));
 
+      const { config, businessDate } = await resolveRecentBusinessDateRange(2);
+      const retentionStart = resolveOperationalDayWindow(shiftOperationalDate(businessDate, -1), config).windowStart;
       const originalCount = messages.length;
-      const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
 
-      // 过滤保留24小时内的消息
       const recentMessages = messages.filter(m =>
-        typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
+        typeof m.timestamp === 'number' && m.timestamp >= retentionStart
       );
 
       await writeJSON(messagesFile, recentMessages);
 
       const deletedCount = originalCount - recentMessages.length;
-      console.log(`🗑️ 清理了 ${deletedCount} 条超过24小时的消息`);
+      console.log(`🗑️ 清理了 ${deletedCount} 条超出最近两个业务日的消息`);
 
       return { success: true, deletedCount };
     } catch (error) {
@@ -926,17 +1049,14 @@ const db = {
     }
   },
 
-  // 获取最近N天的打卡记录
+  // 获取最近N个业务日的打卡记录
   async getRecentCheckins(days = 2) {
     try {
       const checkins = await readCheckinRecords();
-      const today = new Date();
-      const cutoffDate = new Date(today);
-      cutoffDate.setDate(cutoffDate.getDate() - days + 1);
-      const cutoffDateStr = cutoffDate.toISOString().split('T')[0];
+      const { startDate, normalizedDays } = await resolveRecentBusinessDateRange(days);
 
-      const recentCheckins = checkins.filter(c => c.date >= cutoffDateStr);
-      console.log(`📊 获取最近 ${days} 天的打卡记录: ${recentCheckins.length} 条`);
+      const recentCheckins = checkins.filter(c => c.date >= startDate);
+      console.log(`📊 获取最近 ${normalizedDays} 个业务日的打卡记录: ${recentCheckins.length} 条`);
       return recentCheckins;
     } catch (error) {
       console.error('获取最近打卡记录失败:', error);
@@ -948,7 +1068,7 @@ const db = {
   async saveAutoCheckinConfig(config) {
     try {
       const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
-      await writeJSON(configFile, config);
+      await writeJSON(configFile, normalizeAutoCheckinConfig(config));
       return { success: true };
     } catch (error) {
       console.error('保存自动打卡配置失败:', error);
@@ -962,41 +1082,54 @@ const db = {
       const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
 
       if (!fsSync.existsSync(configFile)) {
-        return {
-          enabled: false,
-          monitoredGroups: [],
-          scheduleTime: '23:00',
-          keywords: ['打卡', '已读', '完成'],
-          lastRun: null
-        };
+        return buildDefaultAutoCheckinConfig();
       }
 
       const content = await fs.readFile(configFile, 'utf-8');
-      return JSON.parse(content);
+      const parsed = JSON.parse(content);
+      const normalized = normalizeAutoCheckinConfig(parsed);
+      if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
+        await writeJSON(configFile, normalized);
+      }
+      return normalized;
     } catch (error) {
       console.error('获取自动打卡配置失败:', error);
-      return {
-        enabled: false,
-        monitoredGroups: [],
-        scheduleTime: '23:00',
-        keywords: ['打卡', '已读', '完成'],
-        lastRun: null
-      };
+      return buildDefaultAutoCheckinConfig();
     }
   },
 
   async getBatchProcessState() {
     const filePath = path.join(DATA_DIR, 'batch-process-state.json');
     if (!fsSync.existsSync(filePath)) {
-      return { lastReportMessageId: null, lastReportTimestamp: null };
+      return buildDefaultBatchProcessState();
     }
     const content = await fs.readFile(filePath, 'utf-8');
-    return JSON.parse(content);
+    return normalizeBatchProcessState(JSON.parse(content));
   },
 
   async updateBatchProcessState(state) {
     const filePath = path.join(DATA_DIR, 'batch-process-state.json');
-    await writeJSON(filePath, state);
+    const currentState = await this.getBatchProcessState();
+    const normalizedInput = normalizeBatchProcessState(state);
+    const mergedGroups = {
+      ...currentState.groups,
+      ...normalizedInput.groups,
+    };
+
+    const lastReportMessageId = normalizedInput.legacy?.lastReportMessageId ?? currentState.legacy?.lastReportMessageId ?? null;
+    const lastReportTimestamp = normalizedInput.legacy?.lastReportTimestamp ?? currentState.legacy?.lastReportTimestamp ?? null;
+    const nextState = {
+      version: 2,
+      groups: mergedGroups,
+      legacy: {
+        lastReportMessageId,
+        lastReportTimestamp,
+      },
+      lastReportMessageId,
+      lastReportTimestamp,
+    };
+
+    await writeJSON(filePath, nextState);
   },
 
   // 清除所有打卡记录的锁定状态（在每日重置时调用）
@@ -1181,15 +1314,18 @@ async function cleanupOldReadingStatus() {
 
     if (statusFiles.length === 0) return;
 
-    const today = new Date().toISOString().split('T')[0];
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+    const { businessDate } = await resolveRecentBusinessDateRange(2);
+    const retainedDates = new Set([
+      shiftOperationalDate(businessDate, -1),
+      businessDate,
+    ]);
 
     let deletedCount = 0;
     for (const file of statusFiles) {
       const match = file.match(/reading-status_\d+_(\d{4}-\d{2}-\d{2})\.json$/);
       if (match) {
         const fileDate = match[1];
-        if (fileDate !== today && fileDate !== yesterday) {
+        if (!retainedDates.has(fileDate)) {
           await fs.unlink(path.join(DATA_DIR, file));
           deletedCount++;
         }
@@ -1197,7 +1333,7 @@ async function cleanupOldReadingStatus() {
     }
 
     if (deletedCount > 0) {
-      console.log(`🗑️ 清理了 ${deletedCount} 个过期的每日状态文件`);
+      console.log(`🗑️ 清理了 ${deletedCount} 个超出最近两个业务日的每日状态文件`);
     }
   } catch (error) {
     console.error('清理每日状态文件失败:', error);

@@ -4,7 +4,7 @@ import path from 'path';
 const tempDir = path.join(process.cwd(), 'tests', 'data-local-db');
 process.env.DATA_DIR = tempDir;
 
-const { db } = await import('../../../backend/local-db.js');
+const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 
 beforeAll(async () => {
   await fs.mkdir(tempDir, { recursive: true });
@@ -17,6 +17,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  stopLocalDbTasks();
   await fs.rm(tempDir, { recursive: true, force: true });
 });
 
@@ -112,5 +113,81 @@ describe('Local Database', () => {
     record.locked = true;
     const reread = await db.getCheckinRecordById(saveResult.checkinId);
     expect(reread.locked).toBe(false);
+  });
+
+  test('getAutoCheckinConfig 将旧 23:00 规范化为 03:50', async () => {
+    const configPath = path.join(tempDir, 'auto-checkin-config.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      enabled: true,
+      monitoredGroups: ['group@g.us'],
+      scheduleTime: '23:00',
+      keywords: ['打卡'],
+      lastRun: null,
+    }), 'utf-8');
+
+    const config = await db.getAutoCheckinConfig();
+    expect(config).toEqual(expect.objectContaining({
+      enabled: true,
+      monitoredGroups: ['group@g.us'],
+      scheduleTime: '03:50',
+      keywords: ['打卡'],
+    }));
+  });
+
+  test('getBatchProcessState 兼容升级旧状态文件', async () => {
+    const statePath = path.join(tempDir, 'batch-process-state.json');
+    await fs.writeFile(statePath, JSON.stringify({
+      lastReportMessageId: 'legacy-msg',
+      lastReportTimestamp: '2026-03-09T03:40:00.000Z',
+    }), 'utf-8');
+
+    const state = await db.getBatchProcessState();
+    expect(state).toEqual(expect.objectContaining({
+      version: 2,
+      groups: {},
+      lastReportMessageId: 'legacy-msg',
+      lastReportTimestamp: Date.parse('2026-03-09T03:40:00.000Z'),
+      legacy: expect.objectContaining({
+        lastReportMessageId: 'legacy-msg',
+        lastReportTimestamp: Date.parse('2026-03-09T03:40:00.000Z'),
+      }),
+    }));
+  });
+
+  test('updateBatchProcessState 合并写入群组游标并保留旧兼容字段', async () => {
+    await db.updateBatchProcessState({
+      lastReportMessageId: 'legacy-msg',
+      lastReportTimestamp: '2026-03-09T03:45:00.000Z',
+    });
+
+    await db.updateBatchProcessState({
+      groups: {
+        'group@g.us': {
+          lastMessageId: 'msg-2',
+          lastTimestamp: '2026-03-09T03:50:00.000Z',
+          lastBusinessDate: '2026-03-09',
+          lastScanAt: '2026-03-09T03:50:30.000Z',
+        },
+      },
+    });
+
+    const state = await db.getBatchProcessState();
+    expect(state).toEqual(expect.objectContaining({
+      version: 2,
+      lastReportMessageId: 'legacy-msg',
+      lastReportTimestamp: Date.parse('2026-03-09T03:45:00.000Z'),
+      groups: expect.objectContaining({
+        'group@g.us': expect.objectContaining({
+          lastMessageId: 'msg-2',
+          lastTimestamp: Date.parse('2026-03-09T03:50:00.000Z'),
+          lastBusinessDate: '2026-03-09',
+          lastScanAt: '2026-03-09T03:50:30.000Z',
+        }),
+      }),
+      legacy: expect.objectContaining({
+        lastReportMessageId: 'legacy-msg',
+        lastReportTimestamp: Date.parse('2026-03-09T03:45:00.000Z'),
+      }),
+    }));
   });
 });

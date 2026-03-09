@@ -4,11 +4,6 @@ import express from 'express';
 import cors from 'cors';
 
 const mockSendText = jest.fn();
-const mockEnsureConnected = jest.fn();
-
-jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
-  ensureConnected: mockEnsureConnected
-}));
 
 jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
   sendText: mockSendText
@@ -65,9 +60,6 @@ describe('POST /api/statistics-to-channel', () => {
     process.env.APP_PASSWORD = 'Admin@Pass123!';
 
     mockSendText.mockReset().mockResolvedValue({ status: 1 });
-    mockEnsureConnected.mockReset().mockResolvedValue({
-      isConnected: () => true
-    });
   });
 
   it('requires auth header', async () => {
@@ -111,22 +103,6 @@ describe('POST /api/statistics-to-channel', () => {
     expect(res.status).toBe(200);
     expect(buildStatistics).toHaveBeenCalled();
     expect(mockSendText).toHaveBeenCalledWith('g@g.us', '统计内容');
-  });
-
-  it('returns 503 when WhatsApp service is disconnected', async () => {
-    mockEnsureConnected.mockResolvedValueOnce({
-      isConnected: () => false
-    });
-
-    const { app } = createApp();
-    const res = await request(app)
-      .post('/api/statistics-to-channel')
-      .set('Authorization', `Bearer ${createToken('assistant')}`)
-      .send({ groupId: 'g@g.us' });
-
-    expect(res.status).toBe(503);
-    expect(res.body.error).toBe('WhatsApp 服务未连接，请稍后重试');
-    expect(mockSendText).not.toHaveBeenCalled();
   });
 
   it('returns 503 for WHATSAPP_NOT_READY_FOR_SEND errors', async () => {

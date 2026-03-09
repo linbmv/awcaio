@@ -5,6 +5,7 @@ import { signTokens } from '../../../backend/auth/jwt.js';
 import { ingestManualCheckinEvent } from '../../../backend/domain/checkin/event-service.js';
 import { buildContentRouter } from '../../../backend/routes/content.js';
 
+const mockSendReadingPackages = jest.fn();
 const configData = { maxUnreadDays: 7, resetHour: 4 };
 
 let activeDb = null;
@@ -31,6 +32,10 @@ jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
     getQRCode: () => null,
     messageHistory: [],
   },
+}));
+
+jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () => ({
+  sendReadingPackages: mockSendReadingPackages,
 }));
 
 const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');
@@ -137,6 +142,12 @@ function createDbStub() {
         },
       ];
     },
+    async getBibleReadingPlan() {
+      return null;
+    },
+    async getSaintCalendar() {
+      return null;
+    },
   };
 }
 
@@ -149,14 +160,16 @@ describe('checkin routes integrations', () => {
     db = createDbStub();
     activeDb = db;
     adminToken = signTokens({ role: 'admin', method: 'test', issuedAt: Date.now() }).accessToken;
+    mockSendReadingPackages.mockReset().mockResolvedValue(undefined);
+    delete process.env.WHATSAPP_GROUP_1;
+    delete process.env.WHATSAPP_GROUP_2;
+    delete process.env.WHATSAPP_GROUP_3;
+
     app = express();
     app.use(express.json());
     app.use('/api/whatsapp', whatsappRouter);
     app.use('/api', buildContentRouter({
       db,
-      ensureConnected: async () => ({
-        sendMessage: async () => ({ success: true }),
-      }),
       ingestManualCheckinEvent,
       buildUserLookupMap: users => new Map(users.map(user => [user.whatsapp_contact_id, user])),
     }));
@@ -261,5 +274,33 @@ describe('checkin routes integrations', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.fixed).toBe(1);
     expect(db.checkins.some(record => record.source === 'audit-fix')).toBe(true);
+  });
+
+  it('send-daily-plan 通过统一发送服务下发每日内容', async () => {
+    process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
+    process.env.WHATSAPP_GROUP_2 = 'group-2@g.us';
+
+    db.getBibleReadingPlan = jest.fn(async () => ({ content: '读经计划 {YEAR}' }));
+    db.getSaintCalendar = jest.fn(async () => ({ content: '圣徒日历内容' }));
+
+    const res = await request(app)
+      .post('/api/send-daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(mockSendReadingPackages).toHaveBeenCalledWith({
+      groups: ['group-1@g.us', 'group-2@g.us'],
+      planContent: '读经计划 {YEAR}',
+      calendarContent: '圣徒日历内容',
+      delayMs: 2000,
+    });
+    expect(res.body).toEqual({
+      success: true,
+      results: [
+        { groupId: 'group-1@g.us', status: 'success' },
+        { groupId: 'group-2@g.us', status: 'success' },
+      ],
+    });
   });
 });

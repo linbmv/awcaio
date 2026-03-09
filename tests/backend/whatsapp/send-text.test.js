@@ -7,8 +7,14 @@ const mockService = {
     usernameToJidMap: new Map(),
 };
 
+const ensureConnectedMock = jest.fn(async () => mockService);
+const refreshConnectionActivityMock = jest.fn();
+const releaseConnectionMock = jest.fn();
+
 jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
-    ensureConnected: jest.fn(async () => mockService)
+    ensureConnected: ensureConnectedMock,
+    refreshConnectionActivity: refreshConnectionActivityMock,
+    releaseConnection: releaseConnectionMock
 }));
 
 const { sendText } = await import('../../../api/_lib/message-sender.js');
@@ -23,7 +29,10 @@ beforeEach(() => {
 describe('sendText', () => {
     it('sends plain message successfully', async () => {
         await sendText('group@g.us', 'hello');
+        expect(ensureConnectedMock).toHaveBeenCalledWith(false, { reason: 'send-text' });
         expect(mockService.sendMessage).toHaveBeenCalledWith('group@g.us', 'hello', 3, 60000, []);
+        expect(refreshConnectionActivityMock).toHaveBeenCalledWith('send-text-success');
+        expect(releaseConnectionMock).toHaveBeenCalledWith('send-text');
     });
 
     it('throws WHATSAPP_NOT_READY_FOR_SEND when disconnected', async () => {
@@ -32,6 +41,8 @@ describe('sendText', () => {
             code: 'WHATSAPP_NOT_READY_FOR_SEND'
         });
         expect(mockService.sendMessage).not.toHaveBeenCalled();
+        expect(refreshConnectionActivityMock).not.toHaveBeenCalled();
+        expect(releaseConnectionMock).toHaveBeenCalledWith('send-text');
     });
 
     it('resolves @mention via usernameToJidMap', async () => {

@@ -10,6 +10,7 @@ const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   second: '2-digit',
   hour12: false,
 });
+const SHANGHAI_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 function normalizeMaxUnreadDays(config = {}) {
   const value = Number(config?.maxUnreadDays);
@@ -39,6 +40,16 @@ function shiftDate(dateStr, deltaDays) {
   const date = new Date(`${dateStr}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() + deltaDays);
   return date.toISOString().split('T')[0];
+}
+
+export function shiftOperationalDate(dateStr, deltaDays) {
+  return shiftDate(dateStr, deltaDays);
+}
+
+function buildShanghaiTimestamp(dateStr, hour = 0, minute = 0, second = 0, millisecond = 0) {
+  const [year, month, day] = String(dateStr || '').split('-').map(Number);
+  if (![year, month, day].every(Number.isInteger)) return null;
+  return Date.UTC(year, month - 1, day, hour, minute, second, millisecond) - SHANGHAI_UTC_OFFSET_MS;
 }
 
 function compareDateStrings(a, b) {
@@ -75,6 +86,32 @@ export function resolveOperationalDate(input, config = {}) {
     dateStr = shiftDate(dateStr, -1);
   }
   return dateStr;
+}
+
+export function resolveOperationalDayWindow(input = Date.now(), config = {}) {
+  const businessDate = resolveOperationalDate(input, config);
+  if (!businessDate) {
+    return {
+      businessDate: null,
+      windowStart: null,
+      windowEnd: null,
+      resetHour: normalizeResetHour(config),
+      timezone: 'Asia/Shanghai',
+    };
+  }
+
+  const resetHour = normalizeResetHour(config);
+  const nextBusinessDate = shiftDate(businessDate, 1);
+  const windowStart = buildShanghaiTimestamp(businessDate, resetHour, 0, 0, 0);
+  const nextWindowStart = buildShanghaiTimestamp(nextBusinessDate, resetHour, 0, 0, 0);
+
+  return {
+    businessDate,
+    windowStart,
+    windowEnd: nextWindowStart === null ? null : nextWindowStart - 1,
+    resetHour,
+    timezone: 'Asia/Shanghai',
+  };
 }
 
 function resolveOperationalDateForRecord(record, config = {}) {
@@ -375,6 +412,8 @@ export async function recomputeUserStateFromRecordChange({
 
 export default {
   resolveOperationalDate,
+  resolveOperationalDayWindow,
+  shiftOperationalDate,
   expandRecordCoverageDates,
   recomputeUserStateFromRecordChange,
 };
