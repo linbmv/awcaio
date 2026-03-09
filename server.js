@@ -33,6 +33,7 @@ const whatsappRoutes = await getWhatsAppRoutes();
 
 import {
     getService as getWhatsAppService,
+    ensureConnected,
     scheduleConnectionWindows,
     disconnect as disconnectWhatsApp,
     releaseConnection
