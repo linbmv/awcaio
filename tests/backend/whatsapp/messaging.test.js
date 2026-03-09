@@ -70,4 +70,20 @@ describe('WhatsApp messaging helper', () => {
     expect(mockService.sendMessage).toHaveBeenCalledTimes(1);
     expect(mockService.sendMessage).toHaveBeenCalledWith('g1@g.us', 'Plan content');
   });
+
+  it('replaces year placeholders before sending reading plan', async () => {
+    const currentYear = String(new Date().getFullYear());
+
+    await messaging.sendReadingPackages({
+      groups: ['g1@g.us'],
+      planContent: '❤️{YEAR}读经计划❤️ / {year} / {Year} / ${YEAR}',
+      calendarContent: ''
+    });
+
+    expect(mockService.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockService.sendMessage).toHaveBeenCalledWith(
+      'g1@g.us',
+      `❤️${currentYear}读经计划❤️ / ${currentYear} / ${currentYear} / ${currentYear}`
+    );
+  });
 });

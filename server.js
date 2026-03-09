@@ -37,7 +37,7 @@ import {
     scheduleConnectionWindows,
     disconnect as disconnectWhatsApp
 } from './backend/services/whatsapp/connection-enhanced.js';
-import { scheduleDailyBroadcast, scheduleAuthBackup } from './backend/services/whatsapp/tasks.js';
+import { scheduleAuthBackup } from './backend/services/whatsapp/tasks.js';
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
 import { loginHandler } from './backend/routes/auth-login.js';
 import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
@@ -157,13 +157,6 @@ app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
 });
 
 // --- Cron 任务注册 ---
-scheduleDailyBroadcast({
-    db: dbModule,
-    groups: [process.env.WHATSAPP_GROUP_1, process.env.WHATSAPP_GROUP_2, process.env.WHATSAPP_GROUP_3].filter(Boolean),
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
-    sendAt: '1 4 * * *'
-});
-
 schedulerRegistry.registerCron({
     id: 'daily-reset',
     name: '每日重置用户状态',

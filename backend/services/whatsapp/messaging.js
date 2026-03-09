@@ -1,6 +1,15 @@
 import { setTimeout as sleep } from 'timers/promises';
 import { ensureConnected } from './connection-enhanced.js';
 
+function replaceYearPlaceholders(content) {
+  const currentYear = String(new Date().getFullYear());
+  return String(content || '')
+    .replace(/\$\{YEAR\}/g, currentYear)
+    .replace(/\{YEAR\}/g, currentYear)
+    .replace(/\{year\}/g, currentYear)
+    .replace(/\{Year\}/g, currentYear);
+}
+
 export async function sendStatistics({ groupId, customStats }) {
   const service = await ensureConnected();
   if (customStats && customStats.trim()) {
@@ -13,9 +22,11 @@ export async function sendStatistics({ groupId, customStats }) {
 
 export async function sendReadingPackages({ groups, planContent, calendarContent, delayMs = 2000 }) {
   const service = await ensureConnected();
+  const normalizedPlanContent = replaceYearPlaceholders(planContent);
+
   for (const groupId of groups) {
-    if (planContent) {
-      await service.sendMessage(groupId, planContent);
+    if (normalizedPlanContent) {
+      await service.sendMessage(groupId, normalizedPlanContent);
       if (delayMs) await sleep(delayMs);
     }
     if (calendarContent) {
