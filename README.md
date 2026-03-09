@@ -55,7 +55,7 @@ bible-reading-tracker/
 │   └── Dockerfile.backend
 ├── .env.example      # 环境变量示例
 ├── vercel.json       # Vercel 部署配置
-├── docker-compose.yml # Docker Compose 配置
+├── docker-compose.yaml # Docker Compose 配置
 └── README.md         # 本文档
 ```
 
@@ -87,6 +87,15 @@ GIST_TOKEN=your_github_token_here
   WHATSAPP_BAILEYS_RECIPIENT_PHONE=recipient_phone_number  # 接收消息的手机号
   WHATSAPP_BAILEYS_AUTO_INIT=false                 # 是否自动初始化连接
   ```
+
+- **定时消息群组配置（用于每日读经、圣徒日历、统计推送等群消息）**:
+  ```
+  WHATSAPP_GROUP_1=120363xxxx@g.us
+  WHATSAPP_GROUP_2=
+  WHATSAPP_GROUP_3=
+  ```
+
+  建议在 `data/scheduled-messages.json` 中通过 `${WHATSAPP_GROUP_1}`、`${WHATSAPP_GROUP_2}`、`${WHATSAPP_GROUP_3}` 引用这些环境变量，避免把群 ID 直接硬编码进运行配置。
 
 - **Bark (iOS)**:
   ```
@@ -165,12 +174,68 @@ cp .env.example .env
    # 构建并启动所有服务 (前端和后端)
    docker-compose up -d --build
    ```
-4. 访问 `http://<your-server-ip>:8080` 即可看到应用界面。
+4. 默认通过 `http://<your-server-ip>:3001` 访问应用界面；如你在 Nginx 或其他反向代理中做了端口映射，请以宿主机实际暴露端口为准。
 
    要查看服务日志：
    ```bash
    docker-compose logs -f
    ```
+
+### Docker 持久化、迁移与备份
+
+Docker 运行模式下，正式运行配置来自容器挂载目录，而不是镜像内默认文件。定时消息配置默认保存在 `data/scheduled-messages.json`，启动时会加载为容器内的 `/app/data/scheduled-messages.json`。
+
+#### 建议的群组配置方式
+
+请在 `.env` 中配置 `WHATSAPP_GROUP_1`、`WHATSAPP_GROUP_2`、`WHATSAPP_GROUP_3`，并在 `data/scheduled-messages.json` 的 `recipients` 中使用 `${WHATSAPP_GROUP_1}`、`${WHATSAPP_GROUP_2}`、`${WHATSAPP_GROUP_3}` 占位符。这样重建容器时无需把群 ID 硬编码回 JSON 文件。
+
+#### 默认持久化目录
+
+`docker-compose.yaml` 默认挂载以下目录：
+
+- `./data:/app/data`
+- `./whatsapp_auth:/app/whatsapp_auth`
+- `./logs:/app/logs`
+
+如果你的生产环境额外挂载了 `/app/static-data`，迁移和备份时也应一并保留对应的宿主机目录。
+
+#### 全新部署时至少要保留
+
+- `.env`
+- `data/`
+- `whatsapp_auth/`
+
+建议额外保留：
+
+- `logs/`
+- 生产环境自定义挂载的 `static-data/`
+
+#### 宿主机打包备份示例
+
+```bash
+ts=$(date +%F-%H%M%S) && mkdir -p /root/backups/awcaio && tar -czf "/root/backups/awcaio/awcaio-backup-$ts.tar.gz" -C /root/data/docker awcaio
+```
+
+#### 宿主机恢复备份示例
+
+```bash
+rm -rf /root/data/docker/awcaio && tar -xzf /root/backups/awcaio/awcaio-backup-xxxxxx.tar.gz -C /root/data/docker
+docker restart awcaio
+```
+
+#### 定时备份示例（仅保留最近 7 天）
+
+建议把备份脚本放在 `/root/backups/awcaio/backup-awcaio.sh`，并通过 cron 每日执行一次：
+
+```cron
+30 3 * * * /root/backups/awcaio/backup-awcaio.sh >> /root/backups/awcaio/backup.log 2>&1
+```
+
+备份脚本内部可使用以下清理命令，仅保留最近 7 天备份：
+
+```bash
+find /root/backups/awcaio -type f -name 'awcaio-backup-*.tar.gz' -mtime +7 -delete
+```
 
 ## 📌 图标更新说明
 
