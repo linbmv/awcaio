@@ -5,6 +5,8 @@ import { sendAlert } from './observability/alerts/notifier.js';
 
 // 单例实例
 let instance = null;
+const ENV_PLACEHOLDER_REGEX = /\$\{([A-Z0-9_]+)\}/g;
+const UNRESOLVED_ENV_PLACEHOLDER_REGEX = /\$\{[A-Z0-9_]+\}/;
 
 class MessageScheduler {
   constructor() {
@@ -41,23 +43,50 @@ class MessageScheduler {
 
       // 替换环境变量占位符
       this.config = this.replaceEnvVars(parsed);
+      this.config.messages = this.config.messages.map(message => ({
+        ...message,
+        recipients: this.normalizeRecipients(message.recipients || []),
+      }));
 
       console.log(`✅ 已加载 ${this.config.messages.length} 个定期消息配置`);
       return this.config;
     } catch (error) {
       console.error('❌ 加载定期消息配置失败:', error.message);
       this.config = { messages: [] };
-      return this.config;
+      if (error?.code === 'ENOENT') {
+        return this.config;
+      }
+      throw error;
     }
   }
 
   // 替换环境变量占位符
   replaceEnvVars(config) {
     const json = JSON.stringify(config);
-    const replaced = json.replace(/\$\{([A-Z_]+)\}/g, (match, varName) => {
+    const replaced = json.replace(ENV_PLACEHOLDER_REGEX, (match, varName) => {
       return process.env[varName] || match;
     });
     return JSON.parse(replaced);
+  }
+
+  normalizeRecipients(recipients = []) {
+    if (!Array.isArray(recipients)) {
+      throw new Error('recipients 必须是数组');
+    }
+
+    const normalizedRecipients = recipients
+      .map(recipient => typeof recipient === 'string' ? recipient.trim() : recipient)
+      .filter(Boolean);
+
+    const unresolvedRecipients = normalizedRecipients.filter(recipient => (
+      typeof recipient !== 'string' || UNRESOLVED_ENV_PLACEHOLDER_REGEX.test(recipient)
+    ));
+
+    if (unresolvedRecipients.length > 0) {
+      throw new Error(`接收者配置仍包含未解析占位符: ${unresolvedRecipients.join(', ')}`);
+    }
+
+    return normalizedRecipients;
   }
 
   // 保存配置
@@ -147,11 +176,10 @@ class MessageScheduler {
       let reading = await this.dbModule.getBibleReadingPlan(today);
       let calendar = await this.dbModule.getSaintCalendar(today);
 
-      // 如果数据不存在或日期不匹配，尝试重新获取（静态数据）
+      // 如果数据不存在或日期不匹配，按既有数据来源策略重新查询
       if (!reading || !calendar || reading.date !== today || calendar.date !== today) {
-        console.log(`⚠️ 数据库缺少 ${today} 的数据，正在从静态数据源获取...`);
+        console.log(`⚠️ 数据库缺少 ${today} 的数据，正在按既有来源策略重新获取...`);
         try {
-          // 读经计划和圣徒日历现在都使用静态数据，重新查询即可触发 Gist 获取
           if (!reading || reading.date !== today) {
             reading = await this.dbModule.getBibleReadingPlan(today);
           }
@@ -194,6 +222,7 @@ class MessageScheduler {
         return;
       }
 
+      const normalizedRecipients = this.normalizeRecipients(message.recipients || []);
       const [hour, minute] = time.split(':').map(n => parseInt(n, 10));
       if (isNaN(hour) || isNaN(minute)) {
         console.warn(`⚠️ 跳过无效时间配置: ${time}`);
@@ -207,7 +236,7 @@ class MessageScheduler {
         name: message.name || id,
         cronTime: cronExpression,
         timezone: timezone || 'Asia/Shanghai',
-        handler: () => this.executeJob(message),
+        handler: () => this.executeJob({ ...message, recipients: normalizedRecipients }),
       });
 
       this.jobs.set(id, `scheduled-msg-${id}`);
@@ -220,20 +249,11 @@ class MessageScheduler {
   async executeJob(message) {
     console.log(`⏰ 执行定时任务: ${message.name || message.id}`);
 
-    const alreadyConnected = this.whatsappService?.isConnected?.();
-    let tempConnected = false;
-
     try {
-      if (!alreadyConnected) {
-        console.log(`🔌 临时连接 WhatsApp 发送任务「${message.name || message.id}」`);
-        const { ensureConnected } = await import('./services/whatsapp/connection-enhanced.js');
-        this.whatsappService = await ensureConnected();
-        tempConnected = true;
-      }
+      const { template, variables = {}, recipients } = message;
+      const normalizedRecipients = this.normalizeRecipients(recipients || []);
 
-      const { template, variables, recipients } = message;
-
-      if (!Array.isArray(recipients) || recipients.length === 0) {
+      if (normalizedRecipients.length === 0) {
         console.warn('⚠️ 没有配置接收者，跳过发送');
         return;
       }
@@ -251,23 +271,21 @@ class MessageScheduler {
         return;
       }
 
-      console.log(`📤 发送消息到 ${recipients.length} 个群组`);
+      console.log(`📤 发送消息到 ${normalizedRecipients.length} 个群组`);
 
       const { sendText } = await import('../api/_lib/message-sender.js');
 
-      for (const groupId of recipients) {
-        if (groupId) {
-          try {
-            await sendText(groupId, content);
-            console.log(`✅ 已发送到群组: ${groupId}`);
-          } catch (error) {
-            console.error(`❌ 发送失败 (${groupId}):`, error.message);
-            await sendAlert({
-              title: 'WhatsApp 定时消息发送失败',
-              message: `任务「${message.name || message.id}」发送到群组 ${groupId} 失败: ${error.message}`,
-              severity: 'error',
-            });
-          }
+      for (const groupId of normalizedRecipients) {
+        try {
+          await sendText(groupId, content);
+          console.log(`✅ 已发送到群组: ${groupId}`);
+        } catch (error) {
+          console.error(`❌ 发送失败 (${groupId}):`, error.message);
+          await sendAlert({
+            title: 'WhatsApp 定时消息发送失败',
+            message: `任务「${message.name || message.id}」发送到群组 ${groupId} 失败: ${error.message}`,
+            severity: 'error',
+          });
         }
       }
 
@@ -283,17 +301,6 @@ class MessageScheduler {
         message: `任务「${message.name || message.id}」执行失败: ${error.message}`,
         severity: 'error',
       });
-    } finally {
-      if (tempConnected) {
-        // 窗口外临时连接，发完立即断开，不影响正常连接调度
-        try {
-          const { disconnect } = await import('./services/whatsapp/connection-enhanced.js');
-          await disconnect();
-          console.log(`🔌 临时连接已断开（任务「${message.name || message.id}」完成）`);
-        } catch (e) {
-          console.warn('临时断开失败:', e.message);
-        }
-      }
     }
   }
 

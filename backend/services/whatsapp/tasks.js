@@ -1,4 +1,4 @@
-import { ensureConnected, disconnect } from './connection-enhanced.js';
+import { disconnect } from './connection-enhanced.js';
 import { sendReadingPackages } from './messaging.js';
 import { schedulerRegistry } from '../../scheduler/registry.js';
 
@@ -24,7 +24,6 @@ export function scheduleDailyBroadcast({ db, groups, timezone = 'Asia/Shanghai',
     handler: async () => {
       try {
         console.log('[WhatsApp] 开始每日广播任务');
-        await ensureConnected();
 
         const today = getDateInTimezone(timezone);
         // 使用静态数据，db 会自动从本地文件或 Gist 获取

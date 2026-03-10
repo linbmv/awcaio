@@ -1,0 +1,175 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { jest } from '@jest/globals';
+
+const registerCronMock = jest.fn();
+const stopTaskMock = jest.fn();
+const sendAlertMock = jest.fn().mockResolvedValue({ success: true });
+const sendTextMock = jest.fn();
+const ensureConnectedMock = jest.fn();
+const disconnectMock = jest.fn();
+
+jest.unstable_mockModule('../../../backend/scheduler/registry.js', () => ({
+  schedulerRegistry: {
+    registerCron: registerCronMock,
+    stopTask: stopTaskMock,
+  }
+}));
+
+jest.unstable_mockModule('../../../backend/observability/alerts/notifier.js', () => ({
+  sendAlert: sendAlertMock,
+}));
+
+jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
+  sendText: sendTextMock,
+  default: { sendText: sendTextMock },
+}));
+
+jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
+  ensureConnected: ensureConnectedMock,
+  disconnect: disconnectMock,
+}));
+
+const { default: MessageScheduler } = await import('../../../backend/scheduler.js');
+
+const tempDir = path.join(process.cwd(), 'tests', 'data-scheduler');
+const scheduler = MessageScheduler.getInstance();
+const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+beforeAll(async () => {
+  await fs.mkdir(tempDir, { recursive: true });
+});
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  await fs.mkdir(tempDir, { recursive: true });
+  const files = await fs.readdir(tempDir);
+  await Promise.all(files.map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true })));
+
+  scheduler.stop();
+  scheduler.config = { messages: [] };
+  scheduler.configPath = null;
+  scheduler.whatsappService = null;
+  scheduler.dbModule = null;
+
+  delete process.env.WHATSAPP_GROUP_1;
+  delete process.env.WHATSAPP_GROUP_2;
+  delete process.env.WHATSAPP_GROUP_3;
+});
+
+afterAll(async () => {
+  scheduler.stop();
+  await fs.rm(tempDir, { recursive: true, force: true });
+  logSpy.mockRestore();
+  warnSpy.mockRestore();
+  errorSpy.mockRestore();
+});
+
+describe('MessageScheduler', () => {
+  test('start 支持带数字的环境变量占位符并通过统一发送出口发送', async () => {
+    process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
+
+    const configPath = path.join(tempDir, 'scheduled-messages.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      messages: [
+        {
+          id: 'daily-reading-plan',
+          enabled: true,
+          name: '每日读经计划',
+          weekday: '*',
+          time: '04:01',
+          recipients: ['${WHATSAPP_GROUP_1}'],
+          template: '今日通知',
+          variables: {},
+        }
+      ]
+    }), 'utf8');
+
+    sendTextMock.mockResolvedValue({ status: 1 });
+
+    await scheduler.loadConfig(configPath);
+    await scheduler.start();
+
+    expect(registerCronMock).toHaveBeenCalledTimes(1);
+    const registeredJob = registerCronMock.mock.calls[0][0];
+    expect(registeredJob.id).toBe('scheduled-msg-daily-reading-plan');
+
+    await registeredJob.handler();
+
+    expect(sendTextMock).toHaveBeenCalledWith('group-1@g.us', '今日通知');
+    expect(ensureConnectedMock).not.toHaveBeenCalled();
+    expect(disconnectMock).not.toHaveBeenCalled();
+  });
+
+  test('loadConfig 遇到未解析接收者占位符时快速失败且不注册任务', async () => {
+    const configPath = path.join(tempDir, 'scheduled-messages.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      messages: [
+        {
+          id: 'daily-saint-calendar',
+          enabled: true,
+          name: '圣徒日历',
+          weekday: '*',
+          time: '04:02',
+          recipients: ['${WHATSAPP_GROUP_1}'],
+          template: '圣徒日历内容',
+          variables: {},
+        }
+      ]
+    }), 'utf8');
+
+    await expect(scheduler.loadConfig(configPath)).rejects.toThrow(
+      '接收者配置仍包含未解析占位符: ${WHATSAPP_GROUP_1}'
+    );
+
+    expect(registerCronMock).not.toHaveBeenCalled();
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(scheduler.config).toEqual({ messages: [] });
+    expect(errorSpy).toHaveBeenCalledWith(
+      '❌ 加载定期消息配置失败:',
+      '接收者配置仍包含未解析占位符: ${WHATSAPP_GROUP_1}'
+    );
+  });
+
+  test('重叠执行任务时仅复用统一发送出口，不再直接建连或断连', async () => {
+    let releaseSends;
+    const releasePromise = new Promise(resolve => {
+      releaseSends = resolve;
+    });
+
+    sendTextMock.mockImplementation(async () => {
+      await releasePromise;
+      return { status: 1 };
+    });
+
+    const firstJob = scheduler.executeJob({
+      id: 'job-1',
+      name: '相邻任务-1',
+      recipients: ['group-1@g.us'],
+      template: '第一条消息',
+      variables: {},
+    });
+    const secondJob = scheduler.executeJob({
+      id: 'job-2',
+      name: '相邻任务-2',
+      recipients: ['group-2@g.us'],
+      template: '第二条消息',
+      variables: {},
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(sendTextMock).toHaveBeenCalledTimes(2);
+    expect(sendTextMock).toHaveBeenNthCalledWith(1, 'group-1@g.us', '第一条消息');
+    expect(sendTextMock).toHaveBeenNthCalledWith(2, 'group-2@g.us', '第二条消息');
+    expect(ensureConnectedMock).not.toHaveBeenCalled();
+    expect(disconnectMock).not.toHaveBeenCalled();
+
+    releaseSends();
+    await Promise.all([firstJob, secondJob]);
+
+    expect(sendAlertMock).not.toHaveBeenCalled();
+  });
+});
