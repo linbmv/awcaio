@@ -7,6 +7,11 @@ import { sendAlert } from './observability/alerts/notifier.js';
 let instance = null;
 const ENV_PLACEHOLDER_REGEX = /\$\{([A-Z0-9_]+)\}/g;
 const UNRESOLVED_ENV_PLACEHOLDER_REGEX = /\$\{[A-Z0-9_]+\}/;
+const DEFAULT_BROADCAST_GROUP_KEY = 'daily';
+const DEFAULT_SHARED_GROUP_MESSAGE_IDS = new Set([
+  'daily-reading-plan',
+  'daily-saint-calendar',
+]);
 
 class MessageScheduler {
   constructor() {
@@ -15,7 +20,7 @@ class MessageScheduler {
     }
 
     this.jobs = new Map();
-    this.config = { messages: [] };
+    this.config = { messages: [], broadcastGroups: {} };
     this.configPath = null;
     this.whatsappService = null;
     this.dbModule = null;
@@ -43,16 +48,14 @@ class MessageScheduler {
 
       // 替换环境变量占位符
       this.config = this.replaceEnvVars(parsed);
-      this.config.messages = this.config.messages.map(message => ({
-        ...message,
-        recipients: this.normalizeRecipients(message.recipients || []),
-      }));
+      this.config.broadcastGroups = this.normalizeBroadcastGroups(this.config.broadcastGroups || {});
+      this.config.messages = this.config.messages.map(message => this.normalizeMessage(message));
 
       console.log(`✅ 已加载 ${this.config.messages.length} 个定期消息配置`);
       return this.config;
     } catch (error) {
       console.error('❌ 加载定期消息配置失败:', error.message);
-      this.config = { messages: [] };
+      this.config = { messages: [], broadcastGroups: {} };
       if (error?.code === 'ENOENT') {
         return this.config;
       }
@@ -86,7 +89,66 @@ class MessageScheduler {
       throw new Error(`接收者配置仍包含未解析占位符: ${unresolvedRecipients.join(', ')}`);
     }
 
-    return normalizedRecipients;
+    return [...new Set(normalizedRecipients)];
+  }
+
+  normalizeBroadcastGroups(broadcastGroups = {}) {
+    if (!broadcastGroups || typeof broadcastGroups !== 'object' || Array.isArray(broadcastGroups)) {
+      throw new Error('broadcastGroups 必须是对象');
+    }
+
+    return Object.fromEntries(
+      Object.entries(broadcastGroups).map(([groupKey, recipients]) => [
+        groupKey,
+        this.normalizeRecipients(recipients || []),
+      ])
+    );
+  }
+
+  shouldUseDefaultBroadcastGroup(message = {}) {
+    return DEFAULT_SHARED_GROUP_MESSAGE_IDS.has(message.id);
+  }
+
+  resolveMessageRecipients(message = {}) {
+    const groupKey = typeof message.broadcastGroup === 'string' && message.broadcastGroup.trim()
+      ? message.broadcastGroup.trim()
+      : null;
+
+    if (groupKey) {
+      const sharedRecipients = this.config.broadcastGroups?.[groupKey];
+      if (!sharedRecipients) {
+        throw new Error(`共享广播群组不存在: ${groupKey}`);
+      }
+      return this.normalizeRecipients(sharedRecipients);
+    }
+
+    if (Array.isArray(message.recipients) && message.recipients.length > 0) {
+      return this.normalizeRecipients(message.recipients);
+    }
+
+    if (this.shouldUseDefaultBroadcastGroup(message)) {
+      const defaultRecipients = this.config.broadcastGroups?.[DEFAULT_BROADCAST_GROUP_KEY];
+      if (!defaultRecipients) {
+        throw new Error(`共享广播群组不存在: ${DEFAULT_BROADCAST_GROUP_KEY}`);
+      }
+      return this.normalizeRecipients(defaultRecipients);
+    }
+
+    return this.normalizeRecipients([]);
+  }
+
+  normalizeMessage(message = {}) {
+    const normalizedRecipients = this.resolveMessageRecipients(message);
+    const normalizedMessage = {
+      ...message,
+      recipients: normalizedRecipients,
+    };
+
+    if (!normalizedMessage.broadcastGroup && this.shouldUseDefaultBroadcastGroup(message)) {
+      normalizedMessage.broadcastGroup = DEFAULT_BROADCAST_GROUP_KEY;
+    }
+
+    return normalizedMessage;
   }
 
   // 保存配置
@@ -222,7 +284,7 @@ class MessageScheduler {
         return;
       }
 
-      const normalizedRecipients = this.normalizeRecipients(message.recipients || []);
+      const normalizedRecipients = this.resolveMessageRecipients(message);
       const [hour, minute] = time.split(':').map(n => parseInt(n, 10));
       if (isNaN(hour) || isNaN(minute)) {
         console.warn(`⚠️ 跳过无效时间配置: ${time}`);
@@ -250,8 +312,8 @@ class MessageScheduler {
     console.log(`⏰ 执行定时任务: ${message.name || message.id}`);
 
     try {
-      const { template, variables = {}, recipients } = message;
-      const normalizedRecipients = this.normalizeRecipients(recipients || []);
+      const { template, variables = {} } = message;
+      const normalizedRecipients = this.resolveMessageRecipients(message);
 
       if (normalizedRecipients.length === 0) {
         console.warn('⚠️ 没有配置接收者，跳过发送');

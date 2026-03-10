@@ -38,7 +38,7 @@ import {
     disconnect as disconnectWhatsApp,
     releaseConnection
 } from './backend/services/whatsapp/connection-enhanced.js';
-import { scheduleAuthBackup } from './backend/services/whatsapp/tasks.js';
+import { scheduleAuthBackup, scheduleConnectionWarmup } from './backend/services/whatsapp/tasks.js';
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
 import { loginHandler } from './backend/routes/auth-login.js';
 import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
@@ -188,6 +188,11 @@ schedulerRegistry.registerCron({
 });
 
 scheduleConnectionWindows();
+scheduleConnectionWarmup({
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    cronTime: '59 3 * * *',
+    ttlMs: 12 * 60 * 1000
+});
 
 scheduleAuthBackup({
     command: `node "${path.join(__dirname, 'scripts', 'backup-whatsapp-auth.js')}"`,

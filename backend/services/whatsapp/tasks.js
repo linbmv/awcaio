@@ -1,4 +1,4 @@
-import { disconnect } from './connection-enhanced.js';
+import { disconnect, ensureConnected, releaseConnection } from './connection-enhanced.js';
 import { sendReadingPackages } from './messaging.js';
 import { schedulerRegistry } from '../../scheduler/registry.js';
 
@@ -62,6 +62,38 @@ export function scheduleAuthBackup({ command = 'node scripts/backup-whatsapp-aut
           console.log('[WhatsApp] 备份完成:', stdout);
         }
       });
+    }
+  });
+}
+
+/**
+ * 在关键发送窗口前预热连接，避免 04:01/04:02 首次发送时还在建连。
+ */
+export function scheduleConnectionWarmup({
+  timezone = 'Asia/Shanghai',
+  cronTime = '59 3 * * *',
+  ttlMs = 12 * 60 * 1000,
+} = {}) {
+  return schedulerRegistry.registerCron({
+    id: 'whatsapp-connection-warmup',
+    name: 'WhatsApp 发送前预热连接',
+    cronTime,
+    timezone,
+    handler: async () => {
+      const leaseReason = 'scheduled-warmup';
+      try {
+        console.log('[WhatsApp] 开始预热连接');
+        await ensureConnected(false, {
+          reason: leaseReason,
+          ttlMs,
+          metadata: { source: 'scheduler-warmup' },
+        });
+        console.log('[WhatsApp] 预热连接完成');
+      } catch (err) {
+        releaseConnection(leaseReason);
+        console.error('[WhatsApp] 预热连接失败:', err);
+        throw err;
+      }
     }
   });
 }

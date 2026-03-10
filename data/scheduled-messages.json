@@ -1,4 +1,11 @@
 {
+  "broadcastGroups": {
+    "daily": [
+      "${WHATSAPP_GROUP_1}",
+      "${WHATSAPP_GROUP_2}",
+      "${WHATSAPP_GROUP_3}"
+    ]
+  },
   "messages": [
     {
       "id": "daily-reading-plan",
@@ -7,11 +14,7 @@
       "weekday": "*",
       "time": "04:01",
       "timezone": "Asia/Shanghai",
-      "recipients": [
-        "${WHATSAPP_GROUP_1}",
-        "${WHATSAPP_GROUP_2}",
-        "${WHATSAPP_GROUP_3}"
-      ],
+      "broadcastGroup": "daily",
       "template": "{READING}",
       "variables": {
         "includeDailyPlan": true
@@ -24,11 +27,7 @@
       "weekday": "*",
       "time": "04:02",
       "timezone": "Asia/Shanghai",
-      "recipients": [
-        "${WHATSAPP_GROUP_1}",
-        "${WHATSAPP_GROUP_2}",
-        "${WHATSAPP_GROUP_3}"
-      ],
+      "broadcastGroup": "daily",
       "template": "{SAINT}",
       "variables": {
         "includeDailyPlan": true

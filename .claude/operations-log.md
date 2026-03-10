@@ -1,0 +1,275 @@
+## 编码前检查 - shared-broadcast-groups
+时间：2026-03-10 15:06:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-shared-broadcast-groups.md`
+- 本轮任务目标：在项目层面引入共享广播群组配置，让每日读经计划/圣徒日历不再各自重复维护 `recipients`，并支持管理员方便增删群组。
+- 当前可复用组件：
+  - `api/scheduled-messages-routes.js`：现有配置读写、消息 CRUD 与 reload 流程
+  - `backend/scheduler.js`：现有环境变量占位符替换、接收者归一化与统一发送出口
+  - `backend/routes/whatsapp-ops.js`：现有管理员路由组织模式
+  - `tests/backend/scheduler/message-scheduler.test.js`：调度器 ESM mock 测试基线
+- 将遵循命名约定：继续使用 `load*` / `save*` / `normalize*` / `resolve*` 风格，不新增无必要抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `api/scheduled-messages-routes.js`、`backend/scheduler.js`、`data/scheduled-messages.json`、`backend/routes/whatsapp-ops.js`、`tests/backend/scheduler/message-scheduler.test.js`，现有 JSON 配置、调度 reload 与测试模式已足够，本轮只在现有结构上补共享群组收口。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Task` 完成等效检索与留痕。
+
+$0
+## 编码前检查 - business-day-batch-state
+时间：2026-03-09 16:35:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-business-day-batch-state.md`
+- 本轮任务目标：实现统一业务日窗口与批量状态升级，优先修改 `backend/domain/checkin/recompute-service.js` 与 `backend/local-db.js`，随后补仓储与业务日测试。
+- 当前可复用组件：
+  - `backend/domain/checkin/recompute-service.js`：现有 `resolveOperationalDate(...)`、日期平移与范围辅助函数
+  - `backend/local-db.js`：自动打卡配置、批量状态、消息与打卡记录仓储
+  - `backend/data-store.js`：JSON 原子写入与串行化
+  - `tests/backend/db/local-db.test.js` / `tests/backend/db/checkin-recompute.test.js`：现有测试基线
+- 将遵循命名约定：继续使用具名导出与 `get*/save*/update*` 风格，不额外引入新抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文日志、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/domain/checkin/recompute-service.js`、`backend/checkin-detector.js`、`backend/local-db.js`、`backend/auto-checkin-service.js`、`api/whatsapp-enhanced.js`、`tests/backend/db/*.test.js`，已有业务日归属、JSON 仓储与测试基线，本轮只做统一收口。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
+
+
+## 编码前检查 - checkin-p0-closure
+时间：2026-03-08 00:04:20 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-checkin-p0-closure.md`
+- 本轮任务目标：完成 P0 尾项收口，重点修复 `toggle-lock` 回算缺失、`/auto-checkin/update-records` 与 `/audit-checkins?autoFix=true` 旁路写入口。
+- 当前可复用组件：
+  - `backend/domain/checkin/event-service.js`：统一打卡摄取与幂等判重
+  - `backend/domain/checkin/state-reducer.js`：用户聚合状态扣减规则
+  - `backend/checkin-detector.js`：消息到事件的标准提取流程
+  - `backend/local-db.js`：打卡记录、每日状态、锁位存储方法
+- 将遵循命名约定：新增领域服务使用 `*-service.js`；路由层只做参数校验和服务编排。
+- 将遵循代码风格：ESM、简体中文日志、最小化改动、保持现有响应结构兼容。
+- 不重复造轮子证明：已检查 `backend/domain/checkin/`、`backend/routes/content.js`、`api/whatsapp-api.js`、`backend/local-db.js`、`server-cron.js`，现有代码仅具备正向摄取能力，缺少锁回算与旁路收口服务。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本次改用 `Read/Edit/Write/Bash/Task` 完成等效检索与实施，并在日志中留痕。
+
+## 研究阶段记录
+时间：2026-03-08 00:04:20 +0800
+
+1. 已确认统一摄取入口位于 `backend/domain/checkin/event-service.js:8-120`。
+2. 已确认锁切换入口位于 `api/whatsapp-api.js:896-950`，当前仅改锁字段，未触发回算。
+3. 已确认旁路写入口位于：
+   - `api/whatsapp-api.js:952-1007`
+   - `backend/routes/content.js:77-97`
+   - `backend/routes/content.js:143-162`
+4. 已确认用户聚合规则位于 `backend/domain/checkin/state-reducer.js:15-37`，每日重置规则位于 `server-cron.js:15-35`。
+5. 已确认测试基线位于：
+   - `tests/backend/db/checkin-detector.test.js`
+   - `tests/backend/db/local-db.test.js`
+   - `tests/backend/api/statistics-to-channel.int.test.js`
+
+## 审计后修复记录
+时间：2026-03-08 11:19:26 +0800
+
+1. 继续沿用 `.claude/context-summary-checkin-p0-closure.md` 的上下文与复用清单。
+2. 本轮修复目标：
+   - 修正 `toggle-lock` 的 `referenceTime` 语义，避免把当前用户态回算到历史日；
+   - 统一 `checkin-detector` 与 `recompute-service` 的业务日口径；
+   - 为 `recordId` 增加按 ID 查询能力，去除切锁时的全量扫描；
+   - 补充历史切锁与 `resetHour` 边界测试。
+3. 继续复用现有组件：
+   - `backend/domain/checkin/recompute-service.js`：业务日解析与状态回放；
+   - `backend/checkin-detector.js`：自动检测入口；
+   - `backend/local-db.js`：本地 JSON 仓储；
+   - `tests/backend/api/checkin-routes.int.test.js`、`tests/backend/db/checkin-detector.test.js`：现有测试组织方式。
+4. 风险预判：若只修路由不补测试，将无法防止历史记录切锁和凌晨消息归属回归。
+
+## 编码前检查 - daily-reading-year
+时间：2026-03-09 01:16:53 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-daily-reading-year.md`
+- 本轮任务目标：修复“每日读经计划”自动广播链路未替换 `{YEAR}` 的问题，确保定时发送内容显示当前年份。
+- 当前可复用组件：
+  - `backend/routes/content.js`：手动发送场景已有年份替换逻辑。
+  - `backend/scheduler.js`：通用定时消息已有 `{YEAR}` / `{year}` / `{Year}` / `${YEAR}` 兼容替换规则。
+  - `backend/services/whatsapp/messaging.js`：自动广播最终发送出口。
+  - `tests/backend/whatsapp/messaging.test.js`：现有发送辅助测试基线。
+- 将遵循命名约定：继续使用 ESM 具名导出，不新增无必要文件与抽象。
+- 将遵循代码风格：2 空格缩进、简体中文说明、最小化改动、复用现有替换规则。
+- 确认不重复造轮子，证明：已检查 `backend/routes/content.js`、`backend/scheduler.js`、`backend/services/whatsapp/tasks.js`、`backend/services/whatsapp/messaging.js`、`tests/backend/whatsapp/messaging.test.js`，已有年份替换模式存在，但真实自动广播链路缺失该步骤。
+
+## 编码后声明 - daily-reading-year
+时间：2026-03-09 01:48:28 +0800
+
+### 1. 复用了以下既有组件
+- `backend/scheduler.js`：复用其年份占位符兼容替换规则，保持 `${YEAR}`、`{YEAR}`、`{year}`、`{Year}` 一致语义。
+- `backend/services/whatsapp/messaging.js`：在真实自动广播最终发送出口补齐替换，而不是新建旁路逻辑。
+- `tests/backend/whatsapp/messaging.test.js`：沿用现有 `sendReadingPackages(...)` 测试结构补充回归断言。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用具名函数 `replaceYearPlaceholders(...)`，未引入额外类或多余抽象。
+- 代码风格：保持 ESM、2 空格缩进、最小化改动，与 `backend/services/whatsapp/` 现有风格一致。
+- 文件组织：修改集中在真实发送链路与对应测试文件，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `backend/routes/content.js:226-227`：手动发送只替换 `{YEAR}`；本次改为对自动广播复用更完整的兼容规则，因为数据源和历史配置可能存在多种占位符写法。
+- `backend/scheduler.js:241-247`：通用定时消息已覆盖四种年份占位符；本次方案与其保持一致，只是落点改为自动广播最终发送出口。
+- `backend/services/whatsapp/tasks.js:18-38`：原链路直接透传 `plan?.content`；本次不改调度注册和取数逻辑，只在最终发送前修复文本。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/routes/content.js`、`backend/scheduler.js`、`backend/services/whatsapp/tasks.js`、`backend/services/whatsapp/messaging.js`、`tests/backend/whatsapp/messaging.test.js`，确认项目已有年份替换模式与发送测试基线。
+- 本次差异化价值仅在于：把已有替换模式补到真实故障链路，避免 `{YEAR}` 被原样发出。
+
+## 编码前检查 - remove-whatsapp-auto-init
+时间：2026-03-09 20:32:03 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-business-day-batch-state.md`
+- 本轮任务目标：移除 `server.js` 中 `WHATSAPP_BAILEYS_AUTO_INIT` 可选启动自动连接分支，确保服务启动阶段不再旁路按需连接策略。
+- 当前可复用组件：
+  - `backend/services/whatsapp/connection-enhanced.js`：已统一承载连接生命周期与按需建连
+  - `server.js`：现有初始化顺序、调度注册与优雅关闭流程
+  - `backend/routes/whatsapp-ops.js`：现有手动连接入口作为显式建连方式
+- 将遵循命名约定：不新增新接口或抽象，仅删除旁路分支与无用导入。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文说明、最小化改动。
+- 确认不重复造轮子，证明：已检查 `server.js`、`backend/services/whatsapp/connection-enhanced.js`、`backend/routes/whatsapp-ops.js`，现有按需连接与手动连接路径已足够，本轮只删除残留启动常连入口。
+
+## 编码前检查 - statistics-route-cleanup
+时间：2026-03-09 22:13:33 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-statistics-route-cleanup.md`
+- 本轮任务目标：清理 `backend/routes/statistics.js` 中 `/statistics-to-channel` 的旧连接预检旁路，统一复用 `sendText()` 发送出口，同时保持现有统计文本生成语义不变。
+- 当前可复用组件：
+  - `api/_lib/message-sender.js`：统一 lease 管理、连接就绪判断与文本发送
+  - `backend/services/whatsapp/messaging.js`：发送服务的统一封装模式
+  - `tests/backend/api/statistics-to-channel.int.test.js`：现有接口测试基线
+- 将遵循命名约定：路由层只做参数校验、统计文本组装与错误映射，不新增额外抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文响应、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/routes/statistics.js`、`api/_lib/message-sender.js`、`backend/services/whatsapp/messaging.js`、`tests/backend/api/statistics-to-channel.int.test.js`，现有统一发送出口已具备能力，本轮只删除重复预检与等待逻辑。
+
+## 编码前检查 - send-daily-plan-cleanup
+时间：2026-03-09 22:37:37 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-send-daily-plan-cleanup.md`
+- 本轮任务目标：将 `backend/routes/content.js` 中 `/send-daily-plan` 从“路由层自己连接并逐群发送”收口到统一 `sendReadingPackages(...)` 发送服务。
+- 当前可复用组件：
+  - `backend/services/whatsapp/messaging.js`：统一每日广播发送、lease 管理与年份占位符替换
+  - `backend/services/whatsapp/tasks.js`：定时广播已复用 `sendReadingPackages(...)`
+  - `tests/backend/api/checkin-routes.int.test.js`：内容路由集成测试模板
+- 将遵循命名约定：路由层只负责取数、组装参数和响应映射，不再直接碰连接实例。
+- 将遵循代码风格：ESM、2 空格缩进、最小化改动、简体中文响应。
+- 确认不重复造轮子，证明：已检查 `backend/routes/content.js`、`backend/services/whatsapp/messaging.js`、`backend/services/whatsapp/tasks.js`、`tests/backend/api/checkin-routes.int.test.js`，已有统一广播发送服务，本轮只删除路由层残留旁路。
+
+## 编码后声明 - remove-whatsapp-auto-init
+时间：2026-03-09 20:32:03 +0800
+
+### 1. 复用了以下既有组件
+- `backend/services/whatsapp/connection-enhanced.js`：继续保留 `scheduleConnectionWindows()`、`disconnect()`、`releaseConnection()` 等统一连接管理能力，仅移除 `ensureConnected()` 启动调用。
+- `backend/routes/whatsapp-ops.js`：继续作为手动建连显式入口，无需新增替代路径。
+
+### 2. 遵循了以下项目约定
+- 命名约定：未新增命名对象，只删除已不再需要的 `ensureConnected` 导入与自动初始化分支。
+- 代码风格：保持 `server.js` 现有 ESM 导入结构与最小化改动风格。
+- 文件组织：仅修改启动编排文件 `server.js`，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `backend/routes/whatsapp-ops.js:24-49`：手动连接/登出已统一走连接增强层；本次删除启动自动建连后，系统仍保留明确运维入口。
+- `server.js:233-253`：初始化阶段其他组件均通过显式 `runCritical(...)` 启动；本次删除的是与“按需连接”目标冲突的旁路分支，而非正常组件初始化。
+- `backend/auto-checkin-service.js:207-258`：批量补偿已在执行时显式申请并释放 lease；因此无需在服务启动时预连。
+
+### 4. 未重复造轮子的证明
+- 已检查 `server.js`、`backend/services/whatsapp/connection-enhanced.js`、`backend/routes/whatsapp-ops.js`、`backend/auto-checkin-service.js`，确认项目已有按需连接与运维建连路径。
+- 本次差异化价值仅在于：删除残留 `WHATSAPP_BAILEYS_AUTO_INIT` 启动常连旁路，避免再次偏离既定连接策略。
+
+## 编码前检查 - scheduler-unification
+时间：2026-03-10 10:07:59 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-scheduler-unification.md`
+- 本轮任务目标：修复 `backend/scheduler.js` 的环境变量占位符解析与临时建连/断连旁路，统一复用 `sendText(...)` 发送机制，并补齐调度器回归测试。
+- 当前可复用组件：
+  - `api/_lib/message-sender.js`：统一 lease 申请/释放、连接就绪校验与文本发送
+  - `backend/services/whatsapp/messaging.js`：统一广播发送与年份占位符替换参考实现
+  - `backend/scheduler/registry.js`：现有 cron 注册中心
+  - `tests/backend/whatsapp/send-text.test.js`：ESM mock 与发送链路测试基线
+- 将遵循命名约定：继续使用 `MessageScheduler` 现有类结构与 `send*/schedule*` 命名，不新增额外抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/scheduler.js`、`api/instant-message.js`、`backend/services/whatsapp/messaging.js`、`server.js`、`tests/backend/whatsapp/*.test.js`，项目已有统一发送出口与 lease 机制，本轮仅删除调度器残留旁路并补缺失测试。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Task` 完成等效检索与留痕。
+
+## 编码前检查 - whatsapp-warmup-connection
+时间：2026-03-10 14:15:35 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-scheduler-unification.md`
+- 本轮任务目标：为每日 04:01 / 04:02 定时消息增加 03:59 WhatsApp 预热连接机制，并补充可回归测试与 VPS Docker 手工验证脚本。
+- 当前可复用组件：
+  - `backend/services/whatsapp/connection-enhanced.js`：现有 `ensureConnected(...)`、`releaseConnection(...)` 与租约 TTL 能力
+  - `backend/services/whatsapp/tasks.js`：现有 WhatsApp 任务注册模式
+  - `backend/scheduler/registry.js`：现有 cron 注册中心
+  - `tests/backend/whatsapp/send-text.test.js` / `tests/backend/whatsapp/messaging.test.js`：现有 ESM mock 测试基线
+- 将遵循命名约定：继续使用 `schedule*` 命名与 `whatsapp-*` 任务 id，不新增无必要抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `server.js`、`backend/services/whatsapp/tasks.js`、`backend/services/whatsapp/connection-enhanced.js`、`backend/scheduler/registry.js`、`tests/backend/whatsapp/*.test.js`，现有 cron、租约与测试模式已足够，本轮只补发送前预热任务。
+
+## 编码后声明 - whatsapp-warmup-connection
+时间：2026-03-10 14:18:40 +0800
+
+### 1. 复用了以下既有组件
+- `backend/services/whatsapp/connection-enhanced.js`：复用 `ensureConnected(...)`、`releaseConnection(...)` 与现有租约 TTL 机制实现 03:59 预热连接。
+- `backend/scheduler/registry.js`：继续作为 cron 注册中心，未新增第二套调度实现。
+- `backend/services/whatsapp/tasks.js`：沿用既有 `schedule*` 任务组织方式，在同一文件补 `scheduleConnectionWarmup(...)`。
+- `tests/backend/whatsapp/messaging.test.js` / `tests/backend/scheduler/message-scheduler.test.js`：继续沿用 ESM mock 测试组织方式。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增 `scheduleConnectionWarmup(...)` 与 `whatsapp-connection-warmup`，保持现有 `schedule*` / `whatsapp-*` 风格一致。
+- 代码风格：保持 ESM、2 空格缩进、简体中文日志/测试描述，改动集中在 WhatsApp 任务与对应测试。
+- 文件组织：实现落在 `backend/services/whatsapp/tasks.js`、启动注册落在 `server.js`、验证落在 `tests/backend/whatsapp/tasks.test.js`，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `backend/services/whatsapp/tasks.js:18-44`：每日广播任务已通过 cron 注册业务 handler；本次预热任务沿用同一注册模式，只把 handler 改为申请连接租约。
+- `backend/routes/whatsapp-ops.js:24-31`：手动连接通过 `ensureConnected(..., { ttlMs })` 获得长租约；本次预热连接复用同样能力，但由 cron 在 03:59 自动触发。
+- `api/_lib/message-sender.js:35-58`：统一发送出口在发送前申请租约；本次预热任务的目标是让 04:01/04:02 前连接已热好，而不是替代发送出口。
+
+### 4. 未重复造轮子的证明
+- 已检查 `server.js`、`backend/services/whatsapp/tasks.js`、`backend/services/whatsapp/connection-enhanced.js`、`backend/scheduler/registry.js`、`tests/backend/whatsapp/*.test.js`，确认项目已有 cron、租约与测试模式。
+- 本次差异化价值仅在于：为关键发送窗口前自动保活连接，避免用户必须每天凌晨手动 `/connect`。
+
+## 编码后声明 - scheduler-unification
+时间：2026-03-10 10:38:42 +0800
+
+### 1. 复用了以下既有组件
+- `api/_lib/message-sender.js`：继续作为定时消息唯一文本发送出口，复用其 lease 管理与连接就绪校验。
+- `backend/services/whatsapp/messaging.js`：沿用其“发送层负责连接租约”的职责边界，作为删除调度器预连/断连的参照实现。
+- `backend/scheduler/registry.js`：继续承载 cron 注册，不新建调度抽象。
+- `tests/backend/whatsapp/send-text.test.js`：沿用同样的 ESM mock 方式补调度器回归测试。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续保留 `MessageScheduler` 类与 `send*/schedule*` 风格，只新增 `normalizeRecipients(...)` 这类局部辅助方法。
+- 代码风格：保持 ESM、2 空格缩进、简体中文日志/测试描述，改动集中在调度器与对应测试。
+- 文件组织：实现落在 `backend/scheduler.js` / `backend/services/whatsapp/tasks.js`，验证落在 `tests/backend/scheduler/message-scheduler.test.js`，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `api/instant-message.js:29-51`：即时发送已直接复用 `sendText(...)`；本次把定时发送收口到同样模式，去掉调度器层连接旁路。
+- `backend/services/whatsapp/messaging.js:30-62`：广播服务内部自己申请/释放 lease；本次删除 `scheduleDailyBroadcast(...)` 的额外 `ensureConnected()` 预连，与其职责保持一致。
+- `tests/backend/whatsapp/send-text.test.js:29-76`：现有测试通过 mock 统一发送出口验证租约行为；本次调度器测试也沿用该结构，重点断言“不再直接建连/断连”。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/scheduler.js`、`backend/services/whatsapp/tasks.js`、`api/instant-message.js`、`api/_lib/message-sender.js`、`backend/services/whatsapp/messaging.js`、`tests/backend/whatsapp/*.test.js`，确认项目已有统一发送与 lease 模型。
+- 本次差异化价值仅在于：修复 `${WHATSAPP_GROUP_1}` 数字变量名占位符缺陷、让坏配置快速失败，并删除调度器层残留的连接生命周期旁路。
+
+## 编码后声明 - shared-broadcast-groups
+时间：2026-03-10 15:18:00 +0800
+
+### 1. 复用了以下既有组件
+- `backend/scheduler.js`：继续复用其环境变量占位符替换、接收者归一化与统一 `sendText(...)` 发送链路，只增加共享广播群组解析逻辑。
+- `api/scheduled-messages-routes.js`：沿用现有 JSON 配置读写与 `global.messageScheduler.reload()` 流程，在同一路由内补 `broadcastGroups` 管理能力。
+- `data/scheduled-messages.json`：继续作为单一配置源，不新增数据库或第二份配置文件。
+- `tests/backend/scheduler/message-scheduler.test.js`：沿用 ESM mock 组织方式补调度器回归；新增 `tests/backend/api/scheduled-messages-routes.test.js` 覆盖路由增删群组行为。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `normalize*` / `resolve*` / `load*` / `save*` 风格；共享群组字段命名为 `broadcastGroups` / `broadcastGroup`，与现有配置语义直接对应。
+- 代码风格：保持 ESM、2 空格缩进、简体中文报错/测试描述、最小化改动。
+- 文件组织：实现集中在 `backend/scheduler.js`、`api/scheduled-messages-routes.js`、`data/scheduled-messages.json` 和对应测试文件，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `api/scheduled-messages-routes.js:11-203`：原实现已支持模板与消息 CRUD；本次沿用相同模式扩展为共享广播群组管理，而不是新开独立路由文件。
+- `backend/scheduler.js:32-90`：原实现只认消息自身 `recipients`；本次保留其归一化校验逻辑，但把每日任务的接收者收口到共享组解析，避免双份配置漂移。
+- `backend/routes/whatsapp-ops.js:8-52`：管理路由保持轻量编排，不引入额外服务层；本次路由实现继续遵守同样模式。
+
+### 4. 未重复造轮子的证明
+- 已检查 `api/scheduled-messages-routes.js`、`backend/scheduler.js`、`data/scheduled-messages.json`、`backend/routes/whatsapp-ops.js`、`tests/backend/scheduler/message-scheduler.test.js`，确认项目已有配置读写、调度 reload、发送出口与测试基线。
+- 本次差异化价值仅在于：把每日读经/圣徒日历的群组维护从“每条消息各自维护 recipients”收口为“共享广播群组单点维护”，让管理员只改一处即可增删群组。
+
+### 5. 本地验证结果
+- 已执行：`npm run test:backend -- tests/backend/scheduler/message-scheduler.test.js tests/backend/api/scheduled-messages-routes.test.js tests/backend/whatsapp/tasks.test.js`
+- 结果：3 个测试套件全部通过，13 个测试全部通过。

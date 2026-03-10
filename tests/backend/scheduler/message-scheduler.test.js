@@ -49,7 +49,7 @@ beforeEach(async () => {
   await Promise.all(files.map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true })));
 
   scheduler.stop();
-  scheduler.config = { messages: [] };
+  scheduler.config = { messages: [], broadcastGroups: {} };
   scheduler.configPath = null;
   scheduler.whatsappService = null;
   scheduler.dbModule = null;
@@ -68,11 +68,15 @@ afterAll(async () => {
 });
 
 describe('MessageScheduler', () => {
-  test('start 支持带数字的环境变量占位符并通过统一发送出口发送', async () => {
+  test('start 支持共享广播群组并通过统一发送出口发送', async () => {
     process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
+    process.env.WHATSAPP_GROUP_2 = 'group-2@g.us';
 
     const configPath = path.join(tempDir, 'scheduled-messages.json');
     await fs.writeFile(configPath, JSON.stringify({
+      broadcastGroups: {
+        daily: ['${WHATSAPP_GROUP_1}', '${WHATSAPP_GROUP_2}']
+      },
       messages: [
         {
           id: 'daily-reading-plan',
@@ -80,7 +84,7 @@ describe('MessageScheduler', () => {
           name: '每日读经计划',
           weekday: '*',
           time: '04:01',
-          recipients: ['${WHATSAPP_GROUP_1}'],
+          broadcastGroup: 'daily',
           template: '今日通知',
           variables: {},
         }
@@ -98,9 +102,69 @@ describe('MessageScheduler', () => {
 
     await registeredJob.handler();
 
-    expect(sendTextMock).toHaveBeenCalledWith('group-1@g.us', '今日通知');
+    expect(sendTextMock).toHaveBeenNthCalledWith(1, 'group-1@g.us', '今日通知');
+    expect(sendTextMock).toHaveBeenNthCalledWith(2, 'group-2@g.us', '今日通知');
     expect(ensureConnectedMock).not.toHaveBeenCalled();
     expect(disconnectMock).not.toHaveBeenCalled();
+  });
+
+  test('daily 任务未显式配置时默认回落到 daily 共享广播群组', async () => {
+    process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
+
+    const configPath = path.join(tempDir, 'scheduled-messages.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      broadcastGroups: {
+        daily: ['${WHATSAPP_GROUP_1}']
+      },
+      messages: [
+        {
+          id: 'daily-saint-calendar',
+          enabled: true,
+          name: '圣徒日历',
+          weekday: '*',
+          time: '04:02',
+          template: '圣徒日历内容',
+          variables: {},
+        }
+      ]
+    }), 'utf8');
+
+    sendTextMock.mockResolvedValue({ status: 1 });
+
+    await scheduler.loadConfig(configPath);
+    await scheduler.triggerJob('daily-saint-calendar');
+
+    expect(sendTextMock).toHaveBeenCalledWith('group-1@g.us', '圣徒日历内容');
+  });
+
+  test('loadConfig 遇到缺失的共享广播群组时快速失败且不注册任务', async () => {
+    const configPath = path.join(tempDir, 'scheduled-messages.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      messages: [
+        {
+          id: 'daily-reading-plan',
+          enabled: true,
+          name: '每日读经计划',
+          weekday: '*',
+          time: '04:01',
+          broadcastGroup: 'daily',
+          template: '今日通知',
+          variables: {},
+        }
+      ]
+    }), 'utf8');
+
+    await expect(scheduler.loadConfig(configPath)).rejects.toThrow(
+      '共享广播群组不存在: daily'
+    );
+
+    expect(registerCronMock).not.toHaveBeenCalled();
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(scheduler.config).toEqual({ messages: [], broadcastGroups: {} });
+    expect(errorSpy).toHaveBeenCalledWith(
+      '❌ 加载定期消息配置失败:',
+      '共享广播群组不存在: daily'
+    );
   });
 
   test('loadConfig 遇到未解析接收者占位符时快速失败且不注册任务', async () => {
@@ -126,7 +190,7 @@ describe('MessageScheduler', () => {
 
     expect(registerCronMock).not.toHaveBeenCalled();
     expect(sendTextMock).not.toHaveBeenCalled();
-    expect(scheduler.config).toEqual({ messages: [] });
+    expect(scheduler.config).toEqual({ messages: [], broadcastGroups: {} });
     expect(errorSpy).toHaveBeenCalledWith(
       '❌ 加载定期消息配置失败:',
       '接收者配置仍包含未解析占位符: ${WHATSAPP_GROUP_1}'
