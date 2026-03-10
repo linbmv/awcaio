@@ -1,6 +1,58 @@
 import { ref } from 'vue';
 import { getAuthHeaders } from '../services/api';
 
+export function resolveBroadcastGroupRecipients(groupKey = '', groupsMap = {}) {
+  if (groupKey && Array.isArray(groupsMap?.[groupKey])) {
+    return groupsMap[groupKey];
+  }
+
+  return [];
+}
+
+export function resolveMessageRecipients(task = {}, groupsMap = {}) {
+  if (Array.isArray(task.recipients) && task.recipients.length > 0) {
+    return task.recipients;
+  }
+
+  return resolveBroadcastGroupRecipients(task.broadcastGroup, groupsMap);
+}
+
+const TEMPLATE_PLACEHOLDER_REGEX = /\{[A-Za-z][A-Za-z0-9_]*\}|\$\{[A-Za-z][A-Za-z0-9_]*\}/g
+const FRONTEND_ALLOWED_PLACEHOLDERS = new Set([
+  '{DATE}',
+  '{WEEKDAY}',
+  '{CHAPTER}',
+  '{YEAR}',
+  '{year}',
+  '{Year}',
+  '${YEAR}',
+  '{READING}',
+  '{SAINT}',
+])
+
+export function validateScheduleTemplate(template = '', variables = {}) {
+  const normalizedTemplate = String(template || '')
+  const placeholders = [...new Set(normalizedTemplate.match(TEMPLATE_PLACEHOLDER_REGEX) || [])]
+  const unknownPlaceholders = placeholders.filter(placeholder => !FRONTEND_ALLOWED_PLACEHOLDERS.has(placeholder))
+
+  if (unknownPlaceholders.length > 0) {
+    return {
+      valid: false,
+      reason: `模板包含未支持的占位符：${unknownPlaceholders.join('、')}`
+    }
+  }
+
+  const requiresDailyPlan = normalizedTemplate.includes('{READING}') || normalizedTemplate.includes('{SAINT}')
+  if (requiresDailyPlan && variables?.includeDailyPlan !== true) {
+    return {
+      valid: false,
+      reason: '模板使用了 {READING} 或 {SAINT}，请启用 includeDailyPlan'
+    }
+  }
+
+  return { valid: true, reason: '' }
+}
+
 export function useMessageSender() {
   const groups = ref([]);
   const selectedGroupIds = ref([]);
@@ -282,6 +334,7 @@ export function useMessageSender() {
 
   // 定时任务管理状态
   const scheduledMessages = ref([]);
+  const broadcastGroups = ref({});
   const showScheduleModal = ref(false);
   const editingScheduleId = ref(null);
   const scheduleForm = ref({
@@ -289,6 +342,8 @@ export function useMessageSender() {
     weekday: 1,
     time: '10:00',
     recipients: [],
+    resolvedRecipients: [],
+    broadcastGroup: '',
     template: '',
     variables: {
       startDate: new Date().toISOString().split('T')[0],
@@ -299,6 +354,78 @@ export function useMessageSender() {
     timezone: 'Asia/Shanghai'
   });
 
+  const resolveRecipients = (task = {}, groupsMap = broadcastGroups.value) => {
+    return resolveMessageRecipients(task, groupsMap);
+  };
+
+  const getBroadcastGroupRecipients = (groupKey) => {
+    return resolveBroadcastGroupRecipients(groupKey, broadcastGroups.value);
+  };
+
+  const updateBroadcastGroupRecipients = (groupKey, recipients = []) => {
+    broadcastGroups.value = {
+      ...broadcastGroups.value,
+      [groupKey]: recipients,
+    };
+
+    scheduledMessages.value = scheduledMessages.value.map(task => {
+      if (task.broadcastGroup !== groupKey) {
+        return task;
+      }
+
+      return {
+        ...task,
+        resolvedRecipients: resolveRecipients(task, broadcastGroups.value),
+      };
+    });
+
+    if (scheduleForm.value.broadcastGroup === groupKey) {
+      scheduleForm.value.resolvedRecipients = [...recipients];
+    }
+  };
+
+  const parseErrorMessage = async (resp, fallbackMessage) => {
+    try {
+      const data = await resp.json();
+      return data?.error || fallbackMessage;
+    } catch {
+      return fallbackMessage;
+    }
+  };
+
+  const mutateBroadcastGroupMember = async (groupKey, action, recipient) => {
+    const normalizedRecipient = typeof recipient === 'string' ? recipient.trim() : '';
+    if (!normalizedRecipient) {
+      throw new Error('群组标识不能为空');
+    }
+
+    const resp = await fetch(`${baseURL}/scheduled-messages?scope=broadcast-group-members&groupKey=${encodeURIComponent(groupKey)}&action=${encodeURIComponent(action)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ recipient: normalizedRecipient })
+    });
+
+    if (!resp.ok) {
+      throw new Error(await parseErrorMessage(resp, `共享广播群组更新失败: ${resp.status}`));
+    }
+
+    const data = await resp.json();
+    updateBroadcastGroupRecipients(groupKey, Array.isArray(data.recipients) ? data.recipients : []);
+    await loadScheduledMessages();
+    return Array.isArray(data.recipients) ? data.recipients : [];
+  };
+
+  const addBroadcastGroupMember = async (groupKey, recipient) => {
+    return mutateBroadcastGroupMember(groupKey, 'add', recipient);
+  };
+
+  const removeBroadcastGroupMember = async (groupKey, recipient) => {
+    return mutateBroadcastGroupMember(groupKey, 'remove', recipient);
+  };
+
   // 加载定时任务
   const loadScheduledMessages = async () => {
     try {
@@ -307,7 +434,15 @@ export function useMessageSender() {
       });
       if (res.ok) {
         const data = await res.json();
-        scheduledMessages.value = Array.isArray(data.messages) ? data.messages : [];
+        broadcastGroups.value = data.broadcastGroups && typeof data.broadcastGroups === 'object'
+          ? data.broadcastGroups
+          : {};
+        scheduledMessages.value = Array.isArray(data.messages)
+          ? data.messages.map(task => ({
+              ...task,
+              resolvedRecipients: resolveRecipients(task, broadcastGroups.value)
+            }))
+          : [];
       }
     } catch (e) {
       console.error('加载定时任务失败:', e);
@@ -318,11 +453,17 @@ export function useMessageSender() {
   const openScheduleEditor = (task = null) => {
     if (task) {
       editingScheduleId.value = task.id;
+      const resolvedRecipients = resolveRecipients(task);
+      const editableRecipients = Array.isArray(task.recipients) && task.recipients.length > 0
+        ? task.recipients
+        : [];
       scheduleForm.value = {
         name: task.name || '',
         weekday: task.weekday || 1,
         time: task.time || '10:00',
-        recipients: JSON.parse(JSON.stringify(task.recipients || [])),
+        recipients: JSON.parse(JSON.stringify(editableRecipients)),
+        resolvedRecipients: JSON.parse(JSON.stringify(resolvedRecipients)),
+        broadcastGroup: task.broadcastGroup || '',
         template: task.template || '',
         variables: JSON.parse(JSON.stringify(task.variables || {
           startDate: new Date().toISOString().split('T')[0],
@@ -339,6 +480,8 @@ export function useMessageSender() {
         weekday: 1,
         time: '10:00',
         recipients: [],
+        resolvedRecipients: [],
+        broadcastGroup: '',
         template: '',
         variables: {
           startDate: new Date().toISOString().split('T')[0],
@@ -350,6 +493,23 @@ export function useMessageSender() {
       };
     }
     showScheduleModal.value = true;
+  };
+
+  const buildSchedulePayload = (task = {}) => {
+    const payload = {
+      ...task,
+      recipients: Array.isArray(task.recipients)
+        ? task.recipients.map(recipient => (recipient || '').trim()).filter(Boolean)
+        : []
+    };
+
+    delete payload.resolvedRecipients;
+
+    if (!payload.recipients.length && payload.broadcastGroup) {
+      delete payload.recipients;
+    }
+
+    return payload;
   };
 
   // 保存定时任务
@@ -371,7 +531,7 @@ export function useMessageSender() {
           'Content-Type': 'application/json',
           ...getAuthHeaders()
         },
-        body: JSON.stringify(scheduleForm.value)
+        body: JSON.stringify(buildSchedulePayload(scheduleForm.value))
       });
 
       if (!resp.ok) throw new Error(`保存失败: ${resp.status}`);
@@ -414,7 +574,7 @@ export function useMessageSender() {
           'Content-Type': 'application/json',
           ...getAuthHeaders()
         },
-        body: JSON.stringify({ ...task, enabled: !task.enabled })
+        body: JSON.stringify(buildSchedulePayload({ ...task, enabled: !task.enabled }))
       });
 
       if (!resp.ok) throw new Error(`更新失败: ${resp.status}`);
@@ -481,12 +641,16 @@ export function useMessageSender() {
     editingTemplate,
     templateForm,
     scheduledMessages,
+    broadcastGroups,
     showScheduleModal,
     editingScheduleId,
     scheduleForm,
     loadGroups,
     loadTemplatesLocal,
     loadScheduledMessages,
+    getBroadcastGroupRecipients,
+    addBroadcastGroupMember,
+    removeBroadcastGroupMember,
     applyTemplate,
     openTemplateEditor,
     saveTemplate,
@@ -499,5 +663,6 @@ export function useMessageSender() {
     sendInstantMessage,
     sendMessageToGroups,
     normalizeTemplatePlaceholders,
+    validateScheduleTemplate,
   };
 }

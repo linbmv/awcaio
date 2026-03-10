@@ -1,3 +1,18 @@
+## 编码前检查 - frontend-daily-broadcast-group-manager
+时间：2026-03-10 23:45:01 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-shared-broadcast-groups.md`
+- 本轮任务目标：在当前前端管理页补上 `daily` 共享广播群组成员增删入口，并让管理员可继续在同页编辑“每日读经计划 / 圣徒日历”的消息内容。
+- 当前可复用组件：
+  - `frontend/src/composables/use-message-sender.js`：已加载 `broadcastGroups`、`scheduledMessages` 与定时任务保存流程。
+  - `frontend/src/components/MessageSenderPanel.vue`：现有任务列表、共享群组提示、标签式接收者展示与删除按钮样式。
+  - `api/scheduled-messages-routes.js`：现有 `scope=broadcast-group-members&groupKey=daily&action=add/remove` 管理接口。
+  - `frontend/src/composables/use-message-sender.test.js`：现有前端接收者解析测试基线。
+- 将遵循命名约定：继续使用 `load*` / `add*` / `remove*` / `get*` 风格，不新增无必要抽象层。
+- 将遵循代码风格：Vue 组合式 API、2 空格缩进、简体中文提示、最小化改动。
+- 确认不重复造轮子，证明：已检查 `frontend/src/components/MessageSenderPanel.vue`、`frontend/src/components/ScheduledMessagesPanel.vue`、`frontend/src/composables/use-message-sender.js`、`frontend/src/composables/use-message-sender.test.js`、`api/scheduled-messages-routes.js`，现有状态加载、列表标签与后端接口已足够，本轮只补前端管理入口与对应验证。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
+
 ## 编码前检查 - shared-broadcast-groups
 时间：2026-03-10 15:06:00 +0800
 
@@ -12,6 +27,21 @@
 - 将遵循代码风格：ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
 - 确认不重复造轮子，证明：已检查 `api/scheduled-messages-routes.js`、`backend/scheduler.js`、`data/scheduled-messages.json`、`backend/routes/whatsapp-ops.js`、`tests/backend/scheduler/message-scheduler.test.js`，现有 JSON 配置、调度 reload 与测试模式已足够，本轮只在现有结构上补共享群组收口。
 - 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Task` 完成等效检索与留痕。
+
+## 编码前检查 - strict-scheduled-template-validation
+时间：2026-03-11 00:25:23 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-strict-scheduled-template-validation.md`
+- 本轮任务目标：为“每日读经计划 / 圣徒日历”等定时模板补上严格变量校验，遇到 `{READING}` / `{SAINT}` 缺失、配置错误或残留未知占位符时直接拒发并告警。
+- 当前可复用组件：
+  - `backend/scheduler.js`：现有模板替换、统一发送与告警链路。
+  - `backend/local-db.js`：现有每日读经/圣徒日历数据读取与日期匹配逻辑。
+  - `tests/backend/scheduler/message-scheduler.test.js`：现有调度器 ESM mock 测试基线。
+  - `backend/services/whatsapp/messaging.js`：发送前文本预处理模式参考。
+- 将遵循命名约定：继续使用 `replace*` / `assert*` / `validate*` 风格，不新增无必要文件。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文错误与日志、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/scheduler.js`、`backend/local-db.js`、`backend/services/whatsapp/messaging.js`、`frontend/src/composables/use-message-sender.js`、`tests/backend/scheduler/message-scheduler.test.js`，现有链路已具备模板替换与告警能力，本轮只补严格校验与回归测试。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
 
 $0
 ## 编码前检查 - business-day-batch-state
@@ -246,6 +276,35 @@ $0
 ### 4. 未重复造轮子的证明
 - 已检查 `backend/scheduler.js`、`backend/services/whatsapp/tasks.js`、`api/instant-message.js`、`api/_lib/message-sender.js`、`backend/services/whatsapp/messaging.js`、`tests/backend/whatsapp/*.test.js`，确认项目已有统一发送与 lease 模型。
 - 本次差异化价值仅在于：修复 `${WHATSAPP_GROUP_1}` 数字变量名占位符缺陷、让坏配置快速失败，并删除调度器层残留的连接生命周期旁路。
+
+## 编码后声明 - frontend-daily-broadcast-group-manager
+时间：2026-03-11 00:01:44 +0800
+
+### 1. 复用了以下既有组件
+- `frontend/src/composables/use-message-sender.js`：继续作为 `/scheduled-messages` 的统一前端状态层，复用 `loadScheduledMessages()` 刷新共享组和任务列表。
+- `api/scheduled-messages-routes.js`：直接复用 `scope=broadcast-group-members&groupKey=daily&action=add/remove` 接口，不新增后端接口。
+- `frontend/src/components/MessageSenderPanel.vue`：沿用现有 `recipients-tags`、`count-badge`、`shared-group-hint` 样式与交互模式扩展 daily 管理卡片。
+- `frontend/src/composables/use-message-sender.test.js`：沿用 Vitest 辅助函数测试结构，补共享广播群组解析用例。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `resolve*` / `get*` / `add*` / `remove*` 风格，未引入额外状态管理层。
+- 代码风格：保持 Vue 组合式 API、2 空格缩进、简体中文提示文案与最小化改动。
+- 文件组织：接口调用落在 composable，页面交互落在 `MessageSenderPanel.vue`，测试集中在现有前端测试文件。
+
+### 3. 对比了以下相似实现
+- `frontend/src/components/MessageSenderPanel.vue:152-176`：原有定时任务编辑器已用标签展示接收群组；本次沿用同样标签模式展示 daily 成员并增加删除按钮。
+- `frontend/src/components/MessageSenderPanel.vue:86-124`：原有“定时任务管理”区域已经是管理员维护入口；本次把共享群组管理直接放在该区块顶部，避免再开新页面。
+- `frontend/src/composables/use-message-sender.js:321-438`：原有保存任务后通过 `loadScheduledMessages()` 回刷；本次共享组增删也复用同一回刷链路，保证计数一致。
+
+### 4. 未重复造轮子的证明
+- 已检查 `frontend/src/components/MessageSenderPanel.vue`、`frontend/src/components/ScheduledMessagesPanel.vue`、`frontend/src/composables/use-message-sender.js`、`frontend/src/composables/use-message-sender.test.js`、`api/scheduled-messages-routes.js`，确认项目已有任务列表 UI、共享组后端接口与前端测试基线。
+- 本次差异化价值仅在于：把管理员原本只能“看见 shared group 数量、却不能维护成员”的缺口补齐到当前页面。
+
+### 5. 本地验证结果
+- 已执行：`npm --prefix frontend run test -- use-message-sender.test.js`
+- 结果：1 个测试文件通过，5 个测试全部通过。
+- 已执行：`npm --prefix frontend run build`
+- 结果：Vite 前端生产构建通过。
 
 ## 编码后声明 - shared-broadcast-groups
 时间：2026-03-10 15:18:00 +0800

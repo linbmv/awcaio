@@ -7,6 +7,7 @@ import { sendAlert } from './observability/alerts/notifier.js';
 let instance = null;
 const ENV_PLACEHOLDER_REGEX = /\$\{([A-Z0-9_]+)\}/g;
 const UNRESOLVED_ENV_PLACEHOLDER_REGEX = /\$\{[A-Z0-9_]+\}/;
+const TEMPLATE_PLACEHOLDER_REGEX = /\{[A-Za-z][A-Za-z0-9_]*\}|\$\{[A-Za-z][A-Za-z0-9_]*\}/g;
 const DEFAULT_BROADCAST_GROUP_KEY = 'daily';
 const DEFAULT_SHARED_GROUP_MESSAGE_IDS = new Set([
   'daily-reading-plan',
@@ -195,8 +196,88 @@ class MessageScheduler {
     return Math.floor(diffDays / 7);
   }
 
+  containsTemplatePlaceholder(template = '', placeholder) {
+    return typeof template === 'string' && template.includes(placeholder);
+  }
+
+  buildDateCandidates(date = '') {
+    const candidates = new Set([date]);
+    const dateMatch = String(date).match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (dateMatch) {
+      const month = parseInt(dateMatch[2], 10);
+      const day = parseInt(dateMatch[3], 10);
+      candidates.add(`${month}-${day}`);
+      candidates.add(`${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+    }
+    return candidates;
+  }
+
+  isDailyDataForDate(entry = null, date = '') {
+    if (!entry || typeof entry !== 'object') {
+      return false;
+    }
+
+    const entryDate = typeof entry.date === 'string' && entry.date.trim()
+      ? entry.date.trim()
+      : typeof entry.id === 'string' && entry.id.trim()
+        ? entry.id.trim()
+        : '';
+
+    if (!entryDate) {
+      return false;
+    }
+
+    return this.buildDateCandidates(date).has(entryDate);
+  }
+
+  assertDailyTemplateVariablesEnabled(template = '', variables = {}, messageId = null) {
+    const requiresReading = this.containsTemplatePlaceholder(template, '{READING}');
+    const requiresSaint = this.containsTemplatePlaceholder(template, '{SAINT}');
+
+    if ((requiresReading || requiresSaint) && variables.includeDailyPlan !== true) {
+      const missingTargets = [
+        requiresReading ? '{READING}' : null,
+        requiresSaint ? '{SAINT}' : null,
+      ].filter(Boolean).join('、');
+      throw new Error(`任务「${messageId || 'unknown'}」模板包含 ${missingTargets}，但 variables.includeDailyPlan 未启用`);
+    }
+
+    if ((requiresReading || requiresSaint) && !this.dbModule) {
+      throw new Error(`任务「${messageId || 'unknown'}」模板依赖每日内容，但数据源未初始化`);
+    }
+
+    if (requiresReading && typeof this.dbModule?.getBibleReadingPlan !== 'function') {
+      throw new Error(`任务「${messageId || 'unknown'}」缺少读经计划数据读取能力`);
+    }
+
+    if (requiresSaint && typeof this.dbModule?.getSaintCalendar !== 'function') {
+      throw new Error(`任务「${messageId || 'unknown'}」缺少圣徒日历数据读取能力`);
+    }
+
+    return { requiresReading, requiresSaint };
+  }
+
+  assertDailyContentAvailable(required, content, label, messageId = null) {
+    if (!required) {
+      return;
+    }
+
+    if (!String(content || '').trim()) {
+      throw new Error(`任务「${messageId || 'unknown'}」模板需要 ${label}，但当天${label}数据为空`);
+    }
+  }
+
+  assertNoTemplatePlaceholdersRemain(content = '', messageId = null) {
+    const placeholders = [...new Set(String(content).match(TEMPLATE_PLACEHOLDER_REGEX) || [])];
+    if (placeholders.length > 0) {
+      throw new Error(`任务「${messageId || 'unknown'}」渲染后仍包含未替换占位符: ${placeholders.join(', ')}`);
+    }
+  }
+
   // 替换模板变量
   async replaceTemplateVariables(template, variables = {}, messageId = null) {
+    const { requiresReading, requiresSaint } = this.assertDailyTemplateVariablesEnabled(template, variables, messageId);
+
     // 计算聚会日期（而不是今天的日期）
     const now = new Date();
     const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
@@ -221,56 +302,64 @@ class MessageScheduler {
       currentChapter = (variables.startChapter || 1) + weeks;
     }
 
-    let result = template;
+    const currentYear = String(new Date().getFullYear());
+    let result = String(template || '');
     result = result.replace(/{DATE}/g, this.formatDateChinese(meetingDate));
     result = result.replace(/{WEEKDAY}/g, variables.meetingDay || '五');
     result = result.replace(/{CHAPTER}/g, currentChapter);
-    result = result.replace(/{YEAR}/g, new Date().getFullYear());
+    result = result
+      .replace(/\{YEAR\}/g, currentYear)
+      .replace(/\{year\}/g, currentYear)
+      .replace(/\{Year\}/g, currentYear)
+      .replace(/\$\{YEAR\}/g, currentYear);
 
-    // 支持读经计划和圣徒日历
-    if (variables.includeDailyPlan && this.dbModule) {
-      // 使用北京时间（UTC+8）
-      const now = new Date();
-      const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    if ((requiresReading || requiresSaint) && this.dbModule) {
       const today = beijingTime.toISOString().split('T')[0];
+      let reading = requiresReading ? await this.dbModule.getBibleReadingPlan(today) : null;
+      let calendar = requiresSaint ? await this.dbModule.getSaintCalendar(today) : null;
 
-      // 检查数据库是否有当天数据
-      let reading = await this.dbModule.getBibleReadingPlan(today);
-      let calendar = await this.dbModule.getSaintCalendar(today);
-
-      // 如果数据不存在或日期不匹配，按既有数据来源策略重新查询
-      if (!reading || !calendar || reading.date !== today || calendar.date !== today) {
+      const shouldRetryReading = requiresReading && !this.isDailyDataForDate(reading, today);
+      const shouldRetrySaint = requiresSaint && !this.isDailyDataForDate(calendar, today);
+      if (shouldRetryReading || shouldRetrySaint) {
         console.log(`⚠️ 数据库缺少 ${today} 的数据，正在按既有来源策略重新获取...`);
         try {
-          if (!reading || reading.date !== today) {
+          if (shouldRetryReading) {
             reading = await this.dbModule.getBibleReadingPlan(today);
           }
 
-          if (!calendar || calendar.date !== today) {
+          if (shouldRetrySaint) {
             calendar = await this.dbModule.getSaintCalendar(today);
           }
 
-          if (reading && calendar) {
+          if ((!requiresReading || this.isDailyDataForDate(reading, today)) && (!requiresSaint || this.isDailyDataForDate(calendar, today))) {
             console.log(`✅ 已成功获取 ${today} 的数据`);
           } else {
             console.warn(`⚠️ 部分数据获取失败: reading=${!!reading}, calendar=${!!calendar}`);
           }
         } catch (error) {
-          console.error(`❌ 获取数据失败:`, error.message);
+          console.error('❌ 获取数据失败:', error.message);
         }
       }
 
-      const currentYear = String(new Date().getFullYear());
       const readingContent = String(reading?.content || '')
         .replace(/\{YEAR\}/g, currentYear)
         .replace(/\{year\}/g, currentYear)
         .replace(/\{Year\}/g, currentYear)
         .replace(/\$\{YEAR\}/g, currentYear);
+      const saintContent = String(calendar?.content || '');
 
-      result = result.replace(/{READING}/g, readingContent);
-      result = result.replace(/{SAINT}/g, calendar?.content || '');
+      this.assertDailyContentAvailable(requiresReading, readingContent, '读经计划', messageId);
+      this.assertDailyContentAvailable(requiresSaint, saintContent, '圣徒日历', messageId);
+
+      if (requiresReading) {
+        result = result.replace(/{READING}/g, readingContent);
+      }
+      if (requiresSaint) {
+        result = result.replace(/{SAINT}/g, saintContent);
+      }
     }
 
+    this.assertNoTemplatePlaceholdersRemain(result, messageId);
     return result;
   }
 
@@ -320,7 +409,7 @@ class MessageScheduler {
         return;
       }
 
-      let content = await this.replaceTemplateVariables(template, variables);
+      let content = await this.replaceTemplateVariables(template, variables, message.id);
       const currentYear = String(new Date().getFullYear());
       content = String(content)
         .replace(/\{YEAR\}/g, currentYear)

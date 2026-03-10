@@ -197,6 +197,101 @@ describe('MessageScheduler', () => {
     );
   });
 
+  test('模板包含 {READING} 但未启用 includeDailyPlan 时拒绝发送并告警', async () => {
+    sendTextMock.mockResolvedValue({ status: 1 });
+
+    await scheduler.executeJob({
+      id: 'daily-reading-plan',
+      name: '每日读经计划',
+      recipients: ['group-1@g.us'],
+      template: '{READING}',
+      variables: {},
+    });
+
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(sendAlertMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'WhatsApp 定时任务执行失败',
+      message: expect.stringContaining('variables.includeDailyPlan 未启用'),
+    }));
+  });
+
+  test('模板包含 {READING} 但当天读经内容缺失时拒绝发送并告警', async () => {
+    scheduler.dbModule = {
+      getBibleReadingPlan: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '' }),
+      getSaintCalendar: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '圣徒内容' }),
+    };
+
+    await scheduler.executeJob({
+      id: 'daily-reading-plan',
+      name: '每日读经计划',
+      recipients: ['group-1@g.us'],
+      template: '今日读经：{READING}',
+      variables: { includeDailyPlan: true },
+    });
+
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(sendAlertMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'WhatsApp 定时任务执行失败',
+      message: expect.stringContaining('当天读经计划数据为空'),
+    }));
+  });
+
+  test('模板包含 {SAINT} 但当天圣徒内容缺失时拒绝发送并告警', async () => {
+    scheduler.dbModule = {
+      getBibleReadingPlan: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '读经内容' }),
+      getSaintCalendar: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '' }),
+    };
+
+    await scheduler.executeJob({
+      id: 'daily-saint-calendar',
+      name: '圣徒日历',
+      recipients: ['group-1@g.us'],
+      template: '今日圣徒：{SAINT}',
+      variables: { includeDailyPlan: true },
+    });
+
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(sendAlertMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'WhatsApp 定时任务执行失败',
+      message: expect.stringContaining('当天圣徒日历数据为空'),
+    }));
+  });
+
+  test('模板渲染后仍有未知占位符时拒绝发送并告警', async () => {
+    await scheduler.executeJob({
+      id: 'job-with-unknown-placeholder',
+      name: '未知占位符任务',
+      recipients: ['group-1@g.us'],
+      template: '今天内容：{UNKNOWN}',
+      variables: {},
+    });
+
+    expect(sendTextMock).not.toHaveBeenCalled();
+    expect(sendAlertMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'WhatsApp 定时任务执行失败',
+      message: expect.stringContaining('渲染后仍包含未替换占位符'),
+    }));
+  });
+
+  test('每日读经任务数据完整时允许正常发送', async () => {
+    scheduler.dbModule = {
+      getBibleReadingPlan: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '❤️{YEAR}读经计划❤️' }),
+      getSaintCalendar: jest.fn().mockResolvedValue({ id: '2026-03-11', content: '圣徒内容' }),
+    };
+    const currentYear = String(new Date().getFullYear());
+
+    await scheduler.executeJob({
+      id: 'daily-reading-plan',
+      name: '每日读经计划',
+      recipients: ['group-1@g.us'],
+      template: '今日读经：{READING}',
+      variables: { includeDailyPlan: true },
+    });
+
+    expect(sendTextMock).toHaveBeenCalledWith('group-1@g.us', `今日读经：❤️${currentYear}读经计划❤️`);
+    expect(sendAlertMock).not.toHaveBeenCalled();
+  });
+
   test('重叠执行任务时仅复用统一发送出口，不再直接建连或断连', async () => {
     let releaseSends;
     const releasePromise = new Promise(resolve => {

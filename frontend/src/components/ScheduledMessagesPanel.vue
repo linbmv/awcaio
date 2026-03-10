@@ -86,7 +86,7 @@
         </div>
         <div class="message-info">
           <p><strong>发送时间：</strong>{{ scheduleText(msg) }}</p>
-          <p><strong>接收群组：</strong>{{ msg.recipients.length }} 个</p>
+          <p><strong>接收群组：</strong>{{ recipientLabel(msg) }}</p>
           <p><strong>状态：</strong><span :class="msg.enabled ? 'status-enabled' : 'status-disabled'">{{ msg.enabled ? '已启用' : '已禁用' }}</span></p>
           <p v-if="isReservedMessage(msg)" class="reserved-hint">
             系统保留任务：为避免误改，此任务仅允许"立即发送"测试；禁用/启用、编辑、删除均已锁定。如需修改，请直接维护宿主机的 data/scheduled-messages.json。
@@ -208,6 +208,8 @@
 </template>
 
 <script>
+import { resolveMessageRecipients } from '../composables/use-message-sender';
+
 export default {
   name: 'ScheduledMessagesPanel',
   props: {
@@ -220,6 +222,7 @@ export default {
     return {
       messages: [],
       templates: [],
+      broadcastGroups: {},
       groups: [], // 添加群组列表
       showAddModal: false,
       editingMessage: null,
@@ -269,6 +272,9 @@ export default {
           }
         });
         const data = await response.json();
+        this.broadcastGroups = data.broadcastGroups && typeof data.broadcastGroups === 'object'
+          ? data.broadcastGroups
+          : {};
         this.messages = data.messages || [];
         this.templates = data.templates || [];
       } catch (error) {
@@ -299,9 +305,14 @@ export default {
       }
       return `每周${this.weekdayName(msg.weekday)} ${msg.time}`;
     },
-    weekdayName(day) {
-      const names = ['日', '一', '二', '三', '四', '五', '六'];
-      return names[day];
+    recipientCount(msg) {
+      return resolveMessageRecipients(msg, this.broadcastGroups).length;
+    },
+    recipientLabel(msg) {
+      if (msg?.broadcastGroup) {
+        return `${this.recipientCount(msg)} 个（共享群组 ${msg.broadcastGroup}）`;
+      }
+      return `${this.recipientCount(msg)} 个`;
     },
     async toggleMessage(msg) {
       if (this.isReservedMessage(msg)) {

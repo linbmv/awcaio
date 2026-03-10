@@ -92,6 +92,76 @@
           <button type="button" class="add-task-btn" @click="handleOpenScheduleEditor()">+ 新建定时任务</button>
         </div>
       </div>
+
+      <div class="shared-group-manager-card">
+        <div class="shared-group-manager-header">
+          <div>
+            <h4>共享广播群组：daily</h4>
+            <p class="shared-group-hint">
+              “每日读经计划”和“圣徒日历”当前都复用这个共享群组；在这里增删成员后，两条任务的接收群组数量会同步更新。
+            </p>
+          </div>
+          <span class="count-badge">{{ dailyBroadcastRecipients.length }}</span>
+        </div>
+
+        <div class="shared-group-manager-body">
+          <div class="shared-group-members">
+            <div v-if="dailyBroadcastRecipients.length" class="recipients-tags shared-group-tags">
+              <span v-for="recipient in dailyBroadcastRecipients" :key="recipient" class="tag">
+                {{ getGroupName(recipient) }}
+                <button
+                  type="button"
+                  :disabled="dailyBroadcastMemberSubmitting"
+                  @click="handleRemoveDailyBroadcastMember(recipient)"
+                >×</button>
+              </span>
+            </div>
+            <div v-else class="empty shared-group-empty">daily 共享广播群组当前还没有成员。</div>
+          </div>
+
+          <div class="shared-group-add-form">
+            <label>新增成员</label>
+            <div class="shared-group-add-row">
+              <select
+                v-model="dailyBroadcastMemberInput"
+                class="group-selector"
+                :disabled="dailyBroadcastMemberSubmitting"
+                @change="handleDailyBroadcastMemberSelect"
+              >
+                <option value="">+ 选择群组</option>
+                <option
+                  v-for="group in dailyBroadcastCandidateGroups"
+                  :key="group.id || group.jid"
+                  :value="group.id || group.jid"
+                >
+                  {{ group.name || group.subject || group.id || group.jid }}
+                </option>
+                <option value="__manual__">手动输入群组 ID</option>
+              </select>
+              <button
+                type="button"
+                class="add-task-btn"
+                :disabled="dailyBroadcastMemberSubmitting"
+                @click="handleAddDailyBroadcastMember"
+              >
+                添加到 daily
+              </button>
+            </div>
+            <input
+              v-if="dailyBroadcastMemberMode === 'manual'"
+              v-model="dailyBroadcastMemberDraft"
+              type="text"
+              class="shared-group-manual-input"
+              placeholder="输入群组 JID 或 ${WHATSAPP_GROUP_1}"
+              :disabled="dailyBroadcastMemberSubmitting"
+            />
+            <p class="shared-group-form-hint">
+              可直接选择已加载的群组，也可手动输入群组 JID / 环境变量占位符。
+            </p>
+          </div>
+        </div>
+      </div>
+
       <div v-if="!scheduledMessages.length" class="empty">暂无定时任务，请点击"新建定时任务"创建。</div>
       <div v-else class="task-list">
         <div v-for="task in scheduledMessages" :key="task.id" class="task-item">
@@ -108,7 +178,13 @@
           </div>
           <div class="task-info">
             <p><strong>执行时间：</strong>{{ formatScheduleLabel(task) }}</p>
-            <p><strong>接收群组：</strong>{{ task.recipients ? task.recipients.length : 0 }} 个</p>
+            <p><strong>接收群组：</strong>{{ getRecipientsLabel(task) }}</p>
+            <p v-if="isDailySharedBroadcastTask(task)" class="shared-group-edit-path">
+              修改消息内容：点击右侧“编辑”，在弹窗里直接改“消息模板”；修改接收群组：请在上方“共享广播群组：daily”区域增删成员。
+            </p>
+            <p v-else-if="isSharedBroadcastTask(task)" class="shared-group-hint">
+              当前任务使用共享广播群组配置，成员数量与实际发送对象会随共享组同步更新。
+            </p>
             <p>
               <strong>状态：</strong>
               <span :class="task.enabled ? 'status-enabled' : 'status-disabled'">
@@ -147,19 +223,29 @@
               </div>
             </div>
             <div class="form-group">
-              <label>接收群组 <span class="count-badge">{{ scheduleForm.recipients.filter(r => r).length }}</span></label>
+              <label>接收群组 <span class="count-badge">{{ getScheduleFormRecipients().length }}</span></label>
               <div class="recipients-tags">
-                <span v-for="(r, i) in scheduleForm.recipients.filter(r => r)" :key="i" class="tag">
+                <span v-for="(r, i) in getScheduleFormRecipients()" :key="i" class="tag">
                   {{ getGroupName(r) }}
-                  <button type="button" @click="removeScheduleRecipient(scheduleForm.recipients.indexOf(r))">×</button>
+                  <button
+                    v-if="scheduleForm.recipients.filter(r => r).length > 0"
+                    type="button"
+                    @click="removeScheduleRecipient(scheduleForm.recipients.indexOf(r))"
+                  >×</button>
                 </span>
               </div>
-              <select @change="handleAddGroup" class="group-selector">
+              <select v-if="!scheduleForm.broadcastGroup" @change="handleAddGroup" class="group-selector">
                 <option value="">+ 选择群组</option>
                 <option v-for="g in groups" :key="g.id || g.jid" :value="g.id || g.jid">
                   {{ g.name || g.subject || g.id || g.jid }}
                 </option>
               </select>
+              <p v-if="scheduleForm.broadcastGroup" class="shared-group-hint">
+                当前任务使用后端共享广播群组 {{ scheduleForm.broadcastGroup }}；此页面展示的是共享组实际成员数。
+              </p>
+              <p v-else-if="editingScheduleId && scheduleForm.recipients.filter(r => r).length === 0" class="shared-group-hint">
+                当前任务使用后端共享广播群组；此页面暂不支持直接编辑共享组成员，请到共享广播群组配置入口维护。
+              </p>
             </div>
             <div class="form-group">
               <label>消息模板</label>
@@ -202,7 +288,10 @@
               </div>
               <div class="preview-item">
                 <strong>接收群组：</strong>
-                <span>{{ scheduleForm.recipients.filter(r => r).length }} 个群组</span>
+                <span>
+                  {{ getScheduleFormRecipients().length }} 个群组
+                  <template v-if="scheduleForm.broadcastGroup">（共享群组 {{ scheduleForm.broadcastGroup }}）</template>
+                </span>
               </div>
               <div class="preview-item">
                 <strong>消息预览：</strong>
@@ -302,7 +391,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
-import { useMessageSender } from '../composables/use-message-sender';
+import { useMessageSender, resolveMessageRecipients } from '../composables/use-message-sender';
 import { getAuthHeaders } from '../services/api';
 
 const {
@@ -315,12 +404,16 @@ const {
   editingTemplate,
   templateForm,
   scheduledMessages,
+  broadcastGroups,
   showScheduleModal,
   editingScheduleId,
   scheduleForm,
   loadGroups,
   loadTemplatesLocal,
   loadScheduledMessages,
+  getBroadcastGroupRecipients,
+  addBroadcastGroupMember,
+  removeBroadcastGroupMember,
   applyTemplate,
   openTemplateEditor,
   saveTemplate,
@@ -333,11 +426,126 @@ const {
   sendInstantMessage,
   sendMessageToGroups,
   normalizeTemplatePlaceholders,
+  validateScheduleTemplate,
 } = useMessageSender();
 
 const recipientType = ref('groups');
 const contacts = ref([]);
 const baseURL = import.meta.env.VITE_API_BASE || '/api';
+const dailyBroadcastGroupKey = 'daily';
+
+const getResolvedRecipients = (task) => {
+  if (Array.isArray(task?.resolvedRecipients)) {
+    return task.resolvedRecipients;
+  }
+  return resolveMessageRecipients(task, broadcastGroups.value);
+};
+
+const getResolvedRecipientsCount = (task) => getResolvedRecipients(task).length;
+const getScheduleFormRecipients = () => {
+  const directRecipients = scheduleForm.value.recipients.filter(r => r);
+  if (directRecipients.length > 0) {
+    return directRecipients;
+  }
+  if (Array.isArray(scheduleForm.value.resolvedRecipients)) {
+    return scheduleForm.value.resolvedRecipients;
+  }
+  return [];
+};
+
+const getRecipientsLabel = (task) => {
+  if (task?.broadcastGroup) {
+    return `${getResolvedRecipientsCount(task)} 个（共享群组 ${task.broadcastGroup}）`;
+  }
+  return `${getResolvedRecipientsCount(task)} 个`;
+};
+
+const isSharedBroadcastTask = (task) => Boolean(task?.broadcastGroup);
+const isDailySharedBroadcastTask = (task) => task?.broadcastGroup === dailyBroadcastGroupKey;
+
+const resetDailyBroadcastMemberForm = () => {
+  dailyBroadcastMemberInput.value = '';
+  dailyBroadcastMemberMode.value = 'select';
+  dailyBroadcastMemberDraft.value = '';
+};
+
+const getDailyBroadcastMemberValue = () => {
+  if (dailyBroadcastMemberMode.value === 'manual') {
+    return dailyBroadcastMemberDraft.value.trim();
+  }
+
+  if (dailyBroadcastMemberInput.value === '__manual__') {
+    return dailyBroadcastMemberDraft.value.trim();
+  }
+
+  return dailyBroadcastMemberInput.value.trim();
+};
+
+const handleDailyBroadcastMemberSelect = () => {
+  dailyBroadcastMemberMode.value = dailyBroadcastMemberInput.value === '__manual__' ? 'manual' : 'select';
+  if (dailyBroadcastMemberMode.value !== 'manual') {
+    dailyBroadcastMemberDraft.value = '';
+  }
+};
+
+const handleAddDailyBroadcastMember = async () => {
+  const recipient = getDailyBroadcastMemberValue();
+  if (!recipient) {
+    alert('请选择群组或输入群组 ID');
+    return;
+  }
+
+  if (dailyBroadcastRecipients.value.includes(recipient)) {
+    alert('该群组已在 daily 共享广播群组中');
+    return;
+  }
+
+  dailyBroadcastMemberSubmitting.value = true;
+  try {
+    await addBroadcastGroupMember(dailyBroadcastGroupKey, recipient);
+    alert('✅ 已加入 daily 共享广播群组');
+    resetDailyBroadcastMemberForm();
+  } catch (error) {
+    console.error('新增 daily 共享广播群组成员失败:', error);
+    alert(`❌ 新增失败: ${error.message}`);
+  } finally {
+    dailyBroadcastMemberSubmitting.value = false;
+  }
+};
+
+const handleRemoveDailyBroadcastMember = async (recipient) => {
+  if (!confirm(`确定要从 daily 共享广播群组移除 ${getGroupName(recipient)} 吗？`)) {
+    return;
+  }
+
+  dailyBroadcastMemberSubmitting.value = true;
+  try {
+    await removeBroadcastGroupMember(dailyBroadcastGroupKey, recipient);
+    alert('✅ 已从 daily 共享广播群组移除');
+  } catch (error) {
+    console.error('移除 daily 共享广播群组成员失败:', error);
+    alert(`❌ 移除失败: ${error.message}`);
+  } finally {
+    dailyBroadcastMemberSubmitting.value = false;
+  }
+};
+
+const dailyBroadcastRecipients = computed(() => getBroadcastGroupRecipients(dailyBroadcastGroupKey));
+const dailyBroadcastCandidateIds = computed(() => {
+  const existingRecipients = new Set(dailyBroadcastRecipients.value);
+  return groups.value
+    .map(group => group.id || group.jid)
+    .filter(Boolean)
+    .filter(groupId => !existingRecipients.has(groupId));
+});
+const dailyBroadcastCandidateGroups = computed(() => {
+  const candidateIds = new Set(dailyBroadcastCandidateIds.value);
+  return groups.value.filter(group => candidateIds.has(group.id || group.jid));
+});
+const dailyBroadcastMemberInput = ref('');
+const dailyBroadcastMemberMode = ref('select');
+const dailyBroadcastMemberDraft = ref('');
+const dailyBroadcastMemberSubmitting = ref(false);
 
 // 手机号管理
 const showPhoneManager = ref(false);
@@ -538,6 +746,7 @@ const removeScheduleRecipient = (index) => {
   } else {
     scheduleForm.value.recipients.splice(index, 1);
   }
+  scheduleForm.value.resolvedRecipients = scheduleForm.value.recipients.filter(r => r);
 };
 
 const handleInstantRecipientSelect = (index) => {
@@ -580,14 +789,23 @@ const handleOpenScheduleEditor = (task = null) => {
   // 预填充：如果是新建任务且有选中的群组，则预填充
   if (!task && selectedGroupIds.value.length > 0) {
     scheduleForm.value.recipients = [...selectedGroupIds.value];
-  } else if (!scheduleForm.value.recipients.length) {
+  } else if (!scheduleForm.value.recipients.length && !scheduleForm.value.broadcastGroup) {
     scheduleForm.value.recipients = [''];
   }
 };
 
+
 const handleSaveSchedule = async () => {
-  scheduleForm.value.recipients = scheduleForm.value.recipients.map(r => (r || '').trim()).filter(Boolean);
-  if (!scheduleForm.value.recipients.length) {
+  scheduleForm.value.template = normalizeTemplatePlaceholders(scheduleForm.value.template || '');
+  const validation = validateScheduleTemplate(scheduleForm.value.template, scheduleForm.value.variables || {});
+  if (!validation.valid) {
+    alert(`❌ 模板校验失败：${validation.reason}`);
+    return;
+  }
+
+  const recipients = scheduleForm.value.recipients.map(r => (r || '').trim()).filter(Boolean);
+  scheduleForm.value.recipients = recipients;
+  if (!recipients.length && !scheduleForm.value.broadcastGroup) {
     alert('请至少选择一个有效的群组');
     scheduleForm.value.recipients = [''];
     return;
@@ -973,6 +1191,73 @@ const clearAll = () => { selectedGroupIds.value = []; };
 }
 
 /* 任务列表 */
+.shared-group-manager-card {
+  border: 1px solid #f0e2a3;
+  border-radius: 8px;
+  background: #fffdf4;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.shared-group-manager-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.shared-group-manager-header h4 {
+  margin: 0;
+  color: #7a5d00;
+}
+
+.shared-group-manager-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+  gap: 16px;
+}
+
+.shared-group-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shared-group-add-form label {
+  font-weight: 600;
+  color: #333;
+}
+
+.shared-group-add-row {
+  display: flex;
+  gap: 10px;
+}
+
+.shared-group-manual-input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.shared-group-form-hint,
+.shared-group-edit-path {
+  margin: 0;
+  font-size: 13px;
+  color: #666;
+  line-height: 1.6;
+}
+
+.shared-group-tags {
+  min-height: 60px;
+}
+
+.shared-group-empty {
+  padding: 16px;
+}
+
 .task-list {
   display: flex;
   flex-direction: column;
@@ -1256,6 +1541,16 @@ const clearAll = () => { selectedGroupIds.value = []; };
 
 .status-disabled {
   color: #999;
+}
+
+.shared-group-hint {
+  margin: 8px 0 0;
+  color: #8a6d3b;
+  background: #fff8e1;
+  border-left: 3px solid #f0c36d;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 13px;
 }
 
 .time-selector {
