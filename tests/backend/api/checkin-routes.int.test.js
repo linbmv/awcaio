@@ -6,6 +6,12 @@ import { ingestManualCheckinEvent } from '../../../backend/domain/checkin/event-
 import { buildContentRouter } from '../../../backend/routes/content.js';
 
 const mockSendReadingPackages = jest.fn();
+const mockGetConnectionStatus = jest.fn(() => ({
+  phase: 'qr_ready',
+  connected: false,
+  qrReady: true,
+  isConnecting: true,
+}));
 const configData = { maxUnreadDays: 7, resetHour: 4 };
 
 let activeDb = null;
@@ -38,7 +44,16 @@ jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () =
   sendReadingPackages: mockSendReadingPackages,
 }));
 
+jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
+  getConnectionStatus: mockGetConnectionStatus,
+  ensureConnected: jest.fn(),
+  releaseConnection: jest.fn(),
+  refreshConnectionActivity: jest.fn(),
+  getService: jest.fn(),
+}));
+
 const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');
+
 
 function createDbStub() {
   const users = [
@@ -268,12 +283,85 @@ describe('checkin routes integrations', () => {
     const res = await request(app)
       .post('/api/audit-checkins')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ autoFix: true, days: 7 });
+      .send({ autoFix: true, days: 7, groupId: 'group@g.us' });
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+    expect(res.body.groupId).toBe('group@g.us');
     expect(res.body.fixed).toBe(1);
     expect(db.checkins.some(record => record.source === 'audit-fix')).toBe(true);
+  });
+
+
+  it('refresh-group 在未完成连接时返回明确错误信息', async () => {
+    const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
+      success: false,
+      error: 'WhatsApp未连接',
+    });
+    global.autoCheckinService = { processGroupIncrementalMessages };
+    mockGetConnectionStatus.mockReturnValue({
+      phase: 'qr_ready',
+      connected: false,
+      qrReady: true,
+      isConnecting: true,
+    });
+
+    const res = await request(app)
+      .post('/api/whatsapp/auto-checkin/refresh-group')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ groupId: 'group@g.us' });
+
+    expect(res.status).toBe(503);
+    expect(processGroupIncrementalMessages).toHaveBeenCalledWith('group@g.us', expect.objectContaining({
+      limit: 200,
+      referenceTime: expect.any(Number),
+    }));
+    expect(res.body).toEqual(expect.objectContaining({
+      success: false,
+      error: 'WhatsApp未连接',
+      phase: 'qr_ready',
+      connected: false,
+      qrReady: true,
+      isConnecting: true,
+      message: 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新',
+    }));
+  });
+
+  it('refresh-group 成功返回抓取与识别统计', async () => {
+    const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
+      success: true,
+      fetched: 5,
+      saved: 5,
+      processed: 3,
+      detected: 2,
+      skipped: 1,
+      businessDate: '2026-03-11',
+      cursor: { lastMessageId: 'msg-5' },
+    });
+    global.autoCheckinService = { processGroupIncrementalMessages };
+
+    const res = await request(app)
+      .post('/api/whatsapp/auto-checkin/refresh-group')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ groupId: 'group@g.us', limit: 120 });
+
+    expect(res.status).toBe(200);
+    expect(processGroupIncrementalMessages).toHaveBeenCalledWith('group@g.us', expect.objectContaining({
+      limit: 120,
+      referenceTime: expect.any(Number),
+    }));
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      groupId: 'group@g.us',
+      fetched: 5,
+      saved: 5,
+      processed: 3,
+      detected: 2,
+      skipped: 1,
+      businessDate: '2026-03-11',
+      cursor: { lastMessageId: 'msg-5' },
+      message: '刷新完成：拉取 5 条消息，识别 2 条打卡记录',
+    }));
   });
 
   it('send-daily-plan 通过统一发送服务下发每日内容', async () => {

@@ -140,23 +140,22 @@ export function useReportOperations() {
     }
   }
 
-  // 刷新单群数据（fetch-messages + detect + reload 详情 + 重新拉取总览）
+  // 刷新单群数据（自动连接 + 增量拉消息 + 自动检测 + reload 详情 + 重新拉取总览）
   async function refreshGroup(groupId) {
     store.setLoading(groupId, 'refresh', true)
-    try {
-      // 拉取最新消息
-      await fetch(`${baseURL}/whatsapp/auto-checkin/fetch-messages`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ groupId })
-      })
+    store.clearError(groupId)
 
-      // 按群执行打卡检测
-      await fetch(`${baseURL}/whatsapp/auto-checkin/detect`, {
+    try {
+      const res = await fetch(`${baseURL}/whatsapp/auto-checkin/refresh-group`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ groupId })
       })
+      const data = await res.json().catch(() => ({}))
+
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || '刷新失败')
+      }
 
       // 重新加载详情
       await loadGroupDetail(groupId)
@@ -165,12 +164,17 @@ export function useReportOperations() {
       if (store.pinnedGroupIds.length > 0) {
         await loadOverview(store.pinnedGroupIds)
       }
+
+      return data
     } catch (e) {
-      store.setError(groupId, e.message || '刷新失败')
+      const message = e.message || '刷新失败'
+      store.setError(groupId, message)
+      throw new Error(message)
     } finally {
       store.setLoading(groupId, 'refresh', false)
     }
   }
+
 
   // 手动补跑统计（只发送统计，不触发 fetch/detect）
   async function rerunStatistics(groupId) {

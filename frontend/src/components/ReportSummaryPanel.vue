@@ -235,7 +235,12 @@ function handleOpenQueueItem(item) {
 
 // 刷新群组
 async function handleRefreshGroup(groupId) {
-  await ops.refreshGroup(groupId)
+  try {
+    const data = await ops.refreshGroup(groupId)
+    alert(data?.message || '刷新完成')
+  } catch (e) {
+    alert('刷新失败: ' + e.message)
+  }
 }
 
 // 补跑统计
@@ -249,9 +254,9 @@ async function handleRerunStatistics(groupId) {
 }
 
 // 刷新当前抽屉群组
-function handleRefreshActiveGroup() {
+async function handleRefreshActiveGroup() {
   if (store.activeGroupId) {
-    ops.refreshGroup(store.activeGroupId)
+    await handleRefreshGroup(store.activeGroupId)
   }
 }
 

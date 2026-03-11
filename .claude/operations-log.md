@@ -1,5 +1,46 @@
-## 编码前检查 - frontend-daily-broadcast-group-manager
-时间：2026-03-10 23:45:01 +0800
+## 编码前检查 - manual-refresh-whatsapp-update
+时间：2026-03-11 12:00:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-manual-refresh-whatsapp-update.md`
+- 本轮任务目标：让 report 工作台的“刷新数据”按钮在未连接 WhatsApp 时自动连接，并完成“拉消息 → 自动识别 → 刷新统计”的手动补跑闭环，同时在失败时给出明确错误信息。
+- 当前可复用组件：
+  - `backend/auto-checkin-service.js`：已有 `processGroupIncrementalMessages(groupId, options)` 闭环实现。
+  - `backend/services/whatsapp/connection-enhanced.js`：已有 `ensureConnected(...)` / `releaseConnection(...)` 连接租约机制。
+  - `api/whatsapp-api.js`：现有自动打卡管理路由、认证与响应风格。
+  - `frontend/src/composables/use-report-operations.js`：现有 `refreshGroup(groupId)`、`loadGroupDetail(groupId)`、`loadOverview(...)` 前端刷新链路。
+- 将遵循命名约定：继续使用 `refresh*` / `load*` / `manual*` 风格，不新增无必要抽象层。
+- 将遵循代码风格：ESM、Vue 组合式 API、2 空格缩进、简体中文提示、最小化改动。
+- 确认不重复造轮子，证明：已检查 `frontend/src/composables/use-report-operations.js`、`frontend/src/components/report/ReportGroupOverviewCard.vue`、`frontend/src/components/report/ReportGroupDetailDrawer.vue`、`api/whatsapp-api.js`、`backend/auto-checkin-service.js`、`backend/services/whatsapp/connection-enhanced.js`、`tests/backend/api/checkin-routes.int.test.js`，现有增量抓取、检测、连接租约与前端刷新链路已足够，本轮只收口为单次手动闭环。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
+
+## 编码后声明 - manual-refresh-whatsapp-update
+时间：2026-03-11 17:45:00 +0800
+
+### 1. 复用了以下既有组件
+- `backend/auto-checkin-service.js`：直接复用 `processGroupIncrementalMessages(groupId, options)`，没有在路由层重复拼装“拉消息 + 识别”流程。
+- `backend/services/whatsapp/connection-enhanced.js`：继续复用连接状态与租约管理，只在新接口失败映射中读取 `getConnectionStatus()`。
+- `frontend/src/composables/use-report-operations.js`：沿用现有 `refreshGroup(groupId)` 入口，改为单次调用后端闭环接口并在成功后回刷 detail/overview。
+- `frontend/src/stores/report-ops-store.js`：继续使用 `setLoading` / `setError` / `clearError` 管理按群组的刷新状态与错误提示。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `refreshGroup`、`handleRefreshGroup`、`refresh-group` 这组既有命名，没有新增无必要抽象。
+- 代码风格：保持 ESM、Vue 组合式 API、2 空格缩进、简体中文提示与最小化改动。
+- 文件组织：后端改动集中在 `api/whatsapp-api.js`，前端改动集中在 composable / 页面容器 / 对应测试，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `api/whatsapp-api.js` 原 `/auto-checkin/fetch-messages`：旧接口要求 WhatsApp 先连接成功；本次新增 `/auto-checkin/refresh-group`，改为直接复用自动打卡服务闭环，并在未就绪时返回明确连接态错误。
+- `frontend/src/composables/use-report-operations.js` 原实现：旧逻辑串联旧接口且错误信息不稳定；本次改为单请求闭环并统一回写 store 错误。
+- `backend/routes/content.js` 的 `/audit-checkins`：当前已强制要求 `groupId`；因此同步修正了集成测试入参，保持与现有后端契约一致。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/auto-checkin-service.js`、`backend/services/whatsapp/connection-enhanced.js`、`api/whatsapp-api.js`、`frontend/src/composables/use-report-operations.js`、`frontend/src/stores/report-ops-store.js`、`tests/backend/api/checkin-routes.int.test.js`。
+- 确认仓内已具备增量抓取、自动识别、连接状态管理、前端分组刷新与测试基线；本次仅做统一收口与错误透传。
+
+### 5. 本地验证结果
+- 后端：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js` ✅ 通过（6/6）
+- 前端：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test -- use-report-operations.test.js` ✅ 通过（1/1）
+- 构建：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build` ✅ 通过
+
 
 - 已查阅上下文摘要文件：`.claude/context-summary-shared-broadcast-groups.md`
 - 本轮任务目标：在当前前端管理页补上 `daily` 共享广播群组成员增删入口，并让管理员可继续在同页编辑“每日读经计划 / 圣徒日历”的消息内容。
