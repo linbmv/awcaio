@@ -786,12 +786,22 @@ router.post('/auto-checkin/fetch-messages', requireAdminAuth, async (req, res) =
   }
 });
 
-// 手动触发打卡检测
+// 手动触发打卡检测（支持按 groupId 执行，不传则扫描全部监控群组）
 router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
   try {
     const config = await db.getAutoCheckinConfig();
-    const { date } = req.body;
+    const { date, groupId, groupIds } = req.body;
     const targetDate = date || new Date().toISOString().split('T')[0];
+
+    // 确定要检测的群组列表：优先使用请求指定的，否则回退全部监控群组
+    let targetGroups
+    if (groupId) {
+      targetGroups = [groupId]
+    } else if (Array.isArray(groupIds) && groupIds.length > 0) {
+      targetGroups = groupIds
+    } else {
+      targetGroups = config.monitoredGroups || []
+    }
 
     const users = await db.getUsers();
     const userMap = buildUserLookupMap(users);
@@ -800,9 +810,9 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
     let totalDetected = 0;
     let totalSkipped = 0;
 
-    for (const groupId of config.monitoredGroups) {
+    for (const gid of targetGroups) {
       const messages = await db.getWhatsAppMessages({
-        chatId: groupId,
+        chatId: gid,
         fromDate: `${targetDate}T00:00:00.000Z`,
         toDate: `${targetDate}T23:59:59.999Z`
       });
@@ -810,7 +820,7 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
       for (const message of messages) {
         const messageObj = {
           id: message?.id,
-          chatId: message?.chatId || groupId,
+          chatId: message?.chatId || gid,
           from: { id: message?.from?.id, name: message?.from?.name },
           message: message?.message,
           timestamp: message?.timestamp
@@ -826,6 +836,7 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
 
     res.json({
       success: true,
+      groups: targetGroups,
       detected: totalDetected,
       skipped: totalSkipped,
       message: `检测到 ${totalDetected} 条打卡记录，跳过 ${totalSkipped} 条重复记录`

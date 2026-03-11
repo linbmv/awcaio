@@ -143,6 +143,13 @@ export function useReportOperations() {
         body: JSON.stringify({ groupId })
       })
 
+      // 按群执行打卡检测
+      await fetch(`${baseURL}/whatsapp/auto-checkin/detect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ groupId })
+      })
+
       // 重新加载详情与总览
       await loadGroupDetail(groupId)
 
@@ -184,12 +191,12 @@ export function useReportOperations() {
     }
   }
 
-  // 审核打卡（第四阶段加入 groupId 维度）
+  // 审核打卡（带 groupId 维度）
   async function auditGroup(groupId, { autoFix = false } = {}) {
-    const response = await apiService.auditCheckins(autoFix, 7)
+    const response = await apiService.auditCheckins({ groupId, autoFix, days: 7 })
     const data = response?.data || {}
     if (data?.success === false || !data?.stats) {
-      throw new Error(data?.message || (autoFix ? '修复失败' : '审核请求失败'))
+      throw new Error(data?.message || data?.error || (autoFix ? '修复失败' : '审核请求失败'))
     }
     return data
   }

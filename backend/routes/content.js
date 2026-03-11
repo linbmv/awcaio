@@ -17,9 +17,15 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
     router.post('/audit-checkins', requireAdminAuth, async (req, res) => {
         try {
-            const { days = 7, autoFix = false } = req.body;
+            const { days = 7, autoFix = false, groupId } = req.body;
+
+            // 强制要求 groupId，防止跨群审核
+            if (!groupId) {
+                return res.status(400).json({ success: false, error: '缺少 groupId 参数' });
+            }
+
             const { extractCheckinEvents } = await import('../../backend/checkin-detector.js');
-            const whatsappMessages = await db.getWhatsAppMessages();
+            const whatsappMessages = await db.getWhatsAppMessages({ chatId: groupId });
             const users = await db.getUsers();
             const userMap = buildUserLookupMap(users);
             const config = await db.getAutoCheckinConfig();
@@ -108,7 +114,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 }
             }
 
-            res.json({ success: true, stats, issues, fixed: autoFix ? fixedCount : undefined, period: {
+            res.json({ success: true, groupId, stats, issues, fixed: autoFix ? fixedCount : undefined, period: {
                 start: startDate.toISOString().split('T')[0],
                 end: endDate.toISOString().split('T')[0], days
             }});

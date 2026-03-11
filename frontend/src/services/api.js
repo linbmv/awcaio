@@ -92,9 +92,10 @@ export const apiService = {
     return await api.get('/statistics');
   },
 
-  // 审核打卡记录（可选自动修复）
-  async auditCheckins(autoFix = false, days = 7) {
+  // 审核打卡记录（强制 groupId，可选自动修复）
+  async auditCheckins({ groupId, autoFix = false, days = 7 } = {}) {
     return await api.post('/audit-checkins', {
+      groupId,
       days,
       ...(autoFix ? { autoFix: true } : {})
     });
