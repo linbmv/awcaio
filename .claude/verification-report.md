@@ -1,6 +1,6 @@
 # 验证报告：manual-refresh-whatsapp-update
 
-时间：2026-03-11 17:46:00 +0800
+时间：2026-03-11 18:02:00 +0800
 
 ## 1. 变更目标
 让 report 工作台的“刷新数据/更新”按钮形成真正的手动补跑闭环：
@@ -18,7 +18,7 @@
 
 ## 3. 验证执行结果
 
-### 3.1 后端集成测试
+### 3.1 后端定向集成测试
 命令：
 `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js`
 
@@ -29,7 +29,7 @@
   - `/api/whatsapp/auto-checkin/refresh-group` 成功时返回 fetched / processed / detected 等统计
 - 同时修正了已有审核测试，使其符合当前 `/api/audit-checkins` 强制 `groupId` 的后端契约。
 
-### 3.2 前端单元测试
+### 3.2 前端定向单元测试
 命令：
 `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test -- use-report-operations.test.js`
 
@@ -38,13 +38,23 @@
 - 覆盖点：刷新失败时，`refreshGroup(groupId)` 会抛出后端明确错误信息，并写入 `report-ops-store` 的 `errorByGroupId`。
 - 补充了测试环境 `localStorage` mock，解决了 Vitest Node 环境下 `localStorage is not defined` 的问题。
 
-### 3.3 前端构建验证
+### 3.3 完整前后端回归测试
 命令：
-`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
+`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test`
 
 结果：通过。
-- Vite 成功构建产物。
-- 未出现因本次改动导致的编译错误。
+- 后端：15 个测试套件通过，96 个测试全部通过。
+- 前端：2 个测试文件通过，9 个测试全部通过。
+- 说明：测试输出中的部分 `console.log` / `console.error` 来自既有用例对任务日志与失败分支的验证，不影响通过结论。
+
+### 3.4 构建验证
+命令：
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run build`
+
+结果：通过。
+- Vite 前端构建成功。
+- 根脚本构建成功，未出现因本次改动导致的编译错误。
 
 ## 4. 关键实现确认
 1. 后端新增 `/api/whatsapp/auto-checkin/refresh-group`，复用 `global.autoCheckinService.processGroupIncrementalMessages(...)`，避免重复实现抓取与识别闭环。
@@ -63,4 +73,4 @@
 - 本次未把“刷新数据”与“发送统计消息”合并；`手动补跑统计` 仍然保持独立动作。
 
 ## 6. 结论
-本次需求已完成并通过本地验证，可继续进入人工回归或后续提交流程。
+本次需求已完成，并已通过定向测试、完整回归测试与构建验证，可继续进入 GitHub 推送与人工回归流程。
