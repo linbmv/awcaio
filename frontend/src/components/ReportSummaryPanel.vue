@@ -40,25 +40,28 @@
       @rerun-statistics="handleRerunStatisticsActive"
       @audit="handleAudit"
       @toggle-lock="handleToggleLock"
+      @associate-sender="handleAssociateSender"
     />
 
     <!-- 关键词配置模态框 -->
-    <div v-if="showKeywordsModal" class="modal-overlay" @click="showKeywordsModal = false">
-      <div class="modal-content keywords-modal" @click.stop>
-        <h3 class="modal-header">关键词管理</h3>
-        <div class="keywords-editor">
-          <div v-for="(kw, idx) in editingKeywords" :key="idx" class="keyword-row">
-            <input v-model="editingKeywords[idx]" placeholder="输入关键词" class="keyword-input" />
-            <button @click="editingKeywords.splice(idx, 1)" class="btn-remove">×</button>
-          </div>
-          <button @click="editingKeywords.push('')" class="btn-add">+ 添加关键词</button>
-        </div>
-        <div class="modal-actions">
-          <button @click="handleSaveKeywords" class="btn-primary">保存</button>
-          <button @click="showKeywordsModal = false" class="btn-secondary">取消</button>
-        </div>
-      </div>
-    </div>
+    <ReportKeywordConfigModal
+      v-model="showKeywordsModal"
+      :keywords="editingKeywords"
+      :config="currentConfig"
+      @save="handleSaveKeywords"
+    />
+
+    <!-- 联系人映射模态框 -->
+    <ReportContactMappingModal
+      v-model="showMappingModal"
+      :selected-user="mappingSelectedUser"
+      :pending-whatsapp-id="mappingPendingJid"
+      :users="users"
+      :contacts="contacts"
+      :contacts-loading="contactsLoading"
+      @link="handleLinkUser"
+      @load-contacts="handleLoadContacts"
+    />
 
     <!-- 设备管理模态框 -->
     <div v-if="showDevicesModal" class="modal-overlay" @click="showDevicesModal = false">
@@ -132,6 +135,8 @@ import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
 import ReportPendingQueue from './report/ReportPendingQueue.vue'
 import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
+import ReportKeywordConfigModal from './report/ReportKeywordConfigModal.vue'
+import ReportContactMappingModal from './report/ReportContactMappingModal.vue'
 import DeviceManager from './DeviceManager.vue'
 import { getAuthHeaders } from '../services/api'
 
@@ -150,10 +155,17 @@ const users = ref([])
 const showKeywordsModal = ref(false)
 const showDevicesModal = ref(false)
 const showAuditModal = ref(false)
+const showMappingModal = ref(false)
 const editingKeywords = ref([])
 const auditResult = ref(null)
 const fixLoading = ref(false)
 const currentConfig = ref(null)
+
+// 联系人映射状态
+const mappingSelectedUser = ref(null)
+const mappingPendingJid = ref('')
+const contacts = ref([])
+const contactsLoading = ref(false)
 
 // 计算总览卡片数据
 const overviewItems = computed(() =>
@@ -286,6 +298,16 @@ async function handleToggleLock(record) {
   }
 }
 
+// 关联消息发送者
+function handleAssociateSender(message) {
+  const jid = message?.from?.id
+  if (!jid) {
+    alert('无法获取发送者 JID')
+    return
+  }
+  openMappingForSender(jid)
+}
+
 // 关键词管理
 async function loadKeywordsData() {
   const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成']
@@ -299,15 +321,55 @@ async function loadKeywordsData() {
   }
 }
 
-async function handleSaveKeywords() {
+async function handleSaveKeywords(updatedConfig) {
   try {
-    const filtered = editingKeywords.value.filter(k => k.trim())
-    await ops.saveKeywords({ ...(currentConfig.value || {}), keywords: filtered })
+    await ops.saveKeywords(updatedConfig)
+    currentConfig.value = updatedConfig
+    editingKeywords.value = updatedConfig.keywords || []
     alert('关键词已保存')
     showKeywordsModal.value = false
   } catch (e) {
     alert('保存失败: ' + e.message)
   }
+}
+
+// 联系人映射操作
+async function handleLoadContacts() {
+  contactsLoading.value = true
+  try {
+    contacts.value = await ops.loadContacts()
+  } catch (e) {
+    console.error('加载联系人失败:', e)
+  } finally {
+    contactsLoading.value = false
+  }
+}
+
+async function handleLinkUser({ userId, whatsappId }) {
+  try {
+    await ops.linkUser(userId, whatsappId)
+    // 更新本地用户状态
+    const user = users.value.find(u => u.id === userId)
+    if (user) user.whatsapp_contact_id = whatsappId
+    alert('关联成功')
+    showMappingModal.value = false
+    mappingSelectedUser.value = null
+    mappingPendingJid.value = ''
+  } catch (e) {
+    alert('关联失败: ' + e.message)
+  }
+}
+
+function openMappingForUser(user) {
+  mappingSelectedUser.value = user
+  mappingPendingJid.value = ''
+  showMappingModal.value = true
+}
+
+function openMappingForSender(jid) {
+  mappingSelectedUser.value = null
+  mappingPendingJid.value = jid
+  showMappingModal.value = true
 }
 </script>
 

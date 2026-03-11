@@ -48,6 +48,11 @@
                   >
                     <div class="msg-meta">
                       <span class="msg-sender">{{ m.from?.name || m.from?.id }}</span>
+                      <button
+                        v-if="m.from?.id"
+                        class="btn-associate"
+                        @click="$emit('associate-sender', m)"
+                      >关联</button>
                       <span class="msg-time">{{ formatTime(m.timestamp) }}</span>
                     </div>
                     <div class="msg-content">{{ m.message }}</div>
@@ -275,6 +280,19 @@ function formatTime(ts) {
   font-weight: 600;
   color: #334155;
 }
+
+.btn-associate {
+  padding: 0.0625rem 0.375rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 0.25rem;
+  background: #eff6ff;
+  color: #2563eb;
+  font-size: 0.6875rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-associate:hover { background: #dbeafe; }
 
 .msg-time {
   color: #94a3b8;
