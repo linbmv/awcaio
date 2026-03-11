@@ -214,10 +214,11 @@ onActivated(async () => {
 // 固定群组变更
 function handlePinnedChange(ids) {
   store.setPinnedGroupIds(ids)
-  // 对新增的群组加载总览
-  const newIds = ids.filter(id => !store.overviewByGroupId[id])
-  if (newIds.length > 0) {
-    ops.loadOverview(newIds)
+  // 重新加载全量总览（聚合接口需要全部群组 ID 才能返回完整的待处理队列）
+  if (ids.length > 0) {
+    ops.loadOverview(ids)
+  } else {
+    store.queueItems = []
   }
 }
 
@@ -360,12 +361,6 @@ async function handleLinkUser({ userId, whatsappId }) {
   }
 }
 
-function openMappingForUser(user) {
-  mappingSelectedUser.value = user
-  mappingPendingJid.value = ''
-  showMappingModal.value = true
-}
-
 function openMappingForSender(jid) {
   mappingSelectedUser.value = null
   mappingPendingJid.value = jid
@@ -417,50 +412,6 @@ function openMappingForSender(jid) {
   margin-top: 1rem;
   padding-top: 0.75rem;
   border-top: 1px solid #f1f5f9;
-}
-
-/* 关键词编辑器 */
-.keywords-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.keyword-row {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.keyword-input {
-  flex: 1;
-  padding: 0.5rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 0.375rem;
-  font-size: 0.875rem;
-}
-
-.btn-remove {
-  padding: 0.25rem 0.5rem;
-  border: 1px solid #fecaca;
-  border-radius: 0.375rem;
-  background: #fef2f2;
-  color: #dc2626;
-  cursor: pointer;
-  font-size: 1rem;
-}
-
-.btn-add {
-  padding: 0.5rem;
-  border: 1px dashed #cbd5e1;
-  border-radius: 0.375rem;
-  background: white;
-  color: #64748b;
-  cursor: pointer;
-  font-size: 0.8125rem;
-}
-
-.btn-add:hover {
-  background: #f8fafc;
 }
 
 /* 审核结果 */

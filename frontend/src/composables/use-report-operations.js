@@ -98,41 +98,49 @@ export function useReportOperations() {
     }
   }
 
-  // 加载多群总览（第一阶段：前端拼装；阶段 5 接 overview 聚合接口后替换）
+  // 加载多群总览（调用后端聚合接口，一次请求返回所有群组数据 + 待处理队列）
   async function loadOverview(groupIds) {
     store.overviewLoading = true
+    store.queueLoading = true
+    groupIds.forEach(gid => store.setLoading(gid, 'overview', true))
+
     try {
-      await Promise.all(
-        groupIds.map(async (gid) => {
-          store.setLoading(gid, 'overview', true)
-          try {
-            const [messages, records, autoRecords] = await Promise.all([
-              loadMessages(gid),
-              loadRecords(gid),
-              loadAutoRecords(gid)
-            ])
-            store.setGroupOverview(gid, {
-              messageCount: messages.length,
-              recordCount: records.length,
-              autoRecordCount: autoRecords.length,
-              pendingCount: 0, // 第一阶段无真实待处理
-              latestMessageAt: messages[0]?.timestamp || null,
-              lastRefreshAt: Date.now()
-            })
-          } catch (e) {
-            store.setError(gid, e.message || '加载总览失败')
-          } finally {
-            store.setLoading(gid, 'overview', false)
-          }
-        })
-      )
+      const params = new URLSearchParams({
+        groupIds: groupIds.join(','),
+        days: '7'
+      })
+      const res = await fetch(`${baseURL}/whatsapp/auto-checkin/overview?${params}`, {
+        headers: getAuthHeaders()
+      })
+      if (!res.ok) throw new Error('加载总览失败')
+      const data = await res.json()
+
+      if (data.success && Array.isArray(data.groups)) {
+        for (const g of data.groups) {
+          store.setGroupOverview(g.groupId, {
+            messageCount: g.messageCount,
+            recordCount: g.recordCount,
+            autoRecordCount: g.autoRecordCount,
+            pendingCount: g.pendingCount,
+            latestMessageAt: g.latestMessageAt,
+            lastRefreshAt: g.lastRefreshAt
+          })
+        }
+      }
+
+      // 写入全群待处理队列
+      store.queueItems = Array.isArray(data.pendingQueue) ? data.pendingQueue : []
       store.lastOverviewLoadedAt = Date.now()
+    } catch (e) {
+      groupIds.forEach(gid => store.setError(gid, e.message || '加载总览失败'))
     } finally {
+      groupIds.forEach(gid => store.setLoading(gid, 'overview', false))
       store.overviewLoading = false
+      store.queueLoading = false
     }
   }
 
-  // 刷新单群数据（fetch-messages + detect + reload）
+  // 刷新单群数据（fetch-messages + detect + reload 详情 + 重新拉取总览）
   async function refreshGroup(groupId) {
     store.setLoading(groupId, 'refresh', true)
     try {
@@ -150,20 +158,12 @@ export function useReportOperations() {
         body: JSON.stringify({ groupId })
       })
 
-      // 重新加载详情与总览
+      // 重新加载详情
       await loadGroupDetail(groupId)
 
-      // 更新该群总览
-      const detail = store.detailByGroupId[groupId]
-      if (detail) {
-        store.setGroupOverview(groupId, {
-          messageCount: detail.messages?.length || 0,
-          recordCount: detail.records?.length || 0,
-          autoRecordCount: detail.autoRecords?.length || 0,
-          pendingCount: 0,
-          latestMessageAt: detail.messages?.[0]?.timestamp || null,
-          lastRefreshAt: Date.now()
-        })
+      // 重新拉取所有固定群组的总览（确保队列和计数器都更新）
+      if (store.pinnedGroupIds.length > 0) {
+        await loadOverview(store.pinnedGroupIds)
       }
     } catch (e) {
       store.setError(groupId, e.message || '刷新失败')

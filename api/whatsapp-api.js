@@ -847,6 +847,98 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
   }
 });
 
+// 多群总览聚合接口
+router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
+  try {
+    const { groupIds: groupIdsParam, days = 7 } = req.query;
+    if (!groupIdsParam) {
+      return res.status(400).json({ success: false, error: '缺少 groupIds 参数' });
+    }
+
+    const groupIds = groupIdsParam.split(',').map(s => s.trim()).filter(Boolean);
+    const endDate = new Date();
+    const startDate = new Date();
+    startDate.setDate(startDate.getDate() - Number(days));
+    const fromDate = startDate.toISOString().split('T')[0];
+    const toDate = endDate.toISOString().split('T')[0];
+
+    const { extractCheckinEvents } = await import('../backend/checkin-detector.js');
+    const users = await db.getUsers();
+    const userMap = buildUserLookupMap(users);
+    const config = await db.getAutoCheckinConfig();
+    const allCheckins = await db.getCheckinRecords({ fromDate, toDate });
+    const checkinIndex = new Map();
+    allCheckins.forEach(c => checkinIndex.set(`${c.userId}_${c.date}`, c));
+
+    const groups = [];
+    const pendingQueue = [];
+
+    for (const gid of groupIds) {
+      const messages = await db.getWhatsAppMessages({ chatId: gid });
+      const records = await db.getCheckinRecords({ chatId: gid, fromDate, toDate });
+      const autoRecords = records.filter(r =>
+        r.source?.startsWith('whatsapp-auto') || r.autoDetected === true || r.source === 'matched'
+      );
+
+      // 计算待处理项
+      let pendingCount = 0;
+      for (const msg of messages) {
+        const messageObj = {
+          id: msg.id, chatId: msg.chatId || gid,
+          from: { id: msg.from?.id, name: msg.from?.name },
+          message: msg.message, timestamp: msg.timestamp
+        };
+        const events = await extractCheckinEvents(messageObj, config, db, userMap);
+        for (const event of events) {
+          if (!event.user) {
+            pendingCount++;
+            pendingQueue.push({
+              id: `unlinked-${gid}-${event.senderJid}-${event.date}`,
+              type: 'unlinked_sender',
+              groupId: gid,
+              date: event.date,
+              senderId: event.senderJid,
+              summary: `发送者 ${event.senderName || event.senderJid} 未关联用户`
+            });
+          } else if (!checkinIndex.has(`${event.user.id}_${event.date}`)) {
+            pendingCount++;
+            pendingQueue.push({
+              id: `missing-${gid}-${event.user.id}-${event.date}`,
+              type: 'missing_checkin',
+              groupId: gid,
+              date: event.date,
+              userId: event.user.id,
+              senderId: event.senderJid,
+              messageId: event.messageId,
+              summary: `${event.user.name} 有关键词消息但无打卡记录`
+            });
+          }
+        }
+      }
+
+      groups.push({
+        groupId: gid,
+        latestMessageAt: messages[0]?.timestamp || null,
+        messageCount: messages.length,
+        recordCount: records.length,
+        autoRecordCount: autoRecords.length,
+        pendingCount,
+        lastRefreshAt: Date.now()
+      });
+    }
+
+    res.json({
+      success: true,
+      groups,
+      pendingQueue,
+      serverTime: Date.now()
+    });
+  } catch (error) {
+    logger.error('overview 聚合失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 获取打卡记录
 router.get('/auto-checkin/records', requireAssistantAuth, async (req, res) => {
   try {
