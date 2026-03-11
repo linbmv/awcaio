@@ -41,6 +41,48 @@
 - 前端：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test -- use-report-operations.test.js` ✅ 通过（1/1）
 - 构建：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build` ✅ 通过
 
+## 编码前检查 - legacy-update-button-refresh
+时间：2026-03-11 23:08:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-legacy-update-button-refresh.md`
+- 本轮任务目标：把旧首页 `App.vue` 的“更新”按钮从 `/api/audit-checkins` 旧链路切换到 `/api/whatsapp/auto-checkin/refresh-group` 闭环，避免线上继续因缺少 `groupId` 报 400。
+- 当前可复用组件：
+  - `frontend/src/App.vue`：现有旧首页按钮、全局统计文本与 `updateLoading` 状态。
+  - `frontend/src/services/api.js`：现有 Axios API 封装，适合作为旧首页与新工作台的共同接口层。
+  - `api/whatsapp-api.js`：已有 `/api/whatsapp/auto-checkin/refresh-group` 闭环接口。
+  - `backend/auto-checkin-service.js`：已有 `processGroupIncrementalMessages(groupId, options)` 自动连接、拉消息、识别闭环。
+- 将遵循命名约定：继续使用 `resolve*` / `refresh*` / `run*` 风格，不新增多余抽象层。
+- 将遵循代码风格：Vue 组合式 API、ESM、2 空格缩进、简体中文提示、最小化改动。
+- 确认不重复造轮子，证明：已检查 `frontend/src/App.vue`、`frontend/src/services/api.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/composables/use-report-operations.js`、`api/whatsapp-api.js`、`backend/routes/content.js`，确认旧首页只需复用现有闭环接口并补默认 `groupId` 推导。
+
+## 编码后声明 - legacy-update-button-refresh
+时间：2026-03-11 23:10:00 +0800
+
+### 1. 复用了以下既有组件
+- `api/whatsapp-api.js`：旧首页“更新”改为直接调用已存在的 `/api/whatsapp/auto-checkin/refresh-group`，不再重复拼装审核修复流程。
+- `backend/auto-checkin-service.js`：继续复用 `processGroupIncrementalMessages(groupId, options)` 的自动连接、增量拉消息、自动识别闭环。
+- `frontend/src/services/api.js`：新增 `getAutoCheckinConfig` / `refreshAutoCheckinGroup` 与 `resolvePreferredGroupId`，统一供旧首页和其它前端入口复用。
+- `frontend/src/App.vue`：保留旧首页按钮与统计展示，仅替换其后端调用链。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `resolveUpdateGroupId`、`refreshAutoCheckinGroup`、`resolvePreferredGroupId` 这类现有语义直白的命名。
+- 代码风格：保持 Vue 组合式 API、ESM、2 空格缩进与简体中文提示。
+- 文件组织：旧首页逻辑改动集中在 `frontend/src/App.vue`，接口适配集中在 `frontend/src/services/api.js`，未改动无关模块。
+
+### 3. 对比了以下相似实现
+- `frontend/src/App.vue` 原 `runUpdateWorkflow()`：旧逻辑调用 `/api/audit-checkins` 且未传 `groupId`，与当前后端契约不兼容；本次切换为读取自动打卡配置后走 `refresh-group` 闭环。
+- `frontend/src/composables/use-report-operations.js` 的 `refreshGroup(groupId)`：新运营台已使用正确闭环，本次让旧首页与其保持一致。
+- `backend/routes/content.js` 的 `/audit-checkins`：当前明确要求 `groupId`，因此旧首页不再走该接口作为“更新”主流程。
+
+### 4. 未重复造轮子的证明
+- 已检查 `frontend/src/App.vue`、`frontend/src/services/api.js`、`frontend/src/composables/use-report-operations.js`、`api/whatsapp-api.js`、`backend/auto-checkin-service.js`。
+- 确认仓内已具备默认群组配置、闭环刷新接口、统计文本刷新与测试基线，本次仅把旧入口切换到统一闭环。
+
+### 5. 本地验证结果
+- 定向后端：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js` ✅ 通过（6/6）
+- 定向前端：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test -- use-report-operations.test.js` ✅ 通过（1/1）
+- 完整回归：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test` ✅ 通过（后端 15 套件 / 96 测试；前端 3 文件 / 12 测试）
+- 构建：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run build` ✅ 通过
 
 - 已查阅上下文摘要文件：`.claude/context-summary-shared-broadcast-groups.md`
 - 本轮任务目标：在当前前端管理页补上 `daily` 共享广播群组成员增删入口，并让管理员可继续在同页编辑“每日读经计划 / 圣徒日历”的消息内容。

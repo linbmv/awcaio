@@ -7,7 +7,11 @@ vi.mock('../services/api', () => ({
   default: {
     auditCheckins: vi.fn(),
   },
-  getAuthHeaders: () => ({ Authorization: 'Bearer test-token' })
+  getAuthHeaders: () => ({ Authorization: 'Bearer test-token' }),
+  resolvePreferredGroupId: vi.fn((config = {}, fallbackGroupId = '') => {
+    const monitoredGroups = Array.isArray(config?.monitoredGroups) ? config.monitoredGroups : []
+    return monitoredGroups[0] || fallbackGroupId || ''
+  })
 }))
 
 function createLocalStorageMock() {

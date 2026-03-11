@@ -94,7 +94,7 @@ import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/user-store'
 import { useAuthStore } from './stores/auth-store'
-import apiService from './services/api'
+import apiService, { resolvePreferredGroupId } from './services/api'
 
 const userStore = useUserStore()
 const authStore = useAuthStore()
@@ -116,6 +116,7 @@ const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
 const updateLoading = ref(false)
+const currentUpdateGroupId = ref('')
 
 watch(
   () => authStore.isAuthenticated,
@@ -315,14 +316,30 @@ async function addUsers(names) {
   showAddUserModal.value = false
 }
 
-async function requestAuditCheckins(autoFix = false) {
-  const response = await apiService.auditCheckins(autoFix, 7)
-  const data = response?.data || {}
-  if (data?.success === false) {
-    throw new Error(data?.message || (autoFix ? '修复失败' : '审核失败'))
+async function resolveUpdateGroupId() {
+  if (currentUpdateGroupId.value) {
+    return currentUpdateGroupId.value
   }
-  return data
+
+  try {
+    const response = await apiService.getAutoCheckinConfig()
+    const config = response?.data?.config || {}
+    const resolvedGroupId = resolvePreferredGroupId(
+      config,
+      import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || ''
+    )
+
+    if (!resolvedGroupId) {
+      throw new Error('未配置读经统计群组，请先在自动打卡配置中选择监控群组')
+    }
+
+    currentUpdateGroupId.value = resolvedGroupId
+    return resolvedGroupId
+  } catch (error) {
+    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error?.message || '读取自动打卡配置失败')
+  }
 }
+
 
 async function runUpdateWorkflow() {
   if (!canRunUpdate.value || updateLoading.value) {
@@ -331,19 +348,23 @@ async function runUpdateWorkflow() {
 
   updateLoading.value = true
   try {
-    await userStore.fetchUsers()
-    const auditData = await requestAuditCheckins(false)
+    const groupId = await resolveUpdateGroupId()
+    const refreshResponse = await apiService.refreshAutoCheckinGroup({ groupId })
+    const refreshData = refreshResponse?.data || {}
 
-    let fixedCount = 0
-    if ((auditData?.stats?.missingCheckin || 0) > 0) {
-      const fixedData = await requestAuditCheckins(true)
-      fixedCount = Number(fixedData?.fixed || 0)
-      showSuccess(`已自动修复 ${fixedCount} 条记录`)
+    if (refreshData?.success === false) {
+      throw new Error(refreshData?.message || refreshData?.error || '更新失败')
     }
 
     await userStore.fetchUsers()
-    const reviewedCount = Number(auditData?.stats?.messagesWithKeyword || 0)
-    showSuccess(`更新完成：审核 ${reviewedCount} 条，修复 ${fixedCount} 条`)
+
+    const response = await apiService.getStatistics()
+    const payload = response?.data || {}
+    liveStatistics.value = payload.text || payload.statistics || ''
+
+    const fetched = Number(refreshData?.fetched || 0)
+    const detected = Number(refreshData?.detected || 0)
+    showSuccess(`更新完成：拉取 ${fetched} 条消息，识别 ${detected} 条打卡记录`)
   } catch (error) {
     showError(error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
   } finally {

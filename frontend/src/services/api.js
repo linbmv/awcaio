@@ -7,6 +7,21 @@ const LEGACY_ACCESS_KEYS = ['adminAccessToken']
 const LEGACY_REFRESH_KEYS = ['adminRefreshToken']
 // 移除简单header回退，强制使用JWT认证
 
+export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
+  const monitoredGroups = Array.isArray(config?.monitoredGroups)
+    ? config.monitoredGroups
+      .filter(groupId => typeof groupId === 'string')
+      .map(groupId => groupId.trim())
+      .filter(Boolean)
+    : []
+
+  if (monitoredGroups.length > 0) {
+    return monitoredGroups[0]
+  }
+
+  return typeof fallbackGroupId === 'string' ? fallbackGroupId.trim() : ''
+}
+
 // 创建axios实例
 // 使用环境变量中的API基础URL
 const api = axios.create({
@@ -90,6 +105,19 @@ export const apiService = {
   // 获取统计
   async getStatistics() {
     return await api.get('/statistics');
+  },
+
+  // 获取自动打卡配置
+  async getAutoCheckinConfig() {
+    return await api.get('/whatsapp/auto-checkin/config');
+  },
+
+  // 手动刷新单群：自动连接 + 增量拉消息 + 自动识别
+  async refreshAutoCheckinGroup({ groupId, limit } = {}) {
+    return await api.post('/whatsapp/auto-checkin/refresh-group', {
+      groupId,
+      ...(limit ? { limit } : {})
+    });
   },
 
   // 审核打卡记录（强制 groupId，可选自动修复）
