@@ -13,6 +13,7 @@ import { recomputeUserStateFromRecordChange } from '../backend/domain/checkin/re
 
 // 导入统一认证中间件
 import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from '../backend/middleware/auth.js';
+import { getConnectionStatus } from '../backend/services/whatsapp/connection-enhanced.js';
 
 // 导入输入校验中间件
 import { validateBodyCollect, validators as v } from '../backend/middleware/validation.js';
@@ -623,6 +624,32 @@ router.post('/link-contact', requireAdminAuth, async (req, res) => {
       enhancedWhatsAppService.linkReadingUser(readingUserId, whatsappId);
     }
 
+    // 联系人通讯录双写：查找或创建联系人，更新 linkedUserIds
+    try {
+      let contact = await db.findContactByJid(whatsappId);
+      if (!contact) {
+        const phone = whatsappId.includes('@s.whatsapp.net') ? whatsappId.split('@')[0] : null;
+        contact = await db.addContact({
+          displayName: updatedUser.name || whatsappId.split('@')[0],
+          pushName: '',
+          phones: phone ? [{ number: phone, label: '手机', isPrimary: true }] : [],
+          whatsappJids: [{ jid: whatsappId, source: 'link', addedAt: new Date().toISOString() }],
+          tags: [],
+          note: '',
+          linkedUserIds: [readingUserId],
+          source: 'link',
+        });
+      } else {
+        const linkedUserIds = contact.linkedUserIds || [];
+        if (!linkedUserIds.includes(readingUserId)) {
+          linkedUserIds.push(readingUserId);
+          await db.updateContact(contact.id, { linkedUserIds });
+        }
+      }
+    } catch (e) {
+      logger.warn('联系人通讯录双写失败（不影响关联）:', e.message);
+    }
+
     res.json({
       success: true,
       message: `读经用户 ${readingUserId} 已成功关联到 WhatsApp ${whatsappId}`,
@@ -657,6 +684,21 @@ router.delete('/link-contact', requireAdminAuth, async (req, res) => {
     // 如果在线，同时更新内存映射
     if (enhancedWhatsAppService.isConnected()) {
       enhancedWhatsAppService.unlinkReadingUser(readingUserId);
+    }
+
+    // 联系人通讯录双写：从联系人的 linkedUserIds 中移除该用户
+    try {
+      const data = await db.readContacts();
+      for (const contact of (data.contacts || [])) {
+        const linked = contact.linkedUserIds || [];
+        if (linked.includes(readingUserId)) {
+          await db.updateContact(contact.id, {
+            linkedUserIds: linked.filter(id => id !== readingUserId)
+          });
+        }
+      }
+    } catch (e) {
+      logger.warn('联系人通讯录双写（取消关联）失败:', e.message);
     }
 
     res.json({
@@ -740,6 +782,80 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
   } catch (error) {
     logger.error('保存自动打卡配置失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 手动触发刷新闭环：自动连接 → 增量拉消息 → 自动识别 → 返回结果
+router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) => {
+  const { groupId, limit } = req.body || {};
+
+  if (!groupId) {
+    return res.status(400).json({ success: false, error: '缺少groupId参数' });
+  }
+
+  const autoCheckinService = global.autoCheckinService;
+  if (!autoCheckinService?.processGroupIncrementalMessages) {
+    return res.status(503).json({
+      success: false,
+      error: '自动打卡服务未初始化',
+      phase: 'service_unavailable'
+    });
+  }
+
+  try {
+    const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
+      limit: Math.min(parseInt(limit || 200, 10) || 200, 500),
+      referenceTime: Date.now(),
+    });
+
+    if (!result?.success) {
+      const state = getConnectionStatus();
+      const status = state.connected ? 500 : 503;
+      const errorMessage = result?.error || '刷新失败';
+      return res.status(status).json({
+        success: false,
+        error: errorMessage,
+        phase: state.phase,
+        connected: state.connected,
+        qrReady: state.qrReady,
+        isConnecting: state.isConnecting,
+        message: state.qrReady
+          ? 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
+          : state.isConnecting
+            ? 'WhatsApp 正在连接中，请稍后再重试刷新'
+            : errorMessage,
+      });
+    }
+
+    return res.json({
+      success: true,
+      groupId,
+      fetched: result.fetched || 0,
+      saved: result.saved || 0,
+      processed: result.processed || 0,
+      detected: result.detected || 0,
+      skipped: result.skipped || 0,
+      businessDate: result.businessDate || null,
+      cursor: result.cursor || null,
+      message: `刷新完成：拉取 ${result.fetched || 0} 条消息，识别 ${result.detected || 0} 条打卡记录`
+    });
+  } catch (error) {
+    const state = getConnectionStatus();
+    const errorMessage = error?.message || '刷新失败';
+    const status = state.connected ? 500 : 503;
+    return res.status(status).json({
+      success: false,
+      error: errorMessage,
+      phase: state.phase,
+      connected: state.connected,
+      qrReady: state.qrReady,
+      isConnecting: state.isConnecting,
+      message: state.qrReady
+        ? 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
+        : state.isConnecting
+          ? 'WhatsApp 正在连接中，请稍后再重试刷新'
+          : errorMessage,
+    });
   }
 });
 

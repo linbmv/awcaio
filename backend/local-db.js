@@ -46,6 +46,7 @@ async function fetchTextWithRetry(url, retries = 3, delayMs = 1000) {
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'local-data.json');
 const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
+const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
 
 // 确保数据目录存在
 if (!fsSync.existsSync(DATA_DIR)) {
@@ -1240,10 +1241,121 @@ const db = {
       console.error('更新打卡记录锁定状态失败:', error);
       return { success: false, error: error.message };
     }
+  },
+
+  // ========== 联系人通讯录 CRUD ==========
+
+  async readContacts() {
+    const data = await readJSON(CONTACTS_FILE, { defaultValue: { contacts: [], tags: [], lastSyncAt: null } });
+    return data;
+  },
+
+  async writeContacts(data) {
+    await writeJSON(CONTACTS_FILE, data);
+  },
+
+  async getContacts({ q, tag, linked, page = 1, pageSize = 50 } = {}) {
+    const data = await this.readContacts();
+    let list = data.contacts || [];
+
+    if (q) {
+      const lower = q.toLowerCase();
+      list = list.filter(c =>
+        (c.displayName || '').toLowerCase().includes(lower) ||
+        (c.pushName || '').toLowerCase().includes(lower) ||
+        (c.phones || []).some(p => p.number?.includes(q)) ||
+        (c.whatsappJids || []).some(j => j.jid?.includes(q)) ||
+        (c.note || '').toLowerCase().includes(lower)
+      );
+    }
+
+    if (tag) {
+      list = list.filter(c => (c.tags || []).includes(tag));
+    }
+
+    if (linked === 'yes') {
+      list = list.filter(c => (c.linkedUserIds || []).length > 0);
+    } else if (linked === 'no') {
+      list = list.filter(c => (c.linkedUserIds || []).length === 0);
+    }
+
+    const total = list.length;
+    const start = (page - 1) * pageSize;
+    const items = list.slice(start, start + pageSize);
+
+    return { contacts: items, total, page, pageSize };
+  },
+
+  async getContactById(id) {
+    const data = await this.readContacts();
+    return (data.contacts || []).find(c => c.id === id) || null;
+  },
+
+  async addContact(contactData) {
+    const data = await this.readContacts();
+    const now = new Date().toISOString();
+    const newContact = {
+      id: `ct_${Date.now()}`,
+      displayName: '',
+      pushName: '',
+      phones: [],
+      whatsappJids: [],
+      tags: [],
+      note: '',
+      linkedUserIds: [],
+      source: 'manual',
+      createdAt: now,
+      updatedAt: now,
+      ...contactData,
+    };
+    data.contacts.push(newContact);
+    await this.writeContacts(data);
+    return newContact;
+  },
+
+  async updateContact(id, updates) {
+    const data = await this.readContacts();
+    const idx = data.contacts.findIndex(c => c.id === id);
+    if (idx === -1) return null;
+    data.contacts[idx] = { ...data.contacts[idx], ...updates, updatedAt: new Date().toISOString() };
+    await this.writeContacts(data);
+    return data.contacts[idx];
+  },
+
+  async deleteContact(id) {
+    const data = await this.readContacts();
+    const before = data.contacts.length;
+    data.contacts = data.contacts.filter(c => c.id !== id);
+    if (data.contacts.length === before) return null;
+    await this.writeContacts(data);
+    return { success: true };
+  },
+
+  async findContactByJid(jid) {
+    const data = await this.readContacts();
+    return (data.contacts || []).find(c =>
+      (c.whatsappJids || []).some(j => j.jid === jid)
+    ) || null;
+  },
+
+  async getContactTags() {
+    const data = await this.readContacts();
+    return data.tags || [];
+  },
+
+  async updateContactTags(tags) {
+    const data = await this.readContacts();
+    data.tags = tags;
+    await this.writeContacts(data);
+    return tags;
+  },
+
+  async setContactsSyncTime() {
+    const data = await this.readContacts();
+    data.lastSyncAt = new Date().toISOString();
+    await this.writeContacts(data);
   }
 };
-
-// 用户 JID 存储（用于 WhatsApp 用户记录）
 const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
 
 async function readUserJids() {

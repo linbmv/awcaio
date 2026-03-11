@@ -55,6 +55,7 @@ import { buildUsersRouter } from './backend/routes/users.js';
 import { buildWhatsAppOpsRouter } from './backend/routes/whatsapp-ops.js';
 import { buildStatisticsRouter } from './backend/routes/statistics.js';
 import { buildContentRouter } from './backend/routes/content.js';
+import { buildContactsRouter } from './backend/routes/contacts.js';
 import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
 import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
 import { runCronJob } from './server-cron.js';
@@ -117,6 +118,14 @@ app.use('/api/notification', notificationHandler);
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
+app.use('/api/contacts', buildContactsRouter({
+  db: dbModule,
+  getWhatsAppContacts: async () => {
+    const svc = await initWhatsAppService();
+    if (!svc?.isConnected()) return [];
+    return (await svc.getContacts?.()) || [];
+  }
+}));
 
 // Token 认证登录
 const loginRateLimiter = (await import('./backend/middleware/rate-limit.js')).buildLoginRateLimiter(configDefault.rateLimit?.login);
