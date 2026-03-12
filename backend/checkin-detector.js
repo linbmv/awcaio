@@ -77,7 +77,8 @@ function hasKeyword(text, config) {
     '天读经完成', '天读经已完成', '天读经以完成',
     '补读完成', '补读已完成', '补读以完成',
     '天补读完成', '天补读已完成', '天补读以完成',
-    '日补读完成', '日补读已完成', '日补读以完成'
+    '日补读完成', '日补读已完成', '日补读以完成',
+    '已读完', '读完了', '补上了', '补完'
   ];
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
   const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
@@ -121,7 +122,16 @@ function normalizeCheckinTypos(input) {
     [/补读以完成/g, '补读已完成'],
     [/补读己完成/g, '补读已完成'],
     [/已读经完成/g, '读经已完成'],
-    [/以读经完成/g, '读经已完成']
+    [/以读经完成/g, '读经已完成'],
+    [/已读完(?:了)?/g, '读经完成'],
+    [/(?<!补)读完(?:了)?/g, '读经完成'],
+    [/今天补上了?/g, '今天补读完成'],
+    [/补上了?/g, '补读完成'],
+    [/补完([0-9零一二三四五六七八九十两〇○]+)\s*天了?/g, '$1天补读完成'],
+    [/补完了?/g, '补读完成'],
+    [/(\d{4})年(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1-$2-$3 读经完成'],
+    [/(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1/$2 读经完成'],
+    [/我和(.+?)都完成/g, '我和$1都读经完成']
   ];
 
   let normalized = text;
@@ -129,6 +139,16 @@ function normalizeCheckinTypos(input) {
     normalized = normalized.replace(pattern, replacement);
   }
   return normalized;
+}
+
+function splitProxyNames(input) {
+  const source = String(input || '').trim();
+  if (!source) return [];
+
+  return source
+    .split(/[、,，及与跟和]/)
+    .map(name => name.trim())
+    .filter(Boolean);
 }
 
 /**
@@ -165,10 +185,10 @@ function parseMessage(message, config = {}) {
     }
   }
 
-  // 提取"读经完成/读经已完成/读经以完成"或"补读完成/补读已完成/补读以完成"前的内容
+  // 提取“完成动作”前的内容
   const match = text.match(/^(.+?)(读经(?:已|以)?完成|补读(?:已|以)?完成)/);
   if (!match) {
-    return result; // 只有"读经完成"或"补读完成"，自己当天
+    return result;
   }
 
   const action = match[2];
@@ -180,13 +200,10 @@ function parseMessage(message, config = {}) {
   }
 
   // 提取天数（支持：今日、X日、X天）
-  // "今日" 等同于 "1日"
   if (prefix.includes('今日') || prefix.includes('今天')) {
     result.days = 1;
     prefix = prefix.replace(/今日|今天/g, '').trim();
   } else {
-    // 规则："28日读经完成"按 1 天处理（视作某日打卡）
-    // 仅对两位阿拉伯数字生效，避免误伤“2日/二日/两日读经完成”
     if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
       result.days = 1;
       prefix = '';
@@ -200,18 +217,19 @@ function parseMessage(message, config = {}) {
           result.days = unit === '日' && days >= 7 ? 1 : days;
         }
 
-        // 配置化关键字审核：满足最小天数且命中关键字时标记管理员审核
         if (shouldRequireAdminReview({ text, action, days: result.days, config })) {
           result.needsAdminReview = true;
         }
 
-        // 移除天数部分，剩余为用户名
         prefix = prefix.replace(daysMatch[0], '').trim();
       }
     }
   }
 
-  // 剩余部分作为用户名
+  // "我和XX都完成" 归一后会包含 "我和XX都"
+  prefix = prefix.replace(/都$/u, '').trim();
+
+  // 剩余部分作为用户名（允许保留多人字符串，后续在 extract 阶段拆分）
   if (prefix) {
     result.userName = prefix;
     result.isProxy = true;
@@ -321,25 +339,30 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
     const parsed = parseMessage(line, config);
     if (!parsed) continue;
 
-    const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
-
     const baseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
     const days = Math.max(1, parsed.days || 1);
 
-    events.push({
-      user,
-      mode,
-      line,
-      date: baseDate,
-      days,
-      parsedUserName: parsed.userName || null,
-      needsAdminReview: Boolean(parsed.needsAdminReview),
-      senderJid: normalizeJid(messageObj.from.id),
-      senderName: messageObj.from?.name || null,
-      messageId: messageObj.id,
-      chatId: messageObj.chatId || null,
-      timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
-    });
+    const nameCandidates = parsed.userName ? splitProxyNames(parsed.userName) : [];
+    const targetNames = nameCandidates.length > 0 ? nameCandidates : [parsed.userName || null];
+
+    for (const targetName of targetNames) {
+      const { user, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
+
+      events.push({
+        user,
+        mode,
+        line,
+        date: baseDate,
+        days,
+        parsedUserName: targetName || null,
+        needsAdminReview: Boolean(parsed.needsAdminReview),
+        senderJid: normalizeJid(messageObj.from.id),
+        senderName: messageObj.from?.name || null,
+        messageId: messageObj.id,
+        chatId: messageObj.chatId || null,
+        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
+      });
+    }
   }
 
   return events;

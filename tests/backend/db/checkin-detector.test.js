@@ -122,4 +122,50 @@ describe('checkin-detector parse rules', () => {
     expect(events).toHaveLength(1);
     expect(events[0].date).toBe('2026-03-07');
   });
+
+  test('parses "今天补上了" as 1 day checkin', () => {
+    const result = parseMessage('今天补上了', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+  });
+
+  test('parses "已读完" as completion', () => {
+    const result = parseMessage('已读完', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+  });
+
+  test('parses "补完2天了" as 2 day makeup', () => {
+    const result = parseMessage('补完2天了', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(2);
+  });
+
+  test('parses "3月11日 完成" date-style message', () => {
+    const result = parseMessage('3月11日 完成', {});
+    expect(result).not.toBeNull();
+    expect(result.date).toBe('2026-03-11');
+  });
+
+  test('extracts multi-user events from "我和张三都完成"', async () => {
+    const messageObj = {
+      id: 'm3',
+      chatId: 'group@g.us',
+      from: { id: '8613800000002@s.whatsapp.net', name: '李四' },
+      message: '我和张三都完成',
+      timestamp: Date.now()
+    };
+
+    const userMap = new Map();
+    userMap.set('8613800000002@s.whatsapp.net', { id: 'u-self', name: '李四' });
+
+    const events = await extractCheckinEvents(messageObj, {}, {
+      getUsers: async () => [{ id: 'u-self', name: '李四' }, { id: 'u-zs', name: '张三' }]
+    }, userMap);
+
+    expect(events).toHaveLength(2);
+    const names = events.map(e => e.parsedUserName).filter(Boolean);
+    expect(names).toContain('我');
+    expect(names).toContain('张三');
+  });
 });
