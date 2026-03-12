@@ -25,6 +25,8 @@
       :loading="store.queueLoading"
       @open-group="handleOpenGroup"
       @open-item="handleOpenQueueItem"
+      @apply-keyword="handleAddKeywordFromQueue"
+      @apply-normalization="handleAddNormalizationFromQueue"
     />
 
     <!-- 右侧：群组详情抽屉 -->
@@ -329,13 +331,59 @@ async function loadKeywordsData() {
 
 async function handleSaveKeywords(updatedConfig) {
   try {
-    await ops.saveKeywords(updatedConfig)
-    currentConfig.value = updatedConfig
-    editingKeywords.value = updatedConfig.keywords || []
+    const savedConfig = await ops.saveKeywords(updatedConfig)
+    currentConfig.value = savedConfig
+    editingKeywords.value = savedConfig.keywords || []
     alert('关键词已保存')
     showKeywordsModal.value = false
   } catch (e) {
     alert('保存失败: ' + e.message)
+  }
+}
+
+async function handleAddKeywordFromQueue(item) {
+  try {
+    const suggestion = (item?.rawText || item?.normalizedText || '').trim()
+    const keyword = prompt('请输入要加入的关键词', suggestion)
+    if (!keyword || !keyword.trim()) return
+
+    await ops.addNoKeywordAsKeyword({
+      ids: [item.id],
+      keyword: keyword.trim()
+    })
+
+    await loadKeywordsData()
+    if (store.pinnedGroupIds.length > 0) {
+      await ops.loadOverview(store.pinnedGroupIds)
+    }
+    alert('已加入关键词并从待处理移除')
+  } catch (e) {
+    alert('加入关键词失败: ' + e.message)
+  }
+}
+
+async function handleAddNormalizationFromQueue(item) {
+  try {
+    const defaultFrom = (item?.rawText || '').trim()
+    const defaultTo = (item?.normalizedText || '').trim() || defaultFrom
+    const from = prompt('请输入归一规则：原文 from', defaultFrom)
+    if (!from || !from.trim()) return
+    const to = prompt('请输入归一规则：目标 to', defaultTo)
+    if (!to || !to.trim()) return
+
+    await ops.addNoKeywordAsNormalization({
+      ids: [item.id],
+      from: from.trim(),
+      to: to.trim()
+    })
+
+    await loadKeywordsData()
+    if (store.pinnedGroupIds.length > 0) {
+      await ops.loadOverview(store.pinnedGroupIds)
+    }
+    alert('已加入归一规则并从待处理移除')
+  } catch (e) {
+    alert('加入归一规则失败: ' + e.message)
   }
 }
 

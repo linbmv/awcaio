@@ -67,6 +67,23 @@ function resolveCheckinDate(msOrDateLike, config = {}) {
   return resolveOperationalDate(normalizedInput, config);
 }
 
+function getDynamicNormalizationRules(config = {}) {
+  if (!Array.isArray(config?.normalizationRules)) {
+    return [];
+  }
+
+  return config.normalizationRules
+    .map(rule => {
+      if (!rule || typeof rule !== 'object') return null;
+      const from = String(rule.from || '').trim();
+      const to = String(rule.to || '').trim();
+      const enabled = rule.enabled !== false;
+      if (!enabled || !from || !to) return null;
+      return { from, to };
+    })
+    .filter(Boolean);
+}
+
 /**
  * 检查消息是否包含关键词
  */
@@ -82,8 +99,8 @@ function hasKeyword(text, config) {
   ];
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
   const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
-  const lower = normalizeCheckinTypos(String(text || '')).toLowerCase();
-  return keywords.some(k => lower.includes(normalizeCheckinTypos(String(k)).toLowerCase()));
+  const lower = normalizeCheckinTypos(String(text || ''), config).toLowerCase();
+  return keywords.some(k => lower.includes(normalizeCheckinTypos(String(k), config).toLowerCase()));
 }
 
 function resolveAdminReviewKeywords(config = {}) {
@@ -112,7 +129,7 @@ function shouldRequireAdminReview({ text, action, days, config = {} }) {
   return reviewKeywords.some(keyword => content.includes(String(keyword).toLowerCase()));
 }
 
-function normalizeCheckinTypos(input) {
+function normalizeCheckinTypos(input, config = {}) {
   const text = String(input || '');
   const typoWhitelist = [
     [/读経/g, '读经'],
@@ -138,6 +155,12 @@ function normalizeCheckinTypos(input) {
   for (const [pattern, replacement] of typoWhitelist) {
     normalized = normalized.replace(pattern, replacement);
   }
+
+  const dynamicRules = getDynamicNormalizationRules(config);
+  for (const rule of dynamicRules) {
+    normalized = normalized.split(rule.from).join(rule.to);
+  }
+
   return normalized;
 }
 
@@ -160,7 +183,7 @@ function splitProxyNames(input) {
 function parseMessage(message, config = {}) {
   if (!message || typeof message !== 'string') return null;
 
-  const text = normalizeCheckinTypos(message.trim());
+  const text = normalizeCheckinTypos(message.trim(), config);
   if (!hasKeyword(text, config)) return null;
 
   const result = {
@@ -302,6 +325,37 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
 /**
  * 校验消息是否需要参与自动/审核处理
  */
+function collectNoKeywordCandidates(messageObj = {}) {
+  const lines = String(messageObj.message || '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+
+  if (!lines.length) {
+    return [];
+  }
+
+  const senderJid = normalizeJid(messageObj.from?.id) || messageObj.from?.id || null;
+  const senderName = messageObj.from?.name || null;
+  const timestamp = normalizeTimestamp(messageObj.timestamp) ?? Date.now();
+  const businessDate = resolveCheckinDate(timestamp, {});
+
+  return lines.map((line, index) => ({
+    id: `nokeyword-${messageObj.chatId || 'unknown'}-${messageObj.id || 'na'}-${index}`,
+    type: 'no_keyword',
+    groupId: messageObj.chatId || null,
+    date: businessDate,
+    senderId: senderJid,
+    senderName,
+    messageId: messageObj.id || null,
+    summary: `未命中关键词：${line}`,
+    rawText: line,
+    normalizedText: normalizeCheckinTypos(line),
+    timestamp,
+  }));
+}
+
 function validateMessageForProcessing(messageObj, config = {}) {
   if (!messageObj || !messageObj.message || !messageObj.from?.id) {
     return { valid: false, reason: 'invalid_message' };
@@ -322,7 +376,11 @@ function validateMessageForProcessing(messageObj, config = {}) {
   }
 
   if (!hasKeyword(messageObj.message, config)) {
-    return { valid: false, reason: 'no_keyword' };
+    return {
+      valid: false,
+      reason: 'no_keyword',
+      noKeywordCandidates: collectNoKeywordCandidates(messageObj)
+    };
   }
 
   return { valid: true };
@@ -380,7 +438,11 @@ async function detectAndSave(messageObj, config, db, userMap) {
   try {
     const validation = validateMessageForProcessing(messageObj, config);
     if (!validation.valid) {
-      return { success: false, reason: validation.reason };
+      return {
+        success: false,
+        reason: validation.reason,
+        noKeywordCandidates: Array.isArray(validation.noKeywordCandidates) ? validation.noKeywordCandidates : []
+      };
     }
 
     const events = await extractCheckinEvents(messageObj, config, db, userMap);
@@ -438,7 +500,8 @@ export {
   validateMessageForProcessing,
   normalizeTimestamp,
   resolveCheckinDate,
-  normalizeJid
+  normalizeJid,
+  normalizeCheckinTypos
 };
 
 export default {
@@ -449,5 +512,6 @@ export default {
   validateMessageForProcessing,
   normalizeTimestamp,
   resolveCheckinDate,
-  normalizeJid
+  normalizeJid,
+  normalizeCheckinTypos
 };

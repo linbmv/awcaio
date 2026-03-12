@@ -221,7 +221,13 @@ class AutoCheckinService {
         console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 条, 覆盖 ${daysText}`);
       } else if (result.reason === 'user_not_found') {
         console.log(`  ⚠️  未找到用户: ${result.extractedName || result.senderJid}`);
+      } else if (result.reason === 'no_keyword') {
+        const candidates = Array.isArray(result.noKeywordCandidates) ? result.noKeywordCandidates : [];
+        if (candidates.length > 0 && typeof this.db.appendNoKeywordInbox === 'function') {
+          await this.db.appendNoKeywordInbox(candidates);
+        }
       }
+
     }
 
     return {

@@ -723,6 +723,7 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
   checkTime: [v.optional(v.timeHHMM)],
   scheduleTime: [v.optional(v.timeHHMM)],
   keywords: [v.optional(v.array)],
+  normalizationRules: [v.optional(v.array)],
   adminReviewKeywords: [v.optional(v.array)],
   adminReviewMinDays: [v.optional(v.number)]
 }), async (req, res) => {
@@ -742,12 +743,26 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
         ? input.checkTime.trim()
         : (existing?.scheduleTime || '23:00');
 
+    const normalizedRules = Array.isArray(input.normalizationRules)
+      ? input.normalizationRules
+        .map(rule => {
+          if (!rule || typeof rule !== 'object') return null;
+          const from = String(rule.from || '').trim();
+          const to = String(rule.to || '').trim();
+          const enabled = rule.enabled !== false;
+          if (!from || !to) return null;
+          return { from, to, enabled };
+        })
+        .filter(Boolean)
+      : (existing?.normalizationRules || []);
+
     const normalized = {
       ...(existing || {}),
       enabled: typeof input.enabled === 'boolean' ? input.enabled : Boolean(existing?.enabled),
       monitoredGroups,
       scheduleTime,
       keywords: Array.isArray(input.keywords) ? input.keywords.filter(Boolean) : (existing?.keywords || []),
+      normalizationRules: normalizedRules,
       adminReviewKeywords: Array.isArray(input.adminReviewKeywords) ? input.adminReviewKeywords.filter(Boolean) : (existing?.adminReviewKeywords || []),
       adminReviewMinDays: Number.isFinite(input.adminReviewMinDays) ? input.adminReviewMinDays : existing?.adminReviewMinDays
     };
@@ -974,8 +989,39 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 
     const groups = [];
     const pendingQueue = [];
+    const noKeywordInbox = await db.listNoKeywordInbox({
+      fromDate,
+      toDate,
+      status: 'pending',
+      limit: 1000
+    });
+    const noKeywordByGroup = new Map();
+    for (const item of noKeywordInbox) {
+      const key = item.groupId || '';
+      const list = noKeywordByGroup.get(key) || [];
+      list.push(item);
+      noKeywordByGroup.set(key, list);
+    }
+
+    for (const list of noKeywordByGroup.values()) {
+      list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    }
+
+    const maxNoKeywordPerGroup = 60;
 
     for (const gid of groupIds) {
+      const noKeywordList = (noKeywordByGroup.get(gid) || []).slice(0, maxNoKeywordPerGroup);
+      for (const item of noKeywordList) {
+        pendingQueue.push({
+          ...item,
+          id: item.id,
+          type: 'no_keyword',
+          summary: item.summary || `未命中关键词：${item.rawText}`
+        });
+      }
+
+      const noKeywordCount = noKeywordList.length;
+
       const messages = await db.getWhatsAppMessages({ chatId: gid });
       const records = await db.getCheckinRecords({ chatId: gid, fromDate, toDate });
       const autoRecords = records.filter(r =>
@@ -983,7 +1029,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
       );
 
       // 计算待处理项
-      let pendingCount = 0;
+      let pendingCount = noKeywordCount;
       for (const msg of messages) {
         const messageObj = {
           id: msg.id, chatId: msg.chatId || gid,
@@ -1025,18 +1071,124 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
         recordCount: records.length,
         autoRecordCount: autoRecords.length,
         pendingCount,
+        noKeywordCount,
         lastRefreshAt: Date.now()
       });
     }
+
+    pendingQueue.sort((a, b) => {
+      const left = Number(a?.timestamp || 0);
+      const right = Number(b?.timestamp || 0);
+      if (left !== right) return right - left;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
 
     res.json({
       success: true,
       groups,
       pendingQueue,
+      noKeywordInbox,
       serverTime: Date.now()
     });
   } catch (error) {
     logger.error('overview 聚合失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 获取打卡记录
+router.get('/auto-checkin/no-keyword-inbox', requireAssistantAuth, async (req, res) => {
+  try {
+    const { groupId, date, fromDate, toDate, status = 'pending', limit = '200' } = req.query || {};
+    const items = await db.listNoKeywordInbox({
+      groupId,
+      date,
+      fromDate,
+      toDate,
+      status,
+      limit: Math.min(parseInt(limit, 10) || 200, 1000),
+    });
+    res.json({ success: true, items, total: items.length });
+  } catch (error) {
+    logger.error('获取未命中语料失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/no-keyword-inbox/keyword', requireAdminAuth, validateBodyCollect({
+  ids: [v.required, v.array],
+  keyword: [v.required, v.string],
+}), async (req, res) => {
+  try {
+    const { ids, keyword } = req.body || {};
+    const trimmedKeyword = String(keyword || '').trim();
+    if (!trimmedKeyword) {
+      return res.status(400).json({ success: false, error: 'keyword 不能为空' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const keywords = Array.isArray(existing?.keywords) ? existing.keywords : [];
+    const nextKeywords = [...new Set([...keywords, trimmedKeyword])];
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      keywords: nextKeywords,
+    });
+
+    const markResult = await db.markNoKeywordInboxProcessed(ids);
+    if (!markResult?.success) {
+      return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
+    }
+
+    res.json({
+      success: true,
+      message: `已加入关键词：${trimmedKeyword}`,
+      addedKeyword: trimmedKeyword,
+      processed: markResult.updated || 0,
+      keywords: nextKeywords,
+    });
+  } catch (error) {
+    logger.error('加入关键词失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/no-keyword-inbox/normalization', requireAdminAuth, validateBodyCollect({
+  ids: [v.required, v.array],
+  from: [v.required, v.string],
+  to: [v.required, v.string],
+}), async (req, res) => {
+  try {
+    const { ids, from, to } = req.body || {};
+    const fromText = String(from || '').trim();
+    const toText = String(to || '').trim();
+    if (!fromText || !toText) {
+      return res.status(400).json({ success: false, error: 'from/to 不能为空' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const rules = Array.isArray(existing?.normalizationRules) ? existing.normalizationRules : [];
+    const exists = rules.some(rule => String(rule?.from || '') === fromText && String(rule?.to || '') === toText);
+    const nextRules = exists ? rules : [...rules, { from: fromText, to: toText, enabled: true }];
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      normalizationRules: nextRules,
+    });
+
+    const markResult = await db.markNoKeywordInboxProcessed(ids);
+    if (!markResult?.success) {
+      return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
+    }
+
+    res.json({
+      success: true,
+      message: `已加入归一规则：${fromText} -> ${toText}`,
+      processed: markResult.updated || 0,
+      normalizationRules: nextRules,
+    });
+  } catch (error) {
+    logger.error('加入归一规则失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });

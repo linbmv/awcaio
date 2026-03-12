@@ -135,8 +135,46 @@ function buildDefaultAutoCheckinConfig() {
     monitoredGroups: [],
     scheduleTime: DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME,
     keywords: ['打卡', '已读', '完成'],
+    normalizationRules: [],
+    noKeywordInbox: [],
     lastRun: null,
   };
+}
+
+function normalizeNoKeywordInbox(items = []) {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+
+  return items
+    .map(item => {
+      if (!item || typeof item !== 'object') return null;
+      const rawText = String(item.rawText || '').trim();
+      const messageId = String(item.messageId || '').trim();
+      const groupId = String(item.groupId || '').trim();
+      const date = String(item.date || '').trim();
+      const senderId = String(item.senderId || '').trim();
+      if (!rawText || !messageId || !groupId || !date) {
+        return null;
+      }
+      return {
+        id: String(item.id || `nokeyword-${groupId}-${messageId}`),
+        type: 'no_keyword',
+        groupId,
+        date,
+        senderId: senderId || null,
+        senderName: item.senderName ? String(item.senderName) : null,
+        messageId,
+        summary: item.summary ? String(item.summary) : `未命中关键词：${rawText}`,
+        rawText,
+        normalizedText: item.normalizedText ? String(item.normalizedText) : rawText,
+        timestamp: normalizeTimestamp(item.timestamp) ?? Date.now(),
+        addedAt: item.addedAt || new Date().toISOString(),
+        status: item.status === 'processed' ? 'processed' : 'pending'
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 }
 
 function normalizeAutoCheckinConfig(config = {}) {
@@ -151,6 +189,22 @@ function normalizeAutoCheckinConfig(config = {}) {
   if (!Array.isArray(normalized.keywords)) {
     normalized.keywords = ['打卡', '已读', '完成'];
   }
+  if (!Array.isArray(normalized.normalizationRules)) {
+    normalized.normalizationRules = [];
+  }
+  normalized.normalizationRules = normalized.normalizationRules
+    .map(rule => {
+      if (!rule || typeof rule !== 'object') return null;
+      const from = String(rule.from || '').trim();
+      const to = String(rule.to || '').trim();
+      const enabled = rule.enabled !== false;
+      if (!from || !to) return null;
+      return { from, to, enabled };
+    })
+    .filter(Boolean);
+
+  normalized.noKeywordInbox = normalizeNoKeywordInbox(normalized.noKeywordInbox);
+
   if (!normalized.scheduleTime || normalized.scheduleTime === '23:00') {
     normalized.scheduleTime = DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME;
   }
@@ -1062,6 +1116,125 @@ const db = {
     } catch (error) {
       console.error('获取最近打卡记录失败:', error);
       return [];
+    }
+  },
+
+  async appendNoKeywordInbox(items = []) {
+    try {
+      const config = await this.getAutoCheckinConfig();
+      const incoming = normalizeNoKeywordInbox(items).map(item => ({ ...item, status: 'pending' }));
+      if (!incoming.length) {
+        return { success: true, added: 0, total: (config.noKeywordInbox || []).length };
+      }
+
+      const existing = Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : [];
+      const dedupe = new Set(existing.map(item => `${item.groupId}|${item.messageId}|${item.rawText}`));
+      const merged = [...existing];
+      let added = 0;
+
+      for (const item of incoming) {
+        const key = `${item.groupId}|${item.messageId}|${item.rawText}`;
+        if (dedupe.has(key)) continue;
+        dedupe.add(key);
+        merged.push(item);
+        added++;
+      }
+
+      const pendingByDay = new Map();
+      for (const item of merged) {
+        if (item.status !== 'pending') continue;
+        const key = `${item.groupId}|${item.date}`;
+        const list = pendingByDay.get(key) || [];
+        list.push(item);
+        pendingByDay.set(key, list);
+      }
+
+      const trimmedPending = [];
+      for (const list of pendingByDay.values()) {
+        list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        trimmedPending.push(...list.slice(0, 300));
+      }
+
+      const processed = merged.filter(item => item.status === 'processed').slice(-200);
+      const nextInbox = [...trimmedPending, ...processed]
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+      await this.saveAutoCheckinConfig({
+        ...config,
+        noKeywordInbox: nextInbox,
+      });
+
+      return { success: true, added, total: nextInbox.length };
+    } catch (error) {
+      console.error('追加未命中语料失败:', error);
+      return { success: false, error: error.message };
+    }
+  },
+
+  async listNoKeywordInbox(filters = {}) {
+    try {
+      const config = await this.getAutoCheckinConfig();
+      let items = Array.isArray(config.noKeywordInbox) ? [...config.noKeywordInbox] : [];
+
+      if (filters?.groupId) {
+        items = items.filter(item => item.groupId === filters.groupId);
+      }
+      if (filters?.status) {
+        items = items.filter(item => item.status === filters.status);
+      }
+      if (filters?.date) {
+        items = items.filter(item => item.date === filters.date);
+      }
+      if (filters?.fromDate) {
+        items = items.filter(item => item.date >= filters.fromDate);
+      }
+      if (filters?.toDate) {
+        items = items.filter(item => item.date <= filters.toDate);
+      }
+
+      if (filters?.limit) {
+        const limit = Math.max(1, Math.min(Number(filters.limit) || 200, 1000));
+        items = items.slice(0, limit);
+      }
+
+      return items;
+    } catch (error) {
+      console.error('查询未命中语料失败:', error);
+      return [];
+    }
+  },
+
+  async markNoKeywordInboxProcessed(ids = []) {
+    try {
+      const normalizedIds = Array.isArray(ids)
+        ? ids.map(id => String(id || '').trim()).filter(Boolean)
+        : [];
+      if (!normalizedIds.length) {
+        return { success: false, error: 'ids_required' };
+      }
+
+      const config = await this.getAutoCheckinConfig();
+      const idSet = new Set(normalizedIds);
+      let updated = 0;
+      const noKeywordInbox = (Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : []).map(item => {
+        if (!idSet.has(item.id)) {
+          return item;
+        }
+        if (item.status !== 'processed') {
+          updated++;
+        }
+        return { ...item, status: 'processed' };
+      });
+
+      await this.saveAutoCheckinConfig({
+        ...config,
+        noKeywordInbox,
+      });
+
+      return { success: true, updated };
+    } catch (error) {
+      console.error('更新未命中语料状态失败:', error);
+      return { success: false, error: error.message };
     }
   },
 

@@ -22,7 +22,13 @@
         <span class="item-group">{{ item.groupName || item.groupId }}</span>
         <span class="item-summary">{{ item.summary }}</span>
         <span class="item-date">{{ item.date }}</span>
-        <button class="btn-go" @click.stop="$emit('open-group', item.groupId)" title="打开群组详情">
+
+        <div v-if="item.type === 'no_keyword'" class="item-actions">
+          <button class="btn-op" @click.stop="$emit('apply-keyword', item)">加入关键词</button>
+          <button class="btn-op" @click.stop="$emit('apply-normalization', item)">加入归一</button>
+        </div>
+
+        <button v-else class="btn-go" @click.stop="$emit('open-group', item.groupId)" title="打开群组详情">
           查看
         </button>
       </div>
@@ -36,12 +42,13 @@ defineProps({
   loading: { type: Boolean, default: false }
 })
 
-defineEmits(['open-item', 'open-group', 'change-filters'])
+defineEmits(['open-item', 'open-group', 'change-filters', 'apply-keyword', 'apply-normalization'])
 
 function typeLabel(type) {
   const map = {
     missing_checkin: '缺记录',
-    unlinked_sender: '未关联'
+    unlinked_sender: '未关联',
+    no_keyword: '未命中'
   }
   return map[type] || type || '未知'
 }
@@ -49,7 +56,8 @@ function typeLabel(type) {
 function typeClass(type) {
   return {
     'type--missing': type === 'missing_checkin',
-    'type--unlinked': type === 'unlinked_sender'
+    'type--unlinked': type === 'unlinked_sender',
+    'type--nokeyword': type === 'no_keyword'
   }
 }
 </script>
@@ -147,6 +155,11 @@ function typeClass(type) {
   color: #a16207;
 }
 
+.type--nokeyword {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
 .item-group {
   color: #475569;
   font-weight: 500;
@@ -171,7 +184,14 @@ function typeClass(type) {
   flex-shrink: 0;
 }
 
-.btn-go {
+.item-actions {
+  display: flex;
+  gap: 0.375rem;
+  flex-shrink: 0;
+}
+
+.btn-go,
+.btn-op {
   padding: 0.25rem 0.5rem;
   border: 1px solid #e2e8f0;
   border-radius: 0.375rem;
@@ -183,7 +203,12 @@ function typeClass(type) {
   transition: background 0.15s;
 }
 
-.btn-go:hover {
+.btn-go:hover,
+.btn-op:hover {
   background: #eff6ff;
+}
+
+.btn-op {
+  color: #6d28d9;
 }
 </style>

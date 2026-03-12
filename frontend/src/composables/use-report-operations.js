@@ -235,22 +235,50 @@ export function useReportOperations() {
 
   // 加载关键词配置
   async function loadKeywords() {
-    const res = await fetch(`${baseURL}/reading-report-config`, {
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
       headers: getAuthHeaders()
     })
     if (!res.ok) throw new Error('加载关键词失败')
-    return await res.json()
+    const data = await res.json()
+    return data?.config || {}
   }
 
   // 保存关键词配置
   async function saveKeywords(config) {
-    const res = await fetch(`${baseURL}/reading-report-config`, {
-      method: 'PUT',
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify(config)
     })
     if (!res.ok) throw new Error('保存关键词失败')
-    return await res.json()
+    const data = await res.json()
+    return data?.config || {}
+  }
+
+  async function addNoKeywordAsKeyword({ ids, keyword }) {
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/keyword`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ids, keyword })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || data.error || '加入关键词失败')
+    }
+    return data
+  }
+
+  async function addNoKeywordAsNormalization({ ids, from, to }) {
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/normalization`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ids, from, to })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || data.error || '加入归一规则失败')
+    }
+    return data
   }
 
   // 加载联系人
@@ -294,6 +322,8 @@ export function useReportOperations() {
     toggleRecordLock,
     loadKeywords,
     saveKeywords,
+    addNoKeywordAsKeyword,
+    addNoKeywordAsNormalization,
     loadContacts,
     linkUser,
     unlinkUser,
