@@ -45,6 +45,18 @@
           >
             <span class="icon" aria-hidden="true">✉️</span> 消息发送
           </button>
+          <button
+            id="tab-contacts"
+            role="tab"
+            :aria-selected="activeTab === 'contacts'"
+            aria-controls="tabpanel-admin"
+            :tabindex="activeTab === 'contacts' ? 0 : -1"
+            @click="activateTab('contacts')"
+            @keydown="handleTabKeydown($event, 'contacts')"
+            :class="{ active: activeTab === 'contacts' }"
+          >
+            <span class="icon" aria-hidden="true">👥</span> 联系人管理
+          </button>
         </div>
       </nav>
 
@@ -52,10 +64,10 @@
         id="tabpanel-admin"
         class="admin-content"
         role="tabpanel"
-        :aria-labelledby="activeTab === 'report' ? 'tab-report' : 'tab-message'"
+        :aria-labelledby="activeTabId"
       >
         <KeepAlive>
-          <component :is="activeTab === 'report' ? ReportSummaryPanel : MessageSenderPanel" />
+          <component :is="activeComponent" />
         </KeepAlive>
       </main>
     </div>
@@ -68,6 +80,7 @@ import LoginModal from '../components/LoginModal.vue'
 import WhatsAppStatus from '../components/WhatsAppStatus.vue'
 import ReportSummaryPanel from '../components/ReportSummaryPanel.vue'
 import MessageSenderPanel from '../components/MessageSenderPanel.vue'
+import ContactsManagementPanel from '../components/ContactsManagementPanel.vue'
 import { useAuthStore } from '../stores/auth-store'
 
 // 状态
@@ -75,7 +88,22 @@ const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const activeTab = ref('report')
 
+const tabOrder = ['report', 'message', 'contacts']
+const tabIdMap = {
+  report: 'tab-report',
+  message: 'tab-message',
+  contacts: 'tab-contacts'
+}
+
+const activeTabId = computed(() => tabIdMap[activeTab.value] || 'tab-report')
+const activeComponent = computed(() => {
+  if (activeTab.value === 'message') return MessageSenderPanel
+  if (activeTab.value === 'contacts') return ContactsManagementPanel
+  return ReportSummaryPanel
+})
+
 function activateTab(tab) {
+  if (!tabOrder.includes(tab)) return
   activeTab.value = tab
 }
 
@@ -86,12 +114,17 @@ function handleTabKeydown(event, currentTab) {
 
   event.preventDefault()
 
-  const nextTab = currentTab === 'report' ? 'message' : 'report'
+  const currentIndex = tabOrder.indexOf(currentTab)
+  if (currentIndex === -1) return
+
+  const delta = event.key === 'ArrowRight' ? 1 : -1
+  const nextIndex = (currentIndex + delta + tabOrder.length) % tabOrder.length
+  const nextTab = tabOrder[nextIndex]
+
   activateTab(nextTab)
 
-  const nextTabElementId = nextTab === 'report' ? 'tab-report' : 'tab-message'
   requestAnimationFrame(() => {
-    document.getElementById(nextTabElementId)?.focus()
+    document.getElementById(tabIdMap[nextTab])?.focus()
   })
 }
 
