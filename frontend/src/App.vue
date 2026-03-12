@@ -366,7 +366,7 @@ async function runUpdateWorkflow() {
     const detected = Number(refreshData?.detected || 0)
     showSuccess(`更新完成：拉取 ${fetched} 条消息，识别 ${detected} 条打卡记录`)
   } catch (error) {
-    showError(error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
+    showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
   } finally {
     updateLoading.value = false
   }

@@ -415,3 +415,48 @@ $0
 ### 5. 本地验证结果
 - 已执行：`npm run test:backend -- tests/backend/scheduler/message-scheduler.test.js tests/backend/api/scheduled-messages-routes.test.js tests/backend/whatsapp/tasks.test.js`
 - 结果：3 个测试套件全部通过，13 个测试全部通过。
+
+## 编码前检查 - bc-branch-flow-rules
+时间：2026-03-12 15:20:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-bc-branch-flow-rules.md`
+- 本轮任务目标：
+  1) 检查 c 分支是否仍落后于 main / b 的通用修复；
+  2) 将 b / c 分流提交规则写成仓库固定说明文件。
+- 当前可复用组件：
+  - `.claude/00-核心保护说明.md`：规则说明的原则模板。
+  - `.claude/01-每日读经与圣徒日历保护清单.md`：可执行清单模板。
+  - `frontend/src/App.vue`：旧首页更新流程错误提示链路。
+  - `package.json`：依赖版本基线（用于核对 main 独有提交是否已被功能覆盖）。
+- 将遵循命名约定：文档命名延续 `.claude/NN-*.md` 规则；代码仅做最小必要修正。
+- 将遵循代码风格：简体中文说明、最小化改动、证据可追溯。
+- 确认不重复造轮子，证明：
+  - 已检查 `git log --left-right --cherry-pick` 的分支差异；
+  - 已核对 `origin/main` 与当前 `package.json`；
+  - 已按文件级 diff 核对 `frontend/src/App.vue` 在 b 与 c 的残余差异。
+
+## 编码后声明 - bc-branch-flow-rules
+时间：2026-03-12 15:26:00 +0800
+
+### 1. 复用了以下既有组件
+- `.claude/00-核心保护说明.md` / `.claude/01-每日读经与圣徒日历保护清单.md`：复用其规则组织方式，产出固定分流策略文档。
+- `frontend/src/App.vue`：仅补齐旧首页错误提示 message 优先级，不改业务流程。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增固定说明文件为 `.claude/02-bc-分流提交规则.md`，与 `00/01` 连续。
+- 代码风格：仅一处最小代码修正（错误提示回退链路），保持现有语义。
+- 文件组织：策略落在 `.claude/`，功能修正落在前端入口文件，不扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `fix/legacy-update-refresh-bridge:frontend/src/App.vue`：b 已优先透传 `error.response.data.message`；本次将 c 对齐该通用细节。
+- `origin/main` 独有提交 `f036e69`：仅为 baileys 版本变更；当前 c 的 `package.json` 已为 `^7.0.0-rc.9`，功能上已覆盖。
+
+### 4. 未重复造轮子的证明
+- 未重复搬运 b 的二维码修复：c 已存在等效提交 `8c2761d` + `79510cb`。
+- 仅吸收 c 仍缺失的一处通用细节（旧首页错误 message 优先级），其余不做重复 cherry-pick。
+
+### 5. 本地验证结果
+- 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test`
+- 结果：3 个测试文件通过，12 个测试全部通过。
+- 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
+- 结果：前端构建通过。
