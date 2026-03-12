@@ -383,7 +383,7 @@ describe('checkin routes integrations', () => {
       error: 'WhatsApp未连接',
     });
     global.autoCheckinService = { processGroupIncrementalMessages };
-    mockGetConnectionStatus.mockReturnValue({
+    mockConnectionStatus.mockReturnValue({
       phase: 'qr_ready',
       connected: false,
       qrReady: true,
