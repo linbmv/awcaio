@@ -37,7 +37,7 @@ function isValidJid(jid) {
 // 检查WhatsApp连接状态（增强服务）
 router.get('/status', async (req, res) => {
   try {
-    const state = enhancedWhatsAppService.getConnectionStatus();
+    const state = getConnectionStatus();
     const statusMessageMap = {
       disconnected: 'WhatsApp服务未连接',
       connecting: 'WhatsApp连接中',
@@ -48,7 +48,7 @@ router.get('/status', async (req, res) => {
     res.json({
       connected: state.connected,
       phase: state.phase,
-      hasQR: state.hasQR,
+      hasQR: state.qrReady,
       isConnecting: state.isConnecting,
       message: statusMessageMap[state.phase] || 'WhatsApp状态未知',
       mode: 'enhanced-service'
@@ -63,25 +63,11 @@ router.get('/status', async (req, res) => {
   }
 });
 
-// 获取二维码（改进版：自动触发连接）
+// 获取二维码（只读，不再隐式触发连接）
 router.get('/qr', async (req, res) => {
   try {
-    const stateBeforeConnect = enhancedWhatsAppService.getConnectionStatus();
-
-    // 如果未连接且未在连接中，自动触发连接
-    if (!stateBeforeConnect.connected && !stateBeforeConnect.isConnecting) {
-      logger.info('[QR API] 自动触发连接...');
-      try {
-        await enhancedWhatsAppService.connect();
-      } catch (connectError) {
-        // 连接失败时，QR 码可能仍然生成了（比如超时但 QR 已有）
-        logger.warn('[QR API] 连接过程异常，尝试获取 QR:', { error: connectError.message });
-      }
-    }
-
-    // 获取二维码数据
+    const currentState = getConnectionStatus();
     const qrData = enhancedWhatsAppService.getQRCode();
-    const currentState = enhancedWhatsAppService.getConnectionStatus();
 
     if (qrData) {
       res.json({
@@ -119,7 +105,7 @@ router.get('/qr', async (req, res) => {
 router.get('/qr/debug', async (req, res) => {
   try {
     const qrData = enhancedWhatsAppService.getQRCode();
-    const state = enhancedWhatsAppService.getConnectionStatus();
+    const state = getConnectionStatus();
 
     res.json({
       hasQR: !!qrData,

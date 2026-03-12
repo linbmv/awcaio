@@ -4,16 +4,27 @@ import { jest } from '@jest/globals';
 import { signTokens } from '../../../backend/auth/jwt.js';
 import { ingestManualCheckinEvent } from '../../../backend/domain/checkin/event-service.js';
 import { buildContentRouter } from '../../../backend/routes/content.js';
+import { buildWhatsAppOpsRouter } from '../../../backend/routes/whatsapp-ops.js';
 
 const mockSendReadingPackages = jest.fn();
-const mockGetConnectionStatus = jest.fn(() => ({
+const mockEnhancedConnect = jest.fn();
+const mockEnhancedIsConnected = jest.fn(() => false);
+const mockEnhancedGetConnectionStatus = jest.fn(() => ({ connected: false, phase: 'disconnected', hasQR: false, isConnecting: false }));
+const mockEnhancedGetQRCode = jest.fn(() => null);
+const mockConnectionStatus = jest.fn(() => ({
   phase: 'qr_ready',
   connected: false,
   qrReady: true,
   isConnecting: true,
 }));
-const configData = { maxUnreadDays: 7, resetHour: 4 };
+const mockEnsureConnected = jest.fn();
+const mockRefreshConnectionActivity = jest.fn();
+const mockReleaseConnection = jest.fn();
+const mockDisconnect = jest.fn(async () => {});
+const mockMetricInc = jest.fn();
+const mockMetricSet = jest.fn();
 
+const configData = { maxUnreadDays: 7, resetHour: 4 };
 let activeDb = null;
 
 const dbProxy = new Proxy({}, {
@@ -33,27 +44,76 @@ jest.unstable_mockModule('../../../backend/local-db.js', () => ({
 
 jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
   default: {
-    isConnected: () => false,
-    getConnectionStatus: () => ({ connected: false, phase: 'disconnected', hasQR: false, isConnecting: false }),
-    getQRCode: () => null,
+    isConnected: mockEnhancedIsConnected,
+    connect: mockEnhancedConnect,
+    getConnectionStatus: mockEnhancedGetConnectionStatus,
+    getQRCode: mockEnhancedGetQRCode,
     messageHistory: [],
   },
+}));
+
+jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
+  ensureConnected: mockEnsureConnected,
+  refreshConnectionActivity: mockRefreshConnectionActivity,
+  releaseConnection: mockReleaseConnection,
+  disconnect: mockDisconnect,
+  getConnectionStatus: mockConnectionStatus,
 }));
 
 jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () => ({
   sendReadingPackages: mockSendReadingPackages,
 }));
 
-jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
-  getConnectionStatus: mockGetConnectionStatus,
-  ensureConnected: jest.fn(),
-  releaseConnection: jest.fn(),
-  refreshConnectionActivity: jest.fn(),
-  getService: jest.fn(),
-}));
-
 const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');
 
+const metricsStub = {
+  whatsappConnectionSuccess: { inc: mockMetricInc },
+  whatsappConnectionStatus: { set: mockMetricSet },
+};
+
+const initWhatsAppServiceStub = jest.fn(async () => ({
+  isConnected: () => false,
+}));
+
+const ensureConnectedStub = jest.fn(async () => ({
+  isConnected: () => false,
+}));
+
+const disconnectStub = jest.fn(async () => {});
+const releaseConnectionStub = jest.fn();
+
+function createMockConnectedClient() {
+  return {
+    isConnected: () => true,
+    sendMessage: jest.fn(async () => ({ success: true })),
+    groupChats: new Map(),
+    usernameToJidMap: new Map(),
+  };
+}
+
+function createApp(db) {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/whatsapp', buildWhatsAppOpsRouter({
+    initWhatsAppService: initWhatsAppServiceStub,
+    ensureConnected: ensureConnectedStub,
+    disconnect: disconnectStub,
+    releaseConnection: releaseConnectionStub,
+    metrics: metricsStub,
+  }));
+  app.use('/api/whatsapp', whatsappRouter);
+  app.use('/api', buildContentRouter({
+    db,
+    ingestManualCheckinEvent,
+    buildUserLookupMap: users => new Map(users.map(user => [user.whatsapp_contact_id, user])),
+  }));
+  return app;
+}
+
+function createAdminAuthHeaders() {
+  const token = signTokens({ role: 'admin', method: 'test', issuedAt: Date.now() }).accessToken;
+  return { Authorization: `Bearer ${token}` };
+}
 
 function createDbStub() {
   const users = [
@@ -175,19 +235,43 @@ describe('checkin routes integrations', () => {
     db = createDbStub();
     activeDb = db;
     adminToken = signTokens({ role: 'admin', method: 'test', issuedAt: Date.now() }).accessToken;
+
     mockSendReadingPackages.mockReset().mockResolvedValue(undefined);
+    mockEnhancedConnect.mockReset().mockResolvedValue(undefined);
+    mockEnhancedIsConnected.mockReset().mockReturnValue(false);
+    mockEnhancedGetConnectionStatus.mockReset().mockReturnValue({ connected: false, phase: 'disconnected', hasQR: false, isConnecting: false });
+    mockEnhancedGetQRCode.mockReset().mockReturnValue(null);
+    mockConnectionStatus.mockReset().mockReturnValue({ connected: false, phase: 'disconnected', qrReady: false, isConnecting: false });
+    mockEnsureConnected.mockReset().mockResolvedValue(createMockConnectedClient());
+    mockRefreshConnectionActivity.mockReset();
+    mockReleaseConnection.mockReset();
+    mockDisconnect.mockReset().mockResolvedValue(undefined);
+
+    mockMetricInc.mockReset();
+    mockMetricSet.mockReset();
+    initWhatsAppServiceStub.mockReset().mockResolvedValue({ isConnected: () => false });
+    ensureConnectedStub.mockReset().mockResolvedValue({ isConnected: () => false });
+    disconnectStub.mockReset().mockResolvedValue(undefined);
+    releaseConnectionStub.mockReset();
+
     delete process.env.WHATSAPP_GROUP_1;
     delete process.env.WHATSAPP_GROUP_2;
     delete process.env.WHATSAPP_GROUP_3;
 
-    app = express();
-    app.use(express.json());
-    app.use('/api/whatsapp', whatsappRouter);
-    app.use('/api', buildContentRouter({
-      db,
-      ingestManualCheckinEvent,
-      buildUserLookupMap: users => new Map(users.map(user => [user.whatsapp_contact_id, user])),
-    }));
+    global.autoCheckinService = {
+      processGroupIncrementalMessages: jest.fn().mockResolvedValue({
+        success: true,
+        fetched: 2,
+        saved: 2,
+        processed: 2,
+        detected: 1,
+        skipped: 1,
+        businessDate: '2026-03-12',
+        cursor: { lastMessageId: 'msg-2' },
+      }),
+    };
+
+    app = createApp(db);
   });
 
   afterEach(() => {
@@ -390,5 +474,121 @@ describe('checkin routes integrations', () => {
         { groupId: 'group-2@g.us', status: 'success' },
       ],
     });
+  });
+
+  it('/connect 在未连接时通过显式入口建连并更新指标', async () => {
+    initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => false });
+    ensureConnectedStub.mockResolvedValue({ isConnected: () => false });
+
+    const res = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, message: '连接成功' });
+    expect(initWhatsAppServiceStub).toHaveBeenCalledTimes(1);
+    expect(ensureConnectedStub).toHaveBeenCalledWith(true, {
+      reason: 'manual-connect',
+      ttlMs: 30 * 60 * 1000,
+    });
+    expect(mockMetricInc).toHaveBeenCalledWith({ connection_type: 'manual' });
+    expect(mockMetricSet).toHaveBeenCalledWith(1);
+    expect(mockEnhancedConnect).not.toHaveBeenCalled();
+  });
+
+  it('/connect 在已连接时仅续租连接且不重复累计指标', async () => {
+    initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => true });
+
+    const res = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, message: '已经连接' });
+    expect(initWhatsAppServiceStub).toHaveBeenCalledTimes(1);
+    expect(ensureConnectedStub).toHaveBeenCalledWith(false, {
+      reason: 'manual-connect',
+      ttlMs: 30 * 60 * 1000,
+    });
+    expect(mockMetricInc).not.toHaveBeenCalled();
+    expect(mockMetricSet).not.toHaveBeenCalled();
+    expect(mockEnhancedConnect).not.toHaveBeenCalled();
+  });
+
+  it('/status 使用统一连接状态语义返回 qr_ready', async () => {
+    mockConnectionStatus.mockReturnValue({
+      connected: false,
+      phase: 'qr_ready',
+      qrReady: true,
+      isConnecting: true,
+    });
+
+    const res = await request(app)
+      .get('/api/whatsapp/status');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      connected: false,
+      phase: 'qr_ready',
+      hasQR: true,
+      isConnecting: true,
+      message: '二维码已就绪，等待扫码',
+      mode: 'enhanced-service'
+    });
+    expect(mockEnhancedGetConnectionStatus).not.toHaveBeenCalled();
+    expect(ensureConnectedStub).not.toHaveBeenCalled();
+  });
+
+  it('/qr 返回已有二维码且不再隐式触发 connect', async () => {
+    mockConnectionStatus.mockReturnValue({
+      connected: false,
+      phase: 'qr_ready',
+      qrReady: true,
+      isConnecting: true,
+    });
+    mockEnhancedGetQRCode.mockReturnValue('qr-payload');
+
+    const res = await request(app)
+      .get('/api/whatsapp/qr');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      hasQR: true,
+      phase: 'qr_ready',
+      connected: false,
+      qrCode: 'qr-payload',
+      message: '二维码已生成，请使用 WhatsApp 扫描'
+    });
+    expect(mockEnhancedConnect).not.toHaveBeenCalled();
+    expect(ensureConnectedStub).not.toHaveBeenCalled();
+    expect(mockMetricInc).not.toHaveBeenCalled();
+    expect(mockMetricSet).not.toHaveBeenCalled();
+  });
+
+  it('/qr 在无二维码时仅返回等待状态且不再隐式触发 connect', async () => {
+    mockConnectionStatus.mockReturnValue({
+      connected: false,
+      phase: 'connecting',
+      qrReady: false,
+      isConnecting: true,
+    });
+    mockEnhancedGetQRCode.mockReturnValue(null);
+
+    const res = await request(app)
+      .get('/api/whatsapp/qr');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      hasQR: false,
+      phase: 'connecting',
+      connected: false,
+      message: '连接中，等待二维码生成...'
+    });
+    expect(mockEnhancedConnect).not.toHaveBeenCalled();
+    expect(ensureConnectedStub).not.toHaveBeenCalled();
+    expect(mockMetricInc).not.toHaveBeenCalled();
+    expect(mockMetricSet).not.toHaveBeenCalled();
   });
 });
