@@ -316,7 +316,7 @@ class MessageScheduler {
     if ((requiresReading || requiresSaint) && this.dbModule) {
       const today = beijingTime.toISOString().split('T')[0];
       let reading = requiresReading ? await this.dbModule.getBibleReadingPlan(today) : null;
-      let calendar = requiresSaint ? await this.dbModule.getSaintCalendar(today) : null;
+      let calendar = requiresSaint ? await this.dbModule.getSaintCalendar(today, { forSend: true }) : null;
 
       const shouldRetryReading = requiresReading && !this.isDailyDataForDate(reading, today);
       const shouldRetrySaint = requiresSaint && !this.isDailyDataForDate(calendar, today);
@@ -328,7 +328,7 @@ class MessageScheduler {
           }
 
           if (shouldRetrySaint) {
-            calendar = await this.dbModule.getSaintCalendar(today);
+            calendar = await this.dbModule.getSaintCalendar(today, { forSend: true });
           }
 
           if ((!requiresReading || this.isDailyDataForDate(reading, today)) && (!requiresSaint || this.isDailyDataForDate(calendar, today))) {

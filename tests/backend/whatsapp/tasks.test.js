@@ -73,6 +73,7 @@ describe('WhatsApp tasks', () => {
 
     await job.handler();
 
+    expect(db.getSaintCalendar).toHaveBeenCalledWith(expect.any(String), { forSend: true });
     expect(sendReadingPackagesMock).toHaveBeenCalledWith({
       groups: ['g1@g.us'],
       planContent: '计划内容',

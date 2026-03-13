@@ -461,6 +461,7 @@ describe('checkin routes integrations', () => {
       .send({});
 
     expect(res.status).toBe(200);
+    expect(db.getSaintCalendar).toHaveBeenCalledWith(expect.any(String), { forSend: true });
     expect(mockSendReadingPackages).toHaveBeenCalledWith({
       groups: ['group-1@g.us', 'group-2@g.us'],
       planContent: '读经计划 {YEAR}',

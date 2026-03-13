@@ -221,7 +221,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const today = new Date().toISOString().split('T')[0];
             const [data, calendar] = await Promise.all([
                 db.getBibleReadingPlan(today),
-                db.getSaintCalendar(today)
+                db.getSaintCalendar(today, { forSend: true })
             ]);
             const groups = [
                 process.env.WHATSAPP_GROUP_1,

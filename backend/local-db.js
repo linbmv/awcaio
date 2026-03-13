@@ -47,6 +47,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'local-data.json');
 const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
 const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
+const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容节选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文查经组按日转载';
 
 // 确保数据目录存在
 if (!fsSync.existsSync(DATA_DIR)) {
@@ -301,6 +302,129 @@ async function resolveRecentBusinessDateRange(days = 2) {
   };
 }
 
+function extractArrayData(raw) {
+  if (Array.isArray(raw)) {
+    return raw;
+  }
+  if (Array.isArray(raw?.data)) {
+    return raw.data;
+  }
+  return [];
+}
+
+function buildDateFormats(date = '') {
+  const normalizedDate = String(date || '').trim();
+  const dateFormats = [normalizedDate];
+  const dateMatch = normalizedDate.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (dateMatch) {
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    dateFormats.push(`${month}-${day}`);
+    dateFormats.push(`${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+  }
+  return dateFormats.filter(Boolean);
+}
+
+function resolveDevotionalFootnoteTemplate(bookInfo = {}) {
+  const suffix = String(bookInfo?.suffix || '').trim();
+  if (!suffix) {
+    return DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
+  }
+
+  const hasTemplatePlaceholder = suffix.includes('{作者}') || suffix.includes('{弟兄/姐妹}') || suffix.includes('{书名}');
+  return hasTemplatePlaceholder ? suffix : DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
+}
+
+function resolveDevotionalHonorific(meta = {}) {
+  const explicitHonorific = String(meta?.honorific || '').trim();
+  if (explicitHonorific.includes('姐妹')) {
+    return '姐妹';
+  }
+  if (explicitHonorific.includes('弟兄')) {
+    return '弟兄';
+  }
+
+  const suffix = String(meta?.suffix || '');
+  if (suffix.includes('姐妹')) {
+    return '姐妹';
+  }
+  if (suffix.includes('弟兄')) {
+    return '弟兄';
+  }
+
+  return '弟兄/姐妹';
+}
+
+function renderDevotionalFootnote(template, meta = {}) {
+  const safeTemplate = String(template || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim() || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
+  const author = String(meta?.author || '').trim();
+  const bookName = String(meta?.bookName || '').trim() || '圣徒日历';
+  const honorific = resolveDevotionalHonorific(meta);
+
+  return safeTemplate
+    .replace(/\{作者\}/g, author)
+    .replace(/\{弟兄\/姐妹\}/g, honorific)
+    .replace(/\{书名\}/g, bookName)
+    .trim();
+}
+
+function isLikelyDevotionalFootnote(text = '') {
+  const normalized = String(text || '').trim();
+  return normalized.startsWith('以上') && normalized.includes('按日转载');
+}
+
+function appendDevotionalFootnote(content, footnote) {
+  const normalizedContent = String(content || '').trimEnd();
+  const normalizedFootnote = String(footnote || '').trim();
+
+  if (!normalizedContent || !normalizedFootnote) {
+    return normalizedContent || '';
+  }
+
+  if (normalizedContent.includes(normalizedFootnote)) {
+    return normalizedContent;
+  }
+
+  const paragraphs = normalizedContent.split(/\n{2,}/);
+  const lastParagraph = String(paragraphs[paragraphs.length - 1] || '').trim();
+
+  if (isLikelyDevotionalFootnote(lastParagraph)) {
+    paragraphs[paragraphs.length - 1] = normalizedFootnote;
+    return paragraphs.filter(Boolean).join('\n\n');
+  }
+
+  return `${normalizedContent}\n\n${normalizedFootnote}`;
+}
+
+function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
+  if (!calendarEntry || typeof calendarEntry !== 'object') {
+    return calendarEntry;
+  }
+
+  const content = String(calendarEntry.content || '').trim();
+  if (!content) {
+    return calendarEntry;
+  }
+
+  const template = resolveDevotionalFootnoteTemplate(bookInfo);
+  const footnote = renderDevotionalFootnote(template, {
+    author: String(bookInfo?.author || calendarEntry?.author || '').trim(),
+    bookName: String(bookInfo?.name || calendarEntry?.source || '').trim(),
+    honorific: String(bookInfo?.honorific || calendarEntry?.honorific || '').trim(),
+    suffix: String(bookInfo?.suffix || '').trim(),
+  });
+
+  const nextContent = appendDevotionalFootnote(content, footnote);
+  if (!nextContent || nextContent === content) {
+    return calendarEntry;
+  }
+
+  return {
+    ...calendarEntry,
+    content: nextContent,
+  };
+}
+
 const db = {
   async getUsers() {
     try {
@@ -490,81 +614,88 @@ const db = {
     return null;
   },
 
-  async getSaintCalendar(date) {
+  async getSaintCalendar(date, options = {}) {
+    const dateText = String(date || '').trim();
+    if (!dateText) {
+      return null;
+    }
+
     // 从环境变量读取激活的属灵书籍，默认为 kuangye
-    const activeBook = process.env.DEVOTIONAL_BOOK || 'kuangye';
+    const activeBook = String(process.env.DEVOTIONAL_BOOK || 'kuangye').trim();
 
     // 加载书籍配置
     const booksConfigPath = path.join(__dirname, '../static-data/devotional-books.json');
-    let bookInfo = null;
+    let booksConfig = {};
     try {
       if (fsSync.existsSync(booksConfigPath)) {
-        const booksConfig = JSON.parse(await fs.readFile(booksConfigPath, 'utf-8'));
-        bookInfo = booksConfig[activeBook];
-        if (bookInfo) {
-          console.log(`📖 当前激活书籍: ${bookInfo.name} (${activeBook})`);
-        }
+        const raw = JSON.parse(await fs.readFile(booksConfigPath, 'utf-8'));
+        booksConfig = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
       }
     } catch (error) {
       console.warn('读取书籍配置失败:', error.message);
     }
 
-    // 解析请求日期
-    const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-    const requestMonth = dateMatch ? parseInt(dateMatch[2]) : null;
-    const requestDay = dateMatch ? parseInt(dateMatch[3]) : null;
-
-    const dateFormats = [date];
-    if (dateMatch) {
-      const m = parseInt(dateMatch[2], 10);
-      const d = parseInt(dateMatch[3], 10);
-      dateFormats.push(`${m}-${d}`);
-      dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+    const selectedBookKey = String(options.bookKey || activeBook || 'kuangye').trim().toLowerCase();
+    const selectedBook = booksConfig[selectedBookKey] || booksConfig[activeBook] || null;
+    if (selectedBook) {
+      console.log(`📖 当前激活书籍: ${selectedBook.name} (${selectedBookKey || activeBook})`);
     }
 
+    // 解析请求日期
+    const dateMatch = dateText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    const requestMonth = dateMatch ? Number(dateMatch[2]) : null;
+    const requestDay = dateMatch ? Number(dateMatch[3]) : null;
+
+    const dateFormats = buildDateFormats(dateText);
+    const shouldAppendFootnote = options?.forSend === true;
+    const withFootnoteForSend = (entry, bookInfo = {}) => {
+      if (!shouldAppendFootnote) {
+        return entry;
+      }
+      return buildSaintCalendarContentForSend(entry, bookInfo);
+    };
+
     // 1. 优先从激活书籍的本地JSON文件读取
-    if (bookInfo?.file) {
-      const bookFilePath = path.join(__dirname, '../static-data', bookInfo.file);
-      try {
-        if (fsSync.existsSync(bookFilePath)) {
+    if (selectedBook?.file) {
+      const candidatePaths = [
+        path.join(__dirname, '../static-data', selectedBook.file),
+        path.join(DATA_DIR, selectedBook.file),
+      ];
+      for (const bookFilePath of candidatePaths) {
+        try {
+          if (!fsSync.existsSync(bookFilePath)) {
+            continue;
+          }
           const bookDataRaw = JSON.parse(await fs.readFile(bookFilePath, 'utf-8'));
-          const bookData = Array.isArray(bookDataRaw)
-            ? bookDataRaw
-            : Array.isArray(bookDataRaw?.data)
-              ? bookDataRaw.data
-              : [];
+          const bookData = extractArrayData(bookDataRaw);
           for (const dateFormat of dateFormats) {
             const entry = bookData.find(c => c.id === dateFormat || c.date === dateFormat);
             if (entry) {
-              console.log(`✅ 从本地 ${bookInfo.name} 获取 ${date} 成功`);
-              return entry;
+              console.log(`✅ 从本地 ${selectedBook.name} 获取 ${dateText} 成功`);
+              return withFootnoteForSend(entry, selectedBook || {});
             }
           }
-          console.warn(`⚠️ ${bookInfo.name} 中没有找到 ${date} 的内容`);
+        } catch (error) {
+          console.warn(`读取 ${bookFilePath} 失败:`, error.message);
         }
-      } catch (error) {
-        console.warn(`读取 ${bookInfo.file} 失败:`, error.message);
       }
+      console.warn(`⚠️ ${selectedBook.name} 中没有找到 ${dateText} 的内容`);
     }
 
     // 2. 兼容旧版：从原 saint-calendar.json 读取
     const legacyPaths = [
       path.join(__dirname, '../static-data/saint-calendar.json'),
-      path.join(__dirname, '../data/saint-calendar.json')
+      path.join(DATA_DIR, 'saint-calendar.json')
     ];
     for (const dataPath of legacyPaths) {
       try {
         if (fsSync.existsSync(dataPath)) {
           const localDataRaw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
-          const localData = Array.isArray(localDataRaw)
-            ? localDataRaw
-            : Array.isArray(localDataRaw?.data)
-              ? localDataRaw.data
-              : [];
+          const localData = extractArrayData(localDataRaw);
           for (const dateFormat of dateFormats) {
             const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
             if (localCalendar) {
-              return localCalendar;
+              return withFootnoteForSend(localCalendar, selectedBook || booksConfig.shengtulili || {});
             }
           }
         }
@@ -582,15 +713,15 @@ const db = {
       // 解析 Gist 内容中的日期，检查是否匹配
       const gistDateMatch = content.match(/[🌹🌿🏜️🌾🌅][^\n]+ (\d{1,2})\.(\d{1,2})[🌹🌿🏜️🌾🌅]/);
       if (gistDateMatch) {
-        const gistMonth = parseInt(gistDateMatch[1]);
-        const gistDay = parseInt(gistDateMatch[2]);
+        const gistMonth = Number(gistDateMatch[1]);
+        const gistDay = Number(gistDateMatch[2]);
 
         // 只有日期匹配时才使用
         if (requestMonth === gistMonth && requestDay === gistDay) {
           calendar = {
-            id: date,
-            date: date,
-            year: dateMatch ? parseInt(dateMatch[1]) : new Date().getFullYear(),
+            id: dateText,
+            date: dateText,
+            year: dateMatch ? Number(dateMatch[1]) : new Date().getFullYear(),
             month: gistMonth,
             day: gistDay,
             content: content.trim(),
@@ -607,13 +738,13 @@ const db = {
 
     // 3. 获取成功后保存到JSON文件
     if (calendar) {
-      const localDataPath = path.join(__dirname, '../data/saint-calendar.json');
+      const localDataPath = path.join(DATA_DIR, 'saint-calendar.json');
       try {
         let allCalendars = [];
         let currentVersion = 0;
         if (fsSync.existsSync(localDataPath)) {
           const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-          allCalendars = Array.isArray(existing) ? existing : existing.data || [];
+          allCalendars = extractArrayData(existing);
           currentVersion = Number(Array.isArray(existing) ? 0 : existing?.meta?.version || 0) || 0;
         }
 
@@ -635,7 +766,7 @@ const db = {
       } catch (error) {
         console.error('保存圣徒日历失败:', error.message);
       }
-      return calendar;
+      return withFootnoteForSend(calendar, selectedBook || booksConfig.shengtulili || {});
     }
 
     console.error('所有数据源均失败');

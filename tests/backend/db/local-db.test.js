@@ -87,6 +87,51 @@ describe('Local Database', () => {
     expect(savedRaw.data.some(item => item.id === '2099-12-31' && item.content === 'Genesis 1-2')).toBe(true);
   });
 
+  test('getSaintCalendar forSend=true 追加统一脚标且不重复', async () => {
+    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(calendarPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-11',
+          date: '2026-03-11',
+          content: '今日圣徒内容正文',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ]
+    }), 'utf-8');
+
+    const first = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
+    expect(first).toBeTruthy();
+    expect(first.content).toContain('今日圣徒内容正文');
+    expect(first.content).toContain('以上内容节选自');
+    expect(first.content).toContain('由泛亚基督徒聚会中文查经组按日转载');
+
+    const second = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
+    const footnoteCount = (second.content.match(/以上内容节选自/g) || []).length;
+    expect(footnoteCount).toBe(1);
+  });
+
+  test('getSaintCalendar 未开启 forSend 时保持原始内容', async () => {
+    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(calendarPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-12',
+          date: '2026-03-12',
+          content: '仅原始内容',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ]
+    }), 'utf-8');
+
+    const result = await db.getSaintCalendar('2026-03-12', { bookKey: 'shengtulili' });
+    expect(result).toBeTruthy();
+    expect(result.content).toBe('仅原始内容');
+  });
+
+
   test('getCheckinRecordById returns copied record by id', async () => {
     const saveResult = await db.saveCheckinRecord({
       userId: 'u1',

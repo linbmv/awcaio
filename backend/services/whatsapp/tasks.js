@@ -28,7 +28,7 @@ export function scheduleDailyBroadcast({ db, groups, timezone = 'Asia/Shanghai',
         const today = getDateInTimezone(timezone);
         // 使用静态数据，db 会自动从本地文件或 Gist 获取
         const plan = await db.getBibleReadingPlan(today);
-        const calendar = await db.getSaintCalendar(today);
+        const calendar = await db.getSaintCalendar(today, { forSend: true });
 
         await sendReadingPackages({
           groups,
