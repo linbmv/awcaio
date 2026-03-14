@@ -1,15 +1,9 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 
-// 默认关键词与缓存
-const DEFAULT_KEYWORDS = [
-  '读经完成',
-  '日读经完成',
-  '天读经完成',
-  '补读完成',
-  '天补读完成',
-  '日补读完成'
-];
+// 默认关键词引用共享常量
+const DEFAULT_KEYWORDS = DEFAULT_CHECKIN_KEYWORDS;
 let cachedConfig = null;
 let cachedMtime = 0;
 let compiledPatterns = [];

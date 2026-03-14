@@ -2,6 +2,7 @@
 // 提供统一的消息解析、用户解析与保存逻辑，供实时/批量/手动检测复用
 import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
 import { resolveOperationalDate } from './domain/checkin/recompute-service.js';
+import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
 
 // 中文数字映射
@@ -88,17 +89,8 @@ function getDynamicNormalizationRules(config = {}) {
  * 检查消息是否包含关键词
  */
 function hasKeyword(text, config) {
-  const defaultKeywords = [
-    '读经完成', '读经已完成', '读经以完成',
-    '日读经完成', '日读经已完成', '日读经以完成',
-    '天读经完成', '天读经已完成', '天读经以完成',
-    '补读完成', '补读已完成', '补读以完成',
-    '天补读完成', '天补读已完成', '天补读以完成',
-    '日补读完成', '日补读已完成', '日补读以完成',
-    '已读完', '读完了', '补上了', '补完'
-  ];
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
-  const keywords = [...new Set([...defaultKeywords, ...userKeywords])];
+  const keywords = [...new Set([...DEFAULT_CHECKIN_KEYWORDS, ...userKeywords])];
   const lower = normalizeCheckinTypos(String(text || ''), config).toLowerCase();
   return keywords.some(k => lower.includes(normalizeCheckinTypos(String(k), config).toLowerCase()));
 }
@@ -323,7 +315,45 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
 }
 
 /**
- * 校验消息是否需要参与自动/审核处理
+ * 判断单行文本是否"看起来像读经报告"，用于预筛选 no-keyword 候选
+ * 规则：字数 3-30、至少含 2 个中文字符、包含读经相关词根、非问句
+ */
+function looksLikeCheckinReport(text) {
+  if (!text || typeof text !== 'string') return false;
+
+  const trimmed = text.trim();
+
+  // 字数限制：太短或太长都不像打卡报告
+  if (trimmed.length < 3 || trimmed.length > 30) return false;
+
+  // 至少包含 2 个中文字符（排除纯数字、纯符号、纯表情）
+  const chineseChars = trimmed.match(/[\u4e00-\u9fff]/g);
+  if (!chineseChars || chineseChars.length < 2) return false;
+
+  // 排除问句
+  if (/[？?]\s*$/.test(trimmed)) return false;
+  if (/[吗呢嘛么]\s*[？?]?\s*$/.test(trimmed)) return false;
+
+  // 包含读经相关词根（至少命中一个）
+  const checkinRoots = [
+    '读', '经', '完', '卡', '补',
+    '打', '成', '已', '了',
+  ];
+  const hasRoot = checkinRoots.some(root => trimmed.includes(root));
+  if (!hasRoot) return false;
+
+  // 排除明显的噪声模式
+  const noisePatterns = [
+    /^(早|晚|大家|兄弟|姐妹|弟兄|感谢|谢谢|阿[门們]|哈利路亚|赞美|祷告|祈祷)/,
+    /http|www\.|\.com|\.cn/i,
+  ];
+  if (noisePatterns.some(pattern => pattern.test(trimmed))) return false;
+
+  return true;
+}
+
+/**
+ * 收集未命中关键词但疑似读经报告的消息，进入待处理队列供管理员审核
  */
 function collectNoKeywordCandidates(messageObj = {}) {
   const lines = String(messageObj.message || '')
@@ -341,19 +371,21 @@ function collectNoKeywordCandidates(messageObj = {}) {
   const timestamp = normalizeTimestamp(messageObj.timestamp) ?? Date.now();
   const businessDate = resolveCheckinDate(timestamp, {});
 
-  return lines.map((line, index) => ({
-    id: `nokeyword-${messageObj.chatId || 'unknown'}-${messageObj.id || 'na'}-${index}`,
-    type: 'no_keyword',
-    groupId: messageObj.chatId || null,
-    date: businessDate,
-    senderId: senderJid,
-    senderName,
-    messageId: messageObj.id || null,
-    summary: `未命中关键词：${line}`,
-    rawText: line,
-    normalizedText: normalizeCheckinTypos(line),
-    timestamp,
-  }));
+  return lines
+    .filter(line => looksLikeCheckinReport(normalizeCheckinTypos(line)))
+    .map((line, index) => ({
+      id: `nokeyword-${messageObj.chatId || 'unknown'}-${messageObj.id || 'na'}-${index}`,
+      type: 'no_keyword',
+      groupId: messageObj.chatId || null,
+      date: businessDate,
+      senderId: senderJid,
+      senderName,
+      messageId: messageObj.id || null,
+      summary: `未命中关键词：${line}`,
+      rawText: line,
+      normalizedText: normalizeCheckinTypos(line),
+      timestamp,
+    }));
 }
 
 function validateMessageForProcessing(messageObj, config = {}) {
@@ -650,7 +682,8 @@ export {
   normalizeTimestamp,
   resolveCheckinDate,
   normalizeJid,
-  normalizeCheckinTypos
+  normalizeCheckinTypos,
+  looksLikeCheckinReport
 };
 
 export default {
@@ -662,5 +695,6 @@ export default {
   normalizeTimestamp,
   resolveCheckinDate,
   normalizeJid,
-  normalizeCheckinTypos
+  normalizeCheckinTypos,
+  looksLikeCheckinReport
 };

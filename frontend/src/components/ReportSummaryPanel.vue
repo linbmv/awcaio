@@ -317,14 +317,12 @@ function handleAssociateSender(message) {
 
 // 关键词管理
 async function loadKeywordsData() {
-  const defaultKeywords = ['读经完成', '日读经完成', '天读经完成', '补读完成', '天补读完成', '日补读完成']
   try {
     const config = await ops.loadKeywords()
     currentConfig.value = config
-    const userKeywords = config.keywords || []
-    editingKeywords.value = [...new Set([...defaultKeywords, ...userKeywords])]
+    editingKeywords.value = config.keywords || []
   } catch {
-    editingKeywords.value = [...defaultKeywords]
+    editingKeywords.value = []
   }
 }
 

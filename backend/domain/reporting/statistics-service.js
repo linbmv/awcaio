@@ -104,7 +104,7 @@ function bucketReminderRecipients(recipients = []) {
 }
 
 function renderStatisticsText(buckets) {
-  const lines = ['📊 *读经提醒*', ''];
+  const lines = [];
   let hasReminder = false;
 
   for (let days = 1; days <= REMINDER_DAY_BUCKET_COUNT; days++) {
@@ -123,7 +123,7 @@ function renderStatisticsText(buckets) {
   }
 
   if (!hasReminder) {
-    return '📊 今日暂无需要提醒的读经用户';
+    return '归荣耀于神，在人不能，在神凡事都能！';
   }
 
   return lines.join('\n').trim();

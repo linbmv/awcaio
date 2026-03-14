@@ -1,16 +1,10 @@
 import fs from 'fs/promises';
 import path from 'path';
 import logger from '../backend/observability/logger/enhanced.js';
+import { DEFAULT_CHECKIN_KEYWORDS } from '../backend/domain/checkin/default-keywords.js';
 
 const configPath = path.join(process.cwd(), 'data', 'reading-report-config.json');
-const DEFAULT_KEYWORDS = [
-  '读经完成',
-  '日读经完成',
-  '天读经完成',
-  '补读完成',
-  '天补读完成',
-  '日补读完成'
-];
+const DEFAULT_KEYWORDS = DEFAULT_CHECKIN_KEYWORDS;
 
 // 从环境变量读取默认监测群组
 function getDefaultMonitoredGroups() {
