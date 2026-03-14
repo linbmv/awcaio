@@ -71,6 +71,15 @@ export function useReportOperations() {
       : []
   }
 
+  async function loadStatisticsPreview(groupId) {
+    const response = await apiService.getStatisticsPreview(groupId)
+    const data = response?.data || {}
+    if (data?.error) {
+      throw new Error(data.error)
+    }
+    return data
+  }
+
   // 加载单群详情（消息 + 记录 + 自动记录）
   async function loadGroupDetail(groupId) {
     const version = store.bumpRequestVersion(groupId)
@@ -78,16 +87,36 @@ export function useReportOperations() {
     store.clearError(groupId)
 
     try {
-      const [messages, records, autoRecords] = await Promise.all([
+      const [messages, records, autoRecords, previewResult] = await Promise.all([
         loadMessages(groupId),
         loadRecords(groupId),
-        loadAutoRecords(groupId)
+        loadAutoRecords(groupId),
+        loadStatisticsPreview(groupId)
+          .then(statisticsPreview => ({
+            statisticsPreview,
+            statisticsPreviewError: ''
+          }))
+          .catch(error => ({
+            statisticsPreview: null,
+            statisticsPreviewError: error?.message || '统计预览加载失败'
+          }))
       ])
 
-      const detail = { messages, records, autoRecords, auditResult: null }
+      const detail = {
+        messages,
+        records,
+        autoRecords,
+        statisticsPreview: previewResult.statisticsPreview,
+        statisticsPreviewError: previewResult.statisticsPreviewError,
+        auditResult: null
+      }
       const accepted = store.setGroupDetail(groupId, detail, version)
       if (!accepted) {
         console.warn(`[report] 群组 ${groupId} 的详情请求已过期（version=${version}），丢弃`)
+        return
+      }
+      if (previewResult.statisticsPreviewError) {
+        console.warn(`[report] 群组 ${groupId} 的统计预览加载失败：${previewResult.statisticsPreviewError}`)
       }
     } catch (e) {
       if (store.isRequestVersionValid(groupId, version)) {

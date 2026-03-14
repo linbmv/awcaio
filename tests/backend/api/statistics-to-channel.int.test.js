@@ -3,10 +3,10 @@ import request from 'supertest';
 import express from 'express';
 import cors from 'cors';
 
-const mockSendText = jest.fn();
+const mockSendStatistics = jest.fn();
 
-jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
-  sendText: mockSendText
+jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () => ({
+  sendStatistics: mockSendStatistics
 }));
 
 const { buildStatisticsRouter } = await import('../../../backend/routes/statistics.js');
@@ -17,7 +17,7 @@ function createToken(role = 'admin') {
   return accessToken;
 }
 
-function createApp() {
+function createApp({ getWhatsAppService, dbOverrides = {}, buildStatisticsImpl } = {}) {
   const app = express();
   app.use(cors());
   app.use(express.json());
@@ -26,22 +26,27 @@ function createApp() {
     getUsers: jest.fn(async () => [
       { id: 1, username: 'alice', completed: 10 },
       { id: 2, username: 'bob', completed: 8 }
-    ])
+    ]),
+    getGroupMemberSnapshot: jest.fn(async () => null),
+    ...dbOverrides
   };
 
-  const buildStatistics = jest.fn(() => ({
+  const buildStatistics = jest.fn(buildStatisticsImpl || (() => ({
     text: '统计内容',
-    summary: { totalUsers: 2 },
+    summary: { totalUsers: 2, remindableUsers: 0, mentionableUsers: 0, textOnlyUsers: 0 },
     breakdown: [],
+    reminderUsers: [],
+    mentionableUsers: [],
+    textOnlyUsers: [],
     generatedAt: new Date().toISOString()
-  }));
+  })));
 
   const metrics = {
     whatsappMessagesSent: { inc: jest.fn() },
     getMetrics: jest.fn(async () => 'ok')
   };
 
-  app.use('/api', buildStatisticsRouter({ db, buildStatistics, metrics }));
+  app.use('/api', buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService }));
 
   app.use((error, req, res, next) => {
     res.status(error?.statusCode || 500).json({
@@ -53,13 +58,130 @@ function createApp() {
   return { app, db, buildStatistics, metrics };
 }
 
+describe('GET /api/statistics-preview', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    mockSendStatistics.mockReset().mockResolvedValue({ status: 1 });
+  });
+
+  it('validates groupId presence', async () => {
+    const { app } = createApp();
+    const res = await request(app)
+      .get('/api/statistics-preview')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('必须提供 groupId');
+  });
+
+  it('prefers live-or-cache group members when WhatsApp service is available', async () => {
+    const liveSnapshot = {
+      groupId: 'g@g.us',
+      groupName: '晨祷群',
+      syncedAt: '2026-03-14T08:00:00.000Z',
+      members: [{ jid: 'alice@s.whatsapp.net' }]
+    };
+    const getWhatsAppService = jest.fn(async () => ({
+      getGroupMembers: jest.fn(async () => liveSnapshot)
+    }));
+    const statisticsResult = {
+      text: '📊 *读经提醒*\n\n@alice 今日未读',
+      summary: { totalUsers: 2, remindableUsers: 1, mentionableUsers: 1, textOnlyUsers: 0 },
+      breakdown: [{ days: 1, count: 1, mentionableCount: 1, textOnlyCount: 0, names: ['alice'], labels: ['@alice'] }],
+      reminderUsers: [{ userId: 1, name: 'alice', mentionJid: 'alice@s.whatsapp.net', textLabel: '@alice', canMention: true }],
+      mentionableUsers: [{ userId: 1, name: 'alice', mentionJid: 'alice@s.whatsapp.net', textLabel: '@alice', canMention: true }],
+      textOnlyUsers: [],
+      generatedAt: '2026-03-14T08:01:00.000Z'
+    };
+    const { app, buildStatistics, db } = createApp({
+      getWhatsAppService,
+      buildStatisticsImpl: () => statisticsResult
+    });
+
+    const res = await request(app)
+      .get('/api/statistics-preview')
+      .query({ groupId: 'g@g.us' })
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(getWhatsAppService).toHaveBeenCalled();
+    expect(db.getGroupMemberSnapshot).not.toHaveBeenCalled();
+    expect(buildStatistics).toHaveBeenCalledWith(
+      expect.any(Array),
+      { groupMembers: liveSnapshot.members }
+    );
+    expect(res.body).toMatchObject({
+      groupId: 'g@g.us',
+      source: 'live-or-cache',
+      snapshot: {
+        groupId: 'g@g.us',
+        groupName: '晨祷群',
+        syncedAt: '2026-03-14T08:00:00.000Z',
+        memberCount: 1
+      },
+      text: statisticsResult.text,
+      summary: statisticsResult.summary,
+      mentionableUsers: statisticsResult.mentionableUsers,
+      textOnlyUsers: statisticsResult.textOnlyUsers
+    });
+  });
+
+  it('falls back to snapshot members when live service is unavailable', async () => {
+    const snapshot = {
+      groupId: 'g@g.us',
+      subject: '晚祷群',
+      syncedAt: '2026-03-13T20:00:00.000Z',
+      members: [{ jid: 'bob@s.whatsapp.net' }]
+    };
+    const getWhatsAppService = jest.fn(async () => ({
+      getGroupMembers: jest.fn(async () => {
+        throw new Error('service unavailable');
+      })
+    }));
+    const { app, buildStatistics, db } = createApp({
+      getWhatsAppService,
+      dbOverrides: {
+        getGroupMemberSnapshot: jest.fn(async () => snapshot)
+      },
+      buildStatisticsImpl: () => ({
+        text: '📊 *读经提醒*\n\n@bob 2日未读',
+        summary: { totalUsers: 2, remindableUsers: 1, mentionableUsers: 0, textOnlyUsers: 1 },
+        breakdown: [{ days: 2, count: 1, mentionableCount: 0, textOnlyCount: 1, names: ['bob'], labels: ['@bob'] }],
+        reminderUsers: [{ userId: 2, name: 'bob', mentionJid: null, textLabel: '@bob', canMention: false }],
+        mentionableUsers: [],
+        textOnlyUsers: [{ userId: 2, name: 'bob', mentionJid: null, textLabel: '@bob', canMention: false }],
+        generatedAt: '2026-03-14T08:02:00.000Z'
+      })
+    });
+
+    const res = await request(app)
+      .get('/api/statistics-preview')
+      .query({ groupId: 'g@g.us' })
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(db.getGroupMemberSnapshot).toHaveBeenCalledWith('g@g.us');
+    expect(buildStatistics).toHaveBeenCalledWith(
+      expect.any(Array),
+      { groupMembers: snapshot.members }
+    );
+    expect(res.body.source).toBe('snapshot');
+    expect(res.body.snapshot.groupName).toBe('晚祷群');
+    expect(res.body.textOnlyUsers).toEqual([
+      { userId: 2, name: 'bob', mentionJid: null, textLabel: '@bob', canMention: false }
+    ]);
+  });
+});
+
 describe('POST /api/statistics-to-channel', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
     process.env.ADMIN_SECRET = 'Admin@Secret456!';
     process.env.APP_PASSWORD = 'Admin@Pass123!';
 
-    mockSendText.mockReset().mockResolvedValue({ status: 1 });
+    mockSendStatistics.mockReset().mockResolvedValue({ status: 1 });
   });
 
   it('requires auth header', async () => {
@@ -82,36 +204,45 @@ describe('POST /api/statistics-to-channel', () => {
     expect(res.body.error).toBe('必须提供 groupId');
   });
 
-  it('allows assistant JWT tokens and sends custom stats', async () => {
-    const { app } = createApp();
+  it('allows assistant JWT tokens and delegates custom stats', async () => {
+    const { app, metrics } = createApp();
     const res = await request(app)
       .post('/api/statistics-to-channel')
       .set('Authorization', `Bearer ${createToken('assistant')}`)
       .send({ groupId: 'g@g.us', customStats: 'test custom stats' });
 
     expect(res.status).toBe(200);
-    expect(mockSendText).toHaveBeenCalledWith('g@g.us', 'test custom stats');
+    expect(mockSendStatistics).toHaveBeenCalledWith({
+      groupId: 'g@g.us',
+      customStats: 'test custom stats'
+    });
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'success' });
   });
 
-  it('builds and sends statistics when customStats is missing', async () => {
-    const { app, buildStatistics } = createApp();
+  it('delegates default stats sending to messaging helper when customStats is missing', async () => {
+    const { app, db, buildStatistics, metrics } = createApp();
     const res = await request(app)
       .post('/api/statistics-to-channel')
       .set('Authorization', `Bearer ${createToken('admin')}`)
       .send({ groupId: 'g@g.us' });
 
     expect(res.status).toBe(200);
-    expect(buildStatistics).toHaveBeenCalled();
-    expect(mockSendText).toHaveBeenCalledWith('g@g.us', '统计内容');
+    expect(mockSendStatistics).toHaveBeenCalledWith({
+      groupId: 'g@g.us',
+      customStats: ''
+    });
+    expect(db.getUsers).not.toHaveBeenCalled();
+    expect(buildStatistics).not.toHaveBeenCalled();
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'success' });
   });
 
   it('returns 503 for WHATSAPP_NOT_READY_FOR_SEND errors', async () => {
     const error = new Error('发送前连接不可用');
     error.code = 'WHATSAPP_NOT_READY_FOR_SEND';
     error.phase = 'connect';
-    mockSendText.mockRejectedValueOnce(error);
+    mockSendStatistics.mockRejectedValueOnce(error);
 
-    const { app } = createApp();
+    const { app, metrics } = createApp();
     const res = await request(app)
       .post('/api/statistics-to-channel')
       .set('Authorization', `Bearer ${createToken('admin')}`)
@@ -120,5 +251,6 @@ describe('POST /api/statistics-to-channel', () => {
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('发送前连接不可用');
     expect(res.body.phase).toBe('connect');
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'failure' });
   });
 });

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
+import { resolvePreferredGroupMemberSnapshot } from '../services/whatsapp/group-members.js';
 
-export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
+export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService } = {}) {
     const { whatsappMessagesSent, getMetrics } = metrics;
     const router = Router();
 
@@ -18,6 +19,49 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
             });
         } catch {
             res.status(500).json({ error: '获取统计信息失败' });
+        }
+    });
+
+    router.get('/statistics-preview', requireAssistantAuth, async (req, res) => {
+        try {
+            const groupId = typeof req.query?.groupId === 'string' ? req.query.groupId.trim() : '';
+            if (!groupId) {
+                return res.status(400).json({ error: '必须提供 groupId' });
+            }
+
+            const users = await db.getUsers();
+            const { snapshot, source, groupMembers } = await resolvePreferredGroupMemberSnapshot({
+                groupId,
+                db,
+                getWhatsAppService
+            });
+            const statistics = buildStatistics(users, { groupMembers });
+
+            res.json({
+                groupId,
+                source,
+                snapshot: snapshot ? {
+                    groupId: snapshot.groupId || groupId,
+                    groupName: snapshot.groupName || snapshot.subject || '',
+                    syncedAt: snapshot.syncedAt || null,
+                    memberCount: Array.isArray(snapshot.members) ? snapshot.members.length : 0
+                } : {
+                    groupId,
+                    groupName: '',
+                    syncedAt: null,
+                    memberCount: 0
+                },
+                statistics: statistics.text,
+                text: statistics.text,
+                summary: statistics.summary,
+                breakdown: statistics.breakdown,
+                reminderUsers: statistics.reminderUsers,
+                mentionableUsers: statistics.mentionableUsers,
+                textOnlyUsers: statistics.textOnlyUsers,
+                generatedAt: statistics.generatedAt
+            });
+        } catch {
+            res.status(500).json({ error: '获取统计预览失败' });
         }
     });
 
@@ -39,12 +83,8 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics }) {
             const { groupId, customStats } = req.body;
             if (!groupId) return res.status(400).json({ error: '必须提供 groupId' });
 
-            const { sendText } = await import('../../api/_lib/message-sender.js');
-            const statsText = (typeof customStats === 'string' && customStats.trim())
-                ? customStats
-                : buildStatistics(await db.getUsers()).text;
-
-            await sendText(groupId, statsText);
+            const { sendStatistics } = await import('../services/whatsapp/messaging.js');
+            await sendStatistics({ groupId, customStats: typeof customStats === 'string' ? customStats : '' });
             whatsappMessagesSent.inc({ result: 'success' });
             res.json({ success: true, message: `统计报告已成功发送到群组 ${groupId}。请在 WhatsApp 中查看。` });
         } catch (error) {

@@ -165,6 +165,17 @@ export const apiService = {
     return await api.post('/statistics-to-channel', { customStats: stats, groupId: finalGroupId });
   },
 
+  // 获取群组维度统计预览
+  async getStatisticsPreview(groupId) {
+    const normalizedGroupId = String(groupId || '').trim()
+    if (!normalizedGroupId) {
+      throw new Error('groupId 不能为空')
+    }
+    return await api.get('/statistics-preview', {
+      params: { groupId: normalizedGroupId }
+    })
+  },
+
   // 获取统计
   async getStatistics() {
     return await api.get('/statistics');

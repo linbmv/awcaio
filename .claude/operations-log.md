@@ -218,6 +218,21 @@
 
 ### 5. 本地验证结果
 - `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/checkin-detector.test.js` ✅ 通过（23/23）
+
+## 编码前检查 - devotional-footnote-book-title
+时间：2026-03-14 10:30:39 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-devotional-footnote-book-title.md`
+- 本轮任务目标：把 fix 分支已完成的“圣徒脚标书名自动加《》”修复补回 `feature/multi-group-ops-foundation`，并清理重复测试块。
+- 当前可复用组件：
+  - `backend/local-db.js`：已有 `resolveDevotionalFootnoteTemplate()`、`resolveDevotionalHonorific()`、`renderDevotionalFootnote()`、`appendDevotionalFootnote()` 组成完整发送态脚标渲染链。
+  - `tests/backend/db/local-db.test.js`：已有 `forSend=true` / 非 `forSend` 的圣徒日历仓储回归测试基线。
+  - `tests/backend/whatsapp/tasks.test.js`：已有 `db.getSaintCalendar(..., { forSend: true })` 调用契约断言。
+  - `tests/backend/scheduler/message-scheduler.test.js`：已有调度链路回归，证明发送层依赖仓储层渲染结果。
+- 将遵循命名约定：继续使用 `normalize*` / `resolve*` / `render*` / `build*` 风格，不新增无意义抽象。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/local-db.js`、`tests/backend/db/local-db.test.js`、`tests/backend/whatsapp/tasks.test.js`、`tests/backend/scheduler/message-scheduler.test.js`，仓内脚标渲染能力已存在，本轮仅把书名号规范化收口到模板渲染层并整理重复测试。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Grep/Bash` 完成等效检索与留痕。
 - `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/whatsapp/auto-checkin-service.test.js` ✅ 通过（5/5）
 - `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js` ✅ 通过（17/17）
 - `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/local-db.test.js` ✅ 通过（13/13）
@@ -226,6 +241,34 @@
   - proxy 代打卡不自动升级；
   - 自动升级后补写共享 `userMap`，后续消息同批次直接命中；
   - 批量自动打卡链路在自动升级后刷新 WhatsApp 内存映射。
+
+## 编码后声明 - devotional-footnote-book-title
+时间：2026-03-14 10:52:17 +0800
+
+### 1. 复用了以下既有组件
+- `backend/local-db.js`：继续沿用 `resolveDevotionalFootnoteTemplate()`、`resolveDevotionalHonorific()`、`appendDevotionalFootnote()`，仅在 `renderDevotionalFootnote()` 前增加书名号归一化 helper。
+- `tests/backend/db/local-db.test.js`：继续使用现有 `DATA_DIR` 隔离模式与圣徒日历回归测试结构，没有新增独立测试文件。
+- `tests/backend/whatsapp/tasks.test.js` / `tests/backend/scheduler/message-scheduler.test.js`：继续作为发送链路仍依赖 `forSend: true` 仓储输出的契约旁证。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增 helper 命名为 `normalizeDevotionalBookTitleForFootnote`，与现有 `resolve*` / `render*` / `build*` 风格一致。
+- 代码风格：保持 ESM、2 空格缩进、简体中文测试描述、最小化改动。
+- 文件组织：实现收口在 `backend/local-db.js`，回归收口在 `tests/backend/db/local-db.test.js`，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- fix 分支 `a3719df`：本次在 `feature/multi-group-ops-foundation` 补回相同书名号修复，并保持测试断言一致。
+- `backend/local-db.js` 原逻辑：此前 `{书名}` 直接使用原始字符串；本次改为先去除已有书名号再统一渲染为 `《书名》`。
+- `tests/backend/db/local-db.test.js` 原逻辑：此前只验证脚标存在且测试块重复；本次改为同时验证 `倪柝声弟兄的《圣徒日历》`，并删除重复块。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/local-db.js`、`tests/backend/db/local-db.test.js`、`tests/backend/whatsapp/tasks.test.js`、`tests/backend/scheduler/message-scheduler.test.js`。
+- 确认仓内已有完整脚标渲染链与发送态契约，本轮仅补 `bookName` 规范化和测试去重，没有新增平行渲染逻辑。
+
+### 5. 本地验证结果
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/local-db.test.js` ✅ 通过（13/13）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/scheduler/message-scheduler.test.js` ✅ 通过（11/11）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/whatsapp/tasks.test.js` ✅ 通过（3/3）
+- `git worktree list --porcelain` ✅ 复核完成，仅保留主工作树，`.claude/worktrees/` 已清理。
 
 ## 编码前检查 - business-day-batch-state
 
@@ -594,3 +637,219 @@
    - 仓储持久化：`tests/backend/db/local-db.test.js`
    - 前端服务层：`frontend/src/services/api.test.js`
 7. 风险与边界：日期格式兼容（`YYYY-MM-DD`、`M-D`、`M月D日`）、重复日期去重、`bookKey` 白名单校验、运行时配置覆盖静态配置的优先级。
+
+## 编码前检查 - multi-group-reminder-contact-rules
+时间：2026-03-14 15:25:40 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-multi-group-reminder-contact-rules.md`
+- 本轮任务目标：把用户已确认的“联系人主档维护、读经用户审核、文本 `@姓名` 与真实 mention 分流、后续 JID/手机号补齐升级”正式写成规则文档，并为后续多群组提醒实现提供统一口径。
+- 当前可复用组件：
+  - `api/_lib/user-mapping.js`：已有 `normalizeJid()` / `normalizePhoneForMapping()` / `buildUserLookupMap()`，可作为唯一标识规则依据。
+  - `api/whatsapp-enhanced.js`：已有 `buildNamesAndMentionsForUsers()`，可作为“只对当前群成员做真实 mention”的现状依据。
+  - `backend/local-db.js`：已有 `createOrPromoteDevotionalUser()` / `markUserAsDevotional()`，可作为读经用户审核与绑定升级的数据模型依据。
+  - `backend/domain/reporting/statistics-service.js`：已有当前统计口径实现，可作为新规则文档中“后续必须改造的提醒输入集”对照基线。
+  - `.claude/00-核心保护说明.md` / `.claude/02-bc-分流提交规则.md`：可复用其规则文档结构与编号写法。
+- 将遵循命名约定：规则文档继续放 `.claude/`，命名采用 `03-多群组提醒与联系人维护规则.md`，上下文摘要沿用 `context-summary-*` 风格。
+- 将遵循代码风格：简体中文、分节清晰、最小化改动、引用可追溯，不顺手改代码实现。
+- 确认不重复造轮子，证明：已检查 `api/_lib/user-mapping.js`、`api/whatsapp-enhanced.js`、`backend/local-db.js`、`backend/domain/reporting/statistics-service.js`、`.claude/00-核心保护说明.md`、`.claude/02-bc-分流提交规则.md`，当前仓内缺少一份把联系人主档、读经用户审核、文本 `@姓名`、真实 mention 与后续身份升级统一收口的规则文档，因此本轮只补文档与留痕，不新增平行实现。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Bash/Glob` 完成等效检索与留痕。
+
+## 编码后声明 - multi-group-reminder-contact-rules
+时间：2026-03-14 15:25:40 +0800
+
+### 1. 复用了以下既有组件
+- `api/_lib/user-mapping.js`：复用了 JID / 手机号规范化与用户映射规则，明确 `whatsapp_contact_id` 是真实 mention 主标识，手机号只是辅助唯一键。
+- `api/whatsapp-enhanced.js`：复用了 `buildNamesAndMentionsForUsers()` 的现状约束，明确真实 mention 必须受“当前群成员 roster”过滤。
+- `backend/local-db.js`：复用了 `createOrPromoteDevotionalUser()`、`markUserAsDevotional()` 的现有模型，明确读经用户身份与 JID/手机号绑定应围绕仓储层统一维护。
+- `backend/domain/reporting/statistics-service.js`：复用了当前统计基线，文档中明确后续自动提醒必须先过滤已审核读经用户，再决定真实 mention 或文本 `@姓名`。
+- `.claude/00-核心保护说明.md` / `.claude/02-bc-分流提交规则.md`：复用了既有规则文档的编号、标题与说明风格。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增规则文档命名为 `.claude/03-多群组提醒与联系人维护规则.md`，与现有 `00/01/02` 规则文件保持连续。
+- 代码风格：全程使用简体中文、分节标题、证据可追溯写法，未写入与当前任务无关的实现细节。
+- 文件组织：研究材料放 `.claude/context-summary-multi-group-reminder-contact-rules.md`，正式规则落 `.claude/03-多群组提醒与联系人维护规则.md`，留痕追加到 `operations-log.md` 与 `verification-report.md`。
+
+### 3. 对比了以下相似实现
+- `api/whatsapp-enhanced.js:746-790`：当前实现已经只对当前群成员做真实 mention，但仍保留名字回退；本次规则文档把后续目标收紧为“明确 JID + 当前群成员存在”。
+- `backend/local-db.js:2055-2118`：现有仓储已支持手工标记与自动升级；本次文档进一步明确这些能力应服务于管理员审核后的读经用户集合，而不是把普通群成员直接视为读经用户。
+- `backend/domain/reporting/statistics-service.js:3-66`：当前统计仍按全量 `users` 聚合；本次文档明确未来提醒口径必须先过滤已审核读经用户，再分流为真实 mention 或文本 `@姓名`。
+
+### 4. 未重复造轮子的证明
+- 已检查 `api/_lib/user-mapping.js`、`api/whatsapp-enhanced.js`、`backend/local-db.js`、`backend/domain/reporting/statistics-service.js`、`.claude/00-核心保护说明.md`、`.claude/02-bc-分流提交规则.md`。
+- 确认仓内此前已有 JID/手机号规则、群成员过滤、读经用户仓储模型与规则文档模板，但缺少一份把“联系人主档维护 + 读经用户审核 + 文本 `@姓名` + 真实 mention + 后续 JID/手机号升级”统一收口的正式规则，因此本轮新增的是缺失文档，而不是重复实现。
+
+### 5. 本地验证结果
+- 已执行：逐项对照 `api/_lib/user-mapping.js`、`api/whatsapp-enhanced.js`、`backend/local-db.js`、`backend/domain/reporting/statistics-service.js` 的现有实现，确认规则文档中的主标识、真实 mention 条件、读经用户边界与当前代码证据一致。
+- 已执行：通读 `.claude/03-多群组提醒与联系人维护规则.md`，确认已覆盖用户明确确认的四项口径：
+  1. 管理员维护联系人主档（姓名 / JID / 电话号码 / 群组）；
+  2. 管理员审核读经用户（程序检测 + 手动标识）；
+  3. 群外已审核读经用户允许文本 `@姓名`，但不做真实 mention；
+  4. 后续检测到明确 JID / 电话号码后，支持方便维护、更新与升级绑定。
+- 结果：本轮为规则文档与留痕任务，未改动运行时代码与测试文件，因此未执行自动化测试；已完成代码证据核对与文档一致性自检。
+
+## 编码前检查 - devotional-reminder-mentions
+时间：2026-03-14 15:40:31 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-devotional-reminder-mentions.md`
+- 本轮任务目标：把统计提醒口径收口到“只提醒已审核读经用户”，并实现“明确 JID + 当前群成员 => 真实 mention；否则保留文本 `@姓名`”的发送分流。
+- 当前可复用组件：
+  - `backend/domain/reporting/statistics-service.js`：已有 `buildStatistics()` 的分桶与 summary / breakdown 输出结构。
+  - `api/whatsapp-enhanced.js`：已有 `generateAndSendStatistic()`、`sendMessage()` 与 `buildNamesAndMentionsForUsers()`，可复用群成员过滤真实 mention 的思路。
+  - `backend/routes/statistics.js`：已有 `/statistics-to-channel` 路由、RBAC 与错误映射。
+  - `backend/services/whatsapp/messaging.js`：已有 `sendStatistics()` 统一统计发送入口。
+  - `api/_lib/user-mapping.js`：已有 `normalizeJid()`，可复用到提醒用户 JID 归一化。
+  - `tests/backend/api/statistics-to-channel.int.test.js`、`tests/backend/whatsapp/messaging.test.js`、`tests/backend/whatsapp/send-text.test.js`：现有统计路由 / 发送 helper / mention 处理测试基线。
+- 将遵循命名约定：继续使用 `build*` / `render*` / `resolve*` / `is*` 风格，不新增多余 service 或抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/domain/reporting/statistics-service.js`、`backend/routes/statistics.js`、`backend/services/whatsapp/messaging.js`、`api/whatsapp-enhanced.js`、`api/_lib/message-sender.js`、`api/_lib/user-mapping.js` 以及对应后端测试，确认当前仓内已有统计聚合、统一发送入口、群成员过滤 mention 思路与测试基线；本轮只把读经提醒规则收口进既有链路，不新造第二套提醒服务。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Grep/Glob/Bash` 完成等效检索与留痕。
+
+## 编码后声明 - devotional-reminder-mentions
+时间：2026-03-14 18:07:21 +0800
+
+### 1. 复用了以下既有组件
+- `backend/domain/reporting/statistics-service.js`：继续沿用既有 `buildStatistics()` summary / breakdown 结构，只把提醒输入集收口为读经用户并补 mention 分流字段。
+- `backend/routes/statistics.js`：继续复用原 `/statistics-to-channel` RBAC、错误映射与指标上报，仅把默认发送出口切换到 `sendStatistics()`。
+- `backend/services/whatsapp/messaging.js`：继续作为统计发送统一入口，没有在路由层重建第二条 WhatsApp 发送链。
+- `api/whatsapp-enhanced.js`：继续复用 `generateAndSendStatistic()` 与 `sendMessage(..., mentionedJids)`，把真实 mention 控制收口到增强服务。
+- `api/_lib/user-mapping.js`：继续复用 `normalizeJid()`，确保提醒名单与群成员 roster 使用同一 JID 规范化规则。
+- `tests/backend/whatsapp/messaging.test.js` / `tests/backend/whatsapp/send-text.test.js`：继续作为“默认统计走 helper”与“`sendText()` 会解析 @mention”两类行为旁证。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `build*` / `render*` / `resolve*` / `is*` 风格；新增测试文件命名为 `statistics-service.test.js`，与现有 Jest 结构一致。
+- 代码风格：保持 ESM、2 空格缩进、简体中文测试描述、最小化改动。
+- 文件组织：统计领域逻辑收口在 `backend/domain/reporting/statistics-service.js`，发送入口收口在既有 `statistics.js` / `messaging.js` / `whatsapp-enhanced.js`，测试落在 `tests/backend/domain/reporting/` 与既有 API 测试文件。
+
+### 3. 对比了以下相似实现
+- `api/_lib/message-sender.js`：旧链路经 `sendText()` 发送时会再次解析文本 `@xxx`；本次把默认统计发送改走 `sendStatistics()` + `generateAndSendStatistic()`，避免把文本 `@姓名` 误升级为真实 mention。
+- `backend/routes/statistics.js` 原逻辑：此前在路由层直接 `buildStatistics(await db.getUsers()).text` 后调用 `sendText()`；本次改为只透传 `groupId/customStats` 给统一 messaging helper。
+- `api/whatsapp-enhanced.js` 原 `generateAndSendStatistic()`：此前发送的是活跃度统计文案；本次切换为基于读经用户与群成员 roster 的提醒文案与 mention 列表。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/domain/reporting/statistics-service.js`、`backend/routes/statistics.js`、`backend/services/whatsapp/messaging.js`、`api/whatsapp-enhanced.js`、`api/_lib/message-sender.js`、`tests/backend/api/statistics-to-channel.int.test.js`、`tests/backend/whatsapp/messaging.test.js`、`tests/backend/whatsapp/send-text.test.js`。
+- 确认仓内已有统计聚合、统一发送 helper、真实 mention 发送出口与测试基线；本轮仅把业务规则收口到现有链路，没有新增并行提醒服务。
+
+### 5. 本地验证结果
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/domain/reporting/statistics-service.test.js` ✅ 通过（4/4）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/statistics-to-channel.int.test.js` ✅ 通过（5/5）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/whatsapp/messaging.test.js` ✅ 通过（7/7）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/whatsapp/send-text.test.js` ✅ 通过（5/5）
+- 关键新增覆盖：
+  - 只提醒已审核读经用户，兼容旧用户 `isDevotionalUser` 缺省语义；
+  - 群内成员走真实 mention，群外或无 JID 用户保留文本 `@姓名` / 回退标识；
+  - `/statistics-to-channel` 默认发送不再直接构建文本并调用 `sendText()`；
+  - `sendText()` 仍保留 `@mention` 解析行为，作为本轮收口默认链路的行为证据。
+
+## 编码前检查 - statistics-preview-workbench
+时间：2026-03-14 20:49:09 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-statistics-preview-workbench.md`
+- 本轮任务目标：把群组维度统计预览补齐到后端 `/statistics-preview` 与前端 report 抽屉，并确保预览口径与真实发送链路一致。
+- 当前可复用组件：
+  - `backend/domain/reporting/statistics-service.js`：已有 `buildStatistics(users, { groupMembers })`，可直接产出 `text / summary / breakdown / mentionableUsers / textOnlyUsers`。
+  - `backend/routes/statistics.js`：已有 `/statistics` 与 `/statistics-to-channel` 路由结构，可平滑增加 preview 路由。
+  - `server.js`：已有统计路由依赖注入入口，可注入 `initWhatsAppService`。
+  - `frontend/src/stores/report-ops-store.js`：已有 `bumpRequestVersion()` / `setGroupDetail()`，可直接承载新增 `statisticsPreview` 详情字段。
+  - `frontend/src/components/ReportSummaryPanel.vue`：已有 `ops.loadGroupDetail(groupId)` 抽屉加载入口，无需新增页面编排。
+  - `tests/backend/api/statistics-to-channel.int.test.js`、`frontend/src/composables/use-report-operations.test.js`：已有后端路由与前端 composable 测试基线。
+- 将遵循命名约定：继续使用 `build* / resolve* / get* / load*` 风格，不新增多余 store 或服务层。
+- 将遵循代码风格：ESM、Vue `<script setup>`、2 空格缩进、简体中文提示、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/domain/reporting/statistics-service.js`、`backend/routes/statistics.js`、`server.js`、`frontend/src/stores/report-ops-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/services/api.js`，确认统计聚合、依赖注入、抽屉链路和状态管理均已存在，本轮只做口径对齐与展示补齐。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Grep/Glob/Bash/TodoWrite` 完成等效检索、实现与留痕。
+
+## 编码后声明 - statistics-preview-workbench
+时间：2026-03-14 20:49:09 +0800
+
+### 1. 复用了以下既有组件
+- `backend/domain/reporting/statistics-service.js`：继续复用 `buildStatistics()` 作为预览唯一统计口径，没有在 preview 路由或前端重复组装 mention 分桶。
+- `backend/routes/statistics.js`：复用既有统计路由与 RBAC 风格，仅新增 `/statistics-preview` 和成员来源解析函数。
+- `server.js`：复用统计路由依赖注入入口，把 `initWhatsAppService` 传给 `buildStatisticsRouter()`，而不是在路由文件里硬编码服务实例。
+- `frontend/src/stores/report-ops-store.js`：继续用 `detailByGroupId` 与 request version 机制保存 `statisticsPreview`，未新建第二套详情状态。
+- `frontend/src/components/ReportSummaryPanel.vue`：继续复用现有 `ops.loadGroupDetail(groupId)` 入口，让打开抽屉、刷新详情和审核后回刷自动带上 preview。
+- `frontend/src/services/api.js`：继续作为前端 API 封装层新增 `getStatisticsPreview(groupId)`。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增后端辅助函数命名为 `resolveGroupMembersForPreview()`；前端 composable 命名为 `loadStatisticsPreview()`；抽屉派生状态命名为 `statisticsPreview` / `previewBreakdown`，与现有 `load*` / `detail*` 风格一致。
+- 代码风格：保持 ESM、Vue 组合式 API、2 空格缩进、简体中文展示文案，改动集中在统计路由、前端 API/composable、抽屉组件与对应测试。
+- 文件组织：后端实现落在 `backend/routes/statistics.js` / `server.js`，前端实现落在 `frontend/src/services/api.js` / `frontend/src/composables/use-report-operations.js` / `frontend/src/components/report/ReportGroupDetailDrawer.vue`，验证集中在既有测试文件。
+
+### 3. 对比了以下相似实现
+- `backend/domain/reporting/statistics-service.js:123-162`：领域层已统一返回 `text / summary / breakdown / mentionableUsers / textOnlyUsers`；本次 preview 接口直接透传该结构，而不是在路由层重新定义响应模型。
+- `frontend/src/stores/report-ops-store.js:66-87`：现有 request version 机制已解决切群覆盖问题；本次把 `statisticsPreview` 合并进同一个 detail 对象，沿用相同保护。
+- `frontend/src/components/ReportSummaryPanel.vue:230-230,291-291`：抽屉打开与当前群刷新本来就依赖 `ops.loadGroupDetail(groupId)`；本次通过扩展该方法的并发请求，把 preview 自然接入既有工作台流程。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/domain/reporting/statistics-service.js`、`backend/routes/statistics.js`、`server.js`、`frontend/src/stores/report-ops-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/services/api.js`、`frontend/src/composables/use-report-operations.js`、`tests/backend/api/statistics-to-channel.int.test.js`、`frontend/src/composables/use-report-operations.test.js`。
+- 确认仓内已具备统计聚合、WhatsApp service 注入、抽屉详情链路与测试基线；本轮只补“群组维度预览 + 管理页展示 + 回归测试”，没有新增平行统计系统或新页面。
+
+### 5. 本地验证结果
+- `node --experimental-vm-modules "C:/Users/LinHome/Documents/Github/awcaio/node_modules/jest/bin/jest.js" --runInBand --config "C:/Users/LinHome/Documents/Github/awcaio/jest.config.js" tests/backend/api/statistics-to-channel.int.test.js` ✅ 通过（8/8）
+- `node "C:/Users/LinHome/Documents/Github/awcaio/frontend/node_modules/vitest/vitest.mjs" run "C:/Users/LinHome/Documents/Github/awcaio/frontend/src/composables/use-report-operations.test.js"` ✅ 通过（3/3）
+- `node "C:/Users/LinHome/Documents/Github/awcaio/frontend/node_modules/vite/bin/vite.js" build` ✅ 通过
+- 额外修复：前端 Vitest 初次失败是 `vi.mock()` 工厂引用顶层变量导致 hoist 初始化错误；已改为 `vi.hoisted()` 固定 mock 实例后恢复通过。
+- 验证命令备注：后端 Jest 必须按项目既有 ESM 方式带 `--experimental-vm-modules` 运行；此前直接省略该参数的失败属于命令使用错误，不是业务实现缺陷。
+
+## 提交前补充修正 - statistics-preview-workbench
+时间：2026-03-14 21:39:18 +0800
+
+### 1. 本轮补充修正
+- `frontend/src/composables/use-report-operations.js`
+  - 将统计预览改为详情加载的弱依赖：`loadStatisticsPreview(groupId)` 失败时不再中断 `messages / records / autoRecords` 主详情加载，而是回写 `statisticsPreview: null` 与 `statisticsPreviewError`。
+- `frontend/src/components/report/ReportGroupDetailDrawer.vue`
+  - 新增 `statisticsPreviewError` 展示分支；当预览接口失败时，抽屉仍保留主详情，仅在预览区显示错误提示。
+  - 删除未使用的 `users` prop。
+- `frontend/src/components/ReportSummaryPanel.vue`
+  - 删除传给抽屉的无用 `:users="users"`，清理 IDE hint。
+- `frontend/src/composables/use-report-operations.test.js`
+  - 将 preview 失败用例改为断言“主详情保留 + `statisticsPreviewError` 写入”，与最新降级策略保持一致。
+- `server.js`
+  - 删除未使用导入 `requireAuthBearer`。
+  - 删除未使用 metrics 导入 `businessUserGauge`、`cronJobCounter`。
+  - 将 SPA 回退路由未使用参数改为 `_req`。
+
+### 2. 本轮补充验证
+- `npm run test:backend -- tests/backend/api/statistics-to-channel.int.test.js` ✅ 通过（8/8）
+- `npm --prefix frontend run test -- src/composables/use-report-operations.test.js` ✅ 通过（3/3）
+- `npm --prefix frontend run build` ✅ 通过
+
+### 3. 额外备注
+- 后端 Jest 运行时出现 `jest-haste-map` 对 `.claude/worktrees/*` 的同名 `package.json` 冲突警告，但定向测试仍已正常通过；这属于当前仓内临时 worktree 噪音，不影响本轮功能结论。
+
+## 复用收口补充修正 - statistics-preview-workbench
+时间：2026-03-14 21:57:09 +0800
+
+### 1. 本轮补充目标
+- 消除 `backend/routes/statistics.js` 与 `api/whatsapp-enhanced.js` 中重复的“group members live/cache -> snapshot 回退逻辑”。
+- 继续保持统计预览接口与真实发送链路使用同一成员来源顺序，避免后续再次漂移。
+
+### 2. 额外比对的相似实现
+- `backend/routes/statistics.js`
+  - 原有 `resolveGroupMembersForPreview()` 已包含 `getWhatsAppService().getGroupMembers(..., { allowCache: true }) -> db.getGroupMemberSnapshot(groupId)` 顺序。
+- `api/whatsapp-enhanced.js`
+  - 原 `generateAndSendStatistic()` 内联调用 `this.getGroupMembers(...).catch(() => db.getGroupMemberSnapshot(...))`，与预览路由重复。
+- `api/whatsapp-api.js`
+  - `/groups/:groupId/members` 与 `/groups/:groupId/members/:jid/mark-devotional` 也沿用“在线优先，离线回退 snapshot”的同类口径，证明仓内已有统一成员来源约束。
+
+### 3. 本轮补充修正
+- 新增共享 helper：`backend/services/whatsapp/group-members.js`
+  - 抽取 `resolvePreferredGroupMemberSnapshot({ groupId, db, service, getWhatsAppService })`，统一返回：
+    - `snapshot`
+    - `source`
+    - `groupMembers`
+- `backend/routes/statistics.js`
+  - 删除本地 `resolveGroupMembersForPreview()`，改为直接复用共享 helper。
+- `api/whatsapp-enhanced.js`
+  - `generateAndSendStatistic()` 改为复用共享 helper，而不是继续手写 `getGroupMembers(...).catch(() => db.getGroupMemberSnapshot(...))`。
+- 新增回归测试：`tests/backend/services/whatsapp/group-members.test.js`
+  - 覆盖：
+    - service 实例可用时优先 live-or-cache；
+    - `getWhatsAppService()` 可用但成员读取失败时回退 db snapshot；
+    - 两者都不可用时返回 empty。
+
+### 4. 本轮补充验证
+- `npm run test:backend -- tests/backend/services/whatsapp/group-members.test.js tests/backend/api/statistics-to-channel.int.test.js` ✅ 通过（11/11）
+
+### 5. 结果
+- 统计预览接口与真实发送链路现在共用同一个群成员来源解析 helper。
+- 后续如果要调整 live/cache/snapshot 顺序，只需要改一处即可，避免前后端口径再次分叉。
+

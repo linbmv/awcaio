@@ -13,6 +13,7 @@ import {
   buildUserLookupMap
 } from './_lib/user-mapping.js';
 import { refreshConnectionActivity } from '../backend/services/whatsapp/connection-enhanced.js';
+import { resolvePreferredGroupMemberSnapshot } from '../backend/services/whatsapp/group-members.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -34,6 +35,7 @@ if (isVercel) {
 // 导入统一打卡检测引擎
 const { detectAndSave } = await import('../backend/checkin-detector.js');
 const { default: AutoCheckinService } = await import('../backend/auto-checkin-service.js');
+const { buildStatistics } = await import('../backend/domain/reporting/statistics-service.js');
 
 // 解构导入的函数
 const {
@@ -872,17 +874,17 @@ class EnhancedWhatsAppService {
         console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败，继续使用现有统计数据: ${batchResult.error}`);
       }
 
-      // 2. 生成统计文案并构建mentions
-      const statistic = await this.generateGroupStatistic(groupId);
-      if (!statistic || !statistic.totalMessages) {
-        console.warn(`📊 群组 ${groupId} 暂无统计数据，发送提示消息`);
-        await this.sendMessage(groupId, '📊 暂无统计数据，请稍后再试');
-        return;
-      }
+      // 2. 基于读经用户口径生成提醒文本与 mentions
+      const users = await db.getUsers();
+      const { groupMembers } = await resolvePreferredGroupMemberSnapshot({
+        groupId,
+        db,
+        service: this
+      });
+      const statistics = buildStatistics(users, { groupMembers });
 
-      const { message, mentionedJids } = this.formatStatisticMessageWithMentions(statistic);
-      await this.sendMessage(groupId, message, 3, 60000, mentionedJids);
-      console.log(`✅ 已向 ${groupId} 发送带提及的统计报告(请求人 ${requester || '未知'})`);
+      await this.sendMessage(groupId, statistics.text, 3, 60000, statistics.mentionableUsers.map(user => user.mentionJid));
+      console.log(`✅ 已向 ${groupId} 发送读经提醒(请求人 ${requester || '未知'})`);
 
     } catch (error) {
       console.error('批量分析失败:', error);

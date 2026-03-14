@@ -35,7 +35,6 @@
       :group-id="store.activeGroupId"
       :group-meta="activeGroupMeta"
       :detail-state="store.activeDetail"
-      :users="users"
       :detail-loading="store.activeLoading?.detail || false"
       @close="store.closeGroupDrawer()"
       @refresh="handleRefreshActiveGroup"

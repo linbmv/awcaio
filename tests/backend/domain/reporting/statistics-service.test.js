@@ -1,0 +1,186 @@
+import { buildStatistics } from '../../../../backend/domain/reporting/statistics-service.js';
+
+describe('buildStatistics', () => {
+  test('仅统计已审核读经用户并兼容旧用户字段缺省', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'legacy-user',
+        name: '张三',
+        unreadDays: 2,
+        isRead: false,
+        frozen: false,
+        whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      },
+      {
+        id: 'not-devotional',
+        name: '普通成员',
+        unreadDays: 2,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: false,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      },
+      {
+        id: 'read-user',
+        name: '已读成员',
+        unreadDays: 0,
+        isRead: true,
+        frozen: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'frozen-user',
+        name: '冻结成员',
+        unreadDays: 3,
+        isRead: false,
+        frozen: true,
+        isDevotionalUser: true,
+      },
+    ], {
+      groupMembers: [{ jid: '8613800000000@s.whatsapp.net' }],
+    });
+
+    expect(statistics.summary).toEqual(expect.objectContaining({
+      totalUsers: 4,
+      devotionalUsers: 3,
+      frozenUsers: 1,
+      readUsers: 1,
+      unreadUsers: 1,
+      remindableUsers: 1,
+      mentionableUsers: 1,
+      textOnlyUsers: 0,
+    }));
+    expect(statistics.reminderUsers).toHaveLength(1);
+    expect(statistics.reminderUsers[0]).toEqual(expect.objectContaining({
+      userId: 'legacy-user',
+      name: '张三',
+      days: 2,
+      canMention: true,
+      mentionJid: '8613800000000@s.whatsapp.net',
+      textLabel: '@8613800000000',
+    }));
+    expect(statistics.breakdown[1]).toEqual(expect.objectContaining({
+      days: 2,
+      count: 1,
+      names: ['张三'],
+      labels: ['@8613800000000'],
+      mentionableCount: 1,
+      textOnlyCount: 0,
+    }));
+    expect(statistics.text).toContain('@8613800000000');
+    expect(statistics.text).toContain('2日未读');
+    expect(statistics.text).not.toContain('普通成员');
+  });
+
+  test('群内成员使用真实 mention，群外用户保留文本 @姓名', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'u1',
+        name: '张三',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      },
+      {
+        id: 'u2',
+        name: '马云',
+        unreadDays: 3,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      },
+    ], {
+      groupMembers: [{ jid: '8613800000000@s.whatsapp.net' }],
+    });
+
+    expect(statistics.mentionableUsers).toEqual([
+      expect.objectContaining({
+        userId: 'u1',
+        mentionJid: '8613800000000@s.whatsapp.net',
+        textLabel: '@8613800000000',
+      }),
+    ]);
+    expect(statistics.textOnlyUsers).toEqual([
+      expect.objectContaining({
+        userId: 'u2',
+        mentionJid: null,
+        textLabel: '@马云',
+      }),
+    ]);
+    expect(statistics.text).toContain('📊 *读经提醒*');
+    expect(statistics.text).toContain('@8613800000000');
+    expect(statistics.text).toContain('今日未读');
+    expect(statistics.text).toContain('@马云');
+    expect(statistics.text).toContain('3日未读');
+    expect(statistics.text).not.toContain('泛亚基督徒聚会读经');
+    expect(statistics.text).not.toContain('注：文本 @姓名 表示当前未执行真实 mention。');
+  });
+
+  test('无姓名时回退到 JID 本地部分或手机号', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'u1',
+        unreadDays: 2,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      },
+      {
+        id: 'u2',
+        unreadDays: 4,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_phone: '13800000001',
+      },
+    ]);
+
+    expect(statistics.textOnlyUsers).toEqual([
+      expect.objectContaining({
+        userId: 'u1',
+        name: '8613800000000',
+        textLabel: '@8613800000000',
+      }),
+      expect.objectContaining({
+        userId: 'u2',
+        name: '13800000001',
+        textLabel: '@13800000001',
+      }),
+    ]);
+    expect(statistics.text).toContain('@8613800000000');
+    expect(statistics.text).toContain('@13800000001');
+  });
+
+  test('无提醒对象时返回空提醒文案', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'u1',
+        name: '已读成员',
+        unreadDays: 0,
+        isRead: true,
+        frozen: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'u2',
+        name: '普通成员',
+        unreadDays: 2,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: false,
+      },
+    ]);
+
+    expect(statistics.summary).toEqual(expect.objectContaining({
+      remindableUsers: 0,
+      mentionableUsers: 0,
+      textOnlyUsers: 0,
+    }));
+    expect(statistics.reminderUsers).toEqual([]);
+    expect(statistics.text).toBe('📊 今日暂无需要提醒的读经用户');
+  });
+});

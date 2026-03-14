@@ -39,16 +39,14 @@ import {
     releaseConnection
 } from './backend/services/whatsapp/connection-enhanced.js';
 import { scheduleAuthBackup, scheduleConnectionWarmup } from './backend/services/whatsapp/tasks.js';
-import { requireAdminAuth, requireAssistantAuth, requireAuthBearer } from './backend/middleware/auth.js';
+import { requireAdminAuth, requireAssistantAuth } from './backend/middleware/auth.js';
 import { loginHandler } from './backend/routes/auth-login.js';
 import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
 import {
     getMetrics,
     whatsappConnectionStatus,
     whatsappMessagesSent,
-    whatsappConnectionSuccess,
-    businessUserGauge,
-    cronJobCounter
+    whatsappConnectionSuccess
 } from './backend/observability/metrics/prometheus.js';
 
 import { buildUsersRouter } from './backend/routes/users.js';
@@ -116,7 +114,7 @@ const notificationHandler = await (async () => (await import('./api/notification
 app.use('/api/notification', notificationHandler);
 
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
-app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi }));
+app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
 app.use('/api/contacts', buildContactsRouter({
   db: dbModule,
@@ -162,7 +160,7 @@ if (fs.existsSync(staticPath)) {
 }
 
 // SPA 回退路由
-app.get(/^(?!\/api\/)[^.]*$/, (req, res) => {
+app.get(/^(?!\/api\/)[^.]*$/, (_req, res) => {
     res.sendFile(path.join(__dirname, 'frontend/dist', 'index.html'));
 });
 
