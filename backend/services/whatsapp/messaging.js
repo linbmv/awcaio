@@ -27,6 +27,28 @@ export async function sendStatistics({ groupId, customStats }) {
   }
 }
 
+export async function sendStatisticsBatch({ groupIds, delayMs = 2000 }) {
+  const leaseReason = 'messaging:statistics-batch';
+  const service = await ensureConnected(false, { reason: leaseReason });
+  const results = [];
+
+  try {
+    for (const groupId of groupIds) {
+      try {
+        await service.generateAndSendStatistic(groupId, 'batch-request');
+        results.push({ groupId, success: true });
+      } catch (error) {
+        results.push({ groupId, success: false, error: error.message });
+      }
+      if (delayMs) await sleep(delayMs);
+    }
+  } finally {
+    releaseConnection(leaseReason);
+  }
+
+  return results;
+}
+
 export async function sendReadingPackages({ groups, planContent, calendarContent, delayMs = 2000 }) {
   const leaseReason = 'messaging:reading-packages';
   const service = await ensureConnected(false, { reason: leaseReason });

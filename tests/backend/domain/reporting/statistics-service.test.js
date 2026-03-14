@@ -183,4 +183,56 @@ describe('buildStatistics', () => {
     expect(statistics.reminderUsers).toEqual([]);
     expect(statistics.text).toBe('📊 今日暂无需要提醒的读经用户');
   });
+
+  test('预览与发送文本结构一致性（快照测试）', () => {
+    const users = [
+      { id: 'u1', name: '张三', unreadDays: 1, isRead: false, frozen: false, isDevotionalUser: true, whatsapp_contact_id: '8613800000000@s.whatsapp.net' },
+      { id: 'u2', name: '李四', unreadDays: 1, isRead: false, frozen: false, isDevotionalUser: true, whatsapp_contact_id: '8613900000000@s.whatsapp.net' },
+      { id: 'u3', name: '王五', unreadDays: 3, isRead: false, frozen: false, isDevotionalUser: true },
+    ];
+    const groupMembers = [
+      { jid: '8613800000000@s.whatsapp.net' },
+      { jid: '8613900000000@s.whatsapp.net' },
+    ];
+
+    const result = buildStatistics(users, { groupMembers });
+
+    expect(result.text).toMatchInlineSnapshot(`
+"📊 *读经提醒*
+
+@8613900000000 @8613800000000
+今日未读
+
+@王五
+3日未读"
+`);
+
+    expect(result.mentionableUsers.map(u => ({ id: u.userId, jid: u.mentionJid }))).toMatchInlineSnapshot(`
+[
+  {
+    "id": "u2",
+    "jid": "8613900000000@s.whatsapp.net",
+  },
+  {
+    "id": "u1",
+    "jid": "8613800000000@s.whatsapp.net",
+  },
+]
+`);
+
+    expect(result.textOnlyUsers.map(u => ({ id: u.userId, label: u.textLabel }))).toMatchInlineSnapshot(`
+[
+  {
+    "id": "u3",
+    "label": "@王五",
+  },
+]
+`);
+
+    // 核心一致性保证：同输入两次调用结果完全相同
+    const result2 = buildStatistics(users, { groupMembers });
+    expect(result2.text).toBe(result.text);
+    expect(result2.mentionableUsers).toEqual(result.mentionableUsers);
+    expect(result2.textOnlyUsers).toEqual(result.textOnlyUsers);
+  });
 });

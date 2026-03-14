@@ -94,6 +94,29 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
         }
     });
 
+    router.post('/statistics-to-channels', requireAssistantAuth, async (req, res) => {
+        try {
+            const { groupIds } = req.body;
+            if (!Array.isArray(groupIds) || groupIds.length === 0) {
+                return res.status(400).json({ error: '必须提供非空 groupIds 数组' });
+            }
+
+            const { sendStatisticsBatch } = await import('../services/whatsapp/messaging.js');
+            const results = await sendStatisticsBatch({ groupIds });
+            const successCount = results.filter(r => r.success).length;
+            const failCount = results.length - successCount;
+
+            whatsappMessagesSent.inc({ result: 'success' }, successCount);
+            if (failCount > 0) whatsappMessagesSent.inc({ result: 'failure' }, failCount);
+
+            res.json({ success: failCount === 0, results, summary: { total: results.length, success: successCount, failed: failCount } });
+        } catch (error) {
+            whatsappMessagesSent.inc({ result: 'failure' });
+            const status = error?.code === 'WHATSAPP_NOT_READY_FOR_SEND' ? 503 : 500;
+            res.status(status).json({ error: error.message, phase: error?.phase });
+        }
+    });
+
     router.get('/debug/status', requireAdminAuth, (req, res) => {
         const debugScheduler = global.debugScheduler;
         if (!debugScheduler) return res.status(503).json({ error: '调试器服务未启动' });

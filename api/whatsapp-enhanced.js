@@ -2033,7 +2033,28 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 按需获取聊天记录
+  // 将 Baileys 原始消息格式转为统一结构
+  _normalizeMessages(rawMessages, jid) {
+    return rawMessages
+      .filter(msg => msg?.key?.id)
+      .map(msg => ({
+        id: msg.key.id,
+        from: {
+          id: msg.key.participant || msg.key.remoteJid || jid,
+          name: msg.pushName || '',
+          pushName: msg.pushName || '',
+        },
+        message: msg.message?.conversation
+          || msg.message?.extendedTextMessage?.text
+          || '[媒体消息]',
+        timestamp: msg.messageTimestamp
+          ? parseInt(msg.messageTimestamp) * 1000
+          : Date.now(),
+        chatId: jid,
+      }));
+  }
+
+  // 按需获取聊天记录（双路径：store 优先 → 协议层兜底）
   async fetchMessages(jid, limit = 50, sinceMessageId = null) {
     if (!this.isConnected()) {
       throw new Error('WhatsApp未连接');
@@ -2042,35 +2063,42 @@ class EnhancedWhatsAppService {
     try {
       console.log(`📨 开始获取聊天记录 ${jid}, 限制: ${limit}`);
 
-      const history = await this.sock.fetchMessageHistory(jid, limit, sinceMessageId);
-
-      if (!history || !history.messages) {
-        console.log('⚠️ 未获取到消息历史');
-        return [];
+      // 路径 1：从 store 读取已同步消息
+      if (this.store && typeof this.store.loadMessages === 'function') {
+        try {
+          const storeMessages = await this.store.loadMessages(jid, limit);
+          if (storeMessages && storeMessages.length > 0) {
+            const messagesArray = this._normalizeMessages(storeMessages, jid);
+            console.log(`✅ 从 store 获取 ${messagesArray.length} 条消息`);
+            if (messagesArray.length > 0) {
+              const lastMsg = storeMessages[storeMessages.length - 1];
+              if (lastMsg?.key?.id) {
+                await this.markMessagesAsRead(jid, lastMsg.key.id);
+              }
+              return messagesArray;
+            }
+          }
+        } catch (storeError) {
+          console.warn('⚠️ store 读取消息失败，回退到协议层:', storeError.message);
+        }
       }
 
-      const messagesArray = history.messages.map(msg => ({
-        id: msg.key.id,
-        from: {
-          id: msg.key.participant || msg.key.remoteJid,
-          name: msg.pushName || '',
-          pushName: msg.pushName || ''
-        },
-        message: msg.message?.conversation ||
-                 msg.message?.extendedTextMessage?.text ||
-                 '[媒体消息]',
-        timestamp: msg.messageTimestamp ? parseInt(msg.messageTimestamp) * 1000 : Date.now(),
-        chatId: jid
-      }));
-
-      console.log(`✅ 成功获取 ${messagesArray.length} 条消息`);
-
-      const lastMessage = history.messages[history.messages.length - 1];
-      if (lastMessage && lastMessage.key && lastMessage.key.id) {
-          await this.markMessagesAsRead(jid, lastMessage.key.id);
+      // 路径 2：协议层直接获取
+      if (typeof this.sock.fetchMessageHistory === 'function') {
+        const history = await this.sock.fetchMessageHistory(jid, limit, sinceMessageId);
+        if (history?.messages?.length) {
+          const messagesArray = this._normalizeMessages(history.messages, jid);
+          console.log(`✅ 从协议层获取 ${messagesArray.length} 条消息`);
+          const lastMsg = history.messages[history.messages.length - 1];
+          if (lastMsg?.key?.id) {
+            await this.markMessagesAsRead(jid, lastMsg.key.id);
+          }
+          return messagesArray;
+        }
       }
 
-      return messagesArray;
+      console.log('⚠️ 两种路径均未获取到消息');
+      return [];
     } catch (error) {
       console.error('获取聊天记录失败:', error);
       throw error;

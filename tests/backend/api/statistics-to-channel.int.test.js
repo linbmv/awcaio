@@ -4,9 +4,11 @@ import express from 'express';
 import cors from 'cors';
 
 const mockSendStatistics = jest.fn();
+const mockSendStatisticsBatch = jest.fn();
 
 jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () => ({
-  sendStatistics: mockSendStatistics
+  sendStatistics: mockSendStatistics,
+  sendStatisticsBatch: mockSendStatisticsBatch,
 }));
 
 const { buildStatisticsRouter } = await import('../../../backend/routes/statistics.js');
@@ -252,5 +254,75 @@ describe('POST /api/statistics-to-channel', () => {
     expect(res.body.error).toBe('发送前连接不可用');
     expect(res.body.phase).toBe('connect');
     expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'failure' });
+  });
+});
+
+describe('POST /api/statistics-to-channels (批量发送)', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    mockSendStatisticsBatch.mockReset();
+  });
+
+  it('空 groupIds 返回 400', async () => {
+    const { app } = createApp();
+    const res = await request(app)
+      .post('/api/statistics-to-channels')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ groupIds: [] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('必须提供非空 groupIds 数组');
+  });
+
+  it('非数组 groupIds 返回 400', async () => {
+    const { app } = createApp();
+    const res = await request(app)
+      .post('/api/statistics-to-channels')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ groupIds: 'not-array' });
+
+    expect(res.status).toBe(400);
+  });
+
+  it('多群批量发送成功', async () => {
+    mockSendStatisticsBatch.mockResolvedValueOnce([
+      { groupId: 'g1@g.us', success: true },
+      { groupId: 'g2@g.us', success: true },
+    ]);
+
+    const { app, metrics } = createApp();
+    const res = await request(app)
+      .post('/api/statistics-to-channels')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ groupIds: ['g1@g.us', 'g2@g.us'] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.summary).toEqual({ total: 2, success: 2, failed: 0 });
+    expect(mockSendStatisticsBatch).toHaveBeenCalledWith({ groupIds: ['g1@g.us', 'g2@g.us'] });
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'success' }, 2);
+  });
+
+  it('部分群发送失败不影响其他群', async () => {
+    mockSendStatisticsBatch.mockResolvedValueOnce([
+      { groupId: 'g1@g.us', success: true },
+      { groupId: 'g2@g.us', success: false, error: '群组不存在' },
+      { groupId: 'g3@g.us', success: true },
+    ]);
+
+    const { app, metrics } = createApp();
+    const res = await request(app)
+      .post('/api/statistics-to-channels')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ groupIds: ['g1@g.us', 'g2@g.us', 'g3@g.us'] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(false);
+    expect(res.body.summary).toEqual({ total: 3, success: 2, failed: 1 });
+    expect(res.body.results[1]).toEqual({ groupId: 'g2@g.us', success: false, error: '群组不存在' });
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'success' }, 2);
+    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'failure' }, 1);
   });
 });
