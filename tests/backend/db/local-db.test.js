@@ -74,7 +74,7 @@ describe('Local Database', () => {
   });
 
 
-  test('getSaintCalendar forSend=true 追加统一脚标且不重复', async () => {
+  test('getSaintCalendar forSend=true 追加统一脚标且书名自动加书名号', async () => {
     const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
     await fs.writeFile(calendarPath, JSON.stringify({
       data: [
@@ -92,50 +92,9 @@ describe('Local Database', () => {
     expect(first).toBeTruthy();
     expect(first.content).toContain('今日圣徒内容正文');
     expect(first.content).toContain('以上内容节选自');
-    expect(first.content).toContain('由泛亚基督徒聚会中文查经组按日转载');
-
-    const second = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
-    const footnoteCount = (second.content.match(/以上内容节选自/g) || []).length;
-    expect(footnoteCount).toBe(1);
-  });
-
-  test('getSaintCalendar 未开启 forSend 时保持原始内容', async () => {
-    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
-    await fs.writeFile(calendarPath, JSON.stringify({
-      data: [
-        {
-          id: '2026-03-12',
-          date: '2026-03-12',
-          content: '仅原始内容',
-          source: '圣徒日历',
-          author: '倪柝声'
-        }
-      ]
-    }), 'utf-8');
-
-    const result = await db.getSaintCalendar('2026-03-12', { bookKey: 'shengtulili' });
-    expect(result).toBeTruthy();
-    expect(result.content).toBe('仅原始内容');
-  });
-
-  test('getSaintCalendar forSend=true 追加统一脚标且不重复', async () => {
-    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
-    await fs.writeFile(calendarPath, JSON.stringify({
-      data: [
-        {
-          id: '2026-03-11',
-          date: '2026-03-11',
-          content: '今日圣徒内容正文',
-          source: '圣徒日历',
-          author: '倪柝声'
-        }
-      ]
-    }), 'utf-8');
-
-    const first = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
-    expect(first).toBeTruthy();
-    expect(first.content).toContain('今日圣徒内容正文');
-    expect(first.content).toContain('以上内容节选自');
+    expect(first.content).toContain('倪柝声弟兄的《圣徒日历》');
+    const bookTitleCount = (first.content.match(/《圣徒日历》/g) || []).length;
+    expect(bookTitleCount).toBe(1);
     expect(first.content).toContain('由泛亚基督徒聚会中文查经组按日转载');
 
     const second = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });

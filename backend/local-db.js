@@ -662,10 +662,15 @@ function resolveDevotionalHonorific(meta = {}) {
   return '弟兄/姐妹';
 }
 
+function normalizeDevotionalBookTitleForFootnote(bookName = '') {
+  const normalized = String(bookName || '').trim().replace(/^《+|》+$/g, '').trim();
+  return normalized ? `《${normalized}》` : '《圣徒日历》';
+}
+
 function renderDevotionalFootnote(template, meta = {}) {
   const safeTemplate = String(template || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim() || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
   const author = String(meta?.author || '').trim();
-  const bookName = String(meta?.bookName || '').trim() || '圣徒日历';
+  const bookName = normalizeDevotionalBookTitleForFootnote(meta?.bookName);
   const honorific = resolveDevotionalHonorific(meta);
 
   return safeTemplate
