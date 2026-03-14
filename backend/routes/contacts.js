@@ -43,12 +43,11 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
     }
   });
 
-  // 可关联的读经用户列表（供前端关联下拉选择）
+  // 可关联用户列表（供前端关联下拉选择）
   router.get('/linkable-users', requireAssistantAuth, async (req, res) => {
     try {
       const users = await db.getUsers();
       const linkable = users
-        .filter(u => u.isDevotionalUser !== false)
         .map(u => ({
           id: u.id,
           name: u.name || u.username,
@@ -72,16 +71,26 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
       let updated = 0;
       let skipped = 0;
 
+      const isNumericName = (s) => /^\d+$/.test(String(s || ''));
+
       for (const wa of waContacts) {
         const jid = wa.jid || wa.id;
         if (!jid) { skipped++; continue; }
 
+        const resolvedName = (wa.name && !isNumericName(wa.name)) ? wa.name : (wa.notify || '');
+
         const existing = await db.findContactByJid(jid);
         if (existing) {
-          // 更新 pushName（如有变化）
-          const needsUpdate = wa.name && wa.name !== existing.pushName;
-          if (needsUpdate) {
-            await db.updateContact(existing.id, { pushName: wa.name });
+          // 更新：pushName 变化 或 displayName 仍是数字但新名称已可用
+          const updates = {};
+          if (resolvedName && resolvedName !== existing.pushName) {
+            updates.pushName = resolvedName;
+          }
+          if (resolvedName && isNumericName(existing.displayName)) {
+            updates.displayName = resolvedName;
+          }
+          if (Object.keys(updates).length) {
+            await db.updateContact(existing.id, updates);
             updated++;
           } else {
             skipped++;
@@ -90,8 +99,8 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
           // 新建联系人
           const phone = jid.includes('@s.whatsapp.net') ? jid.split('@')[0] : null;
           await db.addContact({
-            displayName: wa.name || wa.notify || jid.split('@')[0],
-            pushName: wa.name || '',
+            displayName: resolvedName || jid.split('@')[0],
+            pushName: resolvedName,
             phones: phone ? [{ number: phone, label: '手机', isPrimary: true }] : [],
             whatsappJids: [{ jid, source: 'sync', addedAt: new Date().toISOString() }],
             tags: [],

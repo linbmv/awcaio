@@ -81,6 +81,8 @@ class EnhancedWhatsAppService {
     this._incomingMessageQueue = Promise.resolve(); // 串行化 messages.upsert，避免并发导致的丢处理/竞态
     this._savePending = false; // 是否有待保存的数据
     this._lastSaveTime = 0; // 上次保存时间
+    this.pushNameCache = new Map(); // 从消息 pushName 采集的 JID→姓名 映射
+    this._pushNameDirty = false; // pushNameCache 是否有未持久化的变更
   }
 
   // 向后兼容：代理旧属性到 _mappingManager
@@ -234,6 +236,8 @@ class EnhancedWhatsAppService {
             this._connectionResolver();
             this._connectionResolver = null;
           }
+          // 加载持久化的 pushName 缓存（在加载群组前，确保姓名补齐可用）
+          await this._loadPushNameCache();
           await this.loadGroupChats();
           // 保存联系人和群组信息到本地
           await this.saveContactsAndGroups();
@@ -357,10 +361,19 @@ class EnhancedWhatsAppService {
         const isGroup = jid.endsWith('@g.us');
         const senderId = isGroup ? message.key.participant : jid;
 
+        // 采集 pushName：消息中的 pushName 是获取 LID 用户真实姓名的唯一可靠来源
+        if (message.pushName && senderId) {
+          const existing = this.pushNameCache.get(senderId);
+          if (existing !== message.pushName) {
+            this.pushNameCache.set(senderId, message.pushName);
+            this._pushNameDirty = true;
+          }
+        }
+
         // 获取发消息的用户信息
         const senderInfo = {
           id: senderId,
-          name: message.pushName || senderId.split('@')[0],
+          name: message.pushName || this.pushNameCache.get(senderId) || senderId.split('@')[0],
           number: senderId.split('@')[0]
         };
 
@@ -474,6 +487,11 @@ class EnhancedWhatsAppService {
       } catch (error) {
         console.error('处理消息时出错', error);
       }
+    }
+
+    // 消息批次处理完毕后，异步持久化 pushName 缓存（利用防抖，不阻塞消息流）
+    if (this._pushNameDirty) {
+      this._savePushNameCache().catch(e => console.warn('pushName 缓存保存失败:', e.message));
     }
   }
 
@@ -1768,9 +1786,14 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 从群参与者数据构建 JID/LID → pushName 映射，用于补齐联系人姓名
+  // 从群参与者数据和消息 pushName 缓存构建 JID/LID → 姓名映射
   _buildParticipantNameMap() {
     const nameMap = new Map();
+    // 来源 1：消息中采集的 pushName（优先级较低，作为底层数据）
+    for (const [jid, name] of this.pushNameCache) {
+      nameMap.set(jid, name);
+    }
+    // 来源 2：群参与者数据（优先级更高，覆盖消息采集）
     for (const group of this.groupChats.values()) {
       for (const p of (group.participants || [])) {
         const pushName = p.pushname || p.notify || p.pushName;
@@ -1885,9 +1908,49 @@ class EnhancedWhatsAppService {
         lastUpdate: new Date().toISOString()
       }, null, 2));
 
+      // 同步持久化 pushNameCache（如有变更）
+      if (this._pushNameDirty) {
+        await this._savePushNameCache();
+      }
+
       // 已保存联系人和群组到本地
     } catch (error) {
       console.error('保存联系人信息失败', error);
+    }
+  }
+
+  // 加载持久化的 pushName 缓存
+  async _loadPushNameCache() {
+    try {
+      const filePath = path.join(process.cwd(), 'data', 'pushname-cache.json');
+      const raw = await fs.readFile(filePath, 'utf-8');
+      const data = JSON.parse(raw);
+      if (data && typeof data.entries === 'object') {
+        for (const [jid, name] of Object.entries(data.entries)) {
+          this.pushNameCache.set(jid, name);
+        }
+        console.log(`📇 已加载 ${this.pushNameCache.size} 条 pushName 缓存`);
+      }
+    } catch {
+      // 文件不存在或解析失败，忽略
+    }
+  }
+
+  // 持久化 pushName 缓存到文件
+  async _savePushNameCache() {
+    try {
+      const dataDir = path.join(process.cwd(), 'data');
+      await fs.mkdir(dataDir, { recursive: true });
+      const filePath = path.join(dataDir, 'pushname-cache.json');
+      const data = {
+        entries: Object.fromEntries(this.pushNameCache),
+        updatedAt: new Date().toISOString(),
+        count: this.pushNameCache.size,
+      };
+      await fs.writeFile(filePath, JSON.stringify(data, null, 2));
+      this._pushNameDirty = false;
+    } catch (error) {
+      console.error('保存 pushName 缓存失败', error.message);
     }
   }
 
