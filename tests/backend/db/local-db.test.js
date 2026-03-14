@@ -1,5 +1,6 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { DEFAULT_CHECKIN_KEYWORDS } from '../../../backend/domain/checkin/default-keywords.js';
 
 const tempDir = path.join(process.cwd(), 'tests', 'data-local-db');
 process.env.DATA_DIR = tempDir;
@@ -165,8 +166,10 @@ describe('Local Database', () => {
       enabled: true,
       monitoredGroups: ['group@g.us'],
       scheduleTime: '03:50',
-      keywords: ['打卡'],
     }));
+    // 默认关键词与用户配置关键词合并去重
+    expect(config.keywords).toEqual(expect.arrayContaining(DEFAULT_CHECKIN_KEYWORDS));
+    expect(config.keywords).toEqual(expect.arrayContaining(['打卡']));
   });
 
   test('getBatchProcessState 兼容升级旧状态文件', async () => {

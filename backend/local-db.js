@@ -12,6 +12,7 @@ import {
   resolveOperationalDayWindow,
   shiftOperationalDate,
 } from './domain/checkin/recompute-service.js';
+import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -246,7 +247,7 @@ function buildDefaultAutoCheckinConfig() {
     enabled: false,
     monitoredGroups: [],
     scheduleTime: DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME,
-    keywords: ['打卡', '已读', '完成'],
+    keywords: [...DEFAULT_CHECKIN_KEYWORDS],
     normalizationRules: [],
     noKeywordInbox: [],
     lastRun: null,
@@ -299,7 +300,9 @@ function normalizeAutoCheckinConfig(config = {}) {
     normalized.monitoredGroups = [];
   }
   if (!Array.isArray(normalized.keywords)) {
-    normalized.keywords = ['打卡', '已读', '完成'];
+    normalized.keywords = [...DEFAULT_CHECKIN_KEYWORDS];
+  } else {
+    normalized.keywords = [...new Set([...DEFAULT_CHECKIN_KEYWORDS, ...normalized.keywords])];
   }
   if (!Array.isArray(normalized.normalizationRules)) {
     normalized.normalizationRules = [];
