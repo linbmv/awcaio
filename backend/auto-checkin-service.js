@@ -108,6 +108,21 @@ function buildNextCursor({ previousCursor = null, latestMessage = null, business
   };
 }
 
+function buildDetectAndSaveOptions(service) {
+  return {
+    onAutoPromote: async (user) => {
+      if (!user?.id || typeof service?.whatsappService?.linkReadingUser !== 'function') {
+        return;
+      }
+      try {
+        await service.whatsappService.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null);
+      } catch (error) {
+        console.warn('自动升级后刷新 WhatsApp 映射失败:', error.message);
+      }
+    }
+  };
+}
+
 class AutoCheckinService {
   constructor(db, whatsappServiceProvider) {
     this.db = db;
@@ -212,7 +227,7 @@ class AutoCheckinService {
     let skipped = 0;
 
     for (const message of fetchResult.messages || []) {
-      const result = await checkinDetector.detectAndSave(message, config, this.db, userMap);
+      const result = await checkinDetector.detectAndSave(message, config, this.db, userMap, buildDetectAndSaveOptions(this));
 
       if (result.success) {
         detected += result.saved || 0;

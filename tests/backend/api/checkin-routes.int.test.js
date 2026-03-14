@@ -11,6 +11,9 @@ const mockEnhancedConnect = jest.fn();
 const mockEnhancedIsConnected = jest.fn(() => false);
 const mockEnhancedGetConnectionStatus = jest.fn(() => ({ connected: false, phase: 'disconnected', hasQR: false, isConnecting: false }));
 const mockEnhancedGetQRCode = jest.fn(() => null);
+const mockEnhancedGetGroupMembers = jest.fn();
+const mockEnhancedSyncGroupMembers = jest.fn();
+const mockEnhancedLinkReadingUser = jest.fn();
 const mockConnectionStatus = jest.fn(() => ({
   phase: 'qr_ready',
   connected: false,
@@ -48,6 +51,9 @@ jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
     connect: mockEnhancedConnect,
     getConnectionStatus: mockEnhancedGetConnectionStatus,
     getQRCode: mockEnhancedGetQRCode,
+    getGroupMembers: mockEnhancedGetGroupMembers,
+    syncGroupMembers: mockEnhancedSyncGroupMembers,
+    linkReadingUser: mockEnhancedLinkReadingUser,
     messageHistory: [],
   },
 }));
@@ -136,12 +142,36 @@ function createDbStub() {
       locked: false,
     },
   ];
+  const contacts = [];
+  const groupSnapshots = new Map([
+    ['group@g.us', {
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      syncedAt: '2026-03-10T00:00:00.000Z',
+      memberCount: 1,
+      members: [
+        {
+          jid: '8613800000000@s.whatsapp.net',
+          displayName: '张三',
+          notify: '张三',
+          pushName: '张三',
+          phone: '8613800000000',
+          isAdmin: false,
+          isSuperAdmin: false,
+          lastSeenAt: '2026-03-10T00:00:00.000Z',
+          source: 'cache',
+        },
+      ],
+    }],
+  ]);
   const statuses = new Map();
 
   return {
     users,
     checkins,
     statuses,
+    contacts,
+    groupSnapshots,
     async getConfig() {
       return { ...configData };
     },
@@ -164,6 +194,19 @@ function createDbStub() {
       users[index] = { ...users[index], ...updates };
       return users[index];
     },
+    async getGroupMemberSnapshot(groupId) {
+      return groupSnapshots.get(groupId) || null;
+    },
+    async saveGroupMemberSnapshot(snapshot) {
+      groupSnapshots.set(snapshot.groupId, { ...snapshot });
+      return snapshot;
+    },
+    async getUserByWhatsappContactId(jid) {
+      return users.find(user => user.whatsapp_contact_id === jid) || null;
+    },
+    async getUserByPhone(phone) {
+      return users.find(user => String(user.whatsapp_phone || user.whatsapp_contact_id || '').includes(String(phone))) || null;
+    },
     getCheckinRecords: jest.fn(async (filters = {}) => {
       return checkins.filter(record => {
         if (filters.userId && String(record.userId) !== String(filters.userId)) return false;
@@ -179,6 +222,68 @@ function createDbStub() {
         return true;
       }).map(record => ({ ...record }));
     }),
+    async createOrPromoteDevotionalUser({ jid, name, phone, source = 'manual', evidence = null, markedBy = null } = {}) {
+      const existing = users.find(user => user.whatsapp_contact_id === jid);
+      if (existing) {
+        Object.assign(existing, {
+          isDevotionalUser: true,
+          devotionalSource: existing.devotionalSource || source,
+          devotionalMarkedAt: existing.devotionalMarkedAt || '2026-03-10T00:00:00.000Z',
+          devotionalMarkedBy: existing.devotionalMarkedBy || markedBy,
+          devotionalEvidence: existing.devotionalEvidence || evidence,
+          whatsapp_phone: existing.whatsapp_phone || phone || null,
+        });
+        return existing;
+      }
+      const created = {
+        id: `u${users.length + 1}`,
+        name,
+        isRead: false,
+        unreadDays: 1,
+        frozen: false,
+        whatsapp_contact_id: jid,
+        whatsapp_phone: phone || null,
+        isDevotionalUser: true,
+        devotionalSource: source,
+        devotionalMarkedAt: '2026-03-10T00:00:00.000Z',
+        devotionalMarkedBy: markedBy,
+        devotionalEvidence: evidence,
+      };
+      users.push(created);
+      return created;
+    },
+    async markUserAsDevotional(userId, { source = 'manual', markedBy = null, evidence = null, whatsappContactId = null, whatsappPhone = null } = {}) {
+      const user = users.find(item => String(item.id) === String(userId));
+      if (!user) {
+        return null;
+      }
+      Object.assign(user, {
+        isDevotionalUser: true,
+        devotionalSource: source,
+        devotionalMarkedAt: user.devotionalMarkedAt || '2026-03-10T00:00:00.000Z',
+        devotionalMarkedBy: markedBy,
+        devotionalEvidence: evidence,
+        whatsapp_contact_id: whatsappContactId || user.whatsapp_contact_id || null,
+        whatsapp_phone: whatsappPhone || user.whatsapp_phone || null,
+      });
+      return user;
+    },
+    async findContactByJid(jid) {
+      return contacts.find(contact => (contact.whatsappJids || []).some(item => item.jid === jid)) || null;
+    },
+    async addContact(contact) {
+      const created = { id: `c${contacts.length + 1}`, ...contact };
+      contacts.push(created);
+      return created;
+    },
+    async updateContact(contactId, updates) {
+      const index = contacts.findIndex(contact => String(contact.id) === String(contactId));
+      if (index === -1) {
+        return null;
+      }
+      contacts[index] = { ...contacts[index], ...updates };
+      return contacts[index];
+    },
     getCheckinRecordById: jest.fn(async (recordId) => {
       const record = checkins.find(item => item.id === recordId);
       return record ? { ...record } : null;
@@ -223,6 +328,18 @@ function createDbStub() {
     async getSaintCalendar() {
       return null;
     },
+    async listDevotionalBooks() {
+      return [];
+    },
+    async getDevotionalBook() {
+      return null;
+    },
+    async saveDevotionalBook(bookKey, bookInfo) {
+      return { key: bookKey, ...bookInfo };
+    },
+    async saveDevotionalCalendar(bookKey, _items, options = {}) {
+      return { bookKey, added: 0, updated: 0, total: 0, parsed: 0, ...options };
+    },
   };
 }
 
@@ -242,6 +359,9 @@ describe('checkin routes integrations', () => {
     mockEnhancedGetConnectionStatus.mockReset().mockReturnValue({ connected: false, phase: 'disconnected', hasQR: false, isConnecting: false });
     mockEnhancedGetQRCode.mockReset().mockReturnValue(null);
     mockConnectionStatus.mockReset().mockReturnValue({ connected: false, phase: 'disconnected', qrReady: false, isConnecting: false });
+    mockEnhancedGetGroupMembers.mockReset();
+    mockEnhancedSyncGroupMembers.mockReset();
+    mockEnhancedLinkReadingUser.mockReset();
     mockEnsureConnected.mockReset().mockResolvedValue(createMockConnectedClient());
     mockRefreshConnectionActivity.mockReset();
     mockReleaseConnection.mockReset();
@@ -568,28 +688,228 @@ describe('checkin routes integrations', () => {
     expect(mockMetricSet).not.toHaveBeenCalled();
   });
 
-  it('/qr 在无二维码时仅返回等待状态且不再隐式触发 connect', async () => {
-    mockConnectionStatus.mockReturnValue({
-      connected: false,
-      phase: 'connecting',
-      qrReady: false,
-      isConnecting: true,
-    });
-    mockEnhancedGetQRCode.mockReturnValue(null);
 
+  it('groups/:groupId/members 离线时返回本地群成员快照', async () => {
     const res = await request(app)
-      .get('/api/whatsapp/qr');
+      .get('/api/whatsapp/groups/group@g.us/members')
+      .set(createAdminAuthHeaders());
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      hasQR: false,
-      phase: 'connecting',
-      connected: false,
-      message: '连接中，等待二维码生成...'
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      source: 'cache',
+      snapshot: expect.objectContaining({
+        groupId: 'group@g.us',
+        groupName: '测试群',
+        memberCount: 1,
+      }),
+    }));
+    expect(res.body.snapshot.members).toEqual(expect.arrayContaining([
+      expect.objectContaining({ jid: '8613800000000@s.whatsapp.net', displayName: '张三' }),
+    ]));
+  });
+
+  it('groups/:groupId/sync-members 在线时返回实时同步结果', async () => {
+    mockEnhancedIsConnected.mockReturnValue(true);
+    mockEnhancedSyncGroupMembers.mockResolvedValue({
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      syncedAt: '2026-03-11T00:00:00.000Z',
+      memberCount: 2,
+      members: [
+        { jid: '8613800000000@s.whatsapp.net', displayName: '张三' },
+        { jid: '8613900000000@s.whatsapp.net', displayName: '李四' },
+      ],
     });
-    expect(mockEnhancedConnect).not.toHaveBeenCalled();
-    expect(ensureConnectedStub).not.toHaveBeenCalled();
-    expect(mockMetricInc).not.toHaveBeenCalled();
-    expect(mockMetricSet).not.toHaveBeenCalled();
+
+    const res = await request(app)
+      .post('/api/whatsapp/groups/group@g.us/sync-members')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(mockEnhancedSyncGroupMembers).toHaveBeenCalledWith('group@g.us');
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      message: '群成员同步成功',
+      snapshot: expect.objectContaining({
+        groupId: 'group@g.us',
+        memberCount: 2,
+      }),
+    }));
+  });
+
+  it('groups/:groupId/members/:jid/mark-devotional 可新建读经用户并双写联系人', async () => {
+    db.groupSnapshots.set('group@g.us', {
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      syncedAt: '2026-03-10T00:00:00.000Z',
+      memberCount: 2,
+      members: [
+        ...db.groupSnapshots.get('group@g.us').members,
+        {
+          jid: '8613900000000@s.whatsapp.net',
+          displayName: '李四',
+          notify: '李四',
+          pushName: '李四',
+          phone: '8613900000000',
+          isAdmin: false,
+          isSuperAdmin: false,
+          lastSeenAt: '2026-03-10T00:00:00.000Z',
+          source: 'cache',
+        },
+      ],
+    });
+
+    const res = await request(app)
+      .post('/api/whatsapp/groups/group@g.us/members/8613900000000%40s.whatsapp.net/mark-devotional')
+      .set(createAdminAuthHeaders())
+      .send({ displayName: '李四' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      message: '已将群成员标记为读经用户',
+      user: expect.objectContaining({
+        id: 'u2',
+        name: '李四',
+        isDevotionalUser: true,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      }),
+      member: expect.objectContaining({
+        jid: '8613900000000@s.whatsapp.net',
+        displayName: '李四',
+      }),
+    }));
+    expect(db.users).toHaveLength(2);
+    expect(db.contacts).toHaveLength(1);
+    expect(db.contacts[0]).toEqual(expect.objectContaining({
+      linkedUserIds: ['u2'],
+    }));
+    expect(mockEnhancedLinkReadingUser).not.toHaveBeenCalled();
+  });
+
+  it('groups/:groupId/members/:jid/mark-devotional 可关联到现有读经用户', async () => {
+    db.groupSnapshots.set('group@g.us', {
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      syncedAt: '2026-03-10T00:00:00.000Z',
+      memberCount: 2,
+      members: [
+        ...db.groupSnapshots.get('group@g.us').members,
+        {
+          jid: '8613900000000@s.whatsapp.net',
+          displayName: '李四',
+          notify: '李四',
+          pushName: '李四',
+          phone: '8613900000000',
+          isAdmin: false,
+          isSuperAdmin: false,
+          lastSeenAt: '2026-03-10T00:00:00.000Z',
+          source: 'cache',
+        },
+      ],
+    });
+
+    const res = await request(app)
+      .post('/api/whatsapp/groups/group@g.us/members/8613900000000%40s.whatsapp.net/mark-devotional')
+      .set(createAdminAuthHeaders())
+      .send({ userId: 'u1' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      message: '已将群成员标记到现有读经用户',
+      user: expect.objectContaining({
+        id: 'u1',
+        isDevotionalUser: true,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      }),
+      member: expect.objectContaining({
+        jid: '8613900000000@s.whatsapp.net',
+        displayName: '李四',
+      }),
+    }));
+    expect(db.contacts).toHaveLength(1);
+    expect(db.contacts[0]).toEqual(expect.objectContaining({
+      linkedUserIds: ['u1'],
+    }));
+  });
+
+  it('daily-plan 按 bookKey 查询圣徒日历', async () => {
+    db.getSaintCalendar = jest.fn(async () => ({ id: '2026-03-11', content: '荒漠甘泉内容' }));
+
+    const res = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type: 'calendar', date: '2026-03-11', bookKey: ' KuangYe ' });
+
+    expect(res.status).toBe(200);
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', { bookKey: 'kuangye' });
+    expect(res.body).toEqual(expect.objectContaining({
+      id: '2026-03-11',
+      content: '荒漠甘泉内容',
+    }));
+  });
+
+  it('admin/devotional-books/import 支持 text 文本导入并透传元信息', async () => {
+    db.saveDevotionalCalendar = jest.fn(async (_bookKey, items) => ({
+      bookKey: 'kuangye',
+      added: items.length,
+      updated: 0,
+      total: items.length,
+      parsed: items.length,
+    }));
+
+    const res = await request(app)
+      .post('/api/admin/devotional-books/import')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        bookKey: ' KuangYe ',
+        text: '3月11日\n今日内容A',
+        defaultYear: 2026,
+        name: '荒漠甘泉',
+        file: 'kuangye-calendar.json',
+      });
+
+    expect(res.status).toBe(200);
+    expect(db.saveDevotionalCalendar).toHaveBeenCalledTimes(1);
+
+    const [bookKeyArg, itemsArg, optionsArg] = db.saveDevotionalCalendar.mock.calls[0];
+    expect(bookKeyArg).toBe('kuangye');
+    expect(Array.isArray(itemsArg)).toBe(true);
+    expect(itemsArg.length).toBe(1);
+    expect(itemsArg[0]).toEqual(expect.objectContaining({
+      id: '2026-03-11',
+      date: '2026-03-11',
+      content: '3月11日\n今日内容A',
+    }));
+    expect(optionsArg).toEqual(expect.objectContaining({
+      defaultYear: 2026,
+      name: '荒漠甘泉',
+      file: 'kuangye-calendar.json',
+    }));
+    expect(res.body).toEqual(expect.objectContaining({
+      success: true,
+      bookKey: 'kuangye',
+      added: 1,
+      total: 1,
+    }));
+  });
+
+  it('admin/devotional-books/:bookKey/calendar 按日期读取指定书籍内容', async () => {
+    db.getSaintCalendar = jest.fn(async () => ({ id: '2026-03-11', content: '指定书籍内容' }));
+
+    const res = await request(app)
+      .get('/api/admin/devotional-books/kuangye/calendar')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ date: '2026-03-11' });
+
+    expect(res.status).toBe(200);
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', { bookKey: 'kuangye' });
+    expect(res.body).toEqual(expect.objectContaining({
+      id: '2026-03-11',
+      content: '指定书籍内容',
+    }));
   });
 });

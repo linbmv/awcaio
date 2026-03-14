@@ -426,6 +426,135 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
   return events;
 }
 
+function updateUserMapWithUser(userMap, user) {
+  if (!(userMap instanceof Map) || !user) {
+    return;
+  }
+
+  const normalizedContactJid = normalizeJid(user.whatsapp_contact_id) || user.whatsapp_contact_id;
+  if (normalizedContactJid) {
+    userMap.set(normalizedContactJid, user);
+  }
+  if (user.whatsapp_contact_id) {
+    userMap.set(user.whatsapp_contact_id, user);
+  }
+
+  const normalizedPhone = String(user.whatsapp_phone || user.phone || '').replace(/\D/g, '');
+  if (normalizedPhone) {
+    userMap.set(`${normalizedPhone}@s.whatsapp.net`, user);
+  }
+}
+
+async function recordObservedSenderJid(db, messageObj = {}) {
+  if (typeof db?.upsertUserJid !== 'function') {
+    return null;
+  }
+
+  const senderJid = normalizeJid(messageObj.from?.id) || messageObj.from?.id || null;
+  if (!senderJid) {
+    return null;
+  }
+
+  try {
+    return await db.upsertUserJid(senderJid, {
+      displayName: messageObj.from?.name || null,
+      lastSeenAt: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+      lastMessageId: messageObj.id || null
+    });
+  } catch (error) {
+    console.warn('记录发送者 JID 观测失败:', error.message);
+    return null;
+  }
+}
+
+async function resolveSelfCheckinPromotionContext(db, messageObj = {}, senderJid, observedSender = null) {
+  const normalizedSender = normalizeJid(senderJid) || senderJid;
+  let groupMember = null;
+
+  if (typeof db?.getGroupMemberSnapshot === 'function' && messageObj.chatId) {
+    try {
+      const snapshot = await db.getGroupMemberSnapshot(messageObj.chatId);
+      groupMember = (snapshot?.members || []).find(member => (normalizeJid(member?.jid) || member?.jid) === normalizedSender) || null;
+    } catch (error) {
+      console.warn('读取群成员快照失败:', error.message);
+    }
+  }
+
+  let latestObservedSender = observedSender;
+  if (!latestObservedSender && typeof db?.listUserJids === 'function') {
+    try {
+      const observedList = await db.listUserJids();
+      latestObservedSender = (observedList || []).find(item => (normalizeJid(item?.jid) || item?.jid) === normalizedSender) || null;
+    } catch (error) {
+      console.warn('读取发送者 JID 观测失败:', error.message);
+    }
+  }
+
+  return {
+    groupMember,
+    observedSender: latestObservedSender,
+  };
+}
+
+function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, context = {}) {
+  const { groupMember = null, observedSender = null } = context;
+
+  return {
+    type: 'self-checkin-auto',
+    jid: senderJid,
+    groupId: messageObj.chatId || null,
+    messageId: messageObj.id || null,
+    messageText: String(messageObj.message || '').slice(0, 500),
+    senderName: messageObj.from?.name || null,
+    memberName: groupMember?.displayName || groupMember?.notify || groupMember?.pushName || null,
+    observedDisplayName: observedSender?.displayName || null,
+    matchedBy: {
+      groupSnapshot: Boolean(groupMember),
+      observedJid: Boolean(observedSender),
+    },
+    markedAt: new Date().toISOString(),
+  };
+}
+
+async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, observedSender = null }) {
+  if (event?.user?.id || event?.mode !== 'self' || typeof db?.createOrPromoteDevotionalUser !== 'function') {
+    return { autoPromoted: false, user: event?.user || null };
+  }
+
+  const senderJid = normalizeJid(event?.senderJid || messageObj?.from?.id);
+  if (!senderJid) {
+    return { autoPromoted: false, user: event?.user || null };
+  }
+
+  const context = await resolveSelfCheckinPromotionContext(db, messageObj, senderJid, observedSender);
+  const displayName = String(
+    messageObj?.from?.name
+    || context.groupMember?.displayName
+    || context.groupMember?.notify
+    || context.groupMember?.pushName
+    || context.observedSender?.displayName
+    || senderJid.split('@')[0]
+  ).trim() || senderJid.split('@')[0];
+
+  const promotedUser = await db.createOrPromoteDevotionalUser({
+    jid: senderJid,
+    name: displayName,
+    phone: context.groupMember?.phone || null,
+    source: 'self-checkin-auto',
+    evidence: buildSelfCheckinAutoPromotionEvidence(messageObj, senderJid, context),
+    markedBy: 'auto-checkin',
+  });
+
+  updateUserMapWithUser(userMap, promotedUser);
+  event.user = promotedUser;
+  event.autoPromoted = true;
+
+  return {
+    autoPromoted: true,
+    user: promotedUser,
+  };
+}
+
 /**
  * 检测并保存打卡记录
  * @param {Object} messageObj - 消息对象 { id, chatId, from:{id,name}, message, timestamp }
@@ -434,7 +563,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
  * @param {Map} userMap - 用户映射
  * @returns {Object} 处理结果
  */
-async function detectAndSave(messageObj, config, db, userMap) {
+async function detectAndSave(messageObj, config, db, userMap, options = {}) {
   try {
     const validation = validateMessageForProcessing(messageObj, config);
     if (!validation.valid) {
@@ -445,12 +574,25 @@ async function detectAndSave(messageObj, config, db, userMap) {
       };
     }
 
+    const observedSender = await recordObservedSenderJid(db, messageObj);
     const events = await extractCheckinEvents(messageObj, config, db, userMap);
     let totalSaved = 0;
     let totalSkipped = 0;
+    let autoPromotedUser = null;
     const allResults = [];
 
     for (const event of events) {
+      const promotionResult = await maybeAutoPromoteSelfCheckin({
+        event,
+        messageObj,
+        db,
+        userMap,
+        observedSender,
+      });
+      if (promotionResult.autoPromoted && promotionResult.user) {
+        autoPromotedUser = promotionResult.user;
+      }
+
       const ingestResult = await ingestWhatsAppCheckinEvent({
         db,
         event,
@@ -469,8 +611,13 @@ async function detectAndSave(messageObj, config, db, userMap) {
         saved: Boolean(ingestResult.saved),
         skipped: Boolean(ingestResult.success && ingestResult.saved === false),
         reason: ingestResult.reason || null,
-        userUpdated: Boolean(ingestResult.userUpdated)
+        userUpdated: Boolean(ingestResult.userUpdated),
+        autoPromoted: Boolean(event.autoPromoted)
       });
+    }
+
+    if (autoPromotedUser && typeof options?.onAutoPromote === 'function') {
+      await options.onAutoPromote(autoPromotedUser, messageObj);
     }
 
     return {
@@ -478,10 +625,12 @@ async function detectAndSave(messageObj, config, db, userMap) {
       saved: totalSaved,
       skipped: totalSkipped,
       results: allResults,
-      user: events[0]?.user || null,
-      userName: events[0]?.user?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
+      user: events[0]?.user || autoPromotedUser || null,
+      userName: events[0]?.user?.name || autoPromotedUser?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
       mode: events[0]?.mode || 'self',
-      days: events[0]?.days || 1
+      days: events[0]?.days || 1,
+      autoPromoted: Boolean(autoPromotedUser),
+      autoPromotedUser
     };
   } catch (error) {
     return {

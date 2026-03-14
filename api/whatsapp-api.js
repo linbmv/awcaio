@@ -25,13 +25,70 @@ import logger from '../backend/observability/logger/enhanced.js';
 const router = express.Router();
 
 // 简单JID校验（最小化安全）
-function isValidJid(jid) {
-  if (typeof jid !== 'string') return false;
-  const individual = /^[0-9]{6,20}@s\.whatsapp\.net$/;
-  const individualAlt = /^[0-9]{6,20}@c\.us$/;
-  const group = /^[0-9-]{6,30}@g\.us$/;
-  const lid = /^[0-9:]{6,40}@lid$/; // LID格式：数字:数字@lid
-  return individual.test(jid) || individualAlt.test(jid) || group.test(jid) || lid.test(jid);
+function isValidJid(value) {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const jid = value.trim();
+  return /^[^@\s]+@(s\.whatsapp\.net|c\.us|lid)$/.test(jid);
+}
+
+function buildGroupMemberEvidence({ groupId, jid, member, markedBy }) {
+  return {
+    type: 'group-member-manual-mark',
+    groupId,
+    jid,
+    memberName: member?.displayName || member?.notify || member?.pushName || null,
+    markedBy,
+    markedAt: new Date().toISOString(),
+  };
+}
+
+async function upsertLinkedContactForDevotionalUser(user, jid, member = {}) {
+  if (!user?.id || !jid) {
+    return null;
+  }
+
+  const normalizedJid = normalizeJid(jid) || jid;
+  const normalizedPhone = normalizePhoneForMapping(member.phone || normalizedJid.split('@')[0]);
+  const nowIso = new Date().toISOString();
+  let contact = await db.findContactByJid(normalizedJid);
+
+  if (!contact) {
+    return await db.addContact({
+      displayName: member.displayName || user.name || normalizedJid.split('@')[0],
+      pushName: member.pushName || '',
+      phones: normalizedPhone ? [{ number: normalizedPhone, label: '手机', isPrimary: true }] : [],
+      whatsappJids: [{ jid: normalizedJid, source: 'group-member-mark', addedAt: nowIso }],
+      tags: [],
+      note: '',
+      linkedUserIds: [user.id],
+      source: 'group-member-mark',
+    });
+  }
+
+  const linkedUserIds = Array.isArray(contact.linkedUserIds) ? [...contact.linkedUserIds] : [];
+  if (!linkedUserIds.includes(user.id)) {
+    linkedUserIds.push(user.id);
+  }
+
+  const whatsappJids = Array.isArray(contact.whatsappJids) ? [...contact.whatsappJids] : [];
+  if (!whatsappJids.some(item => (normalizeJid(item.jid) || item.jid) === normalizedJid)) {
+    whatsappJids.push({ jid: normalizedJid, source: 'group-member-mark', addedAt: nowIso });
+  }
+
+  const phones = Array.isArray(contact.phones) ? [...contact.phones] : [];
+  if (normalizedPhone && !phones.some(item => normalizePhoneForMapping(item.number) === normalizedPhone)) {
+    phones.unshift({ number: normalizedPhone, label: '手机', isPrimary: phones.length === 0 });
+  }
+
+  return await db.updateContact(contact.id, {
+    displayName: contact.displayName || member.displayName || user.name || normalizedJid.split('@')[0],
+    pushName: contact.pushName || member.pushName || '',
+    phones,
+    whatsappJids,
+    linkedUserIds,
+  });
 }
 
 // 检查WhatsApp连接状态（增强服务）
@@ -181,13 +238,138 @@ router.get('/groups', requireAdminAuth, async (req, res) => {
   }
 });
 
+
+router.get('/groups/:groupId/members', requireAdminAuth, async (req, res) => {
+  try {
+    const { groupId } = req.params;
+    const forceSync = String(req.query?.force || '').toLowerCase() === 'true';
+    let snapshot = null;
+
+    if (enhancedWhatsAppService.isConnected()) {
+      snapshot = forceSync
+        ? await enhancedWhatsAppService.syncGroupMembers(groupId)
+        : await enhancedWhatsAppService.getGroupMembers(groupId, { allowCache: true });
+    } else {
+      snapshot = await db.getGroupMemberSnapshot(groupId);
+    }
+
+    if (!snapshot) {
+      return res.status(404).json({ error: '未找到群成员快照' });
+    }
+
+    res.json({
+      success: true,
+      source: enhancedWhatsAppService.isConnected() ? (forceSync ? 'live-sync' : 'live-or-cache') : 'cache',
+      snapshot,
+    });
+  } catch (error) {
+    logger.error('获取群成员快照失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/groups/:groupId/sync-members', requireAdminAuth, async (req, res) => {
+  try {
+    const { groupId } = req.params;
+    if (!enhancedWhatsAppService.isConnected()) {
+      return res.status(503).json({ error: 'WhatsApp服务未连接' });
+    }
+
+    const snapshot = await enhancedWhatsAppService.syncGroupMembers(groupId);
+    res.json({
+      success: true,
+      message: '群成员同步成功',
+      snapshot,
+    });
+  } catch (error) {
+    logger.error('同步群成员失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/groups/:groupId/members/:jid/mark-devotional', requireAdminAuth, async (req, res) => {
+  try {
+    const { groupId } = req.params;
+    const jid = decodeURIComponent(req.params.jid || '').trim();
+    const { userId, displayName = '' } = req.body || {};
+
+    if (!groupId || !jid) {
+      return res.status(400).json({ success: false, error: '缺少 groupId 或 jid 参数' });
+    }
+
+    if (!isValidJid(jid)) {
+      return res.status(400).json({ success: false, error: '无效的 WhatsApp JID 格式' });
+    }
+
+    const snapshot = enhancedWhatsAppService.isConnected()
+      ? await enhancedWhatsAppService.getGroupMembers(groupId, { allowCache: true })
+      : await db.getGroupMemberSnapshot(groupId);
+
+    if (!snapshot) {
+      return res.status(404).json({ success: false, error: '未找到群成员快照' });
+    }
+
+    const normalizedJid = normalizeJid(jid) || jid;
+    const member = (snapshot.members || []).find(item => (normalizeJid(item?.jid) || item?.jid) === normalizedJid);
+    if (!member) {
+      return res.status(404).json({ success: false, error: '群成员不存在于当前快照中' });
+    }
+
+    const markedBy = req.admin?.sub || req.admin?.username || req.admin?.name || req.admin?.role || 'admin';
+    const evidence = buildGroupMemberEvidence({ groupId, jid: normalizedJid, member, markedBy });
+
+    let user = null;
+    if (userId) {
+      user = await db.markUserAsDevotional(userId, {
+        source: 'manual',
+        markedBy,
+        evidence,
+        whatsappContactId: normalizedJid,
+        whatsappPhone: member.phone,
+      });
+      if (!user) {
+        return res.status(404).json({ success: false, error: '目标读经用户不存在' });
+      }
+    } else {
+      user = await db.createOrPromoteDevotionalUser({
+        jid: normalizedJid,
+        name: String(displayName || member.displayName || member.notify || member.pushName || '').trim() || normalizedJid.split('@')[0],
+        phone: member.phone,
+        source: 'manual',
+        evidence,
+        markedBy,
+      });
+    }
+
+    await upsertLinkedContactForDevotionalUser(user, normalizedJid, member);
+
+    if (enhancedWhatsAppService.isConnected()) {
+      enhancedWhatsAppService.linkReadingUser?.(user.id, normalizedJid);
+    }
+
+    return res.json({
+      success: true,
+      message: userId ? '已将群成员标记到现有读经用户' : '已将群成员标记为读经用户',
+      snapshot: {
+        groupId: snapshot.groupId,
+        groupName: snapshot.groupName,
+        syncedAt: snapshot.syncedAt,
+      },
+      member,
+      user,
+    });
+  } catch (error) {
+    logger.error('手工标记读经用户失败:', { error: error.message });
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 切换群组监控（管理员限定）
 router.post('/groups/:groupId/monitor', requireAdminAuth, (req, res) => {
   try {
     const { groupId } = req.params;
     const { action } = req.body;
 
-    // 这里可以实现具体的监控逻辑
     res.json({
       success: true,
       message: `${action === 'start' ? '开始' : '停止'}监控群组 ${groupId}`
@@ -206,7 +388,6 @@ router.post('/groups/:groupId/statistic', requireAdminAuth, async (req, res) => 
       return res.status(503).json({ error: 'WhatsApp服务未连接' });
     }
 
-    // 生成并发送统计
     await enhancedWhatsAppService.generateAndSendStatistic(groupId, null);
 
     res.json({
@@ -276,7 +457,6 @@ router.post('/send', requireAdminAuth, validateBodyCollect({
 
     logger.info('API收到发送请求:', { to, messageLength: message.length });
 
-    // 统一发送（自动连接 + mentions 处理 + 队列）
     const result = await sendText(to, message);
 
     res.json({
@@ -943,7 +1123,14 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
           timestamp: message?.timestamp
         };
 
-        const result = await checkinDetector.detectAndSave(messageObj, config, db, userMap);
+        const result = await checkinDetector.detectAndSave(messageObj, config, db, userMap, {
+          onAutoPromote: async (user) => {
+            if (!user?.id || typeof enhancedWhatsAppService?.linkReadingUser !== 'function') {
+              return;
+            }
+            await enhancedWhatsAppService.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null);
+          }
+        });
         if (result?.success) {
           totalDetected += result.saved || 0;
           totalSkipped += result.skipped || 0;

@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import { setTimeout as sleep } from 'timers/promises';
 import { fileURLToPath } from 'url';
 import { readJSON, writeJSON } from './data-store.js';
+import { normalizeJid } from '../api/_lib/user-mapping.js';
 import {
   resolveOperationalDate,
   resolveOperationalDayWindow,
@@ -47,7 +48,10 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const DATA_FILE = path.join(DATA_DIR, 'local-data.json');
 const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
 const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
-const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容节选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文查经组按日转载';
+const GROUP_MEMBERS_FILE = path.join(DATA_DIR, 'group-memberships.json');
+const DEVOTIONAL_BOOKS_RUNTIME_FILE = path.join(DATA_DIR, 'devotional-books.json');
+const DEVOTIONAL_BOOKS_STATIC_FILE = path.join(__dirname, '../static-data/devotional-books.json');
+const WEEKDAY_NAMES_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
 // 确保数据目录存在
 if (!fsSync.existsSync(DATA_DIR)) {
@@ -129,6 +133,113 @@ function normalizePhoneValue(value) {
 }
 
 const DEFAULT_AUTO_CHECKIN_SCHEDULE_TIME = '03:50';
+
+function normalizeGroupMember(member = {}) {
+  if (!member || typeof member !== 'object') {
+    return null;
+  }
+
+  const rawJid = normalizeJid(member.jid || member.id || member.whatsappId);
+  if (!rawJid) {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  const displayName = String(
+    member.displayName
+    || member.name
+    || member.notify
+    || member.pushName
+    || rawJid.split('@')[0]
+  ).trim();
+
+  return {
+    jid: rawJid,
+    displayName: displayName || rawJid.split('@')[0],
+    notify: member.notify ? String(member.notify) : null,
+    pushName: member.pushName ? String(member.pushName) : (member.pushname ? String(member.pushname) : null),
+    phone: normalizePhoneValue(member.phone || rawJid.split('@')[0]) || null,
+    isAdmin: Boolean(member.isAdmin || member.admin === 'admin' || member.admin === 'superadmin'),
+    isSuperAdmin: Boolean(member.isSuperAdmin || member.admin === 'superadmin'),
+    firstSeenAt: member.firstSeenAt || nowIso,
+    lastSeenAt: member.lastSeenAt || nowIso,
+    source: member.source ? String(member.source) : 'sync',
+  };
+}
+
+function normalizeGroupMemberSnapshot(snapshot = {}) {
+  const groupId = String(snapshot.groupId || snapshot.id || '').trim();
+  if (!groupId) {
+    return null;
+  }
+
+  const groupName = String(snapshot.groupName || snapshot.name || '').trim();
+  const members = Array.isArray(snapshot.members)
+    ? snapshot.members.map(member => normalizeGroupMember(member)).filter(Boolean)
+    : [];
+  const memberMap = new Map();
+  for (const member of members) {
+    memberMap.set(member.jid, member);
+  }
+
+  return {
+    groupId,
+    groupName: groupName || groupId,
+    syncedAt: snapshot.syncedAt || new Date().toISOString(),
+    memberCount: memberMap.size,
+    members: Array.from(memberMap.values()).sort((a, b) => String(a.displayName || a.jid).localeCompare(String(b.displayName || b.jid), 'zh-CN')),
+  };
+}
+
+function buildDefaultGroupMembershipStore() {
+  return {
+    groups: {},
+  };
+}
+
+async function readGroupMembershipStore() {
+  const data = await readJSON(GROUP_MEMBERS_FILE, { defaultValue: buildDefaultGroupMembershipStore() });
+  if (!data || typeof data !== 'object' || typeof data.groups !== 'object' || data.groups === null) {
+    return buildDefaultGroupMembershipStore();
+  }
+  return data;
+}
+
+async function writeGroupMembershipStore(data) {
+  await writeJSON(GROUP_MEMBERS_FILE, data);
+}
+
+async function saveGroupMemberSnapshot(snapshot) {
+  const normalized = normalizeGroupMemberSnapshot(snapshot);
+  if (!normalized) {
+    throw new Error('缺少有效的 groupId');
+  }
+
+  const store = await readGroupMembershipStore();
+  store.groups[normalized.groupId] = normalized;
+  await writeGroupMembershipStore(store);
+  return normalized;
+}
+
+async function getGroupMemberSnapshot(groupId) {
+  const normalizedGroupId = String(groupId || '').trim();
+  if (!normalizedGroupId) {
+    return null;
+  }
+
+  const store = await readGroupMembershipStore();
+  const snapshot = store.groups?.[normalizedGroupId] || null;
+  return snapshot ? normalizeGroupMemberSnapshot(snapshot) : null;
+}
+
+async function listGroupMemberSnapshots() {
+  const store = await readGroupMembershipStore();
+  return Object.values(store.groups || {})
+    .map(snapshot => normalizeGroupMemberSnapshot(snapshot))
+    .filter(Boolean)
+    .sort((a, b) => String(a.groupName || a.groupId).localeCompare(String(b.groupName || b.groupId), 'zh-CN'));
+}
+
 
 function buildDefaultAutoCheckinConfig() {
   return {
@@ -302,6 +413,88 @@ async function resolveRecentBusinessDateRange(days = 2) {
   };
 }
 
+function normalizeDevotionalBookKey(bookKey = '') {
+  return String(bookKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+}
+
+function normalizeDevotionalFileName(fileName = '', fallbackBookKey = 'devotional') {
+  const normalizedBookKey = normalizeDevotionalBookKey(fallbackBookKey) || 'devotional';
+  const raw = String(fileName || '').trim();
+  if (!raw) {
+    return `${normalizedBookKey}-calendar.json`;
+  }
+
+  const safeName = raw.replace(/\\/g, '/').split('/').pop() || '';
+  if (!/^[a-zA-Z0-9._-]+\.json$/.test(safeName)) {
+    return `${normalizedBookKey}-calendar.json`;
+  }
+  return safeName;
+}
+
+function normalizeDevotionalBookRecord(bookKey, bookInfo = {}, fallbackFile = '') {
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+  if (!normalizedBookKey) {
+    return null;
+  }
+
+  const normalized = {
+    name: String(bookInfo?.name || '').trim() || normalizedBookKey,
+    file: normalizeDevotionalFileName(bookInfo?.file || fallbackFile, normalizedBookKey),
+  };
+
+  const optionalFields = ['author', 'emoji', 'suffix', 'note'];
+  for (const field of optionalFields) {
+    const value = String(bookInfo?.[field] || '').trim();
+    if (value) {
+      normalized[field] = value;
+    }
+  }
+
+  return normalized;
+}
+
+async function readDevotionalBooksSource(filePath) {
+  try {
+    if (!fsSync.existsSync(filePath)) {
+      return {};
+    }
+    const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch (error) {
+    console.warn(`读取属灵书籍配置失败(${filePath}):`, error.message);
+    return {};
+  }
+}
+
+async function loadDevotionalBooksMap() {
+  const staticBooks = await readDevotionalBooksSource(DEVOTIONAL_BOOKS_STATIC_FILE);
+  const runtimeBooks = await readDevotionalBooksSource(DEVOTIONAL_BOOKS_RUNTIME_FILE);
+
+  const merged = {};
+  for (const [bookKey, bookInfo] of Object.entries(staticBooks)) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+    const normalizedBook = normalizeDevotionalBookRecord(normalizedBookKey, bookInfo, `${normalizedBookKey}-calendar.json`);
+    if (!normalizedBookKey || !normalizedBook) {
+      continue;
+    }
+    merged[normalizedBookKey] = normalizedBook;
+  }
+
+  for (const [bookKey, bookInfo] of Object.entries(runtimeBooks)) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+    const normalizedBook = normalizeDevotionalBookRecord(normalizedBookKey, bookInfo, `${normalizedBookKey}-calendar.json`);
+    if (!normalizedBookKey || !normalizedBook) {
+      continue;
+    }
+    merged[normalizedBookKey] = normalizedBook;
+  }
+
+  return merged;
+}
+
 function extractArrayData(raw) {
   if (Array.isArray(raw)) {
     return raw;
@@ -324,6 +517,120 @@ function buildDateFormats(date = '') {
   }
   return dateFormats.filter(Boolean);
 }
+
+function toISODate(year, month, day) {
+  const y = Number(year);
+  const m = Number(month);
+  const d = Number(day);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    return null;
+  }
+  if (m < 1 || m > 12 || d < 1 || d > 31) {
+    return null;
+  }
+
+  const candidate = new Date(y, m - 1, d);
+  if (
+    candidate.getFullYear() !== y
+    || candidate.getMonth() !== m - 1
+    || candidate.getDate() !== d
+  ) {
+    return null;
+  }
+
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function normalizeCalendarDate(rawDate, defaultYear = new Date().getFullYear()) {
+  const value = String(rawDate || '').trim();
+  if (!value) {
+    return null;
+  }
+
+  let match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (match) {
+    return toISODate(match[1], match[2], match[3]);
+  }
+
+  match = value.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
+  if (match) {
+    return toISODate(match[1], match[2], match[3]);
+  }
+
+  match = value.match(/^(\d{1,2})[-\/.](\d{1,2})$/);
+  if (match) {
+    return toISODate(defaultYear, match[1], match[2]);
+  }
+
+  match = value.match(/^(\d{1,2})月(\d{1,2})日?$/);
+  if (match) {
+    return toISODate(defaultYear, match[1], match[2]);
+  }
+
+  return null;
+}
+
+function normalizeDevotionalCalendarItem(item, { defaultYear = new Date().getFullYear() } = {}) {
+  if (!item || typeof item !== 'object') {
+    return null;
+  }
+
+  const rawDate = item.date || item.id || item.day || item.dayKey;
+  const normalizedDate = normalizeCalendarDate(rawDate, defaultYear);
+  const content = String(item.content || item.text || '').trim();
+
+  if (!normalizedDate || !content) {
+    return null;
+  }
+
+  const [yearText, monthText, dayText] = normalizedDate.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const weekday = String(item.weekday || '').trim() || WEEKDAY_NAMES_ZH[new Date(year, month - 1, day).getDay()];
+  const nowIso = new Date().toISOString();
+
+  const normalized = {
+    id: normalizedDate,
+    date: normalizedDate,
+    year,
+    month,
+    day,
+    weekday,
+    content,
+    created_at: item.created_at || nowIso,
+    updated_at: nowIso,
+  };
+
+  const optionalFields = ['verse', 'quote', 'explanation', 'source'];
+  for (const field of optionalFields) {
+    const value = String(item[field] || '').trim();
+    if (value) {
+      normalized[field] = value;
+    }
+  }
+
+  return normalized;
+}
+
+function normalizeDevotionalCalendarItems(items = [], options = {}) {
+  if (!Array.isArray(items)) {
+    return [];
+  }
+
+  const dedupe = new Map();
+  for (const item of items) {
+    const normalized = normalizeDevotionalCalendarItem(item, options);
+    if (!normalized) {
+      continue;
+    }
+    dedupe.set(normalized.id, normalized);
+  }
+
+  return Array.from(dedupe.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容节选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文查经组按日转载';
 
 function resolveDevotionalFootnoteTemplate(bookInfo = {}) {
   const suffix = String(bookInfo?.suffix || '').trim();
@@ -548,6 +855,18 @@ const db = {
     }
   },
 
+  async getGroupMemberSnapshot(groupId) {
+    return await getGroupMemberSnapshot(groupId);
+  },
+
+  async listGroupMemberSnapshots() {
+    return await listGroupMemberSnapshots();
+  },
+
+  async saveGroupMemberSnapshot(snapshot) {
+    return await saveGroupMemberSnapshot(snapshot);
+  },
+
   async getConfig() {
     try {
       const data = await readData();
@@ -573,6 +892,130 @@ const db = {
   },
 
   // --- Data Access with Network Fetch and Cache ---
+  async listDevotionalBooks() {
+    const booksMap = await loadDevotionalBooksMap();
+    return Object.entries(booksMap)
+      .map(([bookKey, bookInfo]) => ({
+        key: bookKey,
+        ...bookInfo,
+      }))
+      .sort((a, b) => a.key.localeCompare(b.key));
+  },
+
+  async getDevotionalBook(bookKey) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+    if (!normalizedBookKey) {
+      return null;
+    }
+
+    const booksMap = await loadDevotionalBooksMap();
+    const bookInfo = booksMap[normalizedBookKey];
+    if (!bookInfo) {
+      return null;
+    }
+    return { key: normalizedBookKey, ...bookInfo };
+  },
+
+  async saveDevotionalBook(bookKey, bookInfo = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 无效');
+    }
+
+    const normalizedBook = normalizeDevotionalBookRecord(normalizedBookKey, bookInfo, `${normalizedBookKey}-calendar.json`);
+    if (!normalizedBook) {
+      throw new Error('书籍配置无效');
+    }
+
+    const runtimeBooks = await readDevotionalBooksSource(DEVOTIONAL_BOOKS_RUNTIME_FILE);
+    runtimeBooks[normalizedBookKey] = normalizedBook;
+    await writeJSON(DEVOTIONAL_BOOKS_RUNTIME_FILE, runtimeBooks);
+
+    return { key: normalizedBookKey, ...normalizedBook };
+  },
+
+  async saveDevotionalCalendar(bookKey, items = [], options = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 无效');
+    }
+
+    const booksMap = await loadDevotionalBooksMap();
+    const existingBook = booksMap[normalizedBookKey] || {};
+    const normalizedBook = normalizeDevotionalBookRecord(
+      normalizedBookKey,
+      {
+        ...existingBook,
+        ...options,
+      },
+      `${normalizedBookKey}-calendar.json`
+    );
+
+    if (!normalizedBook) {
+      throw new Error('书籍配置无效');
+    }
+
+    const normalizedItems = normalizeDevotionalCalendarItems(items, {
+      defaultYear: options.defaultYear,
+    });
+    if (!normalizedItems.length) {
+      throw new Error('未解析出有效日历内容');
+    }
+
+    const filePath = path.join(DATA_DIR, normalizedBook.file);
+    let existing = { data: [] };
+    if (fsSync.existsSync(filePath)) {
+      const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+      existing = Array.isArray(raw) ? { data: raw } : raw;
+    }
+
+    const overwrite = options.overwrite === true;
+    const existingData = extractArrayData(existing);
+    const mergedMap = new Map(existingData.map(item => [String(item.id || item.date), item]));
+
+    let added = 0;
+    let updated = 0;
+    for (const item of normalizedItems) {
+      const key = item.id;
+      const has = mergedMap.has(key);
+      if (has && !overwrite) {
+        continue;
+      }
+      if (has) {
+        updated++;
+      } else {
+        added++;
+      }
+      mergedMap.set(key, item);
+    }
+
+    const mergedData = Array.from(mergedMap.values()).sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    const currentVersion = Number(existing?.meta?.version || 0) || 0;
+    const nextPayload = {
+      data: mergedData,
+      total_count: mergedData.length,
+      year: options.defaultYear || new Date().getFullYear(),
+      meta: {
+        version: currentVersion + 1,
+        updated_at: new Date().toISOString(),
+        source: 'devotional-import',
+        bookKey: normalizedBookKey,
+      }
+    };
+    await writeJSON(filePath, nextPayload);
+
+    await this.saveDevotionalBook(normalizedBookKey, normalizedBook);
+
+    return {
+      bookKey: normalizedBookKey,
+      file: normalizedBook.file,
+      added,
+      updated,
+      total: mergedData.length,
+      parsed: normalizedItems.length,
+    };
+  },
+
   async getBibleReadingPlan(date) {
     // 优先级：static-data（Docker 打包）> data（volume 挂载）
     const staticDataPath = path.join(__dirname, '../static-data/reading-plans.json');
@@ -620,83 +1063,64 @@ const db = {
       return null;
     }
 
-    // 从环境变量读取激活的属灵书籍，默认为 kuangye
-    const activeBook = String(process.env.DEVOTIONAL_BOOK || 'kuangye').trim();
-
-    // 加载书籍配置
-    const booksConfigPath = path.join(__dirname, '../static-data/devotional-books.json');
-    let booksConfig = {};
-    try {
-      if (fsSync.existsSync(booksConfigPath)) {
-        const raw = JSON.parse(await fs.readFile(booksConfigPath, 'utf-8'));
-        booksConfig = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-      }
-    } catch (error) {
-      console.warn('读取书籍配置失败:', error.message);
-    }
-
-    const selectedBookKey = String(options.bookKey || activeBook || 'kuangye').trim().toLowerCase();
-    const selectedBook = booksConfig[selectedBookKey] || booksConfig[activeBook] || null;
-    if (selectedBook) {
-      console.log(`📖 当前激活书籍: ${selectedBook.name} (${selectedBookKey || activeBook})`);
-    }
-
-    // 解析请求日期
+    const selectedBookKey = normalizeDevotionalBookKey(options.bookKey || process.env.DEVOTIONAL_BOOK || 'kuangye') || 'kuangye';
+    const dateFormats = buildDateFormats(dateText);
     const dateMatch = dateText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
     const requestMonth = dateMatch ? Number(dateMatch[2]) : null;
     const requestDay = dateMatch ? Number(dateMatch[3]) : null;
 
-    const dateFormats = buildDateFormats(dateText);
+    const booksMap = await loadDevotionalBooksMap();
+    const selectedBook = booksMap[selectedBookKey] || null;
     const shouldAppendFootnote = options?.forSend === true;
+
     const withFootnoteForSend = (entry, bookInfo = {}) => {
       if (!shouldAppendFootnote) {
         return entry;
       }
       return buildSaintCalendarContentForSend(entry, bookInfo);
     };
+    const legacyBook = booksMap.shengtulili || selectedBook || null;
 
-    // 1. 优先从激活书籍的本地JSON文件读取
     if (selectedBook?.file) {
-      const candidatePaths = [
-        path.join(__dirname, '../static-data', selectedBook.file),
+      const dataPaths = [
         path.join(DATA_DIR, selectedBook.file),
+        path.join(__dirname, '../static-data', selectedBook.file),
       ];
-      for (const bookFilePath of candidatePaths) {
+
+      for (const dataPath of dataPaths) {
         try {
-          if (!fsSync.existsSync(bookFilePath)) {
+          if (!fsSync.existsSync(dataPath)) {
             continue;
           }
-          const bookDataRaw = JSON.parse(await fs.readFile(bookFilePath, 'utf-8'));
-          const bookData = extractArrayData(bookDataRaw);
+          const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+          const list = extractArrayData(raw);
           for (const dateFormat of dateFormats) {
-            const entry = bookData.find(c => c.id === dateFormat || c.date === dateFormat);
-            if (entry) {
-              console.log(`✅ 从本地 ${selectedBook.name} 获取 ${dateText} 成功`);
-              return withFootnoteForSend(entry, selectedBook || {});
+            const matched = list.find(item => item.id === dateFormat || item.date === dateFormat);
+            if (matched) {
+              return withFootnoteForSend(matched, selectedBook || {});
             }
           }
         } catch (error) {
-          console.warn(`读取 ${bookFilePath} 失败:`, error.message);
+          console.warn(`读取书籍日历失败(${dataPath}):`, error.message);
         }
       }
-      console.warn(`⚠️ ${selectedBook.name} 中没有找到 ${dateText} 的内容`);
     }
 
-    // 2. 兼容旧版：从原 saint-calendar.json 读取
     const legacyPaths = [
       path.join(__dirname, '../static-data/saint-calendar.json'),
       path.join(DATA_DIR, 'saint-calendar.json')
     ];
     for (const dataPath of legacyPaths) {
       try {
-        if (fsSync.existsSync(dataPath)) {
-          const localDataRaw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
-          const localData = extractArrayData(localDataRaw);
-          for (const dateFormat of dateFormats) {
-            const localCalendar = localData.find(c => c.id === dateFormat || c.date === dateFormat);
-            if (localCalendar) {
-              return withFootnoteForSend(localCalendar, selectedBook || booksConfig.shengtulili || {});
-            }
+        if (!fsSync.existsSync(dataPath)) {
+          continue;
+        }
+        const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+        const list = extractArrayData(raw);
+        for (const dateFormat of dateFormats) {
+          const matched = list.find(item => item.id === dateFormat || item.date === dateFormat);
+          if (matched) {
+            return withFootnoteForSend(matched, legacyBook || {});
           }
         }
       } catch (error) {
@@ -704,19 +1128,16 @@ const db = {
       }
     }
 
-    // 3. 本地无数据，从 Gist 获取（纯文本格式）作为最后备用
     console.log('本地无数据，从 Gist 获取圣徒日历...');
     let calendar = null;
 
     const content = await fetchTextWithRetry(SAINT_CALENDAR_GIST_URL);
     if (content) {
-      // 解析 Gist 内容中的日期，检查是否匹配
       const gistDateMatch = content.match(/[🌹🌿🏜️🌾🌅][^\n]+ (\d{1,2})\.(\d{1,2})[🌹🌿🏜️🌾🌅]/);
       if (gistDateMatch) {
         const gistMonth = Number(gistDateMatch[1]);
         const gistDay = Number(gistDateMatch[2]);
 
-        // 只有日期匹配时才使用
         if (requestMonth === gistMonth && requestDay === gistDay) {
           calendar = {
             id: dateText,
@@ -729,14 +1150,10 @@ const db = {
             updated_at: new Date().toISOString(),
             source: 'gist'
           };
-          console.log('✅ 从 Gist 获取成功');
-        } else {
-          console.log(`⚠️ Gist 日期 (${gistMonth}.${gistDay}) 与请求日期 (${requestMonth}.${requestDay}) 不匹配`);
         }
       }
     }
 
-    // 3. 获取成功后保存到JSON文件
     if (calendar) {
       const localDataPath = path.join(DATA_DIR, 'saint-calendar.json');
       try {
@@ -761,15 +1178,13 @@ const db = {
             }
           };
           await writeJSON(localDataPath, payload);
-          console.log('✅ 圣徒日历已保存到本地文件');
         }
       } catch (error) {
         console.error('保存圣徒日历失败:', error.message);
       }
-      return withFootnoteForSend(calendar, selectedBook || booksConfig.shengtulili || {});
+      return withFootnoteForSend(calendar, legacyBook || {});
     }
 
-    console.error('所有数据源均失败');
     return null;
   },
 
@@ -810,33 +1225,13 @@ const db = {
 
   async saveSaintCalendar(items = []) {
     try {
-      const filePath = path.join(DATA_DIR, 'saint-calendar.json');
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-
-      let existing = { data: [] };
-      if (fsSync.existsSync(filePath)) {
-        const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
-        existing = Array.isArray(raw) ? { data: raw } : raw;
-      }
-
-      const idSet = new Set(existing.data.map(x => x.id || x.date));
-      const toAdd = items.filter(p => !idSet.has(p.id || p.date));
-
-      if (toAdd.length > 0) {
-        existing.data = [...existing.data, ...toAdd].sort((a, b) =>
-          (a.id || a.date).localeCompare(b.id || b.date)
-        );
-        existing.total_count = existing.data.length;
-        const currentVersion = Number(existing?.meta?.version || 0) || 0;
-        existing.meta = {
-          version: currentVersion + 1,
-          updated_at: new Date().toISOString(),
-          source: 'api-import'
-        };
-        await writeJSON(filePath, existing);
-      }
-
-      return { added: toAdd.length, total: existing.data.length };
+      return await this.saveDevotionalCalendar('shengtulili', items, {
+        name: '圣徒日历',
+        author: '倪柝声',
+        emoji: '🌹',
+        file: 'shengtulili-calendar.json',
+        overwrite: false,
+      });
     } catch (error) {
       console.error('保存圣徒日历失败:', error);
       throw error;
@@ -1636,10 +2031,94 @@ const db = {
   },
 
   async findContactByJid(jid) {
+    const normalizedJid = normalizeJid(jid) || jid;
     const data = await this.readContacts();
     return (data.contacts || []).find(c =>
-      (c.whatsappJids || []).some(j => j.jid === jid)
+      (c.whatsappJids || []).some(j => (normalizeJid(j.jid) || j.jid) === normalizedJid)
     ) || null;
+  },
+
+  async getUserByWhatsappContactId(jid) {
+    const normalizedJid = normalizeJid(jid) || jid;
+    const users = await this.getUsers();
+    return users.find(user => {
+      const currentJid = normalizeJid(user?.whatsapp_contact_id) || user?.whatsapp_contact_id;
+      return currentJid === normalizedJid;
+    }) || null;
+  },
+
+  async createOrPromoteDevotionalUser({ jid, name, phone, source = 'manual', evidence = null, markedBy = null } = {}) {
+    const normalizedJid = normalizeJid(jid);
+    if (!normalizedJid) {
+      throw new Error('缺少有效的 WhatsApp JID');
+    }
+
+    const normalizedPhone = normalizePhoneValue(phone || normalizedJid.split('@')[0]) || null;
+    const nowIso = new Date().toISOString();
+    const existingByJid = await this.getUserByWhatsappContactId(normalizedJid);
+    const existingByPhone = !existingByJid && normalizedPhone ? await this.getUserByPhone(normalizedPhone) : null;
+    const targetUser = existingByJid || existingByPhone;
+
+    if (targetUser) {
+      return await this.updateUser(targetUser.id, {
+        whatsapp_contact_id: normalizedJid,
+        ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
+        isDevotionalUser: true,
+        devotionalSource: targetUser.devotionalSource || source,
+        devotionalMarkedAt: targetUser.devotionalMarkedAt || nowIso,
+        devotionalMarkedBy: targetUser.devotionalMarkedBy || markedBy,
+        devotionalEvidence: targetUser.devotionalEvidence || evidence,
+      });
+    }
+
+    return await this.addUser({
+      name: String(name || normalizedJid.split('@')[0]).trim() || normalizedJid.split('@')[0],
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+      createdAt: nowIso,
+      whatsapp_contact_id: normalizedJid,
+      ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
+      isDevotionalUser: true,
+      devotionalSource: source,
+      devotionalMarkedAt: nowIso,
+      devotionalMarkedBy: markedBy,
+      devotionalEvidence: evidence,
+    });
+  },
+
+  async markUserAsDevotional(userId, { source = 'manual', markedBy = null, evidence = null, whatsappContactId = null, whatsappPhone = null } = {}) {
+    const existing = await this.getUserById(userId);
+    if (!existing) {
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updates = {
+      isDevotionalUser: true,
+      devotionalSource: source,
+      devotionalMarkedAt: existing.devotionalMarkedAt || nowIso,
+      devotionalMarkedBy: markedBy,
+      devotionalEvidence: evidence,
+    };
+
+    if (whatsappContactId) {
+      updates.whatsapp_contact_id = normalizeJid(whatsappContactId) || whatsappContactId;
+    }
+    const normalizedPhone = normalizePhoneValue(whatsappPhone || whatsappContactId);
+    if (normalizedPhone) {
+      updates.whatsapp_phone = normalizedPhone;
+    }
+
+    return await this.updateUser(userId, updates);
+  },
+
+  async upsertUserJid(jid, payload) {
+    return await upsertUserJid(jid, payload);
+  },
+
+  async listUserJids() {
+    return await listUserJids();
   },
 
   async getContactTags() {
@@ -1766,5 +2245,5 @@ export function stopLocalDbTasks() {
   clearInterval(cleanupInterval);
 }
 
-export { db, upsertUserJid, listUserJids, cleanupOldReadingStatus };
-export default { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks };
+export { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots };
+export default { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots };

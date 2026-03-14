@@ -186,6 +186,62 @@ describe('AutoCheckinService', () => {
     });
   });
 
+  test('processGroupIncrementalMessages 在自动升级后刷新 WhatsApp 内存映射', async () => {
+    const db = {
+      getAutoCheckinConfig: jest.fn().mockResolvedValue({ enabled: true, monitoredGroups: ['group-1@g.us'] }),
+      getUsers: jest.fn().mockResolvedValue([]),
+      getBatchProcessState: jest.fn().mockResolvedValue({ groups: {} }),
+      getConfig: jest.fn().mockResolvedValue({ resetHour: 4, timezone: 'Asia/Shanghai' }),
+      saveWhatsAppMessages: jest.fn().mockResolvedValue({ success: true, saved: 1, total: 1 }),
+      updateBatchProcessState: jest.fn(),
+      upsertUserJid: jest.fn(),
+    };
+
+    const whatsappService = {
+      isConnected: jest.fn().mockReturnValue(true),
+      fetchMessages: jest.fn().mockResolvedValue([
+        {
+          id: 'msg-auto-promote',
+          timestamp: Date.UTC(2026, 2, 10, 0, 30, 0),
+          chatId: 'group-1@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '自动升级用户' },
+          message: '读经完成',
+        }
+      ]),
+      linkReadingUser: jest.fn().mockResolvedValue(undefined),
+    };
+
+    detectAndSaveMock.mockImplementation(async (_message, _config, _db, _userMap, options) => {
+      await options.onAutoPromote({
+        id: 'u-auto',
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+        whatsapp_phone: '8613900000000',
+      });
+      return {
+        success: true,
+        saved: 1,
+        skipped: 0,
+        days: 1,
+        userName: '自动升级用户',
+        mode: 'self',
+        autoPromoted: true,
+      };
+    });
+
+    const service = new AutoCheckinService(db, whatsappService);
+    const result = await service.processGroupIncrementalMessages('group-1@g.us', {
+      service: whatsappService,
+      operationalContext: {
+        businessDate: '2026-03-10',
+        windowStart: Date.UTC(2026, 2, 9, 20, 0, 0),
+        windowEnd: Date.UTC(2026, 2, 10, 19, 59, 59, 999),
+      },
+    });
+
+    expect(result).toMatchObject({ success: true, detected: 1, skipped: 0 });
+    expect(whatsappService.linkReadingUser).toHaveBeenCalledWith('u-auto', '8613900000000@s.whatsapp.net', '8613900000000');
+  });
+
   test('runCheckinDetection 使用统一 lease 执行增量补偿', async () => {
     const db = {
       getAutoCheckinConfig: jest.fn().mockResolvedValue({

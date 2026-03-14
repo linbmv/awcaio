@@ -22,6 +22,69 @@ export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
   return typeof fallbackGroupId === 'string' ? fallbackGroupId.trim() : ''
 }
 
+export function normalizeDevotionalBookKey(bookKey = '') {
+  return String(bookKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+}
+
+function normalizeOptionalText(value) {
+  const normalized = String(value || '').trim()
+  return normalized || undefined
+}
+
+export function buildDevotionalImportPayload(payload = {}) {
+  const {
+    bookKey,
+    overwrite = false,
+    defaultYear,
+    name,
+    author,
+    emoji,
+    suffix,
+    file,
+    note,
+    data,
+    text
+  } = payload
+
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+  if (!normalizedBookKey) {
+    throw new Error('bookKey 不能为空')
+  }
+
+  const normalizedName = normalizeOptionalText(name)
+  const normalizedAuthor = normalizeOptionalText(author)
+  const normalizedEmoji = normalizeOptionalText(emoji)
+  const normalizedSuffix = normalizeOptionalText(suffix)
+  const normalizedFile = normalizeOptionalText(file)
+  const normalizedNote = normalizeOptionalText(note)
+  const normalizedText = normalizeOptionalText(text)
+
+  const requestBody = {
+    bookKey: normalizedBookKey,
+    overwrite: overwrite === true,
+    ...(defaultYear ? { defaultYear: Number(defaultYear) } : {}),
+    ...(normalizedName ? { name: normalizedName } : {}),
+    ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
+    ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
+    ...(normalizedSuffix ? { suffix: normalizedSuffix } : {}),
+    ...(normalizedFile ? { file: normalizedFile } : {}),
+    ...(normalizedNote ? { note: normalizedNote } : {})
+  }
+
+  if (data !== undefined) {
+    requestBody.data = data
+  } else if (normalizedText) {
+    requestBody.text = normalizedText
+  } else {
+    throw new Error('请提供导入内容')
+  }
+
+  return requestBody
+}
+
 // 创建axios实例
 // 使用环境变量中的API基础URL
 const api = axios.create({
@@ -127,6 +190,72 @@ export const apiService = {
       days,
       ...(autoFix ? { autoFix: true } : {})
     });
+  },
+
+  // 获取属灵书籍列表
+  async listDevotionalBooks() {
+    return await api.get('/admin/devotional-books')
+  },
+
+  // 获取单本属灵书籍配置
+  async getDevotionalBook(bookKey) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    return await api.get(`/admin/devotional-books/${normalizedBookKey}`)
+  },
+
+  // 保存属灵书籍配置
+  async saveDevotionalBook(book = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(book.bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+
+    const normalizedName = normalizeOptionalText(book.name)
+    const normalizedAuthor = normalizeOptionalText(book.author)
+    const normalizedEmoji = normalizeOptionalText(book.emoji)
+    const normalizedSuffix = normalizeOptionalText(book.suffix)
+    const normalizedFile = normalizeOptionalText(book.file)
+    const normalizedNote = normalizeOptionalText(book.note)
+
+    return await api.post('/admin/devotional-books', {
+      bookKey: normalizedBookKey,
+      ...(normalizedName ? { name: normalizedName } : {}),
+      ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
+      ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
+      ...(normalizedSuffix ? { suffix: normalizedSuffix } : {}),
+      ...(normalizedFile ? { file: normalizedFile } : {}),
+      ...(normalizedNote ? { note: normalizedNote } : {})
+    })
+  },
+
+  // 导入属灵书籍内容（专用导入接口）
+  async importDevotionalBook(payload = {}) {
+    const requestBody = buildDevotionalImportPayload(payload)
+    return await api.post('/admin/devotional-books/import', requestBody)
+  },
+
+  // 导入属灵书籍内容（按 bookKey 路由）
+  async importDevotionalBookContent(payload = {}) {
+    const requestBody = buildDevotionalImportPayload(payload)
+    return await api.post(`/admin/devotional-books/${requestBody.bookKey}/content`, requestBody)
+  },
+
+  // 查询某本书某日期内容
+  async getDevotionalCalendarByDate({ bookKey, date } = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    const normalizedDate = String(date || '').trim()
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    if (!normalizedDate) {
+      throw new Error('date 不能为空')
+    }
+    return await api.get(`/admin/devotional-books/${normalizedBookKey}/calendar`, {
+      params: { date: normalizedDate }
+    })
   },
 
   // 登录获取token

@@ -126,8 +126,109 @@
 - 确认不重复造轮子，证明：已检查 `backend/scheduler.js`、`backend/local-db.js`、`backend/services/whatsapp/messaging.js`、`frontend/src/composables/use-message-sender.js`、`tests/backend/scheduler/message-scheduler.test.js`，现有链路已具备模板替换与告警能力，本轮只补严格校验与回归测试。
 - 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
 
-$0
+## 编码前检查 - group-member-roster-backend
+时间：2026-03-13 00:16:23 CST
+
+- 已查阅上下文摘要文件：`.claude/context-summary-group-member-roster-backend.md`
+- 本轮任务目标：先实现“真实群成员快照持久化 + 同步/读取接口”，随后在同一后端链路上补手工标记读经用户能力。
+- 当前可复用组件：
+  - `backend/local-db.js`：已有 `users` / `contacts` / `user-jids` 三套本地仓储模式，可直接扩展独立群成员快照文件与用户标记 helper。
+  - `backend/data-store.js`：已有 `readJSON()` / `writeJSON()` 原子写入与串行化能力，适合群成员快照。
+  - `api/whatsapp-enhanced.js`：已有 `loadGroupChats()` / `getAllGroups()` / `saveContactsAndGroups()`，可复用实时 `participants` 数据源。
+  - `api/whatsapp-api.js`：已有 `/groups`、`/link-contact` 管理员路由风格，可沿用同类参数校验与双写编排。
+  - `api/_lib/user-mapping.js`：已有 `normalizeJid()` / `normalizePhoneForMapping()`，可复用到群成员与用户幂等查找。
+- 将遵循命名约定：继续使用 `get*` / `save*` / `update*` / `find*` / `sync*` / `mark*` 风格，不新增无必要抽象层。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文响应/日志、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/local-db.js`、`backend/data-store.js`、`api/whatsapp-enhanced.js`、`api/whatsapp-api.js`、`api/_lib/user-mapping.js`、`tests/backend/db/local-db.test.js`、`tests/backend/api/checkin-routes.int.test.js`，当前仓内尚无群成员快照持久化与对应接口，但已有联系人双写、JID 规范化与本地 JSON 仓储模式可直接复用。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Grep/Bash` 完成等效检索与留痕。
+
+## 编码后声明 - group-member-roster-backend
+时间：2026-03-14 00:25:00 +0800
+
+### 1. 复用了以下既有组件
+- `backend/local-db.js`：复用现有 `users` / `contacts` 仓储模式，补上 `saveGroupMemberSnapshot`、`getGroupMemberSnapshot`、`createOrPromoteDevotionalUser`、`markUserAsDevotional` 的验证闭环。
+- `api/whatsapp-enhanced.js`：继续沿用 `getGroupMembers()` / `syncGroupMembers()` 作为真实群成员来源，没有在路由层重复拼装群成员拉取逻辑。
+- `api/_lib/user-mapping.js`：继续复用 `normalizeJid()` / `normalizePhoneForMapping()` 做 JID 与手机号归一化。
+- `api/whatsapp-api.js`：沿用 `/link-contact` 的管理员路由编排风格，新增群成员读取、同步与手工标记读经用户接口。
+- `tests/backend/api/checkin-routes.int.test.js`、`tests/backend/db/local-db.test.js`：沿用现有 Jest ESM + supertest / DATA_DIR 隔离测试模式补回归。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `get*` / `save*` / `sync*` / `mark*` 风格，新增接口与 helper 都保持直白命名。
+- 代码风格：保持 ESM、2 空格缩进、简体中文响应/日志、最小化改动。
+- 文件组织：仓储能力放在 `backend/local-db.js`，HTTP 编排放在 `api/whatsapp-api.js`，测试落在既有后端测试文件中，未新增无必要文件。
+
+### 3. 对比了以下相似实现
+- `/link-contact`：本次 `mark-devotional` 继续采用“用户写入 + 联系人双写 + 在线时刷新内存映射”的同类顺序。
+- `loadGroupChats()` / `getGroupMembers()`：本次成员接口直接复用已有实时/缓存快照读取逻辑，不新造群成员来源。
+- `contacts` 与 `user-jids` 轻量 JSON 仓储：群成员快照同样走独立 JSON 持久化与仓储测试，不侵入 `local-data.json` 主数据结构。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/local-db.js`、`backend/data-store.js`、`api/whatsapp-enhanced.js`、`api/whatsapp-api.js`、`api/_lib/user-mapping.js`、`tests/backend/db/local-db.test.js`、`tests/backend/api/checkin-routes.int.test.js`。
+- 确认仓内之前缺少“群成员快照接口 + 手工标记读经用户”闭环，但已有联系人双写、JID 规范化、群成员同步与测试基线可直接复用，本轮未新增重复抽象。
+
+### 5. 本地验证结果
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/local-db.test.js` ✅ 通过（13/13）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js` ✅ 通过（17/17）
+- 关键新增覆盖：
+  - 群成员快照持久化与按 JID 去重
+  - 新建读经用户 / 现有读经用户手工标记
+  - `GET /api/whatsapp/groups/:groupId/members`
+  - `POST /api/whatsapp/groups/:groupId/sync-members`
+  - `POST /api/whatsapp/groups/:groupId/members/:jid/mark-devotional`
+
+## 编码前检查 - self-report-auto-promotion
+时间：2026-03-14 00:41:57 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-self-report-auto-promotion.md`
+- 本轮任务目标：把“普通用户自报读经完成后自动升级为读经用户”插入统一自动打卡检测链路，并保证批量 / 实时 / 手动检测共用同一能力。
+- 当前可复用组件：
+  - `backend/checkin-detector.js`：已有 `resolveUser()` / `extractCheckinEvents()` / `detectAndSave()` 三层职责拆分，可在编排层插入自动升级。
+  - `backend/local-db.js`：已有 `createOrPromoteDevotionalUser()`、`getGroupMemberSnapshot()`，可作为自动升级与群成员证据来源。
+  - `api/_lib/user-mapping.js`：已有 `normalizeJid()`、`buildUserLookupMap()`，可用于 sender JID 归一化与当前批次 map 补写。
+  - `backend/auto-checkin-service.js`：已有 `processGroupIncrementalMessages()` 批量编排，可在成功后刷新运行时映射。
+  - `api/whatsapp-enhanced.js`：已有 `applyAutoCheckin()` 与 `linkReadingUser()`，可复用实时链路的运行时关联刷新。
+- 将遵循命名约定：继续使用 `resolve*` / `build*` / `maybe*` / `createOrPromote*` 风格，不把副作用塞进 `resolveUser()`。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/checkin-detector.js`、`backend/auto-checkin-service.js`、`backend/local-db.js`、`api/whatsapp-enhanced.js`、`api/whatsapp-api.js`、`tests/backend/db/checkin-detector.test.js`、`tests/backend/whatsapp/auto-checkin-service.test.js`，现有仓内已具备统一检测入口、自动升格仓储 helper、JID 观测缓存与运行时映射刷新能力，本轮只做统一编排收口。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等工具，本轮继续使用 `Read/Edit/Write/Grep/Bash` 完成等效检索与留痕。
+
+## 编码后声明 - self-report-auto-promotion
+时间：2026-03-14 00:41:57 +0800
+
+### 1. 复用了以下既有组件
+- `backend/checkin-detector.js`：继续沿用 `resolveUser()` / `extractCheckinEvents()` / `detectAndSave()` 三层结构，仅在编排层插入 self-report 自动升级。
+- `backend/local-db.js`：直接复用 `createOrPromoteDevotionalUser()`、`getGroupMemberSnapshot()`，没有新造用户升格仓储。
+- `api/_lib/user-mapping.js`：继续使用 `normalizeJid()` 与既有 JID/手机号映射规则，自动升级后把新用户补写回共享 `userMap`。
+- `backend/auto-checkin-service.js`：沿用 `processGroupIncrementalMessages()` 的增量编排，只在 `detectAndSave()` 选项中补运行时映射刷新。
+- `api/whatsapp-enhanced.js` / `api/whatsapp-api.js`：沿用现有 `linkReadingUser()` 运行时映射刷新能力，确保实时检测与手动检测共享同一自动升级副作用。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `record*` / `resolve*` / `build*` / `maybe*` 风格，未把副作用塞入 `resolveUser()`。
+- 代码风格：保持 ESM、2 空格缩进、简体中文日志/测试描述、最小化改动。
+- 文件组织：检测逻辑集中在 `backend/checkin-detector.js`，批量副作用在 `backend/auto-checkin-service.js`，路由/实时入口只透传统一选项，测试落在既有后端测试文件中。
+
+### 3. 对比了以下相似实现
+- `backend/checkin-detector.js` 原逻辑：self-report 未命中用户时只会生成 `user=null` 事件；本次改为仅在 `detectAndSave()` 中对 self-report 做自动升格，保持 `resolveUser()` 查找职责不变。
+- `api/whatsapp-api.js` 的手工 `mark-devotional`：原本由管理员路由触发 `createOrPromoteDevotionalUser()`；本次复用同一 helper，把来源标识改为 `self-checkin-auto`。
+- `backend/auto-checkin-service.js` 原逻辑：批量检测使用一次性 `userMap`；本次在检测器中原地补写 map，并在服务层成功后调用 `linkReadingUser()` 刷新 WhatsApp 内存映射。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/checkin-detector.js`、`backend/local-db.js`、`backend/auto-checkin-service.js`、`api/whatsapp-enhanced.js`、`api/whatsapp-api.js`、`tests/backend/db/checkin-detector.test.js`、`tests/backend/whatsapp/auto-checkin-service.test.js`。
+- 确认仓内已具备统一检测入口、JID 观测缓存、群成员快照与读经用户升格 helper；本轮仅做统一编排收口，没有新增重复模型或并行检测链。
+
+### 5. 本地验证结果
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/checkin-detector.test.js` ✅ 通过（23/23）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/whatsapp/auto-checkin-service.test.js` ✅ 通过（5/5）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/checkin-routes.int.test.js` ✅ 通过（17/17）
+- `npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/db/local-db.test.js` ✅ 通过（13/13）
+- 关键新增覆盖：
+  - self-report 未命中旧用户时自动升级为读经用户；
+  - proxy 代打卡不自动升级；
+  - 自动升级后补写共享 `userMap`，后续消息同批次直接命中；
+  - 批量自动打卡链路在自动升级后刷新 WhatsApp 内存映射。
+
 ## 编码前检查 - business-day-batch-state
+
 时间：2026-03-09 16:35:00 +0800
 
 - 已查阅上下文摘要文件：`.claude/context-summary-business-day-batch-state.md`
@@ -460,3 +561,36 @@ $0
 - 结果：3 个测试文件通过，12 个测试全部通过。
 - 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
 - 结果：前端构建通过。
+
+## 编码前检查 - devotional-book-upload-import
+时间：2026-03-12 17:30:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-devotional-book-upload-import.md`
+- 本轮任务目标：在管理页新增“属灵书籍导入”入口，支持上传文本/JSON后自动生成圣徒日历结构并持久化到服务器，同时支持后续按书籍 `bookKey` 查询调用。
+- 当前可复用组件：
+  - `backend/routes/content.js`：现有 `/admin/content` 导入路由与鉴权模式。
+  - `backend/local-db.js`：现有 `getSaintCalendar(...)` / `saveSaintCalendar(...)` 本地 JSON 持久化能力。
+  - `backend/data-store.js`：统一 `writeJSON(...)` 原子写与串行写保护。
+  - `frontend/src/views/AdminPage.vue`：当前管理页标签容器，可直接扩展导入标签页。
+  - `frontend/src/services/api.js`：统一鉴权头与 API 调用封装。
+  - `tests/backend/api/checkin-routes.int.test.js`、`tests/backend/db/local-db.test.js`、`frontend/src/services/api.test.js`：后端路由/仓储与前端服务层测试样式基线。
+- 将遵循命名约定：继续使用 `get*` / `save*` / `list*` / `import*` 风格，新增接口维持 `/admin/*` 管理前缀。
+- 将遵循代码风格：ESM、2 空格缩进、简体中文提示、最小必要改动。
+- 确认不重复造轮子，证明：已检查 `backend/routes/content.js`、`backend/local-db.js`、`backend/data-store.js`、`frontend/src/views/AdminPage.vue`、`frontend/src/components/AdminPanel.vue`、`frontend/src/services/api.js`，当前缺少“上传文本/JSON并自动转日历”与“运行时书籍注册覆盖层”，需在既有能力上补齐而非新建独立服务。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Bash/Grep/Glob` 完成等效检索与留痕。
+
+## 研究阶段记录 - devotional-book-upload-import
+时间：2026-03-12 17:31:00 +0800
+
+1. 已确认后端集成入口在 `backend/routes/content.js` 的 `/daily-plan`、`/admin/content` 路由，可平滑扩展“书籍导入/列表”。
+2. 已确认仓储侧核心能力位于 `backend/local-db.js`：
+   - 读取链路：`getSaintCalendar(date)`（当前只读静态书籍配置 + 旧文件回退 + gist）。
+   - 写入链路：`saveSaintCalendar(items)`（当前只写统一 `data/saint-calendar.json`）。
+3. 已确认可靠写入能力在 `backend/data-store.js` 的 `writeJSON(...)`，可直接复用到运行时书籍配置和按书籍日历文件。
+4. 已确认前端主入口为 `frontend/src/views/AdminPage.vue`，当前标签为 `report/message/contacts`，适合新增 `devotional` 标签页并挂载独立组件。
+5. 已确认现有前端导入交互可参考 `frontend/src/components/AdminPanel.vue`（已有 `/admin/content` 导入文案与反馈模式），但需升级为“文件上传 + 元信息表单 + 导入结果反馈”。
+6. 已确认测试基线：
+   - 路由集成：`tests/backend/api/checkin-routes.int.test.js`
+   - 仓储持久化：`tests/backend/db/local-db.test.js`
+   - 前端服务层：`frontend/src/services/api.test.js`
+7. 风险与边界：日期格式兼容（`YYYY-MM-DD`、`M-D`、`M月D日`）、重复日期去重、`bookKey` 白名单校验、运行时配置覆盖静态配置的优先级。

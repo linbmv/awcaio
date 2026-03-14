@@ -2,6 +2,196 @@ import { Router } from 'express';
 import path from 'path';
 import { requireAdminAuth } from '../middleware/auth.js';
 
+function normalizeBookKey(bookKey = '') {
+    return String(bookKey || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '');
+}
+
+function toISODate(year, month, day) {
+    const y = Number(year);
+    const m = Number(month);
+    const d = Number(day);
+
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+        return null;
+    }
+    if (m < 1 || m > 12 || d < 1 || d > 31) {
+        return null;
+    }
+
+    const candidate = new Date(y, m - 1, d);
+    if (candidate.getFullYear() !== y || candidate.getMonth() !== m - 1 || candidate.getDate() !== d) {
+        return null;
+    }
+
+    return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function normalizeCalendarDate(rawDate, defaultYear = new Date().getFullYear()) {
+    const value = String(rawDate || '').trim();
+    if (!value) {
+        return null;
+    }
+
+    let match = value.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (match) {
+        return toISODate(match[1], match[2], match[3]);
+    }
+
+    match = value.match(/^(\d{4})[\/.](\d{1,2})[\/.](\d{1,2})$/);
+    if (match) {
+        return toISODate(match[1], match[2], match[3]);
+    }
+
+    match = value.match(/^(\d{1,2})[-\/.](\d{1,2})$/);
+    if (match) {
+        return toISODate(defaultYear, match[1], match[2]);
+    }
+
+    match = value.match(/^(\d{1,2})月(\d{1,2})日?$/);
+    if (match) {
+        return toISODate(defaultYear, match[1], match[2]);
+    }
+
+    return null;
+}
+
+function extractDateFromText(text, defaultYear = new Date().getFullYear()) {
+    const value = String(text || '').trim();
+    if (!value) {
+        return null;
+    }
+
+    const patterns = [
+        /(\d{4}-\d{1,2}-\d{1,2})/,
+        /(\d{4}\.\d{1,2}\.\d{1,2})/,
+        /(\d{1,2}[-\/.]\d{1,2})/,
+        /(\d{1,2}月\d{1,2}日?)/,
+    ];
+
+    for (const pattern of patterns) {
+        const match = value.match(pattern);
+        if (!match) continue;
+        const normalized = normalizeCalendarDate(match[1], defaultYear);
+        if (normalized) {
+            return normalized;
+        }
+    }
+
+    return null;
+}
+
+function parseDevotionalTextEntries(rawText = '', defaultYear = new Date().getFullYear()) {
+    const text = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+    if (!text) {
+        return [];
+    }
+
+    const lines = text.split('\n');
+    const entries = [];
+    let currentDate = null;
+    let buffer = [];
+
+    const flush = () => {
+        const content = buffer.join('\n').trim();
+        if (currentDate && content) {
+            entries.push({ date: currentDate, content });
+        }
+        currentDate = null;
+        buffer = [];
+    };
+
+    for (const line of lines) {
+        const lineDate = extractDateFromText(line, defaultYear);
+        if (lineDate && (currentDate || buffer.length > 0)) {
+            flush();
+        }
+        if (lineDate && !currentDate) {
+            currentDate = lineDate;
+        }
+        buffer.push(line);
+    }
+    flush();
+
+    if (entries.length > 0) {
+        return entries;
+    }
+
+    return text
+        .split(/\n\s*\n+/)
+        .map(block => {
+            const content = block.trim();
+            if (!content) return null;
+            const date = extractDateFromText(content, defaultYear);
+            if (!date) return null;
+            return { date, content };
+        })
+        .filter(Boolean);
+}
+
+function normalizeImportedCalendarItems(input, options = {}) {
+    const defaultYear = Number(options.defaultYear) || new Date().getFullYear();
+    const items = [];
+
+    const pushItem = (rawItem) => {
+        if (!rawItem || typeof rawItem !== 'object') {
+            return;
+        }
+
+        const date = normalizeCalendarDate(rawItem.date || rawItem.id || rawItem.day || rawItem.dayKey, defaultYear)
+            || extractDateFromText(rawItem.title || rawItem.content || rawItem.text, defaultYear);
+        const content = String(rawItem.content || rawItem.text || '').trim();
+        if (!date || !content) {
+            return;
+        }
+
+        const [yearText, monthText, dayText] = date.split('-');
+        const year = Number(yearText);
+        const month = Number(monthText);
+        const day = Number(dayText);
+        const weekday = String(rawItem.weekday || '').trim() || ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][new Date(year, month - 1, day).getDay()];
+
+        const normalized = {
+            id: date,
+            date,
+            year,
+            month,
+            day,
+            weekday,
+            content,
+        };
+
+        for (const field of ['verse', 'quote', 'explanation', 'source']) {
+            const value = String(rawItem[field] || '').trim();
+            if (value) {
+                normalized[field] = value;
+            }
+        }
+
+        items.push(normalized);
+    };
+
+    if (typeof input === 'string') {
+        parseDevotionalTextEntries(input, defaultYear).forEach(pushItem);
+    } else if (Array.isArray(input)) {
+        input.forEach(pushItem);
+    } else if (input && typeof input === 'object') {
+        if (Array.isArray(input.items)) {
+            input.items.forEach(pushItem);
+        } else if (Array.isArray(input.data)) {
+            input.data.forEach(pushItem);
+        }
+    }
+
+    const dedupe = new Map();
+    for (const item of items) {
+        dedupe.set(item.id, item);
+    }
+    return Array.from(dedupe.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLookupMap }) {
     const router = Router();
 
@@ -125,17 +315,18 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
     router.get('/daily-plan', requireAdminAuth, async (req, res) => {
         try {
-            const { date: queryDate, type } = req.query;
+            const { date: queryDate, type, bookKey: rawBookKey } = req.query;
             const date = queryDate || new Date().toISOString().split('T')[0];
+            const bookKey = normalizeBookKey(rawBookKey);
             let result;
             if (type === 'reading') {
                 result = await db.getBibleReadingPlan(date);
             } else if (type === 'calendar') {
-                result = await db.getSaintCalendar(date);
+                result = await db.getSaintCalendar(date, bookKey ? { bookKey } : undefined);
             } else {
                 const [readingPlan, saintCalendar] = await Promise.all([
                     db.getBibleReadingPlan(date),
-                    db.getSaintCalendar(date)
+                    db.getSaintCalendar(date, bookKey ? { bookKey } : undefined)
                 ]);
                 result = { readingPlan, saintCalendar };
             }
@@ -143,6 +334,158 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             res.status(200).json(result);
         } catch {
             res.status(500).json({ error: '服务器错误' });
+        }
+    });
+
+    router.get('/admin/devotional-books', requireAdminAuth, async (_req, res) => {
+        try {
+            const books = await db.listDevotionalBooks();
+            res.status(200).json({ books });
+        } catch (error) {
+            res.status(500).json({ error: '服务器错误', message: error.message });
+        }
+    });
+
+    router.post('/admin/devotional-books/import', requireAdminAuth, async (req, res) => {
+        try {
+            const {
+                bookKey: rawBookKey,
+                data,
+                text,
+                overwrite = false,
+                defaultYear,
+                name,
+                author,
+                emoji,
+                suffix,
+                file,
+                note,
+            } = req.body || {};
+
+            const bookKey = normalizeBookKey(rawBookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+
+            const source = data ?? text;
+            const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
+            if (!normalizedItems.length) {
+                return res.status(400).json({ error: '未解析出有效的日历内容' });
+            }
+
+            const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
+                overwrite: overwrite === true,
+                defaultYear,
+                name,
+                author,
+                emoji,
+                suffix,
+                file,
+                note,
+            });
+
+            return res.status(200).json({
+                success: true,
+                ...result,
+            });
+        } catch (error) {
+            return res.status(500).json({ error: '导入失败', message: error.message });
+        }
+    });
+
+    router.get('/admin/devotional-books/:bookKey', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.params.bookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            const book = await db.getDevotionalBook(bookKey);
+            if (!book) {
+                return res.status(404).json({ error: '书籍不存在' });
+            }
+            return res.status(200).json(book);
+        } catch (error) {
+            return res.status(500).json({ error: '服务器错误', message: error.message });
+        }
+    });
+
+    router.post('/admin/devotional-books', requireAdminAuth, async (req, res) => {
+        try {
+            const { bookKey: rawBookKey, ...bookInfo } = req.body || {};
+            const bookKey = normalizeBookKey(rawBookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            const saved = await db.saveDevotionalBook(bookKey, bookInfo);
+            return res.status(200).json(saved);
+        } catch (error) {
+            return res.status(500).json({ error: '保存失败', message: error.message });
+        }
+    });
+
+    router.get('/admin/devotional-books/:bookKey/calendar', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.params.bookKey);
+            const date = String(req.query.date || '').trim();
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            if (!date) {
+                return res.status(400).json({ error: '缺少 date 参数' });
+            }
+            const result = await db.getSaintCalendar(date, { bookKey });
+            if (!result) {
+                return res.status(404).json({ error: '未找到指定日期的内容' });
+            }
+            return res.status(200).json(result);
+        } catch (error) {
+            return res.status(500).json({ error: '服务器错误', message: error.message });
+        }
+    });
+
+    router.post('/admin/devotional-books/:bookKey/content', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.params.bookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+
+            const {
+                data,
+                text,
+                overwrite = false,
+                defaultYear,
+                name,
+                author,
+                emoji,
+                suffix,
+                file,
+                note,
+            } = req.body || {};
+
+            const source = data ?? text;
+            const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
+            if (!normalizedItems.length) {
+                return res.status(400).json({ error: '未解析出有效的日历内容' });
+            }
+
+            const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
+                overwrite: overwrite === true,
+                defaultYear,
+                name,
+                author,
+                emoji,
+                suffix,
+                file,
+                note,
+            });
+
+            return res.status(200).json({
+                success: true,
+                ...result,
+            });
+        } catch (error) {
+            return res.status(500).json({ error: '导入失败', message: error.message });
         }
     });
 
@@ -183,17 +526,69 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
     router.post('/admin/content', requireAdminAuth, async (req, res) => {
         try {
-            if (req.body.type === 'bible-reading-plans') {
-                const result = await db.saveBibleReadingPlans(req.body.data);
+            const {
+                type,
+                data,
+                text,
+                bookKey: rawBookKey,
+                overwrite = false,
+                defaultYear,
+                name,
+                author,
+                emoji,
+                suffix,
+                file,
+                note,
+            } = req.body || {};
+
+            if (type === 'bible-reading-plans') {
+                const result = await db.saveBibleReadingPlans(data);
                 return res.status(200).json(result);
             }
-            if (req.body.type === 'saint-calendar') {
-                const result = await db.saveSaintCalendar(req.body.data);
+            if (type === 'saint-calendar') {
+                const result = await db.saveSaintCalendar(data);
                 return res.status(200).json(result);
+            }
+            if (type === 'devotional-book') {
+                const bookKey = normalizeBookKey(rawBookKey);
+                if (!bookKey) {
+                    return res.status(400).json({ error: 'bookKey 无效' });
+                }
+                const result = await db.saveDevotionalBook(bookKey, {
+                    name,
+                    author,
+                    emoji,
+                    suffix,
+                    file,
+                    note,
+                });
+                return res.status(200).json(result);
+            }
+            if (type === 'devotional-calendar' || type === 'devotional-book-import') {
+                const bookKey = normalizeBookKey(rawBookKey);
+                if (!bookKey) {
+                    return res.status(400).json({ error: 'bookKey 无效' });
+                }
+                const source = data ?? text;
+                const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
+                if (!normalizedItems.length) {
+                    return res.status(400).json({ error: '未解析出有效的日历内容' });
+                }
+                const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
+                    overwrite: overwrite === true,
+                    defaultYear,
+                    name,
+                    author,
+                    emoji,
+                    suffix,
+                    file,
+                    note,
+                });
+                return res.status(200).json({ success: true, ...result });
             }
             res.status(400).json({ error: '无效的请求' });
-        } catch {
-            res.status(500).json({ error: '服务器错误' });
+        } catch (error) {
+            res.status(500).json({ error: '服务器错误', message: error.message });
         }
     });
 
@@ -253,11 +648,26 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 return res.status(200).json(await db.getBibleReadingPlan(req.query.date) || {});
             }
             if (req.query.type === 'saint-calendar' && req.query.date) {
-                return res.status(200).json(await db.getSaintCalendar(req.query.date) || {});
+                const bookKey = normalizeBookKey(req.query.bookKey);
+                return res.status(200).json(await db.getSaintCalendar(req.query.date, bookKey ? { bookKey } : undefined) || {});
+            }
+            if (req.query.type === 'devotional-books') {
+                return res.status(200).json({ books: await db.listDevotionalBooks() });
+            }
+            if (req.query.type === 'devotional-book' && req.query.bookKey) {
+                const bookKey = normalizeBookKey(req.query.bookKey);
+                if (!bookKey) {
+                    return res.status(400).json({ error: 'bookKey 无效' });
+                }
+                const book = await db.getDevotionalBook(bookKey);
+                if (!book) {
+                    return res.status(404).json({ error: '书籍不存在' });
+                }
+                return res.status(200).json(book);
             }
             res.status(400).json({ error: '无效的请求' });
-        } catch {
-            res.status(500).json({ error: '服务器错误' });
+        } catch (error) {
+            res.status(500).json({ error: '服务器错误', message: error.message });
         }
     });
 

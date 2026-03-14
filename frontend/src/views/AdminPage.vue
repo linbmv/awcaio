@@ -57,6 +57,18 @@
           >
             <span class="icon" aria-hidden="true">👥</span> 联系人管理
           </button>
+          <button
+            id="tab-devotional"
+            role="tab"
+            :aria-selected="activeTab === 'devotional'"
+            aria-controls="tabpanel-admin"
+            :tabindex="activeTab === 'devotional' ? 0 : -1"
+            @click="activateTab('devotional')"
+            @keydown="handleTabKeydown($event, 'devotional')"
+            :class="{ active: activeTab === 'devotional' }"
+          >
+            <span class="icon" aria-hidden="true">属</span> 属灵书籍
+          </button>
         </div>
       </nav>
 
@@ -81,6 +93,7 @@ import WhatsAppStatus from '../components/WhatsAppStatus.vue'
 import ReportSummaryPanel from '../components/ReportSummaryPanel.vue'
 import MessageSenderPanel from '../components/MessageSenderPanel.vue'
 import ContactsManagementPanel from '../components/ContactsManagementPanel.vue'
+import DevotionalBookImportPanel from '../components/DevotionalBookImportPanel.vue'
 import { useAuthStore } from '../stores/auth-store'
 
 // 状态
@@ -88,17 +101,19 @@ const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const activeTab = ref('report')
 
-const tabOrder = ['report', 'message', 'contacts']
+const tabOrder = ['report', 'message', 'contacts', 'devotional']
 const tabIdMap = {
   report: 'tab-report',
   message: 'tab-message',
-  contacts: 'tab-contacts'
+  contacts: 'tab-contacts',
+  devotional: 'tab-devotional'
 }
 
 const activeTabId = computed(() => tabIdMap[activeTab.value] || 'tab-report')
 const activeComponent = computed(() => {
   if (activeTab.value === 'message') return MessageSenderPanel
   if (activeTab.value === 'contacts') return ContactsManagementPanel
+  if (activeTab.value === 'devotional') return DevotionalBookImportPanel
   return ReportSummaryPanel
 })
 

@@ -1,4 +1,6 @@
-import { parseMessage, extractCheckinEvents, resolveCheckinDate } from '../../../backend/checkin-detector.js';
+import { jest } from '@jest/globals';
+import { parseMessage, extractCheckinEvents, resolveCheckinDate, detectAndSave } from '../../../backend/checkin-detector.js';
+
 
 describe('checkin-detector parse rules', () => {
   test('treats "28日读经完成" as 1 day', () => {
@@ -167,5 +169,176 @@ describe('checkin-detector parse rules', () => {
     const names = events.map(e => e.parsedUserName).filter(Boolean);
     expect(names).toContain('我');
     expect(names).toContain('张三');
+  });
+
+  test('detectAndSave 在 self-report 未命中旧用户时自动升级为读经用户', async () => {
+    const createdUser = {
+      id: 'u-new',
+      name: '新成员',
+      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      whatsapp_phone: '8613900000000',
+      isDevotionalUser: true,
+    };
+    const upsertUserJid = jest.fn().mockResolvedValue({
+      jid: '8613900000000@s.whatsapp.net',
+      displayName: '新成员',
+      lastSeenAt: Date.now(),
+    });
+    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c1' });
+    const updateUser = jest.fn().mockResolvedValue(createdUser);
+
+    const db = {
+      upsertUserJid,
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue({
+        groupId: 'group@g.us',
+        members: [
+          {
+            jid: '8613900000000@s.whatsapp.net',
+            displayName: '新成员',
+            phone: '8613900000000',
+          }
+        ],
+      }),
+      createOrPromoteDevotionalUser,
+      saveCheckinRecord,
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      getUserById: jest.fn().mockResolvedValue(createdUser),
+      updateUser,
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUsers: jest.fn().mockResolvedValue([]),
+    };
+
+    const userMap = new Map();
+    const onAutoPromote = jest.fn().mockResolvedValue(undefined);
+    const result = await detectAndSave({
+      id: 'm-auto-1',
+      chatId: 'group@g.us',
+      from: { id: '8613900000000@s.whatsapp.net', name: '新成员' },
+      message: '读经完成',
+      timestamp: Date.now(),
+    }, {
+      monitoredGroups: ['group@g.us'],
+    }, db, userMap, { onAutoPromote });
+
+    expect(result.success).toBe(true);
+    expect(result.autoPromoted).toBe(true);
+    expect(result.user).toEqual(expect.objectContaining({ id: 'u-new', isDevotionalUser: true }));
+    expect(createOrPromoteDevotionalUser).toHaveBeenCalledWith(expect.objectContaining({
+      jid: '8613900000000@s.whatsapp.net',
+      name: '新成员',
+      source: 'self-checkin-auto',
+      markedBy: 'auto-checkin',
+      evidence: expect.objectContaining({
+        type: 'self-checkin-auto',
+        groupId: 'group@g.us',
+        matchedBy: expect.objectContaining({ groupSnapshot: true }),
+      }),
+    }));
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u-new',
+      userName: '新成员',
+      whatsappId: '8613900000000@s.whatsapp.net',
+      source: 'whatsapp-auto',
+    }));
+    expect(onAutoPromote).toHaveBeenCalledWith(createdUser, expect.objectContaining({ id: 'm-auto-1' }));
+    expect(userMap.get('8613900000000@s.whatsapp.net')).toEqual(createdUser);
+  });
+
+  test('detectAndSave 对 proxy 代打卡不自动升级陌生用户', async () => {
+    const createOrPromoteDevotionalUser = jest.fn();
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c2' });
+
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue({
+        jid: '8613900000001@s.whatsapp.net',
+        displayName: '代报人',
+        lastSeenAt: Date.now(),
+      }),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
+      createOrPromoteDevotionalUser,
+      saveCheckinRecord,
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      getUserById: jest.fn().mockResolvedValue(null),
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUsers: jest.fn().mockResolvedValue([]),
+    };
+
+    const result = await detectAndSave({
+      id: 'm-auto-2',
+      chatId: 'group@g.us',
+      from: { id: '8613900000001@s.whatsapp.net', name: '代报人' },
+      message: '张三读经完成',
+      timestamp: Date.now(),
+    }, {
+      monitoredGroups: ['group@g.us'],
+    }, db, new Map());
+
+    expect(result.success).toBe(true);
+    expect(result.autoPromoted).toBe(false);
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: null,
+      userName: '代报人',
+      source: 'whatsapp-auto-proxy',
+    }));
+  });
+
+  test('detectAndSave 自动升级后会补写共享 userMap 供后续消息复用', async () => {
+    const createdUser = {
+      id: 'u-followup',
+      name: '连续消息用户',
+      whatsapp_contact_id: '8613900000002@s.whatsapp.net',
+      whatsapp_phone: '8613900000002',
+      isDevotionalUser: true,
+    };
+    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
+    const getUserById = jest.fn().mockResolvedValue(createdUser);
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c3' });
+
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue({
+        jid: '8613900000002@s.whatsapp.net',
+        displayName: '连续消息用户',
+        lastSeenAt: Date.now(),
+      }),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
+      createOrPromoteDevotionalUser,
+      saveCheckinRecord,
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      getUserById,
+      updateUser: jest.fn().mockResolvedValue(createdUser),
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUsers: jest.fn().mockResolvedValue([]),
+    };
+
+    const userMap = new Map();
+    const first = await detectAndSave({
+      id: 'm-auto-3',
+      chatId: 'group@g.us',
+      from: { id: '8613900000002@s.whatsapp.net', name: '连续消息用户' },
+      message: '读经完成',
+      timestamp: Date.now(),
+    }, {
+      monitoredGroups: ['group@g.us'],
+    }, db, userMap);
+
+    const second = await detectAndSave({
+      id: 'm-auto-4',
+      chatId: 'group@g.us',
+      from: { id: '8613900000002@s.whatsapp.net', name: '连续消息用户' },
+      message: '今天读经完成',
+      timestamp: Date.now() + 1000,
+    }, {
+      monitoredGroups: ['group@g.us'],
+    }, db, userMap);
+
+    expect(first.autoPromoted).toBe(true);
+    expect(second.autoPromoted).toBe(false);
+    expect(createOrPromoteDevotionalUser).toHaveBeenCalledTimes(1);
+    expect(second.user).toEqual(expect.objectContaining({ id: 'u-followup' }));
   });
 });

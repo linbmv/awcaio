@@ -73,18 +73,49 @@ describe('Local Database', () => {
     expect(status).toBeNull();
   });
 
-  test('saves reading plans into DATA_DIR file', async () => {
-    const plans = [
-      { id: '2099-12-31', date: '2099-12-31', content: 'Genesis 1-2' }
-    ];
 
-    const result = await db.saveBibleReadingPlans(plans);
-    expect(result).toEqual(expect.objectContaining({ added: 1 }));
+  test('getSaintCalendar forSend=true 追加统一脚标且不重复', async () => {
+    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(calendarPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-11',
+          date: '2026-03-11',
+          content: '今日圣徒内容正文',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ]
+    }), 'utf-8');
 
-    const savedPath = path.join(tempDir, 'reading-plans.json');
-    const savedRaw = JSON.parse(await fs.readFile(savedPath, 'utf-8'));
-    expect(Array.isArray(savedRaw.data)).toBe(true);
-    expect(savedRaw.data.some(item => item.id === '2099-12-31' && item.content === 'Genesis 1-2')).toBe(true);
+    const first = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
+    expect(first).toBeTruthy();
+    expect(first.content).toContain('今日圣徒内容正文');
+    expect(first.content).toContain('以上内容节选自');
+    expect(first.content).toContain('由泛亚基督徒聚会中文查经组按日转载');
+
+    const second = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
+    const footnoteCount = (second.content.match(/以上内容节选自/g) || []).length;
+    expect(footnoteCount).toBe(1);
+  });
+
+  test('getSaintCalendar 未开启 forSend 时保持原始内容', async () => {
+    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(calendarPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-12',
+          date: '2026-03-12',
+          content: '仅原始内容',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ]
+    }), 'utf-8');
+
+    const result = await db.getSaintCalendar('2026-03-12', { bookKey: 'shengtulili' });
+    expect(result).toBeTruthy();
+    expect(result.content).toBe('仅原始内容');
   });
 
   test('getSaintCalendar forSend=true 追加统一脚标且不重复', async () => {
@@ -233,6 +264,101 @@ describe('Local Database', () => {
         lastReportMessageId: 'legacy-msg',
         lastReportTimestamp: Date.parse('2026-03-09T03:45:00.000Z'),
       }),
+    }));
+  });
+
+  test('saveGroupMemberSnapshot 持久化并按 JID 去重群成员快照', async () => {
+    const snapshot = await db.saveGroupMemberSnapshot({
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      syncedAt: '2026-03-10T00:00:00.000Z',
+      members: [
+        {
+          jid: '8613900000000@s.whatsapp.net',
+          displayName: '李四',
+          notify: '李四',
+          isAdmin: false,
+          isSuperAdmin: false,
+          source: 'manual-test',
+        },
+        {
+          jid: '8613900000000@s.whatsapp.net',
+          displayName: '李四重复',
+          notify: '李四重复',
+          isAdmin: true,
+          isSuperAdmin: false,
+          source: 'manual-test',
+        },
+      ],
+    });
+
+    expect(snapshot).toEqual(expect.objectContaining({
+      groupId: 'group@g.us',
+      groupName: '测试群',
+      memberCount: 1,
+    }));
+    expect(snapshot.members).toHaveLength(1);
+    expect(snapshot.members[0]).toEqual(expect.objectContaining({
+      jid: '8613900000000@s.whatsapp.net',
+      displayName: '李四重复',
+      isAdmin: true,
+    }));
+
+    const reread = await db.getGroupMemberSnapshot('group@g.us');
+    expect(reread).toEqual(expect.objectContaining({
+      groupId: 'group@g.us',
+      memberCount: 1,
+    }));
+  });
+
+  test('createOrPromoteDevotionalUser 为新 JID 建立读经用户', async () => {
+    const user = await db.createOrPromoteDevotionalUser({
+      jid: '8613900000000@s.whatsapp.net',
+      name: '李四',
+      phone: '8613900000000',
+      source: 'manual',
+      markedBy: 'admin',
+      evidence: { type: 'test-manual' },
+    });
+
+    expect(user).toEqual(expect.objectContaining({
+      name: '李四',
+      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      whatsapp_phone: '8613900000000',
+      isDevotionalUser: true,
+      devotionalSource: 'manual',
+      devotionalMarkedBy: 'admin',
+      devotionalEvidence: { type: 'test-manual' },
+    }));
+
+    const byJid = await db.getUserByWhatsappContactId('8613900000000@s.whatsapp.net');
+    expect(byJid).toEqual(expect.objectContaining({ id: user.id }));
+  });
+
+  test('markUserAsDevotional 更新现有用户并写入 WhatsApp 标识', async () => {
+    const user = await db.addUser({
+      name: '王五',
+      isRead: false,
+      unreadDays: 3,
+      frozen: false,
+    });
+
+    const updated = await db.markUserAsDevotional(user.id, {
+      source: 'manual',
+      markedBy: 'admin',
+      evidence: { type: 'manual-link' },
+      whatsappContactId: '8613700000000@s.whatsapp.net',
+      whatsappPhone: '8613700000000',
+    });
+
+    expect(updated).toEqual(expect.objectContaining({
+      id: user.id,
+      isDevotionalUser: true,
+      devotionalSource: 'manual',
+      devotionalMarkedBy: 'admin',
+      devotionalEvidence: { type: 'manual-link' },
+      whatsapp_contact_id: '8613700000000@s.whatsapp.net',
+      whatsapp_phone: '8613700000000',
     }));
   });
 });

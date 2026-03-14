@@ -59,7 +59,9 @@ class EnhancedWhatsAppService {
     this.authState = null;
     this.saveCreds = null; // 保存凭据更新函数
     this.authDir = './whatsapp_auth'; // 认证目录路径
-    this.groupChats = new Map(); // 存储群组聊天信息
+    this.groupChats = new Map(); // 存储带 participants 的群成员快照
+    this.groupMemberSnapshots = this.groupChats; // 向后兼容旧调用方
+    this.groupSummaries = new Map(); // 存储仅用于列表展示的群摘要
     this.userMentionCounts = new Map(); // 存储@用户统计
     this._mappingManager = new UserMappingManager(); // 用户映射管理器
     this.messageHistory = []; // 存储消息历史用于分析
@@ -614,7 +616,14 @@ class EnhancedWhatsAppService {
       const userMap = buildUserLookupMap(users);
 
       // 使用统一检测引擎
-      const result = await detectAndSave(messageObj, config || {}, db, userMap);
+      const result = await detectAndSave(messageObj, config || {}, db, userMap, {
+        onAutoPromote: async (user) => {
+          if (!user?.id || typeof this.linkReadingUser !== 'function') {
+            return;
+          }
+          await this.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null);
+        }
+      });
 
       const logTime = new Intl.DateTimeFormat('zh-CN', {
         timeZone: 'Asia/Shanghai',
@@ -1106,6 +1115,112 @@ class EnhancedWhatsAppService {
     }
   }
 
+
+  buildGroupSummary(group) {
+    if (!group) return null;
+    const id = group.id;
+    if (!id) return null;
+    return {
+      id,
+      name: group.name || group.subject || id,
+      participantCount: Array.isArray(group.participants)
+        ? group.participants.length
+        : (group.participantCount || 0),
+      isActive: this.isGroupActive(id),
+      lastActivity: this.getGroupLastActivity(id)
+    };
+  }
+
+  async persistGroupMemberSnapshot(groupId, groupData = {}) {
+    if (!groupId) return null;
+    const participants = Array.isArray(groupData.participants) ? groupData.participants : [];
+    const snapshot = await db.saveGroupMemberSnapshot({
+      groupId,
+      groupName: groupData.name || groupData.subject || groupId,
+      syncedAt: new Date().toISOString(),
+      members: participants.map(participant => ({
+        jid: participant.id,
+        displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
+        notify: participant.notify || null,
+        pushName: participant.pushName || participant.pushname || null,
+        phone: participant.id?.split('@')[0] || null,
+        isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
+        isSuperAdmin: participant.admin === 'superadmin',
+        lastSeenAt: new Date().toISOString(),
+        source: 'whatsapp-sync'
+      }))
+    });
+    return snapshot;
+  }
+
+  async syncGroupMembers(groupId) {
+    if (!this.isConnected()) {
+      throw new Error('WhatsApp未连接');
+    }
+
+    const chats = await this.sock.groupFetchAllParticipating();
+    const groupData = chats?.[groupId];
+    if (!groupData) {
+      throw new Error('群组不存在或无法访问');
+    }
+
+    const runtimeGroup = {
+      id: groupData.id,
+      name: groupData.subject,
+      participants: groupData.participants || [],
+      participantCount: groupData.participants?.length || 0,
+      isActive: this.isGroupActive(groupData.id),
+      lastActivity: this.getGroupLastActivity(groupData.id)
+    };
+
+    this.groupChats.set(groupId, runtimeGroup);
+    this.groupSummaries.set(groupId, this.buildGroupSummary(runtimeGroup));
+    const snapshot = await this.persistGroupMemberSnapshot(groupId, runtimeGroup);
+    this._savePending = true;
+    return snapshot;
+  }
+
+  async getGroupMembers(groupId, { allowCache = true } = {}) {
+    if (!groupId) {
+      throw new Error('缺少 groupId');
+    }
+
+    if (this.isConnected() && !allowCache) {
+      return await this.syncGroupMembers(groupId);
+    }
+
+    const runtimeGroup = this.groupChats.get(groupId);
+    if (runtimeGroup?.participants?.length) {
+      return {
+        groupId,
+        groupName: runtimeGroup.name || groupId,
+        syncedAt: new Date().toISOString(),
+        memberCount: runtimeGroup.participants.length,
+        members: runtimeGroup.participants.map(participant => ({
+          jid: participant.id,
+          displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
+          notify: participant.notify || null,
+          pushName: participant.pushName || participant.pushname || null,
+          phone: participant.id?.split('@')[0] || null,
+          isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
+          isSuperAdmin: participant.admin === 'superadmin',
+          lastSeenAt: new Date().toISOString(),
+          source: 'runtime-cache'
+        }))
+      };
+    }
+
+    const cached = await db.getGroupMemberSnapshot(groupId);
+    if (cached) {
+      return cached;
+    }
+
+    if (this.isConnected()) {
+      return await this.syncGroupMembers(groupId);
+    }
+
+    return null;
+  }
   // 加载群组聊天 - 添加频率限制保护
   async loadGroupChats() {
     // 检查是否正在加载或距离上次加载时间太短
@@ -1129,14 +1244,17 @@ class EnhancedWhatsAppService {
 
       // 将群组数据存储到this.groupChats中，以便getContacts方法可以使用
       for (const [groupId, groupData] of Object.entries(chats)) {
-        this.groupChats.set(groupId, {
+        const runtimeGroup = {
           id: groupData.id,
           name: groupData.subject,
           participants: groupData.participants,
           participantCount: groupData.participants?.length || 0,
           isActive: this.isGroupActive(groupData.id),
           lastActivity: this.getGroupLastActivity(groupData.id)
-        });
+        };
+        this.groupChats.set(groupId, runtimeGroup);
+        this.groupSummaries.set(groupId, this.buildGroupSummary(runtimeGroup));
+        await this.persistGroupMemberSnapshot(groupId, runtimeGroup);
       }
       // 成功后设置1分钟冷却
       this._nextGroupLoadAllowed = now + 60000;
@@ -1160,14 +1278,13 @@ class EnhancedWhatsAppService {
     // 检查频率限制
     const now = Date.now();
     if (this._loadingGroups) {
-      // 群组正在加载中，返回缓存数据
-      return Array.from(this.groupChats.values());
+      // 群组正在加载中，返回摘要缓存数据
+      return Array.from(this.groupSummaries.values());
     }
     // 检查是否在频率限制冷却期内
     if (this._nextGroupLoadAllowed && now < this._nextGroupLoadAllowed) {
-      const remainingSeconds = Math.ceil((this._nextGroupLoadAllowed - now) / 1000);
       // 频率限制冷却中，使用缓存数据
-      return Array.from(this.groupChats.values());
+      return Array.from(this.groupSummaries.values());
     }
 
     try {
@@ -1182,10 +1299,20 @@ class EnhancedWhatsAppService {
         lastActivity: this.getGroupLastActivity(group.id)
       }));
 
-      // 更新缓存
-      this.groupChats.clear();
+      // 更新摘要缓存，不覆盖带 participants 的运行时快照
       for (const group of groups) {
-        this.groupChats.set(group.id, group);
+        this.groupSummaries.set(group.id, group);
+        const existing = this.groupChats.get(group.id);
+        if (!existing && Array.isArray(chats[group.id]?.participants)) {
+          this.groupChats.set(group.id, {
+            id: group.id,
+            name: group.name,
+            participants: chats[group.id].participants,
+            participantCount: group.participantCount,
+            isActive: group.isActive,
+            lastActivity: group.lastActivity,
+          });
+        }
       }
       // 成功后设置1分钟冷却
       this._nextGroupLoadAllowed = now + 60000;
@@ -1196,11 +1323,11 @@ class EnhancedWhatsAppService {
         console.warn('⚠️ WhatsApp API频率限制，使用缓存数据');
         // 遇到429错误，设置1分钟冷却
         this._nextGroupLoadAllowed = now + 300000;
-        return Array.from(this.groupChats.values());
-      } else {
-        console.error('获取群组失败:', error);
-        return Array.from(this.groupChats.values());
+        return Array.from(this.groupSummaries.values());
       }
+
+      console.error('获取群组失败:', error);
+      return Array.from(this.groupSummaries.values());
     } finally {
       this._loadingGroups = false;
     }
