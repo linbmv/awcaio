@@ -8,7 +8,7 @@ import { requireAssistantAuth } from '../middleware/auth.js';
 export function buildContactsRouter({ db, getWhatsAppContacts }) {
   const router = Router();
 
-  // 列表查询（搜索 q、标签 tag、关联 linked、分页）
+  // 列表查询（搜索 q、标签 tag、关联 linked、分页）+ 装配群组归属
   router.get('/', requireAssistantAuth, async (req, res) => {
     try {
       const { q, tag, linked, page = 1, pageSize = 50 } = req.query;
@@ -17,6 +17,16 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
         page: Number(page),
         pageSize: Number(pageSize)
       });
+
+      // 装配群组归属：为每个联系人匹配所属群组
+      const groupSnapshots = await db.listGroupMemberSnapshots();
+      for (const contact of result.contacts) {
+        const jids = new Set((contact.whatsappJids || []).map(j => j.jid));
+        contact.groups = groupSnapshots
+          .filter(g => (g.members || []).some(m => jids.has(m.jid)))
+          .map(g => ({ id: g.groupId, name: g.groupName }));
+      }
+
       res.json(result);
     } catch (error) {
       res.status(500).json({ error: '获取联系人列表失败', message: error.message });
@@ -30,6 +40,23 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
       res.json({ tags });
     } catch (error) {
       res.status(500).json({ error: '获取标签失败', message: error.message });
+    }
+  });
+
+  // 可关联的读经用户列表（供前端关联下拉选择）
+  router.get('/linkable-users', requireAssistantAuth, async (req, res) => {
+    try {
+      const users = await db.getUsers();
+      const linkable = users
+        .filter(u => u.isDevotionalUser !== false)
+        .map(u => ({
+          id: u.id,
+          name: u.name || u.username,
+          linkedJid: u.whatsapp_contact_id || null
+        }));
+      res.json({ users: linkable });
+    } catch (error) {
+      res.status(500).json({ error: '获取可关联用户失败', message: error.message });
     }
   });
 

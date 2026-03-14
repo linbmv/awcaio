@@ -1768,6 +1768,25 @@ class EnhancedWhatsAppService {
     }
   }
 
+  // 从群参与者数据构建 JID/LID → pushName 映射，用于补齐联系人姓名
+  _buildParticipantNameMap() {
+    const nameMap = new Map();
+    for (const group of this.groupChats.values()) {
+      for (const p of (group.participants || [])) {
+        const pushName = p.pushname || p.notify || p.pushName;
+        if (!pushName) continue;
+        if (p.id) nameMap.set(p.id, pushName);
+        if (p.lid) nameMap.set(p.lid, pushName);
+      }
+    }
+    return nameMap;
+  }
+
+  // 判断名称是否为纯数字（即未获取到真实姓名）
+  _isNumericName(name) {
+    return /^\d+$/.test(String(name || ''));
+  }
+
   // 保存联系人和群组信息到本地（带防抖优化）
   async saveContactsAndGroups() {
     // 防抖：60秒内最多保存一次
@@ -1798,17 +1817,22 @@ class EnhancedWhatsAppService {
       }));
 
       // 收集联系人（优先级：store > internalContacts > 群组参与者）
+      const participantNames = this._buildParticipantNameMap();
       let contacts = [];
       if (this.store && this.store.contacts) {
         contacts = Object.values(this.store.contacts)
           .filter(c => c && c.id)
           .map(c => {
             const id = c.id._serialized || c.id;
-            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
+            const rawName = c.name || c.pushName || c.notify;
+            const resolvedName = (rawName && !this._isNumericName(rawName))
+              ? rawName
+              : (participantNames.get(id) || number);
             return {
               jid: id,
               id,
-              name: c.name || number,
+              name: resolvedName,
               notify: c.notify,
               pushname: c.pushName,
               waid: number
@@ -1816,11 +1840,15 @@ class EnhancedWhatsAppService {
           });
       } else if (this.internalContacts && this.internalContacts.size) {
         contacts = Array.from(this.internalContacts.entries()).map(([id, c]) => {
-          const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+          const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
+          const rawName = c.name || c.pushName || c.notify;
+          const resolvedName = (rawName && !this._isNumericName(rawName))
+            ? rawName
+            : (participantNames.get(id) || number);
           return {
             jid: id,
             id,
-            name: c.name || number,
+            name: resolvedName,
             notify: c.notify,
             pushname: c.pushName,
             waid: number
@@ -1832,12 +1860,16 @@ class EnhancedWhatsAppService {
           for (const p of g.participants || []) {
             if (!map.has(p.id)) {
               const num = p.id.split('@')[0];
+              const rawName = p.name || p.pushName || p.pushname || p.notify;
+              const resolvedName = (rawName && !this._isNumericName(rawName))
+                ? rawName
+                : (participantNames.get(p.id) || num);
               map.set(p.id, {
                 jid: p.id,
                 id: p.id,
-                name: p.name || num,
+                name: resolvedName,
                 notify: p.notify,
-                pushname: p.pushName,
+                pushname: p.pushName || p.pushname,
                 waid: num
               });
             }
@@ -1896,25 +1928,33 @@ class EnhancedWhatsAppService {
       throw new Error('WhatsApp未连接');
     }
 
+    // 从群参与者构建 LID → pushName 映射，用于补齐纯数字姓名
+    const participantNames = this._buildParticipantNameMap();
+    const resolveName = (contact, id, number) => {
+      const raw = contact.name || contact.pushName || contact.notify || '';
+      if (raw && !this._isNumericName(raw)) return raw;
+      return participantNames.get(id) || participantNames.get(contact.lid) || raw || number;
+    };
+
     try {
       // 首先尝试从store获取所有联系人
       let allContacts = [];
 
       if (this.store && this.store.contacts) {
-        // 从store中获取所有联系人
         const storeContacts = this.store.contacts;
         allContacts = Object.values(storeContacts)
-          .filter(contact => contact && contact.id) // 确保联系人数据有�?
+          .filter(contact => contact && contact.id)
           .map(contact => {
             const id = contact.id._serialized || contact.id;
             const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
+            const name = resolveName(contact, id, number);
             return {
               jid: id,
               id: id,
-              lid: contact.lid || null, // 包含LID字段
-              notify: contact.notify || contact.name || contact.pushName || number,
-              name: contact.name || contact.pushName || contact.notify || number,
-              pushname: contact.pushName || contact.name || contact.notify || number,
+              lid: contact.lid || null,
+              notify: name,
+              name,
+              pushname: name,
               waid: number,
               verifiedName: contact.verifiedName || null,
               imgUrl: contact.imgUrl || null
@@ -1926,20 +1966,20 @@ class EnhancedWhatsAppService {
         // 如果store不可用，尝试从socket直接获取联系人
         console.log('📞 Store不可用，尝试从socket获取联系人');
         try {
-          // 在Baileys v7中，联系人可能存储在socket的其他位�?
           if (this.sock && this.sock.contacts) {
             const socketContacts = this.sock.contacts;
             allContacts = Object.values(socketContacts)
-              .filter(contact => contact && contact.id) // 确保联系人数据有�?
+              .filter(contact => contact && contact.id)
               .map(contact => {
                 const id = contact.id._serialized || contact.id;
                 const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+                const name = resolveName(contact, id, number);
                 return {
                   jid: id,
                   id: id,
-                  notify: contact.notify || contact.name || contact.pushName || number,
-                  name: contact.name || contact.pushName || contact.notify || number,
-                  pushname: contact.pushName || contact.name || contact.notify || number,
+                  notify: name,
+                  name,
+                  pushname: name,
                   waid: number,
                   verifiedName: contact.verifiedName || null,
                   imgUrl: contact.imgUrl || null
@@ -1957,16 +1997,17 @@ class EnhancedWhatsAppService {
       if (allContacts.length === 0 && this.internalContacts && this.internalContacts.size > 0) {
         console.log('📞 尝试从内部联系人存储获取联系人');
         allContacts = Array.from(this.internalContacts.values())
-          .filter(contact => contact && contact.id) // 确保联系人数据有�?
+          .filter(contact => contact && contact.id)
           .map(contact => {
             const id = contact.id._serialized || contact.id;
             const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '');
+            const name = resolveName(contact, id, number);
             return {
               jid: id,
               id: id,
-              notify: contact.notify || contact.name || contact.pushName || number,
-              name: contact.name || contact.pushName || contact.notify || number,
-              pushname: contact.pushName || contact.name || contact.notify || number,
+              notify: name,
+              name,
+              pushname: name,
               waid: number,
               verifiedName: contact.verifiedName || null,
               imgUrl: contact.imgUrl || null
@@ -1978,23 +2019,21 @@ class EnhancedWhatsAppService {
 
       // 如果仍然没有联系人，回退到从群组获取
       if (allContacts.length === 0) {
-        console.log('📞 从socket和内部存储也未获取到联系人，回退到从群组获取');
+        console.log('📞 所有数据源为空，回退到从群组参与者获取');
         const contacts = new Map();
 
-        // 遍历所有群组，提取参与者信息
-        for (const [groupId, groupData] of this.groupChats.entries()) {
-          if (groupData.participants && Array.isArray(groupData.participants)) {
-            for (const participant of groupData.participants) {
-              const contactId = participant.id;
-              if (!contacts.has(contactId)) {
-                contacts.set(contactId, {
-                  jid: contactId,
-                  notify: participant.notify || participant.name || contactId.split('@')[0],
-                  pushname: participant.pushname || participant.notify || '',
-                  waid: contactId.split('@')[0]
-                });
-              }
-            }
+        for (const [, groupData] of this.groupChats.entries()) {
+          for (const p of (groupData.participants || [])) {
+            const contactId = p.id;
+            if (!contactId || contacts.has(contactId)) continue;
+            const pushName = p.pushname || p.notify || p.pushName || '';
+            contacts.set(contactId, {
+              jid: contactId,
+              notify: pushName || contactId.split('@')[0],
+              name: pushName || contactId.split('@')[0],
+              pushname: pushName,
+              waid: contactId.split('@')[0]
+            });
           }
         }
 
@@ -2008,20 +2047,18 @@ class EnhancedWhatsAppService {
       try {
         const contacts = new Map();
 
-        // 遍历所有群组，提取参与者信息
-        for (const [groupId, groupData] of this.groupChats.entries()) {
-          if (groupData.participants && Array.isArray(groupData.participants)) {
-            for (const participant of groupData.participants) {
-              const contactId = participant.id;
-              if (!contacts.has(contactId)) {
-                contacts.set(contactId, {
-                  jid: contactId,
-                  notify: participant.notify || participant.name || contactId.split('@')[0],
-                  pushname: participant.pushname || participant.notify || '',
-                  waid: contactId.split('@')[0]
-                });
-              }
-            }
+        for (const [, groupData] of this.groupChats.entries()) {
+          for (const p of (groupData.participants || [])) {
+            const contactId = p.id;
+            if (!contactId || contacts.has(contactId)) continue;
+            const pushName = p.pushname || p.notify || p.pushName || '';
+            contacts.set(contactId, {
+              jid: contactId,
+              notify: pushName || contactId.split('@')[0],
+              name: pushName || contactId.split('@')[0],
+              pushname: pushName,
+              waid: contactId.split('@')[0]
+            });
           }
         }
 

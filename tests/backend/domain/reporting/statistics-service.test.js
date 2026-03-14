@@ -110,7 +110,6 @@ describe('buildStatistics', () => {
         textLabel: '@马云',
       }),
     ]);
-    expect(statistics.text).toContain('📊 *读经提醒*');
     expect(statistics.text).toContain('@8613800000000');
     expect(statistics.text).toContain('今日未读');
     expect(statistics.text).toContain('@马云');
@@ -181,7 +180,7 @@ describe('buildStatistics', () => {
       textOnlyUsers: 0,
     }));
     expect(statistics.reminderUsers).toEqual([]);
-    expect(statistics.text).toBe('📊 今日暂无需要提醒的读经用户');
+    expect(statistics.text).toBe('归荣耀于神，在人不能，在神凡事都能！');
   });
 
   test('预览与发送文本结构一致性（快照测试）', () => {
@@ -198,9 +197,7 @@ describe('buildStatistics', () => {
     const result = buildStatistics(users, { groupMembers });
 
     expect(result.text).toMatchInlineSnapshot(`
-"📊 *读经提醒*
-
-@8613900000000 @8613800000000
+"@8613900000000 @8613800000000
 今日未读
 
 @王五
