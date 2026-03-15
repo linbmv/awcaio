@@ -29,6 +29,8 @@ function createApp({ getWhatsAppService, dbOverrides = {}, buildStatisticsImpl }
       { id: 1, username: 'alice', completed: 10 },
       { id: 2, username: 'bob', completed: 8 }
     ]),
+    listGroupMemberSnapshots: jest.fn(async () => []),
+    getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [], groupColors: {} })),
     getGroupMemberSnapshot: jest.fn(async () => null),
     ...dbOverrides
   };
@@ -59,6 +61,104 @@ function createApp({ getWhatsAppService, dbOverrides = {}, buildStatisticsImpl }
 
   return { app, db, buildStatistics, metrics };
 }
+
+describe('GET /api/group-tabs', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('只返回 monitoredGroups 白名单内的群组、映射与颜色', async () => {
+    const { app } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [
+          { id: 'u-1', whatsapp_contact_id: 'alice@s.whatsapp.net' },
+          { id: 'u-2', whatsapp_contact_id: 'bob@s.whatsapp.net', primaryGroupId: 'g2@g.us' },
+          { id: 'u-3', whatsapp_contact_id: 'charlie@s.whatsapp.net', primaryGroupId: 'g3@g.us' },
+          { id: 'u-4', whatsapp_contact_id: 'david@s.whatsapp.net' }
+        ]),
+        listGroupMemberSnapshots: jest.fn(async () => [
+          {
+            groupId: 'g1@g.us',
+            groupName: '群组一',
+            members: [{ jid: 'alice@s.whatsapp.net' }, { jid: 'nobody@s.whatsapp.net' }]
+          },
+          {
+            groupId: 'g2@g.us',
+            groupName: '群组二',
+            members: [{ jid: 'someone@s.whatsapp.net' }]
+          },
+          {
+            groupId: 'g4@g.us',
+            groupName: '群组四',
+            members: [{ jid: 'david@s.whatsapp.net' }]
+          }
+        ]),
+        getAutoCheckinConfig: jest.fn(async () => ({
+          monitoredGroups: ['g1@g.us', 'g2@g.us'],
+          groupColors: {
+            'g1@g.us': '#a855f7',
+            'g2@g.us': '#2563eb',
+            'g4@g.us': '#94a3b8'
+          }
+        }))
+      }
+    });
+
+    const res = await request(app)
+      .get('/api/group-tabs')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      groups: [
+        { groupId: 'g1@g.us', groupName: '群组一', userIds: ['u-1'] },
+        { groupId: 'g2@g.us', groupName: '群组二', userIds: ['u-2'] }
+      ],
+      userGroupMap: {
+        'u-1': ['g1@g.us'],
+        'u-2': ['g2@g.us']
+      },
+      groupColors: {
+        'g1@g.us': '#a855f7',
+        'g2@g.us': '#2563eb'
+      }
+    });
+  });
+
+  it('monitoredGroups 为空时返回空结果而不是泄漏全量群组', async () => {
+    const { app } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [
+          { id: 'u-1', whatsapp_contact_id: 'alice@s.whatsapp.net', primaryGroupId: 'g1@g.us' }
+        ]),
+        listGroupMemberSnapshots: jest.fn(async () => [
+          {
+            groupId: 'g1@g.us',
+            groupName: '群组一',
+            members: [{ jid: 'alice@s.whatsapp.net' }]
+          }
+        ]),
+        getAutoCheckinConfig: jest.fn(async () => ({
+          monitoredGroups: [],
+          groupColors: { 'g1@g.us': '#a855f7' }
+        }))
+      }
+    });
+
+    const res = await request(app)
+      .get('/api/group-tabs')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      groups: [],
+      userGroupMap: {},
+      groupColors: {}
+    });
+  });
+});
 
 describe('GET /api/statistics-preview', () => {
   beforeEach(() => {

@@ -3,7 +3,7 @@
     <header class="contacts-panel__header">
       <div>
         <h3>联系人管理</h3>
-        <p>维护联系人通讯录并与 WhatsApp 同步。</p>
+        <p>维护联系人主档、查看联系人与读经用户的对应关系，并同步 WhatsApp。</p>
       </div>
       <button
         type="button"
@@ -70,9 +70,20 @@
             <!-- 关联用户 -->
             <td>
               <template v-if="contact.linkedUserIds && contact.linkedUserIds.length">
-                <span class="linked-badge">
-                  {{ resolveLinkedUserNames(contact.linkedUserIds) }}
-                </span>
+                <div class="linked-user-list">
+                  <div
+                    v-for="linkedUser in resolveLinkedUsers(contact.linkedUserIds)"
+                    :key="linkedUser.id"
+                    class="linked-user-item"
+                  >
+                    <span class="linked-badge">{{ linkedUser.name }}</span>
+                    <div class="linked-meta">
+                      <span>用户ID：{{ linkedUser.id }}</span>
+                      <span>JID：{{ linkedUser.linkedJid || '未绑定' }}</span>
+                      <span>统计群组：{{ resolveGroupName(linkedUser.primaryGroupId) }}</span>
+                    </div>
+                  </div>
+                </div>
                 <button
                   type="button"
                   class="btn-small btn-danger"
@@ -91,7 +102,7 @@
                     :value="u.id"
                     :disabled="!!u.linkedJid"
                   >
-                    {{ u.name }}{{ u.linkedContactName ? ` → ${u.linkedContactName}` : '' }}
+                    {{ u.name }}{{ u.linkedContactName ? `（已关联：${u.linkedContactName}）` : '' }}
                   </option>
                 </select>
               </template>
@@ -142,8 +153,10 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { getAuthHeaders } from '../services/api'
+import { useUserStore } from '../stores/user-store'
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api'
+const userStore = useUserStore()
 
 const contacts = ref([])
 const total = ref(0)
@@ -165,6 +178,12 @@ const linkableUsers = ref([])
 
 // 运营群组列表
 const monitoredGroups = ref([])
+
+const monitoredGroupNameMap = computed(() => new Map(
+  monitoredGroups.value
+    .filter(group => group?.groupId)
+    .map(group => [group.groupId, group.groupName || group.groupId])
+))
 
 const totalPages = computed(() => {
   const pages = Math.ceil((total.value || 0) / pageSize.value)
@@ -202,20 +221,36 @@ function bestName(contact) {
   return contact.displayName || contact.pushName || '-'
 }
 
-function resolveLinkedUserNames(linkedIds) {
-  if (!Array.isArray(linkedIds) || linkedIds.length === 0) return ''
-  return linkedIds
-    .map(id => {
-      const user = linkableUsers.value.find(u => u.id === id)
-      return user ? user.name : id
-    })
-    .join(', ')
+function resolveLinkedUsers(linkedIds) {
+  if (!Array.isArray(linkedIds) || linkedIds.length === 0) return []
+  return linkedIds.map(id => {
+    const user = linkableUsers.value.find(item => item.id === id)
+    return user || { id, name: id, linkedJid: null, primaryGroupId: null }
+  })
+}
+
+function resolveGroupName(groupId) {
+  if (!groupId) return '未指定'
+  return monitoredGroupNameMap.value.get(groupId) || groupId
 }
 
 function resolveLinkedUserPrimaryGroupId(linkedIds) {
   if (!Array.isArray(linkedIds) || linkedIds.length === 0) return ''
   const user = linkableUsers.value.find(u => u.id === linkedIds[0])
   return user?.primaryGroupId || ''
+}
+
+async function refreshUserMappings({ reloadContacts = false, preserveFeedback = true } = {}) {
+  const tasks = [
+    loadLinkableUsers(),
+    userStore.fetchUsers()
+  ]
+
+  if (reloadContacts) {
+    tasks.unshift(loadContacts({ preserveFeedback }))
+  }
+
+  await Promise.all(tasks)
 }
 
 async function setPrimaryGroup(contact, event) {
@@ -233,18 +268,18 @@ async function setPrimaryGroup(contact, event) {
       const payload = await res.json().catch(() => ({}))
       throw new Error(payload?.error || '设置群组失败')
     }
-    // 同步更新本地 linkableUsers 中的 primaryGroupId
-    const user = linkableUsers.value.find(u => u.id === userId)
-    if (user) user.primaryGroupId = groupId || null
+    await refreshUserMappings()
     setSuccess('统计群组已更新')
   } catch (error) {
     setError(error.message)
   }
 }
 
-async function loadContacts() {
+async function loadContacts({ preserveFeedback = false } = {}) {
   loading.value = true
-  clearFeedback()
+  if (!preserveFeedback) {
+    clearFeedback()
+  }
   try {
     const params = new URLSearchParams({
       page: String(page.value),
@@ -267,7 +302,7 @@ async function loadContacts() {
 
     if (page.value > totalPages.value) {
       page.value = totalPages.value
-      await loadContacts()
+      await loadContacts({ preserveFeedback })
     }
   } catch (error) {
     contacts.value = []
@@ -314,9 +349,12 @@ async function syncContacts() {
     }
 
     const payload = await res.json()
-    setSuccess(`同步完成：新增 ${payload.created || 0}，更新 ${payload.updated || 0}，跳过 ${payload.skipped || 0}`)
     page.value = 1
-    await loadContacts()
+    await Promise.all([
+      loadContacts({ preserveFeedback: true }),
+      loadLinkableUsers()
+    ])
+    setSuccess(`同步完成：新增 ${payload.created || 0}，更新 ${payload.updated || 0}，跳过 ${payload.skipped || 0}`)
   } catch (error) {
     setError(error.message || '同步失败')
   } finally {
@@ -365,8 +403,8 @@ async function saveEdit(contact) {
     }
 
     cancelEdit()
-    setSuccess('联系人已更新')
-    await loadContacts()
+    await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
+    setSuccess('联系人已更新，主页用户卡与群组映射已同步刷新')
   } catch (error) {
     setError(error.message)
   }
@@ -384,8 +422,8 @@ async function deleteContact(contact) {
       const payload = await res.json().catch(() => ({}))
       throw new Error(payload?.error || '删除失败')
     }
+    await loadContacts({ preserveFeedback: true })
     setSuccess('联系人已删除')
-    await loadContacts()
   } catch (error) {
     setError(error.message)
   }
@@ -407,8 +445,8 @@ async function linkUser(contact, event) {
       const payload = await res.json().catch(() => ({}))
       throw new Error(payload?.error || '关联失败')
     }
-    setSuccess('已关联')
-    await Promise.all([loadContacts(), loadLinkableUsers()])
+    await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
+    setSuccess('已关联，主页用户卡与群组映射已同步刷新')
   } catch (error) {
     setError(error.message)
   }
@@ -428,8 +466,8 @@ async function unlinkUser(contact) {
       const payload = await res.json().catch(() => ({}))
       throw new Error(payload?.error || '取消关联失败')
     }
-    setSuccess('已取消关联')
-    await Promise.all([loadContacts(), loadLinkableUsers()])
+    await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
+    setSuccess('已取消关联，主页用户卡与群组映射已同步刷新')
   } catch (error) {
     setError(error.message)
   }
@@ -574,6 +612,29 @@ onMounted(async () => {
   border-radius: 0.3rem;
   font-size: 0.8rem;
   white-space: nowrap;
+}
+
+.linked-user-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.linked-user-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.linked-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  color: #64748b;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  word-break: break-all;
 }
 
 .linked-badge {

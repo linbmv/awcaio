@@ -15,13 +15,13 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 db.getAutoCheckinConfig(),
             ]);
 
-            // 仅保留 monitoredGroups 中配置的群组
+            // 仅保留 monitoredGroups 中配置的群组；未配置时返回空列表，避免泄漏未纳入运营台的群组
             const monitoredSet = new Set(
                 (config?.monitoredGroups || []).map(g => String(g).trim()).filter(Boolean)
             );
             const filteredSnapshots = monitoredSet.size > 0
                 ? snapshots.filter(s => monitoredSet.has(s.groupId))
-                : snapshots;
+                : [];
 
             // 构建 memberJid → groupId[] 的反向索引
             const jidGroups = new Map();
@@ -66,8 +66,11 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 groupName: snap.groupName || '',
                 userIds: groupUserIds.get(snap.groupId) || [],
             }));
+            const groupColors = Object.fromEntries(
+                Object.entries(config?.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId).trim()))
+            );
 
-            res.json({ groups, userGroupMap, groupColors: config?.groupColors || {} });
+            res.json({ groups, userGroupMap, groupColors });
         } catch {
             res.status(500).json({ error: '获取群组标签失败' });
         }

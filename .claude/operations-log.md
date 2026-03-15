@@ -903,3 +903,51 @@
   - `frontend/src/components/ReportSummaryPanel.vue` 的 `applyMonitoredGroups()` 在空 `monitoredGroups` 时需要回退 `allGroups`，避免状态残留。
 - Codex 审查脚本：两次执行 `npm run review:codex:new` 均未在预期时间内返回有效 JSON 结果，未满足 `success / SESSION_ID / agent_messages` 校验，按项目规则已停止等待并改用本地人工审查兜底。
 
+## 编码前检查 - contact-link-visibility-refresh
+时间：2026-03-15 21:14:48 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-contact-link-visibility-refresh.md`
+- 本轮任务目标：补强联系人管理页的“关联可见性 + 改名后主页实时刷新 + 统计群组刷新闭环”，并把主页/report 的群组展示严格收口到 `monitoredGroups`。
+- 当前可复用组件：
+  - `frontend/src/components/ContactsManagementPanel.vue`：现有联系人编辑、关联和统计群组设置入口。
+  - `frontend/src/stores/user-store.js`：主页用户、群组标签、群组颜色的统一刷新入口。
+  - `frontend/src/components/ReportSummaryPanel.vue`：运营台群组白名单收口与 pinned groups 更新链路。
+  - `backend/routes/statistics.js`：`/group-tabs` 聚合接口，可直接作为后端白名单收口点。
+  - `tests/backend/api/statistics-to-channel.int.test.js`、`frontend/src/composables/use-report-operations.test.js`、`frontend/src/services/api.test.js`：现有后端/前端测试基线。
+- 将遵循命名约定：继续使用 `load*` / `fetch*` / `refresh*` / `resolve*` / `set*` 风格，不新增额外服务层。
+- 将遵循代码风格：ESM、Vue 组合式 API、2 空格缩进、简体中文提示、最小必要改动。
+- 确认不重复造轮子，证明：已检查 `frontend/src/components/ContactsManagementPanel.vue`、`frontend/src/stores/user-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`backend/routes/statistics.js`、`tests/backend/api/statistics-to-channel.int.test.js`、`frontend/src/composables/use-report-operations.test.js`，确认现有联系人与群组状态链路已足够，本轮只做刷新闭环、展示增强与严格白名单收口。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Grep/Glob/Bash/TodoWrite` 完成等效检索、验证与留痕。
+
+## 编码后声明 - contact-link-visibility-refresh
+时间：2026-03-15 21:14:48 +0800
+
+### 1. 复用了以下既有组件
+- `frontend/src/components/ContactsManagementPanel.vue`：继续沿用现有联系人分页、编辑、关联与反馈提示结构，仅补 `refreshUserMappings()` 与更清晰的关联展示，不新开页面。
+- `frontend/src/stores/user-store.js`：继续复用 `fetchUsers()` / `fetchGroupTabs()` 作为主页用户卡与群组标签的唯一刷新入口。
+- `frontend/src/components/ReportSummaryPanel.vue`：继续复用 `applyMonitoredGroups()` 与 `store.setPinnedGroupIds()`，但将空 `monitoredGroups` 行为收紧为清空而非回退全量群组。
+- `backend/routes/statistics.js`：继续以 `/group-tabs` 为主页群组标签唯一后端来源，仅补严格的 `monitoredGroups` 白名单收口与 `groupColors` 过滤。
+
+### 2. 遵循了以下项目约定
+- 命名约定：新增/调整方法继续使用 `refreshUserMappings`、`resolveLinkedUsers`、`resolveGroupName`、`setPrimaryGroup`、`fetchGroupTabs` 等直白命名。
+- 代码风格：保持 Vue 组合式 API、ESM、2 空格缩进与简体中文提示，未引入额外抽象层。
+- 文件组织：联系人展示与刷新闭环集中在 `ContactsManagementPanel.vue`，主页群组状态集中在 `user-store.js`，运营台收口集中在 `ReportSummaryPanel.vue`，后端白名单边界集中在 `statistics.js`，验证集中在既有测试文件与新增 store 测试。
+
+### 3. 对比了以下相似实现
+- `frontend/src/components/ContactsManagementPanel.vue` 原逻辑：保存联系人、关联用户、设置统计群组后只刷新当前列表或局部状态；本次统一改为回刷 `loadContacts()`、`loadLinkableUsers()` 与 `userStore.fetchUsers()`，保证主页用户卡和群组映射同步更新。
+- `frontend/src/stores/user-store.js` 原逻辑：虽然已按 `monitoredGroups` 二次过滤，但缺少对应单测；本次新增 `user-store.test.js` 固化“空配置清空状态”和“白名单过滤映射/颜色”的预期。
+- `frontend/src/components/ReportSummaryPanel.vue` 旧修复：此前一度把空 `monitoredGroups` 回退为 `allGroups`；本次按用户最新口径收紧为清空展示，避免继续出现第 4 个群组。
+- `backend/routes/statistics.js` 原逻辑：空 `monitoredGroups` 时会回退全量快照；本次改为返回空列表，并用集成测试锁定该契约。
+
+### 4. 未重复造轮子的证明
+- 已检查 `frontend/src/components/ContactsManagementPanel.vue`、`frontend/src/stores/user-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`backend/routes/statistics.js`、`tests/backend/api/statistics-to-channel.int.test.js`、`frontend/src/composables/use-report-operations.test.js`、`frontend/src/services/api.test.js`。
+- 确认仓内已有联系人编辑、主页群组状态、运营台 pinned groups 与统计路由测试基线；本轮没有新建平行联系人模型或第二套群组状态系统，只是在既有链路上补齐可见性、刷新闭环与回归测试。
+
+### 5. 本地验证结果
+- 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/statistics-to-channel.int.test.js`
+- 结果：1 个测试套件通过，14 个测试全部通过；新增 `/api/group-tabs` 两条回归用例通过。
+- 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test`
+- 结果：4 个测试文件通过，22 个测试全部通过；新增 `frontend/src/stores/user-store.test.js` 2 条用例通过。
+- 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
+- 结果：前端 Vite 生产构建通过，`ContactsManagementPanel.vue` 与 `ReportSummaryPanel.vue` 最新模板/脚本/样式可正常编译。
+

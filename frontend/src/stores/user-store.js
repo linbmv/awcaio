@@ -44,27 +44,29 @@ export const useUserStore = defineStore('user', () => {
         : []
       const monitoredSet = new Set(monitoredGroups)
 
-      groupTabs.value = monitoredSet.size > 0
-        ? (data.groups || []).filter(group => monitoredSet.has(String(group.groupId || '').trim()))
-        : (data.groups || [])
+      if (monitoredSet.size === 0) {
+        groupTabs.value = []
+        userGroupMap.value = {}
+        groupColors.value = {}
+        activeGroupId.value = ''
+        return
+      }
+
+      groupTabs.value = (data.groups || []).filter(group => monitoredSet.has(String(group.groupId || '').trim()))
 
       const nextUserGroupMap = data.userGroupMap || {}
-      userGroupMap.value = monitoredSet.size > 0
-        ? Object.fromEntries(
-            Object.entries(nextUserGroupMap).map(([userId, groupIds]) => [
-              userId,
-              Array.isArray(groupIds)
-                ? groupIds.filter(groupId => monitoredSet.has(String(groupId || '').trim()))
-                : []
-            ])
-          )
-        : nextUserGroupMap
+      userGroupMap.value = Object.fromEntries(
+        Object.entries(nextUserGroupMap).map(([userId, groupIds]) => [
+          userId,
+          Array.isArray(groupIds)
+            ? groupIds.filter(groupId => monitoredSet.has(String(groupId || '').trim()))
+            : []
+        ])
+      )
 
-      groupColors.value = monitoredSet.size > 0
-        ? Object.fromEntries(
-            Object.entries(data.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId || '').trim()))
-          )
-        : (data.groupColors || {})
+      groupColors.value = Object.fromEntries(
+        Object.entries(data.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId || '').trim()))
+      )
 
       if (activeGroupId.value && !groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
         activeGroupId.value = ''

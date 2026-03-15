@@ -438,3 +438,76 @@
 ### 9.6 结论
 本轮最小修复已完成并通过本地回归：联系人姓名补齐链路已统一兼容 `pushName/pushname`，主页与 report 工作台都已按 `monitoredGroups` 做前端白名单收口。代码处于可提交状态，但线上问题是否彻底消失仍需在 VPS Docker 环境重新构建部署后验证。
 
+# 验证附录：contact-link-visibility-refresh
+
+时间：2026-03-15 21:14:48 +0800
+
+## 1. 变更目标
+1. 让联系人管理页能清楚展示“联系人 ↔ 读经用户”的对应关系，管理员不再只能看到模糊 badge。
+2. 修复联系人改名、关联/取消关联、统计群组调整后主页用户卡与群组映射不实时刷新的问题。
+3. 将主页与 report 工作台的群组展示严格收口到 `monitoredGroups`，空配置时不再泄漏第 4 个群组。
+4. 为上述收口补齐后端路由回归和前端 store 单测，并通过前端构建确认组件可编译。
+
+## 2. 本次改动范围
+- `frontend/src/components/ContactsManagementPanel.vue`
+- `frontend/src/stores/user-store.js`
+- `frontend/src/components/ReportSummaryPanel.vue`
+- `backend/routes/statistics.js`
+- `tests/backend/api/statistics-to-channel.int.test.js`
+- `frontend/src/stores/user-store.test.js`
+- 过程留痕：`.claude/context-summary-contact-link-visibility-refresh.md`、`.claude/operations-log.md`
+
+## 3. 关键实现确认
+1. `frontend/src/components/ContactsManagementPanel.vue`
+   - “关联用户”列改为展示关联用户姓名、用户 ID、JID、统计群组，增强人工核对能力。
+   - 新增 `refreshUserMappings()`，在保存联系人、关联/取消关联、设置统计群组后统一回刷 `loadContacts()`、`loadLinkableUsers()` 与 `userStore.fetchUsers()`。
+   - `loadContacts()` 支持 `preserveFeedback`，刷新时不会把成功提示立刻擦掉。
+2. `frontend/src/stores/user-store.js`
+   - `fetchGroupTabs()` 在前端再次按 `monitoredGroups` 过滤 `groupTabs`、`userGroupMap`、`groupColors`。
+   - 当 `monitoredGroups` 为空时，清空 tabs、映射、颜色与 `activeGroupId`，避免旧状态残留。
+3. `frontend/src/components/ReportSummaryPanel.vue`
+   - `applyMonitoredGroups()` 改为：空 `monitoredGroups` 时直接清空 `groups` 与 pinned groups，不再回退 `allGroups`。
+4. `backend/routes/statistics.js`
+   - `/group-tabs` 仅返回 `monitoredGroups` 白名单内的群组；空配置时返回空数组。
+   - `groupColors` 同步按白名单过滤，`primaryGroupId` 仍保留为优先归属规则。
+5. 测试覆盖
+   - 后端集成测试新增 `/api/group-tabs` 两条回归：白名单过滤、空配置不泄漏全量群组。
+   - 前端新增 `frontend/src/stores/user-store.test.js`，覆盖空配置清空状态与白名单过滤映射/颜色。
+
+## 4. 本地验证执行结果
+
+### 4.1 后端统计路由定向测试
+命令：
+`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio" run test:backend -- tests/backend/api/statistics-to-channel.int.test.js`
+
+结果：通过。
+- 1 个测试套件通过，14 个测试全部通过。
+- 新增确认点：
+  - `/api/group-tabs` 只返回 `monitoredGroups` 白名单内的群组、映射和颜色；
+  - `monitoredGroups` 为空时返回空结果，而不是泄漏全量群组。
+
+### 4.2 前端 Vitest 回归
+命令：
+`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run test`
+
+结果：通过。
+- 4 个测试文件通过，22 个测试全部通过。
+- 新增确认点：
+  - `frontend/src/stores/user-store.test.js` 新增 2 条用例全部通过；
+  - `fetchGroupTabs()` 在空配置下会清空旧 tabs / 映射 / 颜色 / activeGroup；
+  - `fetchGroupTabs()` 在白名单配置下会过滤掉多余群组及其颜色映射。
+
+### 4.3 前端生产构建
+命令：
+`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
+
+结果：通过。
+- Vite 生产构建成功，说明 `ContactsManagementPanel.vue` 与 `ReportSummaryPanel.vue` 的最新模板、脚本和样式能够正常编译。
+
+## 5. 风险与备注
+- 当前仍缺少联系人组件级 DOM 测试，因为仓内未配置 `@vue/test-utils`；本轮主要通过 store 单测、后端集测与前端 build 兜底。
+- 本轮验证的是本地代码行为；若 VPS Docker 仍运行旧镜像或旧配置文件，线上仍需重新构建部署后再确认“第 4 个群组”是否彻底消失。
+- 联系人改名后的主页刷新已接入 `userStore.fetchUsers()`，但线上最终是否实时体现仍依赖浏览器端拿到最新前端构建产物。
+
+## 6. 结论
+本轮最小修复已完成并通过本地验证：联系人管理页现在能清晰展示关联关系，联系人改名/关联/统计群组调整后会同步刷新主页用户卡与群组映射，主页与 report 工作台的群组展示也已严格收口到 `monitoredGroups`。当前代码已具备本地可交付状态，下一步应在 VPS Docker 环境重新构建部署并验证线上表现。

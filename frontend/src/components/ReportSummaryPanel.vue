@@ -174,7 +174,8 @@ function normalizeGroupIds(groupIds) {
 function applyMonitoredGroups(config = {}) {
   const monitoredGroups = normalizeGroupIds(config.monitoredGroups)
   if (monitoredGroups.length === 0) {
-    groups.value = allGroups.value
+    groups.value = []
+    store.setPinnedGroupIds([])
     return
   }
 
