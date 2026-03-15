@@ -27,6 +27,27 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
           .map(g => ({ id: g.groupId, name: g.groupName }));
       }
 
+      // 装配关联用户：根据用户 whatsapp_contact_id 反向推断联系人的关联用户
+      const users = await db.getUsers();
+      const jidToUserIds = new Map();
+      for (const u of users) {
+        if (u.whatsapp_contact_id) {
+          const arr = jidToUserIds.get(u.whatsapp_contact_id) || [];
+          arr.push(u.id);
+          jidToUserIds.set(u.whatsapp_contact_id, arr);
+        }
+      }
+      for (const contact of result.contacts) {
+        const existing = contact.linkedUserIds || [];
+        const inferred = new Set(existing);
+        for (const { jid } of (contact.whatsappJids || [])) {
+          for (const uid of (jidToUserIds.get(jid) || [])) {
+            inferred.add(uid);
+          }
+        }
+        contact.linkedUserIds = [...inferred];
+      }
+
       res.json(result);
     } catch (error) {
       res.status(500).json({ error: '获取联系人列表失败', message: error.message });
@@ -69,13 +90,22 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         primaryGroupId: u.primaryGroupId || null
       }));
 
-      // 运营群组列表（仅 monitoredGroups 中的）
-      const monitoredSet = new Set(
-        (config?.monitoredGroups || []).map(g => String(g).trim()).filter(Boolean)
+      // 运营群组列表（优先沿用配置顺序；没有 snapshot 时回退 groupId）
+      const monitoredGroupIds = [...new Set(
+        (config?.monitoredGroups || []).map(g => String(g || '').trim()).filter(Boolean)
+      )];
+      const snapshotNameMap = new Map(
+        (snapshots || [])
+          .filter(snapshot => snapshot?.groupId)
+          .map(snapshot => [
+            String(snapshot.groupId || '').trim(),
+            snapshot.groupName || snapshot.subject || snapshot.groupId
+          ])
       );
-      const monitoredGroups = snapshots
-        .filter(s => monitoredSet.has(s.groupId))
-        .map(s => ({ groupId: s.groupId, groupName: s.groupName || s.groupId }));
+      const monitoredGroups = monitoredGroupIds.map(groupId => ({
+        groupId,
+        groupName: snapshotNameMap.get(groupId) || groupId
+      }));
 
       res.json({ users: linkable, monitoredGroups });
     } catch (error) {

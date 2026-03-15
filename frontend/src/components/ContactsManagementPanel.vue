@@ -71,24 +71,13 @@
             <td>
               <template v-if="contact.linkedUserIds && contact.linkedUserIds.length">
                 <div class="linked-user-list">
-                  <div
+                  <span
                     v-for="linkedUser in resolveLinkedUsers(contact.linkedUserIds)"
                     :key="linkedUser.id"
-                    class="linked-user-item"
-                  >
-                    <span class="linked-badge">{{ linkedUser.name }}</span>
-                    <div class="linked-meta">
-                      <span>用户ID：{{ linkedUser.id }}</span>
-                      <span>JID：{{ linkedUser.linkedJid || '未绑定' }}</span>
-                      <span>统计群组：{{ resolveGroupName(linkedUser.primaryGroupId) }}</span>
-                    </div>
-                  </div>
+                    class="linked-badge"
+                    :title="`${linkedUser.name} | 群组：${resolveGroupName(linkedUser.primaryGroupId)}`"
+                  >{{ linkedUser.name }}</span>
                 </div>
-                <button
-                  type="button"
-                  class="btn-small btn-danger"
-                  @click="unlinkUser(contact)"
-                >取消关联</button>
               </template>
               <template v-else>
                 <select
@@ -616,25 +605,8 @@ onMounted(async () => {
 
 .linked-user-list {
   display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  margin-bottom: 0.5rem;
-}
-
-.linked-user-item {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.linked-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  color: #64748b;
-  font-size: 0.75rem;
-  line-height: 1.35;
-  word-break: break-all;
+  flex-wrap: wrap;
+  gap: 0.3rem;
 }
 
 .linked-badge {
@@ -644,7 +616,7 @@ onMounted(async () => {
   padding: 0.15rem 0.5rem;
   border-radius: 0.3rem;
   font-size: 0.85rem;
-  margin-right: 0.4rem;
+  cursor: default;
 }
 
 .link-select {
