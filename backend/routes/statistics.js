@@ -6,17 +6,26 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
     const { whatsappMessagesSent, getMetrics } = metrics;
     const router = Router();
 
-    // 群组标签列表 + 用户→群组映射
+    // 群组标签列表 + 用户→群组映射（仅返回运营台配置的 monitoredGroups）
     router.get('/group-tabs', requireAssistantAuth, async (req, res) => {
         try {
-            const [users, snapshots] = await Promise.all([
+            const [users, snapshots, config] = await Promise.all([
                 db.getUsers(),
                 db.listGroupMemberSnapshots(),
+                db.getAutoCheckinConfig(),
             ]);
+
+            // 仅保留 monitoredGroups 中配置的群组
+            const monitoredSet = new Set(
+                (config?.monitoredGroups || []).map(g => String(g).trim()).filter(Boolean)
+            );
+            const filteredSnapshots = monitoredSet.size > 0
+                ? snapshots.filter(s => monitoredSet.has(s.groupId))
+                : snapshots;
 
             // 构建 memberJid → groupId[] 的反向索引
             const jidGroups = new Map();
-            for (const snap of snapshots) {
+            for (const snap of filteredSnapshots) {
                 for (const m of (snap.members || [])) {
                     const jid = m.jid;
                     if (!jid) continue;
@@ -30,6 +39,15 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
             const userGroupMap = {};
 
             for (const user of users) {
+                // primaryGroupId 优先：管理员指定的统计群组
+                if (user.primaryGroupId && monitoredSet.has(user.primaryGroupId)) {
+                    userGroupMap[user.id] = [user.primaryGroupId];
+                    if (!groupUserIds.has(user.primaryGroupId)) groupUserIds.set(user.primaryGroupId, []);
+                    groupUserIds.get(user.primaryGroupId).push(user.id);
+                    continue;
+                }
+
+                // 回退：通过 JID 匹配群组成员快照
                 const contactJid = user.whatsapp_contact_id;
                 if (!contactJid) continue;
 
@@ -43,13 +61,13 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 }
             }
 
-            const groups = snapshots.map(snap => ({
+            const groups = filteredSnapshots.map(snap => ({
                 groupId: snap.groupId,
                 groupName: snap.groupName || '',
                 userIds: groupUserIds.get(snap.groupId) || [],
             }));
 
-            res.json({ groups, userGroupMap });
+            res.json({ groups, userGroupMap, groupColors: config?.groupColors || {} });
         } catch {
             res.status(500).json({ error: '获取群组标签失败' });
         }

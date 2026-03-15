@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { validateBodyCollect, validators as v } from '../middleware/validation.js';
 
-const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen'];
+const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen', 'primaryGroupId'];
 
 export function buildUsersRouter({ db, validateUser }) {
     const router = Router();

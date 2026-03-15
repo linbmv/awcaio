@@ -30,6 +30,11 @@
         :key="tab.groupId"
         class="group-tab"
         :class="{ active: activeGroupId === tab.groupId }"
+        :style="activeGroupId === tab.groupId && userStore.groupColors[tab.groupId]
+          ? { background: userStore.groupColors[tab.groupId], borderColor: userStore.groupColors[tab.groupId], color: 'white' }
+          : userStore.groupColors[tab.groupId]
+            ? { borderColor: userStore.groupColors[tab.groupId], color: userStore.groupColors[tab.groupId] }
+            : {}"
         @click="userStore.setActiveGroup(tab.groupId)"
       >{{ tab.groupName || tab.groupId }}({{ tab.userIds.length }})</button>
     </div>
@@ -43,6 +48,7 @@
         v-for="user in sortedUsers"
         :key="user.id"
         :user="user"
+        :group-color="resolveUserGroupColor(user.id)"
         @state-change="handleUserStateChange"
         @context-menu="showContextMenu"
       />
@@ -174,6 +180,20 @@ const handleLogin = async (inputPassword) => {
 const users = computed(() => userStore.users)
 const groupTabs = computed(() => userStore.groupTabs)
 const activeGroupId = computed(() => userStore.activeGroupId)
+
+// 根据用户所属群组解析卡片底色（未读状态用）
+function resolveUserGroupColor(userId) {
+  const colors = userStore.groupColors
+  if (!colors || Object.keys(colors).length === 0) return ''
+  // 选中具体群组时用该群组颜色
+  if (activeGroupId.value && colors[activeGroupId.value]) {
+    return colors[activeGroupId.value]
+  }
+  // "全部"视图下按用户所属第一个群组的颜色
+  const userGroups = userStore.userGroupMap[userId]
+  if (!Array.isArray(userGroups) || userGroups.length === 0) return ''
+  return colors[userGroups[0]] || ''
+}
 
 // 按当前群组过滤用户
 const filteredUsers = computed(() => {

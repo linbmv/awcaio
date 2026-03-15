@@ -35,9 +35,9 @@
           <tr>
             <th>姓名</th>
             <th>手机号</th>
-            <th>群组</th>
             <th>关联用户</th>
             <th>操作</th>
+            <th>统计群组</th>
           </tr>
         </thead>
         <tbody>
@@ -54,7 +54,8 @@
                 <input v-model="editForm.displayName" class="inline-input" />
               </template>
               <template v-else>
-                <span class="primary-name">{{ contact.displayName || contact.pushName || '-' }}</span>
+                <span class="primary-name">{{ bestName(contact) }}</span>
+                <span v-if="isNumericName(bestName(contact)) && contact.pushName && !isNumericName(contact.pushName)" class="text-muted sub-name"> ({{ contact.pushName }})</span>
               </template>
             </td>
             <!-- 手机号 -->
@@ -65,13 +66,6 @@
               <template v-else>
                 {{ formatPhones(contact.phones) }}
               </template>
-            </td>
-            <!-- 群组 -->
-            <td>
-              <span v-if="contact.groups && contact.groups.length" class="group-tags">
-                <span v-for="g in contact.groups" :key="g.id" class="group-tag">{{ g.name }}</span>
-              </span>
-              <span v-else class="text-muted">-</span>
             </td>
             <!-- 关联用户 -->
             <td>
@@ -97,7 +91,7 @@
                     :value="u.id"
                     :disabled="!!u.linkedJid"
                   >
-                    {{ u.name }}{{ u.linkedJid ? ' (已关联)' : '' }}
+                    {{ u.name }}{{ u.linkedContactName ? ` → ${u.linkedContactName}` : '' }}
                   </option>
                 </select>
               </template>
@@ -112,6 +106,22 @@
                 <button type="button" class="btn-small" @click="startEdit(contact)">编辑</button>
                 <button type="button" class="btn-small btn-danger" @click="deleteContact(contact)">删除</button>
               </template>
+            </td>
+            <!-- 统计群组（下拉选择） -->
+            <td>
+              <select
+                class="link-select"
+                :value="resolveLinkedUserPrimaryGroupId(contact.linkedUserIds)"
+                :disabled="!contact.linkedUserIds || contact.linkedUserIds.length === 0"
+                @change="setPrimaryGroup(contact, $event)"
+              >
+                <option value="">未指定</option>
+                <option
+                  v-for="g in monitoredGroups"
+                  :key="g.groupId"
+                  :value="g.groupId"
+                >{{ g.groupName }}</option>
+              </select>
             </td>
           </tr>
         </tbody>
@@ -153,6 +163,9 @@ const editForm = ref({ displayName: '', phone: '' })
 // 可关联用户列表
 const linkableUsers = ref([])
 
+// 运营群组列表
+const monitoredGroups = ref([])
+
 const totalPages = computed(() => {
   const pages = Math.ceil((total.value || 0) / pageSize.value)
   return pages > 0 ? pages : 1
@@ -178,6 +191,17 @@ function formatPhones(phones) {
   return phones.map(item => item?.number).filter(Boolean).join(', ') || '-'
 }
 
+function isNumericName(name) {
+  return /^\d+$/.test(String(name || ''))
+}
+
+function bestName(contact) {
+  // 优先使用非数字的 displayName 或 pushName
+  if (contact.displayName && !isNumericName(contact.displayName)) return contact.displayName
+  if (contact.pushName && !isNumericName(contact.pushName)) return contact.pushName
+  return contact.displayName || contact.pushName || '-'
+}
+
 function resolveLinkedUserNames(linkedIds) {
   if (!Array.isArray(linkedIds) || linkedIds.length === 0) return ''
   return linkedIds
@@ -186,6 +210,36 @@ function resolveLinkedUserNames(linkedIds) {
       return user ? user.name : id
     })
     .join(', ')
+}
+
+function resolveLinkedUserPrimaryGroupId(linkedIds) {
+  if (!Array.isArray(linkedIds) || linkedIds.length === 0) return ''
+  const user = linkableUsers.value.find(u => u.id === linkedIds[0])
+  return user?.primaryGroupId || ''
+}
+
+async function setPrimaryGroup(contact, event) {
+  const groupId = event.target.value
+  const userId = (contact.linkedUserIds || [])[0]
+  if (!userId) return
+  clearFeedback()
+  try {
+    const res = await fetch(`${baseURL.replace('/contacts', '')}/users/${userId}`, {
+      method: 'PUT',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primaryGroupId: groupId || null })
+    })
+    if (!res.ok) {
+      const payload = await res.json().catch(() => ({}))
+      throw new Error(payload?.error || '设置群组失败')
+    }
+    // 同步更新本地 linkableUsers 中的 primaryGroupId
+    const user = linkableUsers.value.find(u => u.id === userId)
+    if (user) user.primaryGroupId = groupId || null
+    setSuccess('统计群组已更新')
+  } catch (error) {
+    setError(error.message)
+  }
 }
 
 async function loadContacts() {
@@ -232,8 +286,10 @@ async function loadLinkableUsers() {
     if (!res.ok) return
     const payload = await res.json()
     linkableUsers.value = Array.isArray(payload.users) ? payload.users : []
+    monitoredGroups.value = Array.isArray(payload.monitoredGroups) ? payload.monitoredGroups : []
   } catch {
     linkableUsers.value = []
+    monitoredGroups.value = []
   }
 }
 
@@ -497,6 +553,11 @@ onMounted(async () => {
 
 .text-muted {
   color: #94a3b8;
+}
+
+.sub-name {
+  font-size: 0.8rem;
+  font-weight: normal;
 }
 
 .group-tags {

@@ -43,17 +43,41 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
     }
   });
 
-  // 可关联用户列表（供前端关联下拉选择）
+  // 可关联用户列表 + 运营群组列表（供前端关联和群组指派）
   router.get('/linkable-users', requireAssistantAuth, async (req, res) => {
     try {
-      const users = await db.getUsers();
-      const linkable = users
-        .map(u => ({
-          id: u.id,
-          name: u.name || u.username,
-          linkedJid: u.whatsapp_contact_id || null
-        }));
-      res.json({ users: linkable });
+      const [users, contactsData, config, snapshots] = await Promise.all([
+        db.getUsers(),
+        db.readContacts(),
+        db.getAutoCheckinConfig(),
+        db.listGroupMemberSnapshots()
+      ]);
+
+      // 构建 userId → 联系人 displayName 的映射
+      const userLinkedContactName = {};
+      for (const contact of (contactsData.contacts || [])) {
+        for (const uid of (contact.linkedUserIds || [])) {
+          userLinkedContactName[uid] = contact.displayName || contact.pushName || '';
+        }
+      }
+
+      const linkable = users.map(u => ({
+        id: u.id,
+        name: u.name || u.username,
+        linkedJid: u.whatsapp_contact_id || null,
+        linkedContactName: userLinkedContactName[u.id] || null,
+        primaryGroupId: u.primaryGroupId || null
+      }));
+
+      // 运营群组列表（仅 monitoredGroups 中的）
+      const monitoredSet = new Set(
+        (config?.monitoredGroups || []).map(g => String(g).trim()).filter(Boolean)
+      );
+      const monitoredGroups = snapshots
+        .filter(s => monitoredSet.has(s.groupId))
+        .map(s => ({ groupId: s.groupId, groupName: s.groupName || s.groupId }));
+
+      res.json({ users: linkable, monitoredGroups });
     } catch (error) {
       res.status(500).json({ error: '获取可关联用户失败', message: error.message });
     }
@@ -89,6 +113,14 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
           if (resolvedName && isNumericName(existing.displayName)) {
             updates.displayName = resolvedName;
           }
+          // 回填缺失的 phones（已有联系人可能没有提取号码段）
+          if ((!Array.isArray(existing.phones) || existing.phones.length === 0)) {
+            const jidNumber = jid.split('@')[0];
+            if (jidNumber) {
+              const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
+              updates.phones = [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }];
+            }
+          }
           if (Object.keys(updates).length) {
             await db.updateContact(existing.id, updates);
             updated++;
@@ -96,12 +128,13 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
             skipped++;
           }
         } else {
-          // 新建联系人
-          const phone = jid.includes('@s.whatsapp.net') ? jid.split('@')[0] : null;
+          // 新建联系人：从 JID 提取号码段（@s.whatsapp.net 为手机号，LID 为内部 ID）
+          const jidNumber = jid.split('@')[0];
+          const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
           await db.addContact({
-            displayName: resolvedName || jid.split('@')[0],
+            displayName: resolvedName || jidNumber,
             pushName: resolvedName,
-            phones: phone ? [{ number: phone, label: '手机', isPrimary: true }] : [],
+            phones: jidNumber ? [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }] : [],
             whatsappJids: [{ jid, source: 'sync', addedAt: new Date().toISOString() }],
             tags: [],
             note: '',
@@ -149,6 +182,14 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
     try {
       const updated = await db.updateContact(req.params.id, req.body);
       if (!updated) return res.status(404).json({ error: '联系人不存在' });
+
+      // displayName 变更时同步到已关联用户的 name
+      if (req.body.displayName && Array.isArray(updated.linkedUserIds)) {
+        for (const uid of updated.linkedUserIds) {
+          await db.updateUser(uid, { name: req.body.displayName });
+        }
+      }
+
       res.json(updated);
     } catch (error) {
       res.status(500).json({ error: '更新联系人失败', message: error.message });
@@ -183,10 +224,18 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
       linkedUserIds.push(userId);
       const updated = await db.updateContact(req.params.id, { linkedUserIds });
 
-      // 双写：同步更新用户的 whatsapp_contact_id（取联系人的首个 JID）
+      // 双写：同步更新用户的 whatsapp_contact_id + 姓名
       const primaryJid = (contact.whatsappJids || [])[0]?.jid;
+      const contactName = contact.displayName || contact.pushName || '';
+      const userUpdates = {};
       if (primaryJid) {
-        await db.updateUser(userId, { whatsapp_contact_id: primaryJid });
+        userUpdates.whatsapp_contact_id = primaryJid;
+      }
+      if (contactName) {
+        userUpdates.name = contactName;
+      }
+      if (Object.keys(userUpdates).length) {
+        await db.updateUser(userId, userUpdates);
       }
 
       res.json({ success: true, contact: updated });

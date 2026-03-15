@@ -944,7 +944,10 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
       keywords: Array.isArray(input.keywords) ? input.keywords.filter(Boolean) : (existing?.keywords || []),
       normalizationRules: normalizedRules,
       adminReviewKeywords: Array.isArray(input.adminReviewKeywords) ? input.adminReviewKeywords.filter(Boolean) : (existing?.adminReviewKeywords || []),
-      adminReviewMinDays: Number.isFinite(input.adminReviewMinDays) ? input.adminReviewMinDays : existing?.adminReviewMinDays
+      adminReviewMinDays: Number.isFinite(input.adminReviewMinDays) ? input.adminReviewMinDays : existing?.adminReviewMinDays,
+      groupColors: (input.groupColors && typeof input.groupColors === 'object' && !Array.isArray(input.groupColors))
+        ? input.groupColors
+        : (existing?.groupColors || {})
     };
 
     await db.saveAutoCheckinConfig(normalized);

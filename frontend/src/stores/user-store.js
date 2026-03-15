@@ -7,6 +7,7 @@ export const useUserStore = defineStore('user', () => {
   const users = ref([])
   const groupTabs = ref([])
   const userGroupMap = ref({})
+  const groupColors = ref({})
   const activeGroupId = ref('')
   const authStore = useAuthStore()
 
@@ -36,10 +37,12 @@ export const useUserStore = defineStore('user', () => {
       const data = response.data || {}
       groupTabs.value = data.groups || []
       userGroupMap.value = data.userGroupMap || {}
+      groupColors.value = data.groupColors || {}
     } catch (error) {
       console.error('获取群组标签失败:', error)
       groupTabs.value = []
       userGroupMap.value = {}
+      groupColors.value = {}
     }
   }
 
@@ -141,6 +144,7 @@ export const useUserStore = defineStore('user', () => {
     users,
     groupTabs,
     userGroupMap,
+    groupColors,
     activeGroupId,
     fetchUsers,
     fetchGroupTabs,

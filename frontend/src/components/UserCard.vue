@@ -3,9 +3,10 @@
     class="user-card"
     :class="{
       'read': user.isRead && !user.frozen,
-      'unread': !user.isRead && !user.frozen,
+      'unread': !user.isRead && !user.frozen && !groupColor,
       'frozen': user.frozen
     }"
+    :style="cardStyle"
     @click="handleClick"
     @contextmenu="handleContextMenu"
     @touchstart="handleTouchStart"
@@ -24,16 +25,26 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 const props = defineProps({
   user: {
     type: Object,
     required: true
+  },
+  groupColor: {
+    type: String,
+    default: ''
   }
 })
 
 const emit = defineEmits(['state-change', 'context-menu'])
+
+// 未读状态下使用群组颜色
+const cardStyle = computed(() => {
+  if (props.user.frozen || props.user.isRead || !props.groupColor) return {}
+  return { backgroundColor: props.groupColor, color: 'white' }
+})
 
 // 设备检测
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
