@@ -5,7 +5,7 @@ import { requireAssistantAuth } from '../middleware/auth.js';
  * 联系人通讯录路由
  * 依赖注入：db（数据层）、getWhatsAppContacts（WhatsApp 联系人同步源）
  */
-export function buildContactsRouter({ db, getWhatsAppContacts }) {
+export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache }) {
   const router = Router();
 
   // 列表查询（搜索 q、标签 tag、关联 linked、分页）+ 装配群组归属
@@ -97,11 +97,17 @@ export function buildContactsRouter({ db, getWhatsAppContacts }) {
 
       const isNumericName = (s) => /^\d+$/.test(String(s || ''));
 
+      // 加载 pushNameCache：从消息中采集的 JID→姓名映射，补充 getContacts 缺失的名字
+      const pushNames = typeof getPushNameCache === 'function' ? await getPushNameCache() : new Map();
+
       for (const wa of waContacts) {
         const jid = wa.jid || wa.id;
         if (!jid) { skipped++; continue; }
 
-        const resolvedName = (wa.name && !isNumericName(wa.name)) ? wa.name : (wa.notify || '');
+        // 名字解析优先级：wa.name → wa.notify → pushNameCache
+        const resolvedName = (wa.name && !isNumericName(wa.name)) ? wa.name
+          : (wa.notify && !isNumericName(wa.notify)) ? wa.notify
+          : (pushNames.get(jid) || '');
 
         const existing = await db.findContactByJid(jid);
         if (existing) {

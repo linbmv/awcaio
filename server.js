@@ -122,6 +122,10 @@ app.use('/api/contacts', buildContactsRouter({
     const svc = await initWhatsAppService();
     if (!svc?.isConnected()) return [];
     return (await svc.getContacts?.()) || [];
+  },
+  getPushNameCache: async () => {
+    const svc = await initWhatsAppService();
+    return svc?.pushNameCache || new Map();
   }
 }));
 
