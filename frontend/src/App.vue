@@ -18,6 +18,22 @@
     <!-- 每日读经计划 -->
     <DailyBiblePlan />
 
+    <!-- 群组标签栏 -->
+    <div v-if="groupTabs.length > 0" class="group-tabs">
+      <button
+        class="group-tab"
+        :class="{ active: activeGroupId === '' }"
+        @click="userStore.setActiveGroup('')"
+      >全部({{ users.length }})</button>
+      <button
+        v-for="tab in groupTabs"
+        :key="tab.groupId"
+        class="group-tab"
+        :class="{ active: activeGroupId === tab.groupId }"
+        @click="userStore.setActiveGroup(tab.groupId)"
+      >{{ tab.groupName || tab.groupId }}({{ tab.userIds.length }})</button>
+    </div>
+
     <!-- 添加用户按钮 -->
     <button v-if="canManageUsers" class="add-user-btn" @click="showAddUserModal = true">+</button>
 
@@ -78,6 +94,7 @@
     <!-- 统计面板 -->
     <StatisticsPanel
       :users="users"
+      :active-group-id="activeGroupId"
       @update-statistics="liveStatistics = $event"
     />
   </div>
@@ -155,8 +172,21 @@ const handleLogin = async (inputPassword) => {
 
 // 用户列表
 const users = computed(() => userStore.users)
+const groupTabs = computed(() => userStore.groupTabs)
+const activeGroupId = computed(() => userStore.activeGroupId)
+
+// 按当前群组过滤用户
+const filteredUsers = computed(() => {
+  if (!activeGroupId.value) return users.value
+  const map = userStore.userGroupMap
+  return users.value.filter(u => {
+    const groups = map[u.id]
+    return Array.isArray(groups) && groups.includes(activeGroupId.value)
+  })
+})
+
 const sortedUsers = computed(() => {
-  return [...users.value].sort((a, b) => {
+  return [...filteredUsers.value].sort((a, b) => {
     if (a.frozen !== b.frozen) return a.frozen ? 1 : -1
     if (!a.isRead && !b.isRead) return a.unreadDays - b.unreadDays
     if (a.isRead !== b.isRead) return a.isRead ? 1 : -1
@@ -317,6 +347,11 @@ async function addUsers(names) {
 }
 
 async function resolveUpdateGroupId() {
+  // 优先使用当前选中的群组
+  if (activeGroupId.value) {
+    return activeGroupId.value
+  }
+
   if (currentUpdateGroupId.value) {
     return currentUpdateGroupId.value
   }
@@ -358,8 +393,15 @@ async function runUpdateWorkflow() {
 
     await userStore.fetchUsers()
 
-    const response = await apiService.getStatistics()
-    const payload = response?.data || {}
+    // 按当前群组获取统计
+    let payload
+    if (activeGroupId.value) {
+      const response = await apiService.getStatisticsPreview(activeGroupId.value)
+      payload = response?.data || {}
+    } else {
+      const response = await apiService.getStatistics()
+      payload = response?.data || {}
+    }
     liveStatistics.value = payload.text || payload.statistics || ''
 
     const fetched = Number(refreshData?.fetched || 0)
@@ -408,7 +450,7 @@ async function sendStatistics() {
       // 优先级: WhatsApp -> Bark -> Webhook -> all
       const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys';
 
-      await apiService.sendStatisticsToChannel(stats, channel);
+      await apiService.sendStatisticsToChannel(stats, channel, activeGroupId.value || undefined);
       showSuccess(`统计信息已发送到 ${channel}`);
     } catch (sendError) {
       console.error('发送统计失败:', sendError);
@@ -514,6 +556,42 @@ function showSuccess(message) {
 .send-stats-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.group-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 8px 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.group-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.group-tab {
+  flex-shrink: 0;
+  padding: 6px 14px;
+  border: 1px solid #ddd;
+  border-radius: 20px;
+  background: #f8f9fa;
+  color: #555;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s;
+}
+
+.group-tab:hover {
+  background: #e9ecef;
+}
+
+.group-tab.active {
+  background: #4CAF50;
+  color: white;
+  border-color: #4CAF50;
 }
 
 </style>

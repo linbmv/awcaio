@@ -10,6 +10,10 @@ const props = defineProps({
   users: {
     type: Array,
     required: true
+  },
+  activeGroupId: {
+    type: String,
+    default: ''
   }
 })
 
@@ -28,8 +32,14 @@ function scheduleRefresh(delay = 300) {
 
 async function refreshStatistics() {
   try {
-    const response = await apiService.getStatistics()
-    const payload = response?.data || {}
+    let payload
+    if (props.activeGroupId) {
+      const response = await apiService.getStatisticsPreview(props.activeGroupId)
+      payload = response?.data || {}
+    } else {
+      const response = await apiService.getStatistics()
+      payload = response?.data || {}
+    }
     emit('update-statistics', payload.text || payload.statistics || '')
   } catch (error) {
     console.error('获取后端统计失败:', error)
@@ -43,6 +53,13 @@ watch(
     scheduleRefresh()
   },
   { deep: true }
+)
+
+watch(
+  () => props.activeGroupId,
+  () => {
+    scheduleRefresh()
+  }
 )
 
 onMounted(async () => {

@@ -6,6 +6,55 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
     const { whatsappMessagesSent, getMetrics } = metrics;
     const router = Router();
 
+    // 群组标签列表 + 用户→群组映射
+    router.get('/group-tabs', requireAssistantAuth, async (req, res) => {
+        try {
+            const [users, snapshots] = await Promise.all([
+                db.getUsers(),
+                db.listGroupMemberSnapshots(),
+            ]);
+
+            // 构建 memberJid → groupId[] 的反向索引
+            const jidGroups = new Map();
+            for (const snap of snapshots) {
+                for (const m of (snap.members || [])) {
+                    const jid = m.jid;
+                    if (!jid) continue;
+                    if (!jidGroups.has(jid)) jidGroups.set(jid, []);
+                    jidGroups.get(jid).push(snap.groupId);
+                }
+            }
+
+            // 群组 → 所属 userId 集合
+            const groupUserIds = new Map();
+            const userGroupMap = {};
+
+            for (const user of users) {
+                const contactJid = user.whatsapp_contact_id;
+                if (!contactJid) continue;
+
+                const groups = jidGroups.get(contactJid) || [];
+                if (groups.length === 0) continue;
+
+                userGroupMap[user.id] = groups;
+                for (const gid of groups) {
+                    if (!groupUserIds.has(gid)) groupUserIds.set(gid, []);
+                    groupUserIds.get(gid).push(user.id);
+                }
+            }
+
+            const groups = snapshots.map(snap => ({
+                groupId: snap.groupId,
+                groupName: snap.groupName || '',
+                userIds: groupUserIds.get(snap.groupId) || [],
+            }));
+
+            res.json({ groups, userGroupMap });
+        } catch {
+            res.status(500).json({ error: '获取群组标签失败' });
+        }
+    });
+
     router.get('/statistics', requireAssistantAuth, async (req, res) => {
         try {
             const users = await db.getUsers();

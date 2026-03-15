@@ -5,6 +5,9 @@ import { useAuthStore } from './auth-store'
 
 export const useUserStore = defineStore('user', () => {
   const users = ref([])
+  const groupTabs = ref([])
+  const userGroupMap = ref({})
+  const activeGroupId = ref('')
   const authStore = useAuthStore()
 
   const ensureAdmin = () => {
@@ -18,11 +21,31 @@ export const useUserStore = defineStore('user', () => {
     try {
       const response = await apiService.getUsers()
       users.value = response.data
+      await fetchGroupTabs()
       return response.data
     } catch (error) {
       console.error('获取用户列表失败:', error)
       throw error
     }
+  }
+
+  // 获取群组标签
+  async function fetchGroupTabs() {
+    try {
+      const response = await apiService.getGroupTabs()
+      const data = response.data || {}
+      groupTabs.value = data.groups || []
+      userGroupMap.value = data.userGroupMap || {}
+    } catch (error) {
+      console.error('获取群组标签失败:', error)
+      groupTabs.value = []
+      userGroupMap.value = {}
+    }
+  }
+
+  // 切换当前选中群组
+  function setActiveGroup(groupId) {
+    activeGroupId.value = groupId || ''
   }
 
   // 添加用户
@@ -116,7 +139,12 @@ export const useUserStore = defineStore('user', () => {
 
   return {
     users,
+    groupTabs,
+    userGroupMap,
+    activeGroupId,
     fetchUsers,
+    fetchGroupTabs,
+    setActiveGroup,
     addUsers,
     updateUser,
     deleteUser,

@@ -181,6 +181,11 @@ export const apiService = {
     return await api.get('/statistics');
   },
 
+  // 获取群组标签列表
+  async getGroupTabs() {
+    return await api.get('/group-tabs');
+  },
+
   // 获取自动打卡配置
   async getAutoCheckinConfig() {
     return await api.get('/whatsapp/auto-checkin/config');
