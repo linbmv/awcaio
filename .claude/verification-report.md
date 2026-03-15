@@ -368,3 +368,73 @@
 - 统计预览接口与真实发送链路现在已经共用同一个群成员来源解析 helper。
 - 后续如果需要调整成员来源顺序，只需修改一处即可；当前这部分重复逻辑已完成收口。
 
+## 9. 验证附录：contact-sync-monitored-groups
+
+时间：2026-03-15 19:57:51 +0800
+
+### 9.1 变更目标
+1. 修复联系人同步后仍显示纯数字姓名 / WhatsApp ID 的线上高概率根因，统一兼容 `pushName` 与 `pushname` 字段。
+2. 让主页群组标签与 report 工作台都严格按 `monitoredGroups` 收口，避免运营台只配置 3 个群组但前端仍显示第 4 个。
+3. 保持既有联系人落库、群组选择与总览刷新链路不变，只做最小修复。
+
+### 9.2 本次改动范围
+- `api/whatsapp-enhanced.js`
+- `backend/routes/contacts.js`
+- `frontend/src/stores/user-store.js`
+- `frontend/src/components/ReportSummaryPanel.vue`
+- 过程留痕：`.claude/context-summary-contact-sync-monitored-groups.md`、`.claude/operations-log.md`
+
+### 9.3 关键实现确认
+1. `api/whatsapp-enhanced.js`
+   - `contacts.set`、`contacts.update`、`saveContactsAndGroups()`、`getContacts()` 与 `internalContacts` 导出分支统一兼容 `pushname`。
+   - 联系人姓名回填仍保持“原始 contact 字段优先，缺失时回退 `pushNameCache` / 参与者映射”的原有策略。
+2. `backend/routes/contacts.js`
+   - `/sync` 的姓名优先级扩展为 `wa.name -> wa.notify -> wa.pushName/pushname -> pushNameCache`。
+   - 原有已有联系人更新、手机号回填、新建联系人逻辑不变。
+3. `frontend/src/stores/user-store.js`
+   - `fetchGroupTabs()` 现在并发读取 `/group-tabs` 与 `/whatsapp/auto-checkin/config`。
+   - `groupTabs`、`userGroupMap`、`groupColors` 会在前端再次按 `monitoredGroups` 白名单过滤，并在当前标签失效时清空 `activeGroupId`。
+4. `frontend/src/components/ReportSummaryPanel.vue`
+   - 新增 `allGroups` 与 `applyMonitoredGroups()`，使 report 工作台展示群组、`pinnedGroupIds` 与 `monitoredGroups` 保持一致。
+   - 当 `monitoredGroups` 为空时会回退展示 `allGroups`，避免保留旧过滤结果。
+
+### 9.4 本地验证执行结果
+
+#### 9.4.1 全量测试
+命令：
+`npm test`
+
+结果：通过。
+- 后端：17 个测试套件 / 136 个测试全部通过。
+- 前端：3 个测试文件 / 20 个测试全部通过。
+
+#### 9.4.2 前端生产构建
+命令：
+`npm run build`
+
+结果：通过。
+- Vite 生产构建成功，未出现模板编译错误。
+
+#### 9.4.3 人工代码审查
+结果：通过。
+- 发现并立即修正两处遗漏：
+  - `api/whatsapp-enhanced.js` 的 `contacts.update` 与 `internalContacts` 导出分支最初仍漏掉 `pushname`；
+  - `frontend/src/components/ReportSummaryPanel.vue` 的 `applyMonitoredGroups()` 需要在空配置时回退 `allGroups`，否则会残留旧过滤状态。
+
+#### 9.4.4 Codex 审查脚本兜底记录
+命令：
+`npm run review:codex:new`
+
+结果：未通过，已兜底。
+- 两次执行均未在预期时间内返回可解析 JSON。
+- 未拿到满足项目规则要求的 `success === true`、`SESSION_ID`、`agent_messages`。
+- 因此本轮不宣称“Codex 审查通过”，仅保留为失败记录，并改用本地人工审查兜底。
+
+### 9.5 风险与备注
+- 当前自动化测试未直接复现“线上 WhatsApp 返回 `pushname` 而非 `pushName`”的真实数据形态；本轮测试主要证明修复未破坏既有链路。
+- 主页与 report 工作台前端已经做了 `monitoredGroups` 二次收口，但若线上后端配置文件未更新，仍需重新部署后才能看到最终效果。
+- 工作区仍有较多历史未跟踪文件与 `.claude/worktrees/` 噪音；提交时必须严格限定文件范围，避免无关内容混入。
+
+### 9.6 结论
+本轮最小修复已完成并通过本地回归：联系人姓名补齐链路已统一兼容 `pushName/pushname`，主页与 report 工作台都已按 `monitoredGroups` 做前端白名单收口。代码处于可提交状态，但线上问题是否彻底消失仍需在 VPS Docker 环境重新构建部署后验证。
+

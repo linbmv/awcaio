@@ -853,3 +853,53 @@
 - 统计预览接口与真实发送链路现在共用同一个群成员来源解析 helper。
 - 后续如果要调整 live/cache/snapshot 顺序，只需要改一处即可，避免前后端口径再次分叉。
 
+## 编码前检查 - contact-sync-monitored-groups
+时间：2026-03-15 19:57:51 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-contact-sync-monitored-groups.md`
+- 本轮任务目标：修复联系人同步后仍显示纯数字姓名 / WhatsApp ID，以及主页与 report 工作台未严格按 `monitoredGroups` 收口的问题。
+- 当前可复用组件：
+  - `backend/routes/contacts.js`：已有 `/sync` 联系人落库编排与 `pushNameCache` 注入。
+  - `api/whatsapp-enhanced.js`：已有 `pushNameCache`、`_buildParticipantNameMap()`、`getContacts()`、`saveContactsAndGroups()` 多源补名链路。
+  - `frontend/src/stores/user-store.js`：已有 `fetchGroupTabs()`、`activeGroupId`、`groupColors` 状态。
+  - `frontend/src/components/ReportSummaryPanel.vue`：已有 `ops.loadGroups()`、`store.setPinnedGroupIds()`、`ops.loadOverview()` 工作台刷新链路。
+  - `frontend/src/stores/report-ops-store.js`：已有 pinned groups 的 `localStorage` 持久化。
+- 将遵循命名约定：继续使用 `load*` / `fetch*` / `handle*` / `set*` 风格，不新增独立服务层。
+- 将遵循代码风格：ESM、Vue 组合式 API、2 空格缩进、简体中文提示、最小化改动。
+- 确认不重复造轮子，证明：已检查 `backend/routes/contacts.js`、`api/whatsapp-enhanced.js`、`frontend/src/stores/user-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/composables/use-report-operations.js`、`frontend/src/stores/report-ops-store.js`、`frontend/src/services/api.js`，确认现有链路已具备联系人同步、群组加载与前端状态管理能力，本轮只做字段兼容与白名单收口。
+- 工具说明：仓内未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code` 等指令级工具，本轮继续使用 `Read/Edit/Write/Grep/Glob/Bash` 完成等效检索、验证与留痕。
+
+## 编码后声明 - contact-sync-monitored-groups
+时间：2026-03-15 19:57:51 +0800
+
+### 1. 复用了以下既有组件
+- `backend/routes/contacts.js`：继续沿用 `/sync` 的联系人更新 / 新建分支，仅补齐 `wa.pushName` / `wa.pushname` 兼容，不改动既有落库结构。
+- `api/whatsapp-enhanced.js`：继续复用 `pushNameCache`、`_buildParticipantNameMap()`、store/internalContacts/groupChats 三层联系人来源，只补齐各分支对 `pushname` 的读取。
+- `frontend/src/stores/user-store.js`：沿用既有 `fetchGroupTabs()`、`activeGroupId` 状态，增加按 `getAutoCheckinConfig()` 的二次过滤，而不是新开第二套 tabs store。
+- `frontend/src/components/ReportSummaryPanel.vue`：沿用既有 `ops.loadGroups()`、`store.setPinnedGroupIds()`、`ops.loadOverview()` 链路，仅补 `allGroups` 与 `applyMonitoredGroups()` 收口逻辑。
+
+### 2. 遵循了以下项目约定
+- 命名约定：继续使用 `normalizeGroupIds`、`applyMonitoredGroups`、`fetchGroupTabs`、`handlePinnedChange` 这类直白命名。
+- 代码风格：保持 ESM、Vue 组合式 API、2 空格缩进、简体中文提示与最小范围修改。
+- 文件组织：后端联系人修复收口在 `api/whatsapp-enhanced.js` / `backend/routes/contacts.js`，前端群组收口集中在 `frontend/src/stores/user-store.js` / `frontend/src/components/ReportSummaryPanel.vue`，未扩散到无关模块。
+
+### 3. 对比了以下相似实现
+- `api/whatsapp-enhanced.js:265-320`：联系人事件侧原本只在 `contacts.set` 的一个分支兼容 `pushname`；本次对 `contacts.update` 以及 internalContacts 导出链路同步补齐，避免线上仍走漏网分支。
+- `api/whatsapp-enhanced.js:2042-2147`：`getContacts()` 已有多源姓名回填模式；本次保持该模式不变，只把 `contact.pushname` 纳入原始姓名优先级。
+- `frontend/src/stores/user-store.js:33-77`：主页 tabs 仍以 `/group-tabs` 为主来源；本次只是额外叠加 `monitoredGroups` 白名单过滤，不改动外层消费接口。
+- `frontend/src/components/ReportSummaryPanel.vue:174-247`：report 工作台原来由 `/whatsapp/contacts` + `localStorage` 驱动；本次新增 `allGroups` 回退和 `monitoredGroups` 收口，避免展示漂移。
+
+### 4. 未重复造轮子的证明
+- 已检查 `backend/routes/contacts.js`、`api/whatsapp-enhanced.js`、`frontend/src/stores/user-store.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/composables/use-report-operations.js`、`frontend/src/stores/report-ops-store.js`、`frontend/src/services/api.js`。
+- 确认仓内已具备联系人同步、群组加载、配置读取与 pinned groups 状态；本轮没有新建第二套联系人或群组模型，只补齐既有链路缺失字段与状态收口。
+
+### 5. 本地验证结果
+- 已执行：`npm test`
+- 结果：后端 17 个测试套件 / 136 个测试全部通过；前端 3 个测试文件 / 20 个测试全部通过。
+- 已执行：`npm run build`
+- 结果：前端 Vite 生产构建通过。
+- 补充审查：本地人工审查发现并修正两处遗漏：
+  - `api/whatsapp-enhanced.js` 的 `contacts.update` 和 `internalContacts` 导出分支此前仍漏掉 `pushname`；
+  - `frontend/src/components/ReportSummaryPanel.vue` 的 `applyMonitoredGroups()` 在空 `monitoredGroups` 时需要回退 `allGroups`，避免状态残留。
+- Codex 审查脚本：两次执行 `npm run review:codex:new` 均未在预期时间内返回有效 JSON 结果，未满足 `success / SESSION_ID / agent_messages` 校验，按项目规则已停止等待并改用本地人工审查兜底。
+

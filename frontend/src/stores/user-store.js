@@ -33,11 +33,42 @@ export const useUserStore = defineStore('user', () => {
   // 获取群组标签
   async function fetchGroupTabs() {
     try {
-      const response = await apiService.getGroupTabs()
-      const data = response.data || {}
-      groupTabs.value = data.groups || []
-      userGroupMap.value = data.userGroupMap || {}
-      groupColors.value = data.groupColors || {}
+      const [tabsResponse, configResponse] = await Promise.all([
+        apiService.getGroupTabs(),
+        apiService.getAutoCheckinConfig().catch(() => ({ data: {} }))
+      ])
+      const data = tabsResponse.data || {}
+      const config = configResponse?.data?.config || {}
+      const monitoredGroups = Array.isArray(config.monitoredGroups)
+        ? config.monitoredGroups.map(groupId => String(groupId || '').trim()).filter(Boolean)
+        : []
+      const monitoredSet = new Set(monitoredGroups)
+
+      groupTabs.value = monitoredSet.size > 0
+        ? (data.groups || []).filter(group => monitoredSet.has(String(group.groupId || '').trim()))
+        : (data.groups || [])
+
+      const nextUserGroupMap = data.userGroupMap || {}
+      userGroupMap.value = monitoredSet.size > 0
+        ? Object.fromEntries(
+            Object.entries(nextUserGroupMap).map(([userId, groupIds]) => [
+              userId,
+              Array.isArray(groupIds)
+                ? groupIds.filter(groupId => monitoredSet.has(String(groupId || '').trim()))
+                : []
+            ])
+          )
+        : nextUserGroupMap
+
+      groupColors.value = monitoredSet.size > 0
+        ? Object.fromEntries(
+            Object.entries(data.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId || '').trim()))
+          )
+        : (data.groupColors || {})
+
+      if (activeGroupId.value && !groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
+        activeGroupId.value = ''
+      }
     } catch (error) {
       console.error('获取群组标签失败:', error)
       groupTabs.value = []

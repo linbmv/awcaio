@@ -146,6 +146,9 @@ const baseURL = import.meta.env.VITE_API_BASE || '/api'
 const store = useReportOpsStore()
 const ops = useReportOperations()
 
+// 所有群组（用于按 monitoredGroups 重新过滤）
+const allGroups = ref([])
+
 // 群组列表（供选择器使用）
 const groups = ref([])
 
@@ -161,6 +164,24 @@ const editingKeywords = ref([])
 const auditResult = ref(null)
 const fixLoading = ref(false)
 const currentConfig = ref(null)
+
+function normalizeGroupIds(groupIds) {
+  return Array.isArray(groupIds)
+    ? groupIds.map(groupId => String(groupId || '').trim()).filter(Boolean)
+    : []
+}
+
+function applyMonitoredGroups(config = {}) {
+  const monitoredGroups = normalizeGroupIds(config.monitoredGroups)
+  if (monitoredGroups.length === 0) {
+    groups.value = allGroups.value
+    return
+  }
+
+  const monitoredSet = new Set(monitoredGroups)
+  groups.value = allGroups.value.filter(group => monitoredSet.has(group.id))
+  store.setPinnedGroupIds(monitoredGroups.slice(0, 3))
+}
 
 // 联系人映射状态
 const mappingSelectedUser = ref(null)
@@ -186,7 +207,8 @@ const activeGroupMeta = computed(() =>
 // 初始化
 onMounted(async () => {
   // 加载群组列表
-  groups.value = await ops.loadGroups()
+  allGroups.value = await ops.loadGroups()
+  groups.value = allGroups.value
 
   // 加载用户列表
   try {
@@ -198,6 +220,7 @@ onMounted(async () => {
 
   // 加载关键词
   await loadKeywordsData()
+  applyMonitoredGroups(currentConfig.value || {})
 
   // 如果有固定群组，加载总览
   if (store.pinnedGroupIds.length > 0) {
@@ -213,11 +236,12 @@ onActivated(async () => {
 })
 
 // 固定群组变更
-function handlePinnedChange(ids) {
-  store.setPinnedGroupIds(ids)
+async function handlePinnedChange(ids) {
+  const normalizedIds = normalizeGroupIds(ids)
+  store.setPinnedGroupIds(normalizedIds)
   // 重新加载全量总览（聚合接口需要全部群组 ID 才能返回完整的待处理队列）
-  if (ids.length > 0) {
-    ops.loadOverview(ids)
+  if (normalizedIds.length > 0) {
+    await ops.loadOverview(normalizedIds)
   } else {
     store.queueItems = []
   }
@@ -321,6 +345,7 @@ async function loadKeywordsData() {
     const config = await ops.loadKeywords()
     currentConfig.value = config
     editingKeywords.value = config.keywords || []
+    applyMonitoredGroups(config)
   } catch {
     editingKeywords.value = []
   }
@@ -331,6 +356,7 @@ async function handleSaveKeywords(updatedConfig) {
     const savedConfig = await ops.saveKeywords(updatedConfig)
     currentConfig.value = savedConfig
     editingKeywords.value = savedConfig.keywords || []
+    applyMonitoredGroups(savedConfig)
     alert('关键词已保存')
     showKeywordsModal.value = false
   } catch (e) {

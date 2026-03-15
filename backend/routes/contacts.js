@@ -104,9 +104,11 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         const jid = wa.jid || wa.id;
         if (!jid) { skipped++; continue; }
 
-        // 名字解析优先级：wa.name → wa.notify → pushNameCache
+        // 名字解析优先级：wa.name → wa.notify → wa.pushName/pushname → pushNameCache
         const resolvedName = (wa.name && !isNumericName(wa.name)) ? wa.name
           : (wa.notify && !isNumericName(wa.notify)) ? wa.notify
+          : (wa.pushName && !isNumericName(wa.pushName)) ? wa.pushName
+          : (wa.pushname && !isNumericName(wa.pushname)) ? wa.pushname
           : (pushNames.get(jid) || '');
 
         const existing = await db.findContactByJid(jid);

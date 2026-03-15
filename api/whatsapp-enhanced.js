@@ -267,7 +267,7 @@ class EnhancedWhatsAppService {
           for (const contact of contacts) {
             if (!contact) continue;
             const id = contact.id?._serialized || contact.id;
-            const name = contact.notify || contact.name || contact.pushName;
+            const name = contact.notify || contact.name || contact.pushName || contact.pushname;
             if (id && name && !/^\d+$/.test(name)) {
               const existing = this.pushNameCache.get(id);
               if (existing !== name) {
@@ -304,7 +304,7 @@ class EnhancedWhatsAppService {
         for (const contact of events['contacts.update']) {
           if (!contact) continue;
           const id = contact.id?._serialized || contact.id;
-          const name = contact.notify || contact.name || contact.pushName;
+          const name = contact.notify || contact.name || contact.pushName || contact.pushname;
           if (id && name && !/^\d+$/.test(name)) {
             this.pushNameCache.set(id, name);
             this._pushNameDirty = true;
@@ -1896,7 +1896,7 @@ class EnhancedWhatsAppService {
           .map(c => {
             const id = c.id._serialized || c.id;
             const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
-            const rawName = c.name || c.pushName || c.notify;
+            const rawName = c.name || c.pushName || c.pushname || c.notify;
             const resolvedName = (rawName && !this._isNumericName(rawName))
               ? rawName
               : (participantNames.get(id) || number);
@@ -1905,14 +1905,14 @@ class EnhancedWhatsAppService {
               id,
               name: resolvedName,
               notify: c.notify,
-              pushname: c.pushName,
+              pushname: c.pushName || c.pushname,
               waid: number
             };
           });
       } else if (this.internalContacts && this.internalContacts.size) {
         contacts = Array.from(this.internalContacts.entries()).map(([id, c]) => {
           const number = id.replace('@s.whatsapp.net', '').replace('@c.us', '').replace('@lid', '');
-          const rawName = c.name || c.pushName || c.notify;
+          const rawName = c.name || c.pushName || c.pushname || c.notify;
           const resolvedName = (rawName && !this._isNumericName(rawName))
             ? rawName
             : (participantNames.get(id) || number);
@@ -1921,7 +1921,7 @@ class EnhancedWhatsAppService {
             id,
             name: resolvedName,
             notify: c.notify,
-            pushname: c.pushName,
+            pushname: c.pushName || c.pushname,
             waid: number
           };
         });
@@ -2042,7 +2042,7 @@ class EnhancedWhatsAppService {
     // 从多数据源构建 LID → 姓名 映射，用于补齐纯数字姓名
     const participantNames = await this._buildParticipantNameMap();
     const resolveName = (contact, id, number) => {
-      const raw = contact.name || contact.pushName || contact.notify || '';
+      const raw = contact.name || contact.pushName || contact.pushname || contact.notify || '';
       if (raw && !this._isNumericName(raw)) return raw;
       return participantNames.get(id) || participantNames.get(contact.lid) || raw || number;
     };
