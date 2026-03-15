@@ -262,6 +262,22 @@ class EnhancedWhatsAppService {
         const contacts = events['contacts.set'];
         console.log(`📞 联系人数据已更新，共 ${contacts.length} 个联系人`);
 
+        // 从 contacts.set 事件中提取 notify/name 到 pushNameCache
+        if (Array.isArray(contacts)) {
+          for (const contact of contacts) {
+            if (!contact) continue;
+            const id = contact.id?._serialized || contact.id;
+            const name = contact.notify || contact.name || contact.pushName;
+            if (id && name && !/^\d+$/.test(name)) {
+              const existing = this.pushNameCache.get(id);
+              if (existing !== name) {
+                this.pushNameCache.set(id, name);
+                this._pushNameDirty = true;
+              }
+            }
+          }
+        }
+
         // 如果store存在，数据会自动存储在store中
         // 如果store不存在，我们仍然需要处理contacts数据
         if (!this.store && contacts && Array.isArray(contacts)) {
@@ -281,6 +297,27 @@ class EnhancedWhatsAppService {
 
         // 联系人更新后保存到本地缓存
         await this.saveContactsAndGroups();
+      }
+
+      // 联系人增量更新（对方修改显示名等）
+      if (events['contacts.update']) {
+        for (const contact of events['contacts.update']) {
+          if (!contact) continue;
+          const id = contact.id?._serialized || contact.id;
+          const name = contact.notify || contact.name || contact.pushName;
+          if (id && name && !/^\d+$/.test(name)) {
+            this.pushNameCache.set(id, name);
+            this._pushNameDirty = true;
+          }
+          // 更新 internalContacts
+          if (id && this.internalContacts) {
+            const existing = this.internalContacts.get(id) || {};
+            this.internalContacts.set(id, { ...existing, ...contact });
+          }
+        }
+        if (this._pushNameDirty) {
+          this._savePushNameCache().catch(e => console.warn('pushName 缓存保存失败:', e.message));
+        }
       }
 
       // 消息接收 - 使用队列串行化处理
@@ -1786,14 +1823,25 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 从群参与者数据和消息 pushName 缓存构建 JID/LID → 姓名映射
-  _buildParticipantNameMap() {
+  // 从多个数据源构建 JID/LID → 姓名映射，用于补齐联系人姓名
+  async _buildParticipantNameMap() {
     const nameMap = new Map();
-    // 来源 1：消息中采集的 pushName（优先级较低，作为底层数据）
+    // 来源 0：数据库用户表反查（最低优先级兜底）
+    try {
+      const users = await db.getUsers();
+      for (const user of users) {
+        if (user.name && user.whatsapp_contact_id) {
+          nameMap.set(user.whatsapp_contact_id, user.name);
+        }
+      }
+    } catch {
+      // 数据库不可用时忽略
+    }
+    // 来源 1：消息中采集的 pushName
     for (const [jid, name] of this.pushNameCache) {
       nameMap.set(jid, name);
     }
-    // 来源 2：群参与者数据（优先级更高，覆盖消息采集）
+    // 来源 2：群参与者数据（最高优先级）
     for (const group of this.groupChats.values()) {
       for (const p of (group.participants || [])) {
         const pushName = p.pushname || p.notify || p.pushName;
@@ -1840,7 +1888,7 @@ class EnhancedWhatsAppService {
       }));
 
       // 收集联系人（优先级：store > internalContacts > 群组参与者）
-      const participantNames = this._buildParticipantNameMap();
+      const participantNames = await this._buildParticipantNameMap();
       let contacts = [];
       if (this.store && this.store.contacts) {
         contacts = Object.values(this.store.contacts)
@@ -1991,8 +2039,8 @@ class EnhancedWhatsAppService {
       throw new Error('WhatsApp未连接');
     }
 
-    // 从群参与者构建 LID → pushName 映射，用于补齐纯数字姓名
-    const participantNames = this._buildParticipantNameMap();
+    // 从多数据源构建 LID → 姓名 映射，用于补齐纯数字姓名
+    const participantNames = await this._buildParticipantNameMap();
     const resolveName = (contact, id, number) => {
       const raw = contact.name || contact.pushName || contact.notify || '';
       if (raw && !this._isNumericName(raw)) return raw;
