@@ -2046,6 +2046,15 @@ const db = {
     ) || null;
   },
 
+  // 按手机号查找联系人（用于同步时按号码去重）
+  async findContactByPhone(phone) {
+    if (!phone) return null;
+    const data = await this.readContacts();
+    return (data.contacts || []).find(c =>
+      (c.phones || []).some(p => p.number === phone)
+    ) || null;
+  },
+
   async getUserByWhatsappContactId(jid) {
     const normalizedJid = normalizeJid(jid) || jid;
     const users = await this.getUsers();

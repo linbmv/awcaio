@@ -141,9 +141,16 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
           : (wa.pushname && !isNumericName(wa.pushname)) ? wa.pushname
           : (pushNames.get(jid) || '');
 
-        const existing = await db.findContactByJid(jid);
+        // 按 JID 查找，找不到则按手机号回退匹配（避免同一人因多 JID 创建重复联系人）
+        let existing = await db.findContactByJid(jid);
+        if (!existing) {
+          const jidNumber = jid.split('@')[0];
+          if (jidNumber) {
+            existing = await db.findContactByPhone(jidNumber);
+          }
+        }
+
         if (existing) {
-          // 更新：pushName 变化 或 displayName 仍是数字但新名称已可用
           const updates = {};
           if (resolvedName && resolvedName !== existing.pushName) {
             updates.pushName = resolvedName;
@@ -151,13 +158,21 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
           if (resolvedName && isNumericName(existing.displayName)) {
             updates.displayName = resolvedName;
           }
-          // 回填缺失的 phones（已有联系人可能没有提取号码段）
+          // 回填缺失的 phones
           if ((!Array.isArray(existing.phones) || existing.phones.length === 0)) {
             const jidNumber = jid.split('@')[0];
             if (jidNumber) {
               const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
               updates.phones = [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }];
             }
+          }
+          // 合并新 JID 到已有联系人（避免重复）
+          const existingJids = new Set((existing.whatsappJids || []).map(j => j.jid));
+          if (!existingJids.has(jid)) {
+            updates.whatsappJids = [
+              ...(existing.whatsappJids || []),
+              { jid, source: 'sync', addedAt: new Date().toISOString() }
+            ];
           }
           if (Object.keys(updates).length) {
             await db.updateContact(existing.id, updates);
@@ -166,7 +181,6 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
             skipped++;
           }
         } else {
-          // 新建联系人：从 JID 提取号码段（@s.whatsapp.net 为手机号，LID 为内部 ID）
           const jidNumber = jid.split('@')[0];
           const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
           await db.addContact({
@@ -222,8 +236,17 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       if (!updated) return res.status(404).json({ error: '联系人不存在' });
 
       // displayName 变更时同步到已关联用户的 name
-      if (req.body.displayName && Array.isArray(updated.linkedUserIds)) {
-        for (const uid of updated.linkedUserIds) {
+      if (req.body.displayName) {
+        // 静态关联 + JID 反向推断，确保所有关联用户都同步
+        const allLinkedIds = new Set(updated.linkedUserIds || []);
+        const users = await db.getUsers();
+        const contactJids = new Set((updated.whatsappJids || []).map(j => j.jid));
+        for (const u of users) {
+          if (u.whatsapp_contact_id && contactJids.has(u.whatsapp_contact_id)) {
+            allLinkedIds.add(u.id);
+          }
+        }
+        for (const uid of allLinkedIds) {
           await db.updateUser(uid, { name: req.body.displayName });
         }
       }

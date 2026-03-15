@@ -1,0 +1,172 @@
+import { jest } from '@jest/globals';
+import request from 'supertest';
+import express from 'express';
+import cors from 'cors';
+
+import { buildContactsRouter } from '../../../backend/routes/contacts.js';
+import { signTokens } from '../../../backend/auth/jwt.js';
+
+function createToken(role = 'assistant') {
+  const { accessToken } = signTokens({ role, method: 'test', issuedAt: Date.now() });
+  return accessToken;
+}
+
+function createApp(dbOverrides = {}, routerOverrides = {}) {
+  const app = express();
+  app.use(cors());
+  app.use(express.json());
+
+  const db = {
+    getContacts: jest.fn(async () => ({ contacts: [], total: 0 })),
+    getContactTags: jest.fn(async () => []),
+    getUsers: jest.fn(async () => []),
+    readContacts: jest.fn(async () => ({ contacts: [] })),
+    getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [] })),
+    listGroupMemberSnapshots: jest.fn(async () => []),
+    findContactByPhone: jest.fn(async () => null),
+    ...dbOverrides
+  };
+
+  app.use('/api/contacts', buildContactsRouter({
+    db,
+    getWhatsAppContacts: jest.fn(async () => []),
+    getPushNameCache: jest.fn(async () => new Map()),
+    ...routerOverrides
+  }));
+
+  app.use((error, req, res, next) => {
+    res.status(error?.statusCode || 500).json({
+      error: error?.message || '内部错误',
+      code: error?.code
+    });
+  });
+
+  return { app, db };
+}
+
+describe('GET /api/contacts/linkable-users', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('按 monitoredGroups 原顺序返回群组选项，并在缺少快照时回退 groupId', async () => {
+    const { app } = createApp({
+      getUsers: jest.fn(async () => [
+        { id: 'u-1', name: '张三', whatsapp_contact_id: 'alice@s.whatsapp.net', primaryGroupId: 'g3@g.us' },
+        { id: 'u-2', name: '李四', whatsapp_contact_id: null, primaryGroupId: null }
+      ]),
+      readContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'c-1',
+            displayName: '张三联系人',
+            pushName: '张三',
+            linkedUserIds: ['u-1']
+          }
+        ]
+      })),
+      getAutoCheckinConfig: jest.fn(async () => ({
+        monitoredGroups: ['g3@g.us', 'g1@g.us']
+      })),
+      listGroupMemberSnapshots: jest.fn(async () => [
+        {
+          groupId: 'g1@g.us',
+          groupName: '晨读一群',
+          members: []
+        },
+        {
+          groupId: 'g2@g.us',
+          groupName: '无关群组',
+          members: []
+        }
+      ])
+    });
+
+    const res = await request(app)
+      .get('/api/contacts/linkable-users')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      users: [
+        {
+          id: 'u-1',
+          name: '张三',
+          linkedJid: 'alice@s.whatsapp.net',
+          linkedContactName: '张三联系人',
+          primaryGroupId: 'g3@g.us'
+        },
+        {
+          id: 'u-2',
+          name: '李四',
+          linkedJid: null,
+          linkedContactName: null,
+          primaryGroupId: null
+        }
+      ],
+      monitoredGroups: [
+        { groupId: 'g3@g.us', groupName: 'g3@g.us' },
+        { groupId: 'g1@g.us', groupName: '晨读一群' }
+      ]
+    });
+  });
+});
+
+describe('POST /api/contacts/sync', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('按手机号回退匹配已有联系人并合并新 JID，避免重复创建', async () => {
+    const existingContact = {
+      id: 'c-1',
+      displayName: 'Ng Seow Luan',
+      pushName: 'Ng Seow Luan',
+      phones: [{ number: '23051156627588', label: '手机', isPrimary: true }],
+      whatsappJids: [{ jid: 'legacy@lid', source: 'sync', addedAt: '2026-03-16T00:00:00.000Z' }],
+      linkedUserIds: []
+    };
+
+    const findContactByJid = jest.fn(async () => null);
+    const findContactByPhone = jest.fn(async (phone) => phone === '23051156627588' ? existingContact : null);
+    const updateContact = jest.fn(async (_id, updates) => ({ ...existingContact, ...updates }));
+    const addContact = jest.fn(async () => {
+      throw new Error('不应创建重复联系人');
+    });
+    const setContactsSyncTime = jest.fn(async () => undefined);
+    const getWhatsAppContacts = jest.fn(async () => [
+      { jid: '23051156627588@s.whatsapp.net', name: 'Ng Seow Luan' }
+    ]);
+
+    const { app } = createApp({
+      findContactByJid,
+      findContactByPhone,
+      updateContact,
+      addContact,
+      setContactsSyncTime
+    }, {
+      getWhatsAppContacts,
+      getPushNameCache: jest.fn(async () => new Map())
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(findContactByJid).toHaveBeenCalledWith('23051156627588@s.whatsapp.net');
+    expect(findContactByPhone).toHaveBeenCalledWith('23051156627588');
+    expect(updateContact).toHaveBeenCalledWith('c-1', expect.objectContaining({
+      whatsappJids: expect.arrayContaining([
+        expect.objectContaining({ jid: 'legacy@lid' }),
+        expect.objectContaining({ jid: '23051156627588@s.whatsapp.net' })
+      ])
+    }));
+    expect(addContact).not.toHaveBeenCalled();
+    expect(res.body).toMatchObject({ success: true, created: 0, updated: 1, skipped: 0, total: 1 });
+  });
+});
