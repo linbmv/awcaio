@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/linbmv/awcaio:main
+    image: ghcr.io/linbmv/awcaio:feature-multi-group-ops-foundation
     container_name: awcaio
     user: "0:0"
     environment:

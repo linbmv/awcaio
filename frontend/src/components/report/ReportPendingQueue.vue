@@ -16,21 +16,24 @@
         v-for="item in items"
         :key="item.id"
         class="queue-item"
-        @click="$emit('open-item', item)"
       >
         <span class="item-type" :class="typeClass(item.type)">{{ typeLabel(item.type) }}</span>
         <span class="item-group">{{ item.groupName || item.groupId }}</span>
         <span class="item-summary">{{ item.summary }}</span>
         <span class="item-date">{{ item.date }}</span>
 
-        <div v-if="item.type === 'no_keyword'" class="item-actions">
-          <button class="btn-op" @click.stop="$emit('apply-keyword', item)">加入关键词</button>
-          <button class="btn-op" @click.stop="$emit('apply-normalization', item)">加入归一</button>
+        <div class="item-actions">
+          <template v-if="item.type === 'no_keyword'">
+            <button class="btn-op" @click.stop="$emit('apply-keyword', item)">加入关键词</button>
+            <button class="btn-op" @click.stop="$emit('apply-normalization', item)">加入归一</button>
+          </template>
+          <template v-else-if="item.type === 'missing_checkin'">
+            <button class="btn-op btn-fix" @click.stop="$emit('fix-missing', item)">补录</button>
+          </template>
+          <template v-else-if="item.type === 'unlinked_sender'">
+            <button class="btn-op btn-link" @click.stop="$emit('associate-sender', item)">关联</button>
+          </template>
         </div>
-
-        <button v-else class="btn-go" @click.stop="$emit('open-group', item.groupId)" title="打开群组详情">
-          查看
-        </button>
       </div>
     </div>
   </section>
@@ -42,7 +45,7 @@ defineProps({
   loading: { type: Boolean, default: false }
 })
 
-defineEmits(['open-item', 'open-group', 'change-filters', 'apply-keyword', 'apply-normalization'])
+defineEmits(['apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender'])
 
 function typeLabel(type) {
   const map = {
@@ -190,25 +193,37 @@ function typeClass(type) {
   flex-shrink: 0;
 }
 
-.btn-go,
 .btn-op {
   padding: 0.25rem 0.5rem;
   border: 1px solid #e2e8f0;
   border-radius: 0.375rem;
   background: white;
-  color: #2563eb;
+  color: #6d28d9;
   font-size: 0.75rem;
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.15s;
 }
 
-.btn-go:hover,
 .btn-op:hover {
   background: #eff6ff;
 }
 
-.btn-op {
-  color: #6d28d9;
+.btn-fix {
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.btn-fix:hover {
+  background: #fef2f2;
+}
+
+.btn-link {
+  color: #2563eb;
+  border-color: #bfdbfe;
+}
+
+.btn-link:hover {
+  background: #eff6ff;
 }
 </style>
