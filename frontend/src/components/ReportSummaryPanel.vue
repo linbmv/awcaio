@@ -24,10 +24,10 @@
     <ReportPendingQueue
       :items="store.queueItems"
       :loading="store.queueLoading"
-      @open-group="handleOpenGroup"
-      @open-item="handleOpenQueueItem"
       @apply-keyword="handleAddKeywordFromQueue"
       @apply-normalization="handleAddNormalizationFromQueue"
+      @fix-missing="handleFixMissingFromQueue"
+      @associate-sender="handleAssociateSenderFromQueue"
     />
 
     <!-- 右侧：群组详情抽屉 -->
@@ -280,11 +280,6 @@ function handleOpenGroup(groupId) {
   ops.loadGroupDetail(groupId)
 }
 
-// 打开队列项
-function handleOpenQueueItem(item) {
-  handleOpenGroup(item.groupId)
-}
-
 // 刷新群组
 async function handleRefreshGroup(groupId) {
   try {
@@ -438,6 +433,51 @@ async function handleAddNormalizationFromQueue(item) {
   }
 }
 
+// 待处理队列：补录缺失打卡记录
+async function handleFixMissingFromQueue(item) {
+  try {
+    const groupId = item.groupId
+    if (!groupId) {
+      alert('缺少群组信息，无法补录')
+      return
+    }
+    const data = await ops.auditGroup(groupId, { autoFix: true })
+    alert(`已自动补录 ${data.fixed || 0} 条记录`)
+    // 刷新总览以更新待处理队列
+    if (store.pinnedGroupIds.length > 0) {
+      await ops.loadOverview(store.pinnedGroupIds)
+    }
+  } catch (e) {
+    alert('补录失败: ' + e.message)
+  }
+}
+
+// 待处理队列：关联未匹配发送者
+function handleAssociateSenderFromQueue(item) {
+  const jid = item.senderId
+  if (!jid) {
+    alert('缺少发送者信息，无法关联')
+    return
+  }
+  mappingSelectedUser.value = null
+  mappingPendingJid.value = jid
+  mappingPendingSender.value = {
+    senderName: item.summary || '',
+    message: '',
+    timestamp: '',
+    groupName: ''
+  }
+  // 找到群组名
+  const gid = item.groupId
+  if (gid) {
+    const g = groups.value.find(x => x.id === gid) || allGroups.value.find(x => x.id === gid)
+    if (g) {
+      mappingPendingSender.value.groupName = g.name || g.subject || gid
+    }
+  }
+  showMappingModal.value = true
+}
+
 // 联系人映射操作
 async function handleLoadContacts() {
   contactsLoading.value = true
@@ -459,6 +499,10 @@ async function handleLinkUser({ userId, whatsappId }) {
     mappingSelectedUser.value = null
     mappingPendingJid.value = ''
     mappingPendingSender.value = null
+    // 刷新待处理队列，移除已关联的项
+    if (store.pinnedGroupIds.length > 0) {
+      await ops.loadOverview(store.pinnedGroupIds)
+    }
   } catch (e) {
     alert('关联失败: ' + e.message)
   }
