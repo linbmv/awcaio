@@ -29,7 +29,11 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 # 复制 package 文件及 postinstall 脚本，然后安装生产依赖
 COPY package.json package-lock.json* ./
 COPY scripts/patch-baileys.js ./scripts/
-RUN npm ci --omit=dev --no-audit --no-fund && \
+# --ignore-scripts 跳过 sharp 等原生模块的 install 脚本，避免 QEMU ARM64 模拟 SIGILL
+# 随后手动执行 postinstall 补丁，并移除未使用的 sharp（baileys 未标记其为 optional peer）
+RUN npm ci --omit=dev --no-audit --no-fund --ignore-scripts && \
+    node scripts/patch-baileys.js && \
+    rm -rf node_modules/sharp node_modules/@img && \
     npm cache clean --force
 
 # 创建非 root 用户
