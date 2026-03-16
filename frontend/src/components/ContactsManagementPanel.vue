@@ -86,12 +86,12 @@
                 >
                   <option value="">关联...</option>
                   <option
-                    v-for="u in linkableUsers"
+                    v-for="u in sortedLinkableUsers(contact)"
                     :key="u.id"
                     :value="u.id"
                     :disabled="!!u.linkedJid"
                   >
-                    {{ u.name }}{{ u.linkedContactName ? `（已关联：${u.linkedContactName}）` : '' }}
+                    {{ u.name }}{{ u.linkedContactName ? `（已关联：${u.linkedContactName}）` : '' }}{{ u._matchHint ? ` ★` : '' }}
                   </option>
                 </select>
               </template>
@@ -215,6 +215,31 @@ function resolveLinkedUsers(linkedIds) {
   return linkedIds.map(id => {
     const user = linkableUsers.value.find(item => item.id === id)
     return user || { id, name: id, linkedJid: null, primaryGroupId: null }
+  })
+}
+
+// 按联系人姓名智能排序可关联用户：同名/部分匹配的排在前面，未关联的优先于已关联
+function sortedLinkableUsers(contact) {
+  const contactName = (bestName(contact) || '').trim().toLowerCase()
+  if (!contactName) return linkableUsers.value
+
+  return [...linkableUsers.value].sort((a, b) => {
+    const aName = (a.name || '').trim().toLowerCase()
+    const bName = (b.name || '').trim().toLowerCase()
+    const aExact = aName === contactName
+    const bExact = bName === contactName
+    if (aExact !== bExact) return aExact ? -1 : 1
+    const aPartial = aName.includes(contactName) || contactName.includes(aName)
+    const bPartial = bName.includes(contactName) || contactName.includes(bName)
+    if (aPartial !== bPartial) return aPartial ? -1 : 1
+    const aLinked = !!a.linkedJid
+    const bLinked = !!b.linkedJid
+    if (aLinked !== bLinked) return aLinked ? 1 : -1
+    return 0
+  }).map(u => {
+    const uName = (u.name || '').trim().toLowerCase()
+    const match = uName === contactName || uName.includes(contactName) || contactName.includes(uName)
+    return { ...u, _matchHint: match }
   })
 }
 
