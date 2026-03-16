@@ -160,10 +160,21 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
           }
           // 回填缺失的 phones
           if ((!Array.isArray(existing.phones) || existing.phones.length === 0)) {
+            const realPhone = wa.phone || null;
             const jidNumber = jid.split('@')[0];
-            if (jidNumber) {
+            if (realPhone) {
+              updates.phones = [{ number: realPhone, label: '手机', isPrimary: true }];
+            } else if (jidNumber) {
               const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
               updates.phones = [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }];
+            }
+          } else if (wa.phone) {
+            // 已有 phones 但存储的是 LID 数字，用真实手机号替换
+            const phones = [...existing.phones];
+            const primary = phones[0];
+            if (primary && primary.label === 'WhatsApp ID' && wa.phone !== primary.number) {
+              phones[0] = { ...primary, number: wa.phone, label: '手机' };
+              updates.phones = phones;
             }
           }
           // 合并新 JID 到已有联系人（避免重复）
@@ -181,12 +192,19 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
             skipped++;
           }
         } else {
+          const realPhone = wa.phone || null;
           const jidNumber = jid.split('@')[0];
-          const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
+          let phones = [];
+          if (realPhone) {
+            phones = [{ number: realPhone, label: '手机', isPrimary: true }];
+          } else if (jidNumber) {
+            const isPhone = jid.includes('@s.whatsapp.net') || jid.includes('@c.us');
+            phones = [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }];
+          }
           await db.addContact({
-            displayName: resolvedName || jidNumber,
+            displayName: resolvedName || realPhone || jidNumber,
             pushName: resolvedName,
-            phones: jidNumber ? [{ number: jidNumber, label: isPhone ? '手机' : 'WhatsApp ID', isPrimary: true }] : [],
+            phones,
             whatsappJids: [{ jid, source: 'sync', addedAt: new Date().toISOString() }],
             tags: [],
             note: '',

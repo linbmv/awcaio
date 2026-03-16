@@ -83,6 +83,33 @@ class EnhancedWhatsAppService {
     this._lastSaveTime = 0; // 上次保存时间
     this.pushNameCache = new Map(); // 从消息 pushName 采集的 JID→姓名 映射
     this._pushNameDirty = false; // pushNameCache 是否有未持久化的变更
+    this._lidPhoneCache = new Map(); // LID用户部分 → 真实手机号 缓存
+  }
+
+  // 从 Baileys auth 目录加载 LID ↔ 手机号映射数据
+  async _loadLidPhoneMappings() {
+    try {
+      const authDir = this.authDir || './whatsapp_auth';
+      const files = await fs.readdir(authDir);
+      const reverseFiles = files.filter(f => f.startsWith('lid-mapping-') && f.endsWith('_reverse.json'));
+      for (const file of reverseFiles) {
+        const lidUser = file.replace('lid-mapping-', '').replace('_reverse.json', '');
+        const content = await fs.readFile(path.join(authDir, file), 'utf8');
+        const phoneNumber = JSON.parse(content);
+        if (lidUser && phoneNumber) {
+          this._lidPhoneCache.set(lidUser, String(phoneNumber));
+        }
+      }
+    } catch {
+      // auth 目录不可用时忽略
+    }
+  }
+
+  // 通过 LID JID 获取真实手机号（如有映射）
+  resolvePhoneFromLid(lidJid) {
+    if (!lidJid || !String(lidJid).includes('@lid')) return null;
+    const lidUser = String(lidJid).split('@')[0].split(':')[0];
+    return this._lidPhoneCache.get(lidUser) || null;
   }
 
   // 向后兼容：代理旧属性到 _mappingManager
@@ -110,6 +137,8 @@ class EnhancedWhatsAppService {
     try {
       // 从数据库加载用户关联信息
       await this.loadUserMappingsFromDatabase();
+      // 加载 LID ↔ 手机号映射（Baileys 通信过程中自动积累）
+      await this._loadLidPhoneMappings();
 
     const authDir = './whatsapp_auth';
     try {
@@ -1213,7 +1242,7 @@ class EnhancedWhatsAppService {
         displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
         notify: participant.notify || null,
         pushName: participant.pushName || participant.pushname || null,
-        phone: participant.id?.split('@')[0] || null,
+        phone: this.resolvePhoneFromLid(participant.id) || participant.id?.split('@')[0] || null,
         isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
         isSuperAdmin: participant.admin === 'superadmin',
         lastSeenAt: new Date().toISOString(),
@@ -1271,7 +1300,7 @@ class EnhancedWhatsAppService {
           displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
           notify: participant.notify || null,
           pushName: participant.pushName || participant.pushname || null,
-          phone: participant.id?.split('@')[0] || null,
+          phone: this.resolvePhoneFromLid(participant.id) || participant.id?.split('@')[0] || null,
           isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
           isSuperAdmin: participant.admin === 'superadmin',
           lastSeenAt: new Date().toISOString(),
@@ -1919,7 +1948,8 @@ class EnhancedWhatsAppService {
               name: resolvedName,
               notify: c.notify,
               pushname: c.pushName || c.pushname,
-              waid: number
+              phone: this.resolvePhoneFromLid(id) || null,
+              waid: this.resolvePhoneFromLid(id) || number
             };
           });
       } else if (this.internalContacts && this.internalContacts.size) {
@@ -1935,7 +1965,8 @@ class EnhancedWhatsAppService {
             name: resolvedName,
             notify: c.notify,
             pushname: c.pushName || c.pushname,
-            waid: number
+            phone: this.resolvePhoneFromLid(id) || null,
+            waid: this.resolvePhoneFromLid(id) || number
           };
         });
       } else if (this.groupChats.size) {
@@ -1954,7 +1985,8 @@ class EnhancedWhatsAppService {
                 name: resolvedName,
                 notify: p.notify,
                 pushname: p.pushName || p.pushname,
-                waid: num
+                phone: this.resolvePhoneFromLid(p.id) || null,
+                waid: this.resolvePhoneFromLid(p.id) || num
               });
             }
           }
@@ -2162,6 +2194,15 @@ class EnhancedWhatsAppService {
         }
 
         allContacts = Array.from(contacts.values());
+      }
+
+      // 利用 LID 映射填充真实手机号
+      for (const c of allContacts) {
+        const phone = this.resolvePhoneFromLid(c.jid);
+        if (phone) {
+          c.phone = phone;
+          c.waid = phone;
+        }
       }
 
       return allContacts;
