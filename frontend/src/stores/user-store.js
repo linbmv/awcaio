@@ -39,9 +39,11 @@ export const useUserStore = defineStore('user', () => {
       ])
       const data = tabsResponse.data || {}
       const config = configResponse?.data?.config || {}
-      const monitoredGroups = Array.isArray(config.monitoredGroups)
+      const allMonitoredGroups = Array.isArray(config.monitoredGroups)
         ? config.monitoredGroups.map(groupId => String(groupId || '').trim()).filter(Boolean)
         : []
+      // 与运营台 pinnedGroupIds 一致，最多展示前 3 个监控群组
+      const monitoredGroups = allMonitoredGroups.slice(0, 3)
       const monitoredSet = new Set(monitoredGroups)
 
       if (monitoredSet.size === 0) {
@@ -52,7 +54,8 @@ export const useUserStore = defineStore('user', () => {
         return
       }
 
-      groupTabs.value = (data.groups || []).filter(group => monitoredSet.has(String(group.groupId || '').trim()))
+      const nextGroupTabs = (data.groups || []).filter(group => monitoredSet.has(String(group.groupId || '').trim()))
+      groupTabs.value = nextGroupTabs
 
       const nextUserGroupMap = data.userGroupMap || {}
       userGroupMap.value = Object.fromEntries(
@@ -68,8 +71,8 @@ export const useUserStore = defineStore('user', () => {
         Object.entries(data.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId || '').trim()))
       )
 
-      if (activeGroupId.value && !groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
-        activeGroupId.value = ''
+      if (!groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
+        activeGroupId.value = groupTabs.value[0]?.groupId || ''
       }
     } catch (error) {
       console.error('获取群组标签失败:', error)

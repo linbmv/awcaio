@@ -68,7 +68,7 @@ describe('useUserStore', () => {
     expect(store.activeGroupId).toBe('')
   })
 
-  test('fetchGroupTabs 只保留 monitoredGroups 白名单内的群组映射与颜色', async () => {
+  test('fetchGroupTabs 只保留 monitoredGroups 白名单内的群组映射与颜色，并默认切到首个监控群组', async () => {
     const store = useUserStore()
     store.setActiveGroup('g4@g.us')
 
@@ -114,6 +114,59 @@ describe('useUserStore', () => {
       'g1@g.us': '#a855f7',
       'g2@g.us': '#2563eb'
     })
-    expect(store.activeGroupId).toBe('')
+    expect(store.activeGroupId).toBe('g1@g.us')
+  })
+
+  test('fetchGroupTabs 超过 3 个 monitoredGroups 时只保留前 3 个', async () => {
+    const store = useUserStore()
+
+    apiServiceMock.getGroupTabs.mockResolvedValue({
+      data: {
+        groups: [
+          { groupId: 'g1@g.us', groupName: '群组一' },
+          { groupId: 'g2@g.us', groupName: '群组二' },
+          { groupId: 'g3@g.us', groupName: '群组三' },
+          { groupId: 'g4@g.us', groupName: '群组四' },
+          { groupId: 'g5@g.us', groupName: '群组五' }
+        ],
+        userGroupMap: {
+          'user-1': ['g1@g.us', 'g4@g.us', 'g5@g.us'],
+          'user-2': ['g2@g.us', 'g3@g.us']
+        },
+        groupColors: {
+          'g1@g.us': '#a855f7',
+          'g2@g.us': '#2563eb',
+          'g3@g.us': '#16a34a',
+          'g4@g.us': '#94a3b8',
+          'g5@g.us': '#dc2626'
+        }
+      }
+    })
+    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({
+      data: {
+        config: {
+          monitoredGroups: ['g1@g.us', 'g2@g.us', 'g3@g.us', 'g4@g.us', 'g5@g.us']
+        }
+      }
+    })
+
+    await store.fetchGroupTabs()
+
+    // 只保留前 3 个
+    expect(store.groupTabs).toEqual([
+      { groupId: 'g1@g.us', groupName: '群组一' },
+      { groupId: 'g2@g.us', groupName: '群组二' },
+      { groupId: 'g3@g.us', groupName: '群组三' }
+    ])
+    // userGroupMap 也只保留前 3 个群组的映射
+    expect(store.userGroupMap).toEqual({
+      'user-1': ['g1@g.us'],
+      'user-2': ['g2@g.us', 'g3@g.us']
+    })
+    expect(store.groupColors).toEqual({
+      'g1@g.us': '#a855f7',
+      'g2@g.us': '#2563eb',
+      'g3@g.us': '#16a34a'
+    })
   })
 })
