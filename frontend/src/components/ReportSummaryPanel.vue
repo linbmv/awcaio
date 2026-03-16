@@ -3,6 +3,7 @@
     <!-- 头部：群组选择 + 全局入口 -->
     <ReportWorkbenchHeader
       :groups="groups"
+      :all-groups="allGroups"
       :pinned-group-ids="store.pinnedGroupIds"
       :loading="store.overviewLoading"
       @update:pinned-group-ids="handlePinnedChange"

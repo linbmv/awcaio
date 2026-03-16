@@ -100,25 +100,48 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 return res.status(400).json({ error: '必须提供 groupId' });
             }
 
-            const allUsers = await db.getUsers();
+            const [allUsers, config, snapshots] = await Promise.all([
+                db.getUsers(),
+                db.getAutoCheckinConfig(),
+                db.listGroupMemberSnapshots()
+            ]);
             const { snapshot, source, groupMembers } = await resolvePreferredGroupMemberSnapshot({
                 groupId,
                 db,
                 getWhatsAppService
             });
 
-            // 构建该群组成员 JID 集合，用于过滤出属于此群组的用户
+            // 构建该群组成员 JID 集合
             const memberJids = new Set();
             for (const m of groupMembers) {
                 const jid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
                 if (jid) memberJids.add(jid);
             }
 
-            // 只保留属于该群组的用户：primaryGroupId 匹配或 JID 在群组成员中
+            // 构建所有监控群组的成员 JID 索引，用于排他性归属判定
+            const monitoredGroupIds = (config?.monitoredGroups || [])
+                .map(g => String(g).trim()).filter(Boolean);
+            const jidFirstGroup = new Map();
+            for (const mgid of monitoredGroupIds) {
+                const snap = snapshots.find(s => s.groupId === mgid);
+                if (!snap) continue;
+                for (const m of (snap.members || [])) {
+                    const jid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
+                    if (jid && !jidFirstGroup.has(jid)) {
+                        jidFirstGroup.set(jid, mgid);
+                    }
+                }
+            }
+
+            // 只保留归属于当前群组的用户
             const users = allUsers.filter(u => {
+                // primaryGroupId 优先：精确匹配
                 if (u.primaryGroupId) return u.primaryGroupId === groupId;
                 const jid = normalizeJid(u.whatsapp_contact_id);
-                return jid && memberJids.has(jid);
+                if (!jid || !memberJids.has(jid)) return false;
+                // 排他性归属：仅在该用户归属的第一个监控群组匹配时才包含
+                const ownerGroup = jidFirstGroup.get(jid);
+                return !ownerGroup || ownerGroup === groupId;
             });
 
             const statistics = buildStatistics(users, { groupMembers });

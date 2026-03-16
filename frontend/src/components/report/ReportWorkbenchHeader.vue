@@ -40,6 +40,7 @@ import { computed } from 'vue'
 
 const props = defineProps({
   groups: { type: Array, default: () => [] },
+  allGroups: { type: Array, default: () => [] },
   pinnedGroupIds: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false }
 })
@@ -47,7 +48,8 @@ const props = defineProps({
 const emit = defineEmits(['update:pinnedGroupIds', 'open-keywords', 'open-devices'])
 
 const availableGroups = computed(() =>
-  props.groups.filter(g => !props.pinnedGroupIds.includes(g.id))
+  (props.allGroups.length > 0 ? props.allGroups : props.groups)
+    .filter(g => !props.pinnedGroupIds.includes(g.id))
 )
 
 function getGroupName(gid) {
