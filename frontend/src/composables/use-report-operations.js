@@ -284,6 +284,18 @@ export function useReportOperations() {
     return data?.config || {}
   }
 
+  // 保存监控群组列表到后端配置
+  async function saveMonitoredGroups(groupIds) {
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ monitoredGroups: groupIds })
+    })
+    if (!res.ok) throw new Error('保存监控群组失败')
+    const data = await res.json()
+    return data?.config || {}
+  }
+
   async function addNoKeywordAsKeyword({ ids, keyword }) {
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/keyword`, {
       method: 'POST',
@@ -351,6 +363,7 @@ export function useReportOperations() {
     toggleRecordLock,
     loadKeywords,
     saveKeywords,
+    saveMonitoredGroups,
     addNoKeywordAsKeyword,
     addNoKeywordAsNormalization,
     loadContacts,

@@ -36,6 +36,7 @@
       :group-meta="activeGroupMeta"
       :detail-state="store.activeDetail"
       :detail-loading="store.activeLoading?.detail || false"
+      :users="users"
       @close="store.closeGroupDrawer()"
       @refresh="handleRefreshActiveGroup"
       @rerun-statistics="handleRerunStatisticsActive"
@@ -49,6 +50,7 @@
       v-model="showKeywordsModal"
       :keywords="editingKeywords"
       :config="currentConfig"
+      :groups="groups"
       @save="handleSaveKeywords"
     />
 
@@ -57,6 +59,7 @@
       v-model="showMappingModal"
       :selected-user="mappingSelectedUser"
       :pending-whatsapp-id="mappingPendingJid"
+      :pending-sender="mappingPendingSender"
       :users="users"
       :contacts="contacts"
       :contacts-loading="contactsLoading"
@@ -129,8 +132,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted, onActivated, watch } from 'vue'
 import { useReportOpsStore } from '../stores/report-ops-store'
+import { useUserStore } from '../stores/user-store'
 import { useReportOperations } from '../composables/use-report-operations'
 import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
@@ -139,11 +143,9 @@ import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
 import ReportKeywordConfigModal from './report/ReportKeywordConfigModal.vue'
 import ReportContactMappingModal from './report/ReportContactMappingModal.vue'
 import DeviceManager from './DeviceManager.vue'
-import { getAuthHeaders } from '../services/api'
-
-const baseURL = import.meta.env.VITE_API_BASE || '/api'
 
 const store = useReportOpsStore()
+const userStore = useUserStore()
 const ops = useReportOperations()
 
 // 所有群组（用于按 monitoredGroups 重新过滤）
@@ -187,8 +189,26 @@ function applyMonitoredGroups(config = {}) {
 // 联系人映射状态
 const mappingSelectedUser = ref(null)
 const mappingPendingJid = ref('')
+const mappingPendingSender = ref(null)
 const contacts = ref([])
 const contactsLoading = ref(false)
+
+async function loadUsers() {
+  try {
+    await userStore.fetchUsers()
+    users.value = Array.isArray(userStore.users) ? [...userStore.users] : []
+  } catch (error) {
+    console.error('加载用户列表失败:', error)
+  }
+}
+
+watch(
+  () => showMappingModal.value,
+  async (open) => {
+    if (!open) return
+    await loadUsers()
+  }
+)
 
 // 计算总览卡片数据
 const overviewItems = computed(() =>
@@ -212,12 +232,7 @@ onMounted(async () => {
   groups.value = allGroups.value
 
   // 加载用户列表
-  try {
-    const res = await fetch(`${baseURL}/users`, { headers: getAuthHeaders() })
-    if (res.ok) users.value = await res.json()
-  } catch (e) {
-    console.error('加载用户列表失败:', e)
-  }
+  await loadUsers()
 
   // 加载关键词
   await loadKeywordsData()
@@ -228,6 +243,7 @@ onMounted(async () => {
     await ops.loadOverview(store.pinnedGroupIds)
   }
 })
+
 
 // KeepAlive 恢复时软刷新
 onActivated(async () => {
@@ -240,6 +256,15 @@ onActivated(async () => {
 async function handlePinnedChange(ids) {
   const normalizedIds = normalizeGroupIds(ids)
   store.setPinnedGroupIds(normalizedIds)
+
+  // 同步到后端 monitoredGroups 配置，确保刷新后不丢失
+  try {
+    const savedConfig = await ops.saveMonitoredGroups(normalizedIds)
+    currentConfig.value = savedConfig
+  } catch (e) {
+    console.error('同步监控群组到后端失败:', e)
+  }
+
   // 重新加载全量总览（聚合接口需要全部群组 ID 才能返回完整的待处理队列）
   if (normalizedIds.length > 0) {
     await ops.loadOverview(normalizedIds)
@@ -337,7 +362,7 @@ function handleAssociateSender(message) {
     alert('无法获取发送者 JID')
     return
   }
-  openMappingForSender(jid)
+  openMappingForSender(message)
 }
 
 // 关键词管理
@@ -358,6 +383,7 @@ async function handleSaveKeywords(updatedConfig) {
     currentConfig.value = savedConfig
     editingKeywords.value = savedConfig.keywords || []
     applyMonitoredGroups(savedConfig)
+    await loadUsers()
     alert('关键词已保存')
     showKeywordsModal.value = false
   } catch (e) {
@@ -426,21 +452,28 @@ async function handleLoadContacts() {
 async function handleLinkUser({ userId, whatsappId }) {
   try {
     await ops.linkUser(userId, whatsappId)
-    // 更新本地用户状态
-    const user = users.value.find(u => u.id === userId)
-    if (user) user.whatsapp_contact_id = whatsappId
+    await loadUsers()
     alert('关联成功')
     showMappingModal.value = false
     mappingSelectedUser.value = null
     mappingPendingJid.value = ''
+    mappingPendingSender.value = null
   } catch (e) {
     alert('关联失败: ' + e.message)
   }
 }
 
-function openMappingForSender(jid) {
+function openMappingForSender(message) {
+  const jid = message?.from?.id
+  if (!jid) return
   mappingSelectedUser.value = null
   mappingPendingJid.value = jid
+  mappingPendingSender.value = {
+    senderName: message?.from?.name || '',
+    message: message?.message || '',
+    timestamp: message?.timestamp || '',
+    groupName: activeGroupMeta.value?.name || activeGroupMeta.value?.subject || activeGroupMeta.value?.id || store.activeGroupId || ''
+  }
   showMappingModal.value = true
 }
 </script>
