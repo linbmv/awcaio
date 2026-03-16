@@ -1177,6 +1177,24 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     const checkinIndex = new Map();
     allCheckins.forEach(c => checkinIndex.set(`${c.userId}_${c.date}`, c));
 
+    // 构建群组名称映射表（优先在线，降级缓存）
+    const groupNameMap = new Map();
+    try {
+      let cachedGroups = [];
+      if (enhancedWhatsAppService.isConnected()) {
+        cachedGroups = await enhancedWhatsAppService.getAllGroups();
+      } else {
+        const fsModule = await import('fs/promises');
+        const pathModule = await import('path');
+        const cacheFile = pathModule.join(process.cwd(), 'data', 'whatsapp-contacts.json');
+        const raw = await fsModule.readFile(cacheFile, 'utf-8');
+        cachedGroups = JSON.parse(raw).groups || [];
+      }
+      for (const g of cachedGroups) {
+        if (g.id && g.name) groupNameMap.set(g.id, g.name);
+      }
+    } catch (_) { /* 获取群组名称失败时降级为空映射 */ }
+
     const groups = [];
     const pendingQueue = [];
     const noKeywordInbox = await db.listNoKeywordInbox({
@@ -1201,11 +1219,13 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 
     for (const gid of groupIds) {
       const noKeywordList = (noKeywordByGroup.get(gid) || []).slice(0, maxNoKeywordPerGroup);
+      const gName = groupNameMap.get(gid) || '';
       for (const item of noKeywordList) {
         pendingQueue.push({
           ...item,
           id: item.id,
           type: 'no_keyword',
+          groupName: item.groupName || gName,
           summary: item.summary || `未命中关键词：${item.rawText}`
         });
       }
@@ -1234,6 +1254,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               id: `unlinked-${gid}-${event.senderJid}-${event.date}`,
               type: 'unlinked_sender',
               groupId: gid,
+              groupName: gName,
               date: event.date,
               senderId: event.senderJid,
               summary: `发送者 ${event.senderName || event.senderJid} 未关联用户`
@@ -1244,6 +1265,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               id: `missing-${gid}-${event.user.id}-${event.date}`,
               type: 'missing_checkin',
               groupId: gid,
+              groupName: gName,
               date: event.date,
               userId: event.user.id,
               senderId: event.senderJid,
