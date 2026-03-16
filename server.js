@@ -155,16 +155,18 @@ const readingReportConfigHandler = await import('./api/reading-report-config.js'
 app.get('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
 app.put('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
 
-// 静态文件
+// 静态文件（带hash的资源长期缓存，index.html 禁止缓存以确保加载最新构建）
 const staticPath = path.join(__dirname, 'frontend/dist');
 if (fs.existsSync(staticPath)) {
-    app.use(express.static(staticPath));
+    app.use('/assets', express.static(path.join(staticPath, 'assets'), { maxAge: '30d' }));
+    app.use(express.static(staticPath, { etag: false, lastModified: false, setHeaders(res) { res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); } }));
 } else {
     console.warn(`警告: 静态文件目录 ${staticPath} 不存在`);
 }
 
 // SPA 回退路由
 app.get(/^(?!\/api\/)[^.]*$/, (_req, res) => {
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(path.join(__dirname, 'frontend/dist', 'index.html'));
 });
 
