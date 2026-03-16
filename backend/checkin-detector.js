@@ -132,6 +132,13 @@ function normalizeCheckinTypos(input, config = {}) {
     [/补读己完成/g, '补读已完成'],
     [/已读经完成/g, '读经已完成'],
     [/以读经完成/g, '读经已完成'],
+    // 全量补读表达必须在单项规则之前匹配，避免子串被先消费
+    [/全部都读了/g, '全部读经完成'],
+    [/全都读了/g, '全部读经完成'],
+    [/都读完了/g, '全部读经完成'],
+    [/全读完了/g, '全部读经完成'],
+    [/全都补完了/g, '全部补读完成'],
+    [/全补完了/g, '全部补读完成'],
     [/已读完(?:了)?/g, '读经完成'],
     [/(?<!补)读完(?:了)?/g, '读经完成'],
     [/今天补上了?/g, '今天补读完成'],
@@ -243,6 +250,12 @@ function parseMessage(message, config = {}) {
 
   // "我和XX都完成" 归一后会包含 "我和XX都"
   prefix = prefix.replace(/都$/u, '').trim();
+
+  // 识别全量补读标记："全部"/"全都"等前缀表示把所有未读天数一次补完
+  if (/^全部?$/.test(prefix)) {
+    result.allCatchUp = true;
+    prefix = '';
+  }
 
   // 剩余部分作为用户名（允许保留多人字符串，后续在 extract 阶段拆分）
   if (prefix) {
@@ -430,7 +443,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
     if (!parsed) continue;
 
     const baseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
-    const days = Math.max(1, parsed.days || 1);
+    let days = Math.max(1, parsed.days || 1);
 
     const nameCandidates = parsed.userName ? splitProxyNames(parsed.userName) : [];
     const targetNames = nameCandidates.length > 0 ? nameCandidates : [parsed.userName || null];
@@ -438,12 +451,19 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
     for (const targetName of targetNames) {
       const { user, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
 
+      // 全量补读：用用户当前的未读天数作为打卡天数
+      let eventDays = days;
+      if (parsed.allCatchUp && user) {
+        const currentUnread = Number(user.unreadDays);
+        eventDays = Number.isFinite(currentUnread) && currentUnread > 0 ? currentUnread : 1;
+      }
+
       events.push({
         user,
         mode,
         line,
         date: baseDate,
-        days,
+        days: eventDays,
         parsedUserName: targetName || null,
         needsAdminReview: Boolean(parsed.needsAdminReview),
         senderJid: normalizeJid(messageObj.from.id),
