@@ -980,8 +980,55 @@ class EnhancedWhatsAppService {
 
       const statistics = buildStatistics(users, { groupMembers });
 
-      await this.sendMessage(groupId, statistics.text, 3, 60000, statistics.mentionableUsers.map(user => user.mentionJid));
-      console.log(`✅ 已向 ${groupId} 发送读经提醒(请求人 ${requester || '未知'})`);
+      // 将 LID 格式的 mentionJid 转换为 @s.whatsapp.net 格式
+      // Baileys 只能识别 @s.whatsapp.net 格式的 mention
+      const resolvedMentionJids = [];
+      let resolvedText = statistics.text;
+
+      for (const user of statistics.mentionableUsers) {
+        const lidJid = user.mentionJid;
+        if (!lidJid) continue;
+
+        if (!String(lidJid).includes('@lid')) {
+          // 已经是 @s.whatsapp.net 格式，直接使用
+          resolvedMentionJids.push(lidJid);
+          continue;
+        }
+
+        // LID 格式：依次尝试 _lidPhoneCache、群成员 phone 字段、_mappingManager
+        const lidLocal = String(lidJid).split('@')[0].split(':')[0];
+        let phoneNumber = this.resolvePhoneFromLid(lidJid);
+
+        if (!phoneNumber) {
+          // 从群成员数据中查找匹配的 phone 字段
+          const member = groupMembers.find(m => {
+            const mJid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
+            return mJid === lidJid;
+          });
+          const memberPhone = member?.phone;
+          if (memberPhone && !String(memberPhone).includes('@lid') && /^\d+$/.test(String(memberPhone))) {
+            phoneNumber = String(memberPhone);
+          }
+        }
+
+        if (!phoneNumber) {
+          phoneNumber = this._mappingManager.findPhoneJidForContact(lidJid)?.split('@')[0] || null;
+        }
+
+        if (phoneNumber) {
+          const standardJid = `${phoneNumber}@s.whatsapp.net`;
+          resolvedMentionJids.push(standardJid);
+          // 同步替换消息文本中的 @LID数字 为 @手机号
+          resolvedText = resolvedText.replace(`@${lidLocal}`, `@${phoneNumber}`);
+        } else {
+          // 无法转换，仍使用 LID（尽力而为）
+          resolvedMentionJids.push(lidJid);
+          console.warn(`⚠️ 统计 mention: 无法将 LID ${lidJid} 转换为标准 JID，用户 ${user.name}`);
+        }
+      }
+
+      await this.sendMessage(groupId, resolvedText, 3, 60000, resolvedMentionJids);
+      console.log(`✅ 已向 ${groupId} 发送读经提醒(请求人 ${requester || '未知'}, mentions=${resolvedMentionJids.length})`);
 
     } catch (error) {
       console.error('批量分析失败:', error);
