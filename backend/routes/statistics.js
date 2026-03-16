@@ -84,6 +84,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
             res.json({
                 statistics: statistics.text,
                 text: statistics.text,
+                displayText: statistics.displayText,
                 summary: statistics.summary,
                 breakdown: statistics.breakdown,
                 generatedAt: statistics.generatedAt
@@ -162,6 +163,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 },
                 statistics: statistics.text,
                 text: statistics.text,
+                displayText: statistics.displayText,
                 summary: statistics.summary,
                 breakdown: statistics.breakdown,
                 reminderUsers: statistics.reminderUsers,

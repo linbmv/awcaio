@@ -18,13 +18,8 @@
     <!-- 每日读经计划 -->
     <DailyBiblePlan />
 
-    <!-- 群组标签栏 -->
+    <!-- 运营群组标签栏 -->
     <div v-if="groupTabs.length > 0" class="group-tabs">
-      <button
-        class="group-tab"
-        :class="{ active: activeGroupId === '' }"
-        @click="userStore.setActiveGroup('')"
-      >全部({{ users.length }})</button>
       <button
         v-for="tab in groupTabs"
         :key="tab.groupId"
@@ -102,6 +97,7 @@
       :users="users"
       :active-group-id="activeGroupId"
       @update-statistics="liveStatistics = $event"
+      @update-send-text="sendableStatistics = $event"
     />
   </div>
 </template>
@@ -138,6 +134,7 @@ const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
+const sendableStatistics = ref('')
 const updateLoading = ref(false)
 const currentUpdateGroupId = ref('')
 
@@ -185,11 +182,11 @@ const activeGroupId = computed(() => userStore.activeGroupId)
 function resolveUserGroupColor(userId) {
   const colors = userStore.groupColors
   if (!colors || Object.keys(colors).length === 0) return ''
-  // 选中具体群组时用该群组颜色
+  // 选中具体群组时优先使用当前群组颜色
   if (activeGroupId.value && colors[activeGroupId.value]) {
     return colors[activeGroupId.value]
   }
-  // "全部"视图下按用户所属第一个群组的颜色
+  // 无明确选中群组时回退到用户所属的第一个运营群组颜色
   const userGroups = userStore.userGroupMap[userId]
   if (!Array.isArray(userGroups) || userGroups.length === 0) return ''
   return colors[userGroups[0]] || ''
@@ -422,7 +419,8 @@ async function runUpdateWorkflow() {
       const response = await apiService.getStatistics()
       payload = response?.data || {}
     }
-    liveStatistics.value = payload.text || payload.statistics || ''
+    liveStatistics.value = payload.displayText || payload.text || payload.statistics || ''
+    sendableStatistics.value = payload.text || payload.statistics || ''
 
     const fetched = Number(refreshData?.fetched || 0)
     const detected = Number(refreshData?.detected || 0)
@@ -440,7 +438,8 @@ async function sendStatistics() {
     showError('当前账号无权限发送统计')
     return
   }
-  const stats = liveStatistics.value
+  // 发送到 WhatsApp 时使用 JID 提及格式的文本
+  const stats = sendableStatistics.value || liveStatistics.value
   if (!stats.trim()) {
     showError('没有需要发送的统计信息')
     return

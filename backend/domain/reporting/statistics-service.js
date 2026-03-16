@@ -103,7 +103,7 @@ function bucketReminderRecipients(recipients = []) {
   return buckets;
 }
 
-function renderStatisticsText(buckets) {
+function renderStatisticsText(buckets, { useDisplayName = false } = {}) {
   const lines = [];
   let hasReminder = false;
 
@@ -113,7 +113,7 @@ function renderStatisticsText(buckets) {
 
     hasReminder = true;
     const mentions = recipients
-      .map(recipient => recipient.textLabel)
+      .map(recipient => useDisplayName ? `@${recipient.name}` : recipient.textLabel)
       .join(' ');
 
     const label = days === 1 ? '今日未读' : `${days}日未读`;
@@ -135,6 +135,7 @@ export function buildStatistics(users = [], options = {}) {
   const mentionableUsers = [];
   const textOnlyUsers = [];
   const text = renderStatisticsText(buckets);
+  const displayText = renderStatisticsText(buckets, { useDisplayName: true });
 
   for (const user of reminderUsers) {
     if (user.canMention) {
@@ -203,6 +204,7 @@ export function buildStatistics(users = [], options = {}) {
 
   return {
     text,
+    displayText,
     summary,
     breakdown,
     reminderUsers,
