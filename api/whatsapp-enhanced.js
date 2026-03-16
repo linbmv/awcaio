@@ -930,12 +930,25 @@ class EnhancedWhatsAppService {
       }
 
       // 2. 基于读经用户口径生成提醒文本与 mentions
-      const users = await db.getUsers();
+      const allUsers = await db.getUsers();
       const { groupMembers } = await resolvePreferredGroupMemberSnapshot({
         groupId,
         db,
         service: this
       });
+
+      // 按群组过滤用户：primaryGroupId 匹配或 JID 在群组成员中
+      const memberJids = new Set();
+      for (const m of groupMembers) {
+        const jid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
+        if (jid) memberJids.add(jid);
+      }
+      const users = allUsers.filter(u => {
+        if (u.primaryGroupId) return u.primaryGroupId === groupId;
+        const jid = normalizeJid(u.whatsapp_contact_id);
+        return jid && memberJids.has(jid);
+      });
+
       const statistics = buildStatistics(users, { groupMembers });
 
       await this.sendMessage(groupId, statistics.text, 3, 60000, statistics.mentionableUsers.map(user => user.mentionJid));
