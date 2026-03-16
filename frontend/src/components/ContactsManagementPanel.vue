@@ -196,23 +196,16 @@ const totalPages = computed(() => {
   return pages > 0 ? pages : 1
 })
 
-// 按群组过滤并排序联系人
-const sortedContacts = computed(() => {
-  let list = contacts.value
-  if (filterGroupId.value) {
-    list = list.filter(c =>
-      (c.groups || []).some(g => g.id === filterGroupId.value)
-    )
-  }
-  // 按群组名排序：有群组的排在前面，按群组名首字母排序
-  return [...list].sort((a, b) => {
+// 按群组名排序联系人（群组筛选在后端完成，避免分页后再过滤导致分散）
+const sortedContacts = computed(() =>
+  [...contacts.value].sort((a, b) => {
     const aGroup = (a.groups || [])[0]?.name || ''
     const bGroup = (b.groups || [])[0]?.name || ''
     if (aGroup && !bGroup) return -1
     if (!aGroup && bGroup) return 1
     return aGroup.localeCompare(bGroup, 'zh-CN')
   })
-})
+)
 
 function clearFeedback() {
   errorMessage.value = ''
@@ -334,6 +327,7 @@ async function loadContacts({ preserveFeedback = false } = {}) {
       pageSize: String(pageSize.value)
     })
     if (search.value) params.set('q', search.value)
+    if (filterGroupId.value) params.set('groupId', filterGroupId.value)
 
     const res = await fetch(`${baseURL}/contacts?${params.toString()}`, {
       headers: getAuthHeaders()

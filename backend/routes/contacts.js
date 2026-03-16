@@ -11,9 +11,9 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
   // 列表查询（搜索 q、标签 tag、关联 linked、分页）+ 装配群组归属
   router.get('/', requireAssistantAuth, async (req, res) => {
     try {
-      const { q, tag, linked, page = 1, pageSize = 50 } = req.query;
+      const { q, tag, linked, groupId, page = 1, pageSize = 50 } = req.query;
       const result = await db.getContacts({
-        q, tag, linked,
+        q, tag, linked, groupId,
         page: Number(page),
         pageSize: Number(pageSize)
       });

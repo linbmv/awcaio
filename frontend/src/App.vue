@@ -31,7 +31,7 @@
             ? { borderColor: userStore.groupColors[tab.groupId], color: userStore.groupColors[tab.groupId] }
             : {}"
         @click="userStore.setActiveGroup(tab.groupId)"
-      >{{ tab.groupName || tab.groupId }}({{ tab.userIds.length }})</button>
+      >{{ tab.groupName || tab.groupId }}(<span class="tab-unread">{{ groupTabCounts(tab).unread }}</span>/<span class="tab-read">{{ groupTabCounts(tab).read }}</span>/{{ groupTabCounts(tab).total }})</button>
     </div>
 
     <!-- 添加用户按钮 -->
@@ -177,6 +177,21 @@ const handleLogin = async (inputPassword) => {
 const users = computed(() => userStore.users)
 const groupTabs = computed(() => userStore.groupTabs)
 const activeGroupId = computed(() => userStore.activeGroupId)
+
+// 计算群组标签的已读/未读计数
+function groupTabCounts(tab) {
+  const allUsers = users.value
+  const ids = tab.userIds || []
+  const total = ids.length
+  let read = 0
+  let unread = 0
+  for (const id of ids) {
+    const user = allUsers.find(u => u.id === id)
+    if (!user || user.frozen) continue
+    if (user.isRead) { read++ } else { unread++ }
+  }
+  return { read, unread, total }
+}
 
 // 根据用户所属群组解析卡片底色（未读状态用）
 function resolveUserGroupColor(userId) {
@@ -611,6 +626,24 @@ function showSuccess(message) {
   background: #4CAF50;
   color: white;
   border-color: #4CAF50;
+}
+
+.tab-unread {
+  color: #dc2626;
+  font-weight: 700;
+}
+
+.tab-read {
+  color: #16a34a;
+  font-weight: 700;
+}
+
+.group-tab.active .tab-unread {
+  color: #fca5a5;
+}
+
+.group-tab.active .tab-read {
+  color: #bbf7d0;
 }
 
 </style>

@@ -1961,9 +1961,28 @@ const db = {
     await writeJSON(CONTACTS_FILE, data);
   },
 
-  async getContacts({ q, tag, linked, page = 1, pageSize = 50 } = {}) {
+  async getContacts({ q, tag, linked, groupId, page = 1, pageSize = 50 } = {}) {
     const data = await this.readContacts();
     let list = data.contacts || [];
+
+    const normalizedGroupId = typeof groupId === 'string' ? groupId.trim() : '';
+    if (normalizedGroupId) {
+      const snapshots = await this.listGroupMemberSnapshots();
+      const membersByGroupId = new Map(
+        snapshots
+          .filter(g => g?.groupId)
+          .map(g => [
+            g.groupId,
+            new Set((g.members || []).map(m => m?.jid).filter(Boolean))
+          ])
+      );
+
+      const members = membersByGroupId.get(normalizedGroupId) || new Set();
+      list = list.filter(contact => {
+        const jids = (contact.whatsappJids || []).map(j => j?.jid).filter(Boolean);
+        return jids.some(jid => members.has(jid));
+      });
+    }
 
     if (q) {
       const lower = q.toLowerCase();
