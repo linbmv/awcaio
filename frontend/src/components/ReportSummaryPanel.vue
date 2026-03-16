@@ -184,7 +184,7 @@ function applyMonitoredGroups(config = {}) {
 
   const monitoredSet = new Set(monitoredGroups)
   groups.value = allGroups.value.filter(group => monitoredSet.has(group.id))
-  store.setPinnedGroupIds(monitoredGroups.slice(0, 3))
+  store.setPinnedGroupIds(monitoredGroups)
 }
 
 // 联系人映射状态
@@ -215,7 +215,7 @@ watch(
 const overviewItems = computed(() =>
   store.pinnedGroupIds.map(gid => ({
     groupId: gid,
-    group: groups.value.find(g => g.id === gid) || { id: gid },
+    group: groups.value.find(g => g.id === gid) || allGroups.value.find(g => g.id === gid) || { id: gid },
     overview: store.overviewByGroupId[gid] || null,
     loadingState: store.loadingByGroupId[gid] || {}
   }))
@@ -223,7 +223,7 @@ const overviewItems = computed(() =>
 
 // 当前活跃群组元数据
 const activeGroupMeta = computed(() =>
-  groups.value.find(g => g.id === store.activeGroupId) || null
+  groups.value.find(g => g.id === store.activeGroupId) || allGroups.value.find(g => g.id === store.activeGroupId) || null
 )
 
 // 初始化

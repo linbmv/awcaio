@@ -15,7 +15,7 @@
             <span class="chip-name">{{ getGroupName(gid) }}</span>
             <button class="chip-remove" @click="removeGroup(idx)" title="移除">×</button>
           </div>
-          <div v-if="pinnedGroupIds.length < 3" class="add-group">
+          <div class="add-group">
             <select @change="onAddGroup($event)" :disabled="loading">
               <option value="">+ 添加群组</option>
               <option
@@ -53,7 +53,7 @@ const availableGroups = computed(() =>
 )
 
 function getGroupName(gid) {
-  const g = props.groups.find(x => x.id === gid)
+  const g = props.groups.find(x => x.id === gid) || props.allGroups.find(x => x.id === gid)
   return g?.name || g?.subject || gid
 }
 

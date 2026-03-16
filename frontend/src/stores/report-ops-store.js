@@ -6,7 +6,7 @@ import { ref, computed } from 'vue'
  * 负责多群组运营台的全局状态管理，按 groupId 分桶存储详情数据，防止串组
  */
 export const useReportOpsStore = defineStore('reportOps', () => {
-  // 固定的运营群组 ID 列表（最多 3 个）
+  // 固定的运营群组 ID 列表
   const pinnedGroupIds = ref(
     JSON.parse(localStorage.getItem('reportPinnedGroupIds') || '[]')
   )
@@ -46,7 +46,7 @@ export const useReportOpsStore = defineStore('reportOps', () => {
 
   // 持久化 pinnedGroupIds
   function setPinnedGroupIds(ids) {
-    pinnedGroupIds.value = ids.slice(0, 3)
+    pinnedGroupIds.value = ids
     localStorage.setItem('reportPinnedGroupIds', JSON.stringify(pinnedGroupIds.value))
   }
 
