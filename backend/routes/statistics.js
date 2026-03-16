@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { resolvePreferredGroupMemberSnapshot } from '../services/whatsapp/group-members.js';
+import { normalizeJid } from '../../api/_lib/user-mapping.js';
 
 export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService } = {}) {
     const { whatsappMessagesSent, getMetrics } = metrics;
@@ -99,12 +100,27 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 return res.status(400).json({ error: '必须提供 groupId' });
             }
 
-            const users = await db.getUsers();
+            const allUsers = await db.getUsers();
             const { snapshot, source, groupMembers } = await resolvePreferredGroupMemberSnapshot({
                 groupId,
                 db,
                 getWhatsAppService
             });
+
+            // 构建该群组成员 JID 集合，用于过滤出属于此群组的用户
+            const memberJids = new Set();
+            for (const m of groupMembers) {
+                const jid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
+                if (jid) memberJids.add(jid);
+            }
+
+            // 只保留属于该群组的用户：primaryGroupId 匹配或 JID 在群组成员中
+            const users = allUsers.filter(u => {
+                if (u.primaryGroupId) return u.primaryGroupId === groupId;
+                const jid = normalizeJid(u.whatsapp_contact_id);
+                return jid && memberJids.has(jid);
+            });
+
             const statistics = buildStatistics(users, { groupMembers });
 
             res.json({
