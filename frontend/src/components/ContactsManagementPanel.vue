@@ -23,6 +23,14 @@
         placeholder="按姓名/手机号搜索"
         @input="debouncedLoadContacts"
       />
+      <select v-model="filterGroupId" class="filter-select" @change="debouncedLoadContacts">
+        <option value="">全部群组</option>
+        <option
+          v-for="g in monitoredGroups"
+          :key="g.groupId"
+          :value="g.groupId"
+        >{{ g.groupName }}</option>
+      </select>
       <button type="button" class="refresh-btn" @click="loadContacts">刷新</button>
     </div>
 
@@ -35,6 +43,7 @@
           <tr>
             <th>姓名</th>
             <th>手机号</th>
+            <th>所属群组</th>
             <th>关联用户</th>
             <th>操作</th>
             <th>统计群组</th>
@@ -42,12 +51,12 @@
         </thead>
         <tbody>
           <tr v-if="loading">
-            <td colspan="5" class="empty-cell">加载中...</td>
+            <td colspan="6" class="empty-cell">加载中...</td>
           </tr>
-          <tr v-else-if="!contacts.length">
-            <td colspan="5" class="empty-cell">暂无联系人数据</td>
+          <tr v-else-if="!sortedContacts.length">
+            <td colspan="6" class="empty-cell">暂无联系人数据</td>
           </tr>
-          <tr v-for="contact in contacts" :key="contact.id">
+          <tr v-for="contact in sortedContacts" :key="contact.id">
             <!-- 姓名 -->
             <td>
               <template v-if="editingId === contact.id">
@@ -66,6 +75,13 @@
               <template v-else>
                 {{ formatPhones(contact.phones) }}
               </template>
+            </td>
+            <!-- 所属群组 -->
+            <td>
+              <div v-if="contact.groups && contact.groups.length" class="group-tags">
+                <span v-for="g in contact.groups" :key="g.id" class="group-tag">{{ g.name }}</span>
+              </div>
+              <span v-else class="text-muted">-</span>
             </td>
             <!-- 关联用户 -->
             <td>
@@ -156,6 +172,7 @@ const loading = ref(false)
 const syncing = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
+const filterGroupId = ref('')
 let searchTimer = null
 
 // 内联编辑状态
@@ -177,6 +194,24 @@ const monitoredGroupNameMap = computed(() => new Map(
 const totalPages = computed(() => {
   const pages = Math.ceil((total.value || 0) / pageSize.value)
   return pages > 0 ? pages : 1
+})
+
+// 按群组过滤并排序联系人
+const sortedContacts = computed(() => {
+  let list = contacts.value
+  if (filterGroupId.value) {
+    list = list.filter(c =>
+      (c.groups || []).some(g => g.id === filterGroupId.value)
+    )
+  }
+  // 按群组名排序：有群组的排在前面，按群组名首字母排序
+  return [...list].sort((a, b) => {
+    const aGroup = (a.groups || [])[0]?.name || ''
+    const bGroup = (b.groups || [])[0]?.name || ''
+    if (aGroup && !bGroup) return -1
+    if (!aGroup && bGroup) return 1
+    return aGroup.localeCompare(bGroup, 'zh-CN')
+  })
 })
 
 function clearFeedback() {
@@ -218,12 +253,14 @@ function resolveLinkedUsers(linkedIds) {
   })
 }
 
-// 按联系人姓名智能排序可关联用户：同名/部分匹配的排在前面，未关联的优先于已关联
+// 按联系人姓名智能排序可关联用户：过滤已关联用户，同名/部分匹配的排在前面
 function sortedLinkableUsers(contact) {
   const contactName = (bestName(contact) || '').trim().toLowerCase()
-  if (!contactName) return linkableUsers.value
+  // 过滤掉已关联其他联系人的用户（保留未关联的）
+  const available = linkableUsers.value.filter(u => !u.linkedJid)
+  if (!contactName) return available
 
-  return [...linkableUsers.value].sort((a, b) => {
+  return [...available].sort((a, b) => {
     const aName = (a.name || '').trim().toLowerCase()
     const bName = (b.name || '').trim().toLowerCase()
     const aExact = aName === contactName
@@ -232,9 +269,6 @@ function sortedLinkableUsers(contact) {
     const aPartial = aName.includes(contactName) || contactName.includes(aName)
     const bPartial = bName.includes(contactName) || contactName.includes(bName)
     if (aPartial !== bPartial) return aPartial ? -1 : 1
-    const aLinked = !!a.linkedJid
-    const bLinked = !!b.linkedJid
-    if (aLinked !== bLinked) return aLinked ? 1 : -1
     return 0
   }).map(u => {
     const uName = (u.name || '').trim().toLowerCase()
@@ -555,10 +589,20 @@ onMounted(async () => {
 
 .search-input {
   flex: 1;
-  min-width: 240px;
+  min-width: 180px;
   border: 1px solid #cbd5e1;
   border-radius: 0.5rem;
   padding: 0.5rem 0.75rem;
+}
+
+.filter-select {
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  min-width: 120px;
+  font-size: 0.875rem;
+  color: #334155;
+  background: white;
 }
 
 .feedback {
@@ -642,6 +686,22 @@ onMounted(async () => {
   border-radius: 0.3rem;
   font-size: 0.85rem;
   cursor: default;
+}
+
+.group-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.group-tag {
+  display: inline-block;
+  background: #ede9fe;
+  color: #5b21b6;
+  padding: 0.1rem 0.4rem;
+  border-radius: 0.25rem;
+  font-size: 0.75rem;
+  white-space: nowrap;
 }
 
 .link-select {
