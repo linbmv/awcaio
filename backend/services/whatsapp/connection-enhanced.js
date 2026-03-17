@@ -67,33 +67,10 @@ function touchActivity(source = 'unknown') {
   logger.info('[WhatsApp] 活动时间已刷新', { source, activeLeases: getLeaseCount() });
 }
 
+// 持续在线策略：不再因空闲而主动断开，保持长连接以避免消息漏收
 function scheduleIdleDisconnect(reason = 'idle') {
   clearIdleDisconnectTimer();
-
-  if (getLeaseCount() > 0) {
-    updateState({ idleDisconnectAt: null });
-    return;
-  }
-
-  const idleDisconnectAt = Date.now() + DEFAULT_IDLE_DISCONNECT_MS;
-  updateState({ idleDisconnectAt });
-  idleDisconnectTimer = setTimeout(async () => {
-    if (getLeaseCount() > 0) {
-      updateState({ idleDisconnectAt: null });
-      return;
-    }
-    if (!serviceInstance?.isConnected?.()) {
-      updateState({ idleDisconnectAt: null });
-      return;
-    }
-
-    try {
-      logger.info('[WhatsApp] 空闲断开触发', { reason, idleMs: DEFAULT_IDLE_DISCONNECT_MS });
-      await disconnect({ reason: 'idle-timeout' });
-    } catch (error) {
-      logger.warn('[WhatsApp] 空闲断开失败', { reason: error.message });
-    }
-  }, DEFAULT_IDLE_DISCONNECT_MS);
+  updateState({ idleDisconnectAt: null });
 }
 
 function acquireConnectionLease(reason = 'general', { ttlMs = null, metadata = null } = {}) {
