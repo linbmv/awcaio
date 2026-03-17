@@ -1041,9 +1041,9 @@ class EnhancedWhatsAppService {
           // 同步替换消息文本中的 @LID数字 为 @手机号
           resolvedText = resolvedText.replace(`@${lidLocal}`, `@${phoneNumber}`);
         } else {
-          // 无法转换，仍使用 LID（尽力而为）
-          resolvedMentionJids.push(lidJid);
-          console.warn(`⚠️ 统计 mention: 无法将 LID ${lidJid} 转换为标准 JID，用户 ${user.name}`);
+          // 无法转换为手机号：放弃 mention（WhatsApp 不认 LID mention），改为显示用户名
+          resolvedText = resolvedText.replace(`@${lidLocal}`, `@${user.name}`);
+          console.warn(`⚠️ 统计 mention: 无法将 LID ${lidJid} 转换为标准 JID，改用显示名 @${user.name}`);
         }
       }
 
