@@ -1275,10 +1275,11 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               groupId: gid,
               groupName: gName,
               date: event.date,
+              days: event.days || 1,
               userId: event.user.id,
               senderId: event.senderJid,
               messageId: event.messageId,
-              summary: `${event.user.name} 有关键词消息但无打卡记录`
+              summary: `${event.user.name} 有关键词消息但无打卡记录（${event.days || 1}天）`
             });
           }
         }

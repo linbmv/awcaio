@@ -260,7 +260,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                             userName: event.user.name, userId: event.user.id,
                             sender: event.senderName || event.senderJid, senderId: event.senderJid,
                             chatId: event.chatId, messageId: event.messageId,
-                            date: event.date, content: event.line, timestamp: event.timestamp
+                            date: event.date, days: event.days || 1, content: event.line, timestamp: event.timestamp
                         }});
                         stats.missingCheckin++;
                     } else {
@@ -283,7 +283,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                             db,
                             user,
                             event: {
-                                days: 1,
+                                days: issue.details.days || 1,
                                 date: issue.details.date,
                                 source: 'audit-fix',
                                 timestamp: issue.details.timestamp,
