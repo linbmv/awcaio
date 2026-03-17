@@ -1176,6 +1176,11 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     const allCheckins = await db.getCheckinRecords({ fromDate, toDate });
     const checkinIndex = new Map();
     allCheckins.forEach(c => checkinIndex.set(`${c.userId}_${c.date}`, c));
+    // 已处理的 senderJid+date 集合（用于排除已关联的 unlinked_sender）
+    const processedSenderIndex = new Set();
+    allCheckins.forEach(c => {
+      if (c.whatsappId && c.date) processedSenderIndex.add(`${normalizeJid(c.whatsappId)}_${c.date}`);
+    });
 
     // 构建群组名称映射表（优先在线，降级缓存）
     const groupNameMap = new Map();
@@ -1249,6 +1254,9 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
         const events = await extractCheckinEvents(messageObj, config, db, userMap);
         for (const event of events) {
           if (!event.user) {
+            // 如果该发送者当天已有打卡记录（已被关联处理过），跳过
+            const senderKey = `${normalizeJid(event.senderJid)}_${event.date}`;
+            if (processedSenderIndex.has(senderKey)) continue;
             pendingCount++;
             pendingQueue.push({
               id: `unlinked-${gid}-${event.senderJid}-${event.date}`,
