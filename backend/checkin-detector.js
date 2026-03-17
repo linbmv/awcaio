@@ -207,7 +207,7 @@ function parseMessage(message, config = {}) {
     }
   }
 
-  // 提取“完成动作”前的内容
+  // 提取”完成动作”前的内容
   const match = text.match(/^(.+?)(读经(?:已|以)?完成|补读(?:已|以)?完成)/);
   if (!match) {
     return result;
@@ -215,6 +215,12 @@ function parseMessage(message, config = {}) {
 
   const action = match[2];
   let prefix = match[1].trim();
+
+  // 如果 prefix 本身含打卡关键词，说明正则跳过了开头的关键词匹配到了后面的
+  // 例如 “读经完成。昨天读经完成...” → prefix=”读经完成。昨天”，应视为自己打卡
+  if (/读经(?:已|以)?完成|补读(?:已|以)?完成/.test(prefix)) {
+    return result;
+  }
 
   // 移除日期部分
   if (dateMatch) {
