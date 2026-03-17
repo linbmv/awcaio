@@ -162,7 +162,7 @@ export const apiService = {
   // 通过特定渠道发送统计
   async sendStatisticsToChannel(stats, channel, groupId = null) {
     const finalGroupId = groupId || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';
-    return await api.post('/statistics-to-channel', { groupId: finalGroupId });
+    return await api.post('/statistics-to-channel', { customStats: stats, groupId: finalGroupId });
   },
 
   // 获取群组维度统计预览

@@ -2431,7 +2431,21 @@ class EnhancedWhatsAppService {
         }
       }
 
-      console.log('⚠️ 两种路径均未获取到消息');
+      // 路径 3：从本地数据库读取已存储的消息（实时监听已入库的消息）
+      if (typeof db.getWhatsAppMessages === 'function') {
+        try {
+          const dbMessages = await db.getWhatsAppMessages({ chatId: jid });
+          if (dbMessages && dbMessages.length > 0) {
+            const sorted = dbMessages.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0)).slice(0, limit);
+            console.log(`✅ 从本地数据库获取 ${sorted.length} 条消息`);
+            return sorted;
+          }
+        } catch (dbError) {
+          console.warn('⚠️ 数据库读取消息失败:', dbError.message);
+        }
+      }
+
+      console.log('⚠️ 三种路径均未获取到消息');
       return [];
     } catch (error) {
       console.error('获取聊天记录失败:', error);
