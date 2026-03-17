@@ -52,6 +52,8 @@
     <!-- 管理和统计信息区域 -->
     <div class="admin-stats-section">
       <div class="stats-header">
+        <!-- 更新按钮：持续在线后暂时隐藏，刷新浏览器即可获取最新状态 -->
+        <!--
         <button
           class="send-stats-btn"
           :disabled="!canRunUpdate || updateLoading"
@@ -60,6 +62,7 @@
         >
           <span class="btn-text">{{ updateLoading ? '更新中...' : '更新' }}</span>
         </button>
+        -->
         <button
           class="send-stats-btn"
           :disabled="!canSendStatistics || updateLoading"
