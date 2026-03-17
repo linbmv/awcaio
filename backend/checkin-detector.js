@@ -588,10 +588,15 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
     || senderJid.split('@')[0]
   ).trim() || senderJid.split('@')[0];
 
+  // 消息来源群组作为用户的默认打卡群组
+  const chatId = messageObj?.chatId || event?.chatId || null;
+  const primaryGroupId = chatId && String(chatId).endsWith('@g.us') ? chatId : null;
+
   const promotedUser = await db.createOrPromoteDevotionalUser({
     jid: senderJid,
     name: displayName,
     phone: context.groupMember?.phone || null,
+    primaryGroupId,
     source: 'self-checkin-auto',
     evidence: buildSelfCheckinAutoPromotionEvidence(messageObj, senderJid, context),
     markedBy: 'auto-checkin',
@@ -600,6 +605,24 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
   updateUserMapWithUser(userMap, promotedUser);
   event.user = promotedUser;
   event.autoPromoted = true;
+
+  // 反向关联联系人表：用 JID 查找联系人，将新用户追加到 linkedUserIds
+  if (promotedUser?.id && typeof db.findContactByJid === 'function') {
+    try {
+      const contact = await db.findContactByJid(senderJid);
+      if (contact?.id) {
+        const existing = Array.isArray(contact.linkedUserIds) ? contact.linkedUserIds : [];
+        if (!existing.includes(promotedUser.id)) {
+          await db.updateContact(contact.id, {
+            linkedUserIds: [...existing, promotedUser.id],
+          });
+          console.log(`🔗 自动关联：用户 ${promotedUser.name}(${promotedUser.id}) → 联系人 ${contact.displayName || contact.id}`);
+        }
+      }
+    } catch (linkError) {
+      console.warn('自动关联联系人失败:', linkError.message);
+    }
+  }
 
   return {
     autoPromoted: true,

@@ -2083,7 +2083,7 @@ const db = {
     }) || null;
   },
 
-  async createOrPromoteDevotionalUser({ jid, name, phone, source = 'manual', evidence = null, markedBy = null } = {}) {
+  async createOrPromoteDevotionalUser({ jid, name, phone, primaryGroupId = null, source = 'manual', evidence = null, markedBy = null } = {}) {
     const normalizedJid = normalizeJid(jid);
     if (!normalizedJid) {
       throw new Error('缺少有效的 WhatsApp JID');
@@ -2096,7 +2096,7 @@ const db = {
     const targetUser = existingByJid || existingByPhone;
 
     if (targetUser) {
-      return await this.updateUser(targetUser.id, {
+      const updates = {
         whatsapp_contact_id: normalizedJid,
         ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
         isDevotionalUser: true,
@@ -2104,7 +2104,12 @@ const db = {
         devotionalMarkedAt: targetUser.devotionalMarkedAt || nowIso,
         devotionalMarkedBy: targetUser.devotionalMarkedBy || markedBy,
         devotionalEvidence: targetUser.devotionalEvidence || evidence,
-      });
+      };
+      // 仅在用户尚无 primaryGroupId 时才从消息来源群组回填
+      if (primaryGroupId && !targetUser.primaryGroupId) {
+        updates.primaryGroupId = primaryGroupId;
+      }
+      return await this.updateUser(targetUser.id, updates);
     }
 
     return await this.addUser({
@@ -2115,6 +2120,7 @@ const db = {
       createdAt: nowIso,
       whatsapp_contact_id: normalizedJid,
       ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
+      ...(primaryGroupId ? { primaryGroupId } : {}),
       isDevotionalUser: true,
       devotionalSource: source,
       devotionalMarkedAt: nowIso,

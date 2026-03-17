@@ -84,6 +84,9 @@ class EnhancedWhatsAppService {
     this.pushNameCache = new Map(); // 从消息 pushName 采集的 JID→姓名 映射
     this._pushNameDirty = false; // pushNameCache 是否有未持久化的变更
     this._lidPhoneCache = new Map(); // LID用户部分 → 真实手机号 缓存
+    this._hasConnectedBefore = false; // 是否曾经成功连接过（区分首次连接与重连）
+    this._disconnectedAt = null; // 上次断连时间戳（用于重连补拉决策）
+    this._reconnectBackfillTimer = null; // 重连补拉延时定时器
   }
 
   // 从 Baileys auth 目录加载 LID ↔ 手机号映射数据
@@ -272,12 +275,29 @@ class EnhancedWhatsAppService {
           await this.saveContactsAndGroups();
           // 启动保活机制
           this.startKeepAlive();
+
+          // 重连后主动补拉监控群组消息（补偿 syncFullHistory 可能遗漏的消息）
+          if (this._hasConnectedBefore) {
+            const disconnectDuration = this._disconnectedAt
+              ? Math.round((Date.now() - this._disconnectedAt) / 1000)
+              : '未知';
+            console.log(`🔄 检测到重连（断连 ${disconnectDuration} 秒），将在 15 秒后主动补拉监控群组消息`);
+            this._scheduleReconnectBackfill();
+          }
+          this._hasConnectedBefore = true;
+          this._disconnectedAt = null;
         } else if (connection === 'close') {
           console.log('⚠️ 与WhatsApp断开连接');
           this.isReady = false;
           this._connecting = false;
+          this._disconnectedAt = Date.now();
           this.connectionPhase = 'disconnected';
           this.stopKeepAlive();
+          // 取消待执行的重连补拉
+          if (this._reconnectBackfillTimer) {
+            clearTimeout(this._reconnectBackfillTimer);
+            this._reconnectBackfillTimer = null;
+          }
         }
       }
 
@@ -1613,13 +1633,78 @@ class EnhancedWhatsAppService {
     if (this.keepAliveInterval) {
       clearInterval(this.keepAliveInterval);
       this.keepAliveInterval = null;
-      // 保活机制已停止
     }
     if (this.cacheRefreshInterval) {
       clearInterval(this.cacheRefreshInterval);
       this.cacheRefreshInterval = null;
-      // 缓存自动刷新已停止
     }
+  }
+
+  // 重连后延迟补拉监控群组消息，补偿断连期间可能丢失的消息
+  _scheduleReconnectBackfill() {
+    if (this._reconnectBackfillTimer) {
+      clearTimeout(this._reconnectBackfillTimer);
+    }
+
+    // 延迟 15 秒：给 Baileys syncFullHistory 留时间先推送离线消息
+    this._reconnectBackfillTimer = setTimeout(async () => {
+      this._reconnectBackfillTimer = null;
+
+      if (!this.isConnected()) {
+        console.log('⚠️ 重连补拉取消：连接已断开');
+        return;
+      }
+
+      const autoCheckinService = global.autoCheckinService;
+      if (!autoCheckinService?.processGroupIncrementalMessages) {
+        console.log('⚠️ 重连补拉跳过：自动打卡服务未初始化');
+        return;
+      }
+
+      try {
+        const config = await db.getAutoCheckinConfig();
+        if (!config?.enabled) {
+          console.log('ℹ️ 重连补拉跳过：自动打卡未启用');
+          return;
+        }
+
+        const monitoredGroups = Array.isArray(config.monitoredGroups)
+          ? config.monitoredGroups
+          : [];
+        if (monitoredGroups.length === 0) {
+          console.log('ℹ️ 重连补拉跳过：无监控群组');
+          return;
+        }
+
+        console.log(`🔄 开始重连补拉：${monitoredGroups.length} 个监控群组`);
+        let totalFetched = 0;
+        let totalDetected = 0;
+
+        for (const groupId of monitoredGroups) {
+          try {
+            const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
+              service: this,
+            });
+
+            if (result.success) {
+              totalFetched += result.fetched || 0;
+              totalDetected += result.detected || 0;
+              if (result.fetched > 0) {
+                console.log(`  📥 ${groupId}: 窗口内 ${result.fetched} 条，新增检测 ${result.processed || 0} 条，识别 ${result.detected || 0} 条打卡`);
+              }
+            } else {
+              console.warn(`  ⚠️ ${groupId}: 补拉失败 - ${result.error || '未知错误'}`);
+            }
+          } catch (groupError) {
+            console.warn(`  ⚠️ ${groupId}: 补拉异常 - ${groupError.message}`);
+          }
+        }
+
+        console.log(`✅ 重连补拉完成：共拉取 ${totalFetched} 条消息，识别 ${totalDetected} 条打卡`);
+      } catch (error) {
+        console.error('❌ 重连补拉失败:', error.message);
+      }
+    }, 15_000);
   }
 
   // 处理群组更新
