@@ -265,6 +265,14 @@ async function initializeComponents() {
 
     await runCritical('backupScheduler', async () => { startScheduler(); });
 
+    // 持续在线：启动时自动建立 WhatsApp 连接
+    try {
+        const svc = await ensureConnected(false, { reason: 'startup-auto-connect' });
+        console.log('✅ WhatsApp 启动自动连接成功');
+    } catch (error) {
+        console.warn('⚠️  WhatsApp 启动自动连接失败，将在首次业务调用时重试:', error.message);
+    }
+
     if (criticalFailures.length) {
         const detail = criticalFailures.map(item => `${item.name}:${item.error?.message || 'unknown'}`).join('; ');
         const aggregated = new Error(`初始化失败: ${detail}`);

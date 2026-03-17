@@ -538,7 +538,7 @@ export async function disconnect(options = {}) {
  * 注册定时连接/断开任务
  */
 export function scheduleConnectionWindows() {
-  logger.info('[WhatsApp] 已禁用固定连接窗口，改为按需连接 + 空闲断开');
+  logger.info('[WhatsApp] 持续在线模式，已禁用空闲断开');
   return [];
 }
 
