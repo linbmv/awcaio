@@ -123,7 +123,8 @@ describe('GET /api/group-tabs', () => {
       groupColors: {
         'g1@g.us': '#a855f7',
         'g2@g.us': '#2563eb'
-      }
+      },
+      ungroupedUserIds: []
     });
   });
 
@@ -155,8 +156,57 @@ describe('GET /api/group-tabs', () => {
     expect(res.body).toEqual({
       groups: [],
       userGroupMap: {},
-      groupColors: {}
+      groupColors: {},
+      ungroupedUserIds: []
     });
+  });
+
+  it('返回无 WhatsApp 且未指定 primaryGroupId 的未分组用户列表', async () => {
+    const { app } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [
+          { id: 'u-1', name: '在熙', whatsapp_contact_id: null, primaryGroupId: null },
+          { id: 'u-2', name: '唯牧', whatsapp_contact_id: null },
+          { id: 'u-3', name: '家长', whatsapp_contact_id: 'parent@s.whatsapp.net', primaryGroupId: 'g1@g.us' }
+        ]),
+        listGroupMemberSnapshots: jest.fn(async () => [
+          {
+            groupId: 'g1@g.us',
+            groupName: '群组一',
+            members: [{ jid: 'parent@s.whatsapp.net' }]
+          }
+        ]),
+        getAutoCheckinConfig: jest.fn(async () => ({
+          monitoredGroups: ['g1@g.us'],
+          groupColors: { 'g1@g.us': '#a855f7' }
+        }))
+      }
+    });
+
+    const res = await request(app)
+      .get('/api/group-tabs')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      groups: [
+        { groupId: 'g1@g.us', groupName: '群组一', userIds: ['u-3'] }
+      ],
+      userGroupMap: {
+        'u-3': ['g1@g.us']
+      },
+      groupColors: {
+        'g1@g.us': '#a855f7'
+      },
+      ungroupedUserIds: ['u-1', 'u-2']
+    });
+    expect(res.body.userGroupMap['u-1']).toBeUndefined();
+    expect(res.body.userGroupMap['u-2']).toBeUndefined();
+    expect(res.body.groups[0].userIds).not.toContain('u-1');
+    expect(res.body.groups[0].userIds).not.toContain('u-2');
+    expect(res.body.ungroupedUserIds).toEqual(['u-1', 'u-2']);
+    expect(res.body.ungroupedUserIds).not.toContain('u-3');
+    expect(res.body.groups).toHaveLength(1);
   });
 });
 

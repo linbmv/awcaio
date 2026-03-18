@@ -49,6 +49,24 @@
       />
     </div>
 
+    <!-- 未分组用户（无 WhatsApp 的代报用户） -->
+    <div v-if="canManageUsers && ungroupedUsers.length > 0" class="ungrouped-section">
+      <div class="ungrouped-label">未分组用户（请指定群组）</div>
+      <div class="ungrouped-list">
+        <div v-for="user in ungroupedUsers" :key="user.id" class="ungrouped-item">
+          <span class="ungrouped-name">{{ user.name }}</span>
+          <select class="ungrouped-select" @change="assignUserGroup(user, $event)">
+            <option value="">指定群组...</option>
+            <option
+              v-for="tab in groupTabs"
+              :key="tab.groupId"
+              :value="tab.groupId"
+            >{{ tab.groupName || tab.groupId }}</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
     <!-- 管理和统计信息区域 -->
     <div class="admin-stats-section">
       <div class="stats-header">
@@ -228,6 +246,25 @@ const sortedUsers = computed(() => {
     return a.name.localeCompare(b.name)
   })
 })
+
+// 未分组用户（无 WhatsApp 的代报用户）
+const ungroupedUsers = computed(() => {
+  const ids = new Set(userStore.ungroupedUserIds.map(String))
+  return users.value.filter(u => ids.has(String(u.id)))
+})
+
+// 为未分组用户指定群组
+async function assignUserGroup(user, event) {
+  const groupId = event.target.value
+  if (!groupId) return
+  try {
+    await userStore.updateUser(user.id, { primaryGroupId: groupId })
+  } catch (error) {
+    console.error('指定群组失败:', error)
+    alert('指定群组失败')
+    event.target.value = ''
+  }
+}
 
 // 用户状态变更处理
 async function handleUserStateChange(user) {

@@ -9,6 +9,7 @@ export const useUserStore = defineStore('user', () => {
   const userGroupMap = ref({})
   const groupColors = ref({})
   const activeGroupId = ref('')
+  const ungroupedUserIds = ref([])
   const authStore = useAuthStore()
 
   const ensureAdmin = () => {
@@ -51,6 +52,7 @@ export const useUserStore = defineStore('user', () => {
         userGroupMap.value = {}
         groupColors.value = {}
         activeGroupId.value = ''
+        ungroupedUserIds.value = []
         return
       }
 
@@ -71,6 +73,8 @@ export const useUserStore = defineStore('user', () => {
         Object.entries(data.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId || '').trim()))
       )
 
+      ungroupedUserIds.value = data.ungroupedUserIds || []
+
       if (!groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
         activeGroupId.value = groupTabs.value[0]?.groupId || ''
       }
@@ -79,6 +83,7 @@ export const useUserStore = defineStore('user', () => {
       groupTabs.value = []
       userGroupMap.value = {}
       groupColors.value = {}
+      ungroupedUserIds.value = []
     }
   }
 
@@ -182,6 +187,7 @@ export const useUserStore = defineStore('user', () => {
     userGroupMap,
     groupColors,
     activeGroupId,
+    ungroupedUserIds,
     fetchUsers,
     fetchGroupTabs,
     setActiveGroup,

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { resolvePreferredGroupMemberSnapshot } from '../services/whatsapp/group-members.js';
 import { normalizeJid } from '../../api/_lib/user-mapping.js';
+import { registry } from '../service-registry.js';
 
 export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService } = {}) {
     const { whatsappMessagesSent, getMetrics } = metrics;
@@ -38,6 +39,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
             // 群组 → 所属 userId 集合
             const groupUserIds = new Map();
             const userGroupMap = {};
+            const ungroupedUserIds = [];
 
             for (const user of users) {
                 // primaryGroupId 优先：管理员指定的统计群组
@@ -50,7 +52,11 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
 
                 // 回退：通过 JID 匹配群组成员快照
                 const contactJid = user.whatsapp_contact_id;
-                if (!contactJid) continue;
+                if (!contactJid) {
+                    // 无 WhatsApp 的代报用户，记入未分组列表
+                    ungroupedUserIds.push(user.id);
+                    continue;
+                }
 
                 const groups = jidGroups.get(contactJid) || [];
                 if (groups.length === 0) continue;
@@ -71,7 +77,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
                 Object.entries(config?.groupColors || {}).filter(([groupId]) => monitoredSet.has(String(groupId).trim()))
             );
 
-            res.json({ groups, userGroupMap, groupColors });
+            res.json({ groups, userGroupMap, groupColors, ungroupedUserIds });
         } catch {
             res.status(500).json({ error: '获取群组标签失败' });
         }
@@ -229,14 +235,14 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
     });
 
     router.get('/debug/status', requireAdminAuth, (req, res) => {
-        const debugScheduler = global.debugScheduler;
+        const debugScheduler = registry.get('debugScheduler');
         if (!debugScheduler) return res.status(503).json({ error: '调试器服务未启动' });
         const next = debugScheduler.getNextSchedule();
         res.json({ enabled: debugScheduler.debugEnabled, currentSchedule: debugScheduler.currentSchedule, nextSchedule: next });
     });
 
     router.post('/debug/toggle', requireAdminAuth, (req, res) => {
-        const debugScheduler = global.debugScheduler;
+        const debugScheduler = registry.get('debugScheduler');
         if (!debugScheduler) return res.status(503).json({ error: '调试器服务未启动' });
         const { enabled } = req.body;
         if (enabled) {
@@ -252,7 +258,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
             const config = await db.getAutoCheckinConfig();
             config.enabled = true;
             await db.saveAutoCheckinConfig(config);
-            const service = global.autoCheckinService;
+            const service = registry.get('autoCheckinService');
             if (service) await service.start();
             res.json({ success: true, message: '自动打卡已启用' });
         } catch (error) {
@@ -265,7 +271,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
             const config = await db.getAutoCheckinConfig();
             config.enabled = false;
             await db.saveAutoCheckinConfig(config);
-            global.autoCheckinService?.stop?.();
+            registry.get('autoCheckinService')?.stop?.();
             res.json({ success: true, message: '自动打卡已禁用' });
         } catch (error) {
             res.status(500).json({ success: false, error: error.message });
@@ -274,7 +280,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
 
     router.post('/scheduler/start', requireAdminAuth, async (req, res) => {
         try {
-            const scheduler = global.messageScheduler;
+            const scheduler = registry.get('messageScheduler');
             if (!scheduler) return res.status(500).json({ success: false, error: '调度器未初始化' });
             try { scheduler.stop(); } catch {}
             await scheduler.start();
@@ -286,7 +292,7 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
 
     router.post('/scheduler/stop', requireAdminAuth, async (req, res) => {
         try {
-            const scheduler = global.messageScheduler;
+            const scheduler = registry.get('messageScheduler');
             if (!scheduler) return res.json({ success: true, message: '调度器未初始化' });
             scheduler.stop();
             res.json({ success: true, message: '调度器已停止' });

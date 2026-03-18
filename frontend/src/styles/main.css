@@ -148,6 +148,51 @@ h1 {
     justify-content: flex-start;
 }
 
+/* 未分组用户（无 WhatsApp 的代报用户） */
+.ungrouped-section {
+    margin: 0 15px 12px;
+    padding: 10px 12px;
+    background: #fff3e0;
+    border: 1px solid #ffe0b2;
+    border-radius: 8px;
+}
+
+.ungrouped-label {
+    margin-bottom: 8px;
+    color: #e65100;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.ungrouped-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ungrouped-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: #ffffff;
+    border: 1px solid #ffe0b2;
+}
+
+.ungrouped-name {
+    font-size: 14px;
+    color: #333;
+}
+
+.ungrouped-select {
+    font-size: 12px;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+    padding: 2px 4px;
+    background: #fff;
+}
+
 .user-card {
     position: relative;
     flex: 0 0 100px;       /* 固定宽度，不伸缩 */
