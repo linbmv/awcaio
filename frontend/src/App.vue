@@ -31,7 +31,14 @@
             ? { borderColor: userStore.groupColors[tab.groupId], color: userStore.groupColors[tab.groupId] }
             : {}"
         @click="userStore.setActiveGroup(tab.groupId)"
-      >{{ tab.groupName || tab.groupId }}(<span class="tab-unread">{{ groupTabCounts(tab).unread }}</span>/<span class="tab-read">{{ groupTabCounts(tab).read }}</span>/{{ groupTabCounts(tab).total }})</button>
+      >
+        <template v-if="tab.groupId === UNGROUPED_TAB_ID">
+          {{ tab.groupName || tab.groupId }}({{ tab.userIds?.length || 0 }})
+        </template>
+        <template v-else>
+          {{ tab.groupName || tab.groupId }}(<span class="tab-unread">{{ groupTabCounts(tab).unread }}</span>/<span class="tab-read">{{ groupTabCounts(tab).read }}</span>/{{ groupTabCounts(tab).total }})
+        </template>
+      </button>
     </div>
 
     <!-- 添加用户按钮 -->
@@ -58,7 +65,7 @@
           <select class="ungrouped-select" @change="assignUserGroup(user, $event)">
             <option value="">指定群组...</option>
             <option
-              v-for="tab in groupTabs"
+              v-for="tab in availableGroupTabsForAssign"
               :key="tab.groupId"
               :value="tab.groupId"
             >{{ tab.groupName || tab.groupId }}</option>
@@ -116,7 +123,7 @@
     <!-- 统计面板 -->
     <StatisticsPanel
       :users="users"
-      :active-group-id="activeGroupId"
+      :active-group-id="effectiveActiveGroupId"
       @update-statistics="liveStatistics = $event"
       @update-send-text="sendableStatistics = $event"
     />
@@ -196,8 +203,46 @@ const handleLogin = async (inputPassword) => {
 
 // 用户列表
 const users = computed(() => userStore.users)
-const groupTabs = computed(() => userStore.groupTabs)
+
+const UNGROUPED_TAB_ID = '__ungrouped__'
+
+const groupTabs = computed(() => {
+  const baseTabs = userStore.groupTabs
+  const ungroupedCount = Array.isArray(userStore.ungroupedUserIds) ? userStore.ungroupedUserIds.length : 0
+  if (ungroupedCount <= 0) return baseTabs
+
+  return [
+    ...baseTabs,
+    {
+      groupId: UNGROUPED_TAB_ID,
+      groupName: `未分组`,
+      userIds: userStore.ungroupedUserIds
+    }
+  ]
+})
+
 const activeGroupId = computed(() => userStore.activeGroupId)
+
+const availableGroupTabsForAssign = computed(() => {
+  return groupTabs.value.filter(tab => tab.groupId !== UNGROUPED_TAB_ID)
+})
+
+const effectiveActiveGroupId = computed(() => {
+  return activeGroupId.value === UNGROUPED_TAB_ID ? '' : activeGroupId.value
+})
+
+watch(
+  () => ({
+    active: activeGroupId.value,
+    ungroupedCount: ungroupedUsers.value.length,
+    firstGroupId: userStore.groupTabs[0]?.groupId || ''
+  }),
+  ({ active, ungroupedCount, firstGroupId }) => {
+    if (active === UNGROUPED_TAB_ID && ungroupedCount === 0) {
+      userStore.setActiveGroup(firstGroupId)
+    }
+  }
+)
 
 // 计算群组标签的已读/未读计数
 function groupTabCounts(tab) {
@@ -219,7 +264,7 @@ function resolveUserGroupColor(userId) {
   const colors = userStore.groupColors
   if (!colors || Object.keys(colors).length === 0) return ''
   // 选中具体群组时优先使用当前群组颜色
-  if (activeGroupId.value && colors[activeGroupId.value]) {
+  if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID && colors[activeGroupId.value]) {
     return colors[activeGroupId.value]
   }
   // 无明确选中群组时回退到用户所属的第一个运营群组颜色
@@ -231,6 +276,11 @@ function resolveUserGroupColor(userId) {
 // 按当前群组过滤用户
 const filteredUsers = computed(() => {
   if (!activeGroupId.value) return users.value
+
+  if (activeGroupId.value === UNGROUPED_TAB_ID) {
+    return ungroupedUsers.value
+  }
+
   const map = userStore.userGroupMap
   return users.value.filter(u => {
     const groups = map[u.id]
@@ -419,8 +469,8 @@ async function addUsers(names) {
 }
 
 async function resolveUpdateGroupId() {
-  // 优先使用当前选中的群组
-  if (activeGroupId.value) {
+  // 优先使用当前选中的群组（排除“未分组”虚拟标签）
+  if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID) {
     return activeGroupId.value
   }
 
@@ -467,8 +517,8 @@ async function runUpdateWorkflow() {
 
     // 按当前群组获取统计
     let payload
-    if (activeGroupId.value) {
-      const response = await apiService.getStatisticsPreview(activeGroupId.value)
+    if (effectiveActiveGroupId.value) {
+      const response = await apiService.getStatisticsPreview(effectiveActiveGroupId.value)
       payload = response?.data || {}
     } else {
       const response = await apiService.getStatistics()
@@ -493,9 +543,10 @@ async function sendStatistics() {
     showError('当前账号无权限发送统计')
     return
   }
-  // 发送到 WhatsApp 时使用 JID 提及格式的文本
-  const stats = sendableStatistics.value || liveStatistics.value
-  if (!stats.trim()) {
+
+  // 剪贴板优先使用展示文案（@姓名），便于人工复核与手动发送
+  const clipboardStats = liveStatistics.value || sendableStatistics.value
+  if (!clipboardStats.trim()) {
     showError('没有需要发送的统计信息')
     return
   }
@@ -503,11 +554,11 @@ async function sendStatistics() {
   try {
     // 复制到剪贴板
     if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(stats)
+      await navigator.clipboard.writeText(clipboardStats)
       showSuccess('统计信息已复制到剪贴板')
     } else {
       const textArea = document.createElement('textarea')
-      textArea.value = stats
+      textArea.value = clipboardStats
       textArea.style.position = 'fixed'
       textArea.style.opacity = '0'
       document.body.appendChild(textArea)
@@ -518,13 +569,11 @@ async function sendStatistics() {
       showSuccess('统计信息已复制到剪贴板')
     }
 
-    // 尝试发送到后端通知服务
+    // 发送时不传 customStats，改为后端实时生成（generateAndSendStatistic）
+    // 这样会走后端 mention 解析与 LID -> @s.whatsapp.net 转换
     try {
-      // 根据环境变量配置选择通知渠道
-      // 优先级: WhatsApp -> Bark -> Webhook -> all
       const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys';
-
-      await apiService.sendStatisticsToChannel(stats, channel, activeGroupId.value || undefined);
+      await apiService.sendStatisticsToChannel('', channel, effectiveActiveGroupId.value || undefined);
       showSuccess(`统计信息已发送到 ${channel}`);
     } catch (sendError) {
       console.error('发送统计失败:', sendError);
