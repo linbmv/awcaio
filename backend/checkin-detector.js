@@ -4,6 +4,7 @@ import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
 import { resolveOperationalDate } from './domain/checkin/recompute-service.js';
 import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
+import { normalizeTimestamp } from './utils/normalize-timestamp.js';
 
 // 中文数字映射
 const CN_NUM_MAP = {
@@ -42,21 +43,6 @@ function chineseToNumber(input) {
   }
 
   return null;
-}
-
-/**
- * 时间戳标准化
- */
-function normalizeTimestamp(ts) {
-  if (ts === null || ts === undefined) return null;
-  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-  if (typeof ts === 'string') {
-    const num = Number(ts);
-    if (!Number.isNaN(num) && Number.isFinite(num)) return num;
-  }
-  const date = new Date(ts);
-  const ms = date.getTime();
-  return Number.isNaN(ms) ? null : ms;
 }
 
 /**

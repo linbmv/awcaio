@@ -1,4 +1,5 @@
 import logger from '../backend/observability/logger/enhanced.js';
+import { registry } from '../backend/service-registry.js';
 
 // 身份验证 - 同时接受 ADMIN_SECRET 和 APP_PASSWORD
 function isAdmin(req) {
@@ -26,11 +27,11 @@ export default async (req, res) => {
   }
 
   try {
-    if (!global.messageScheduler) {
+    if (!registry.get('messageScheduler')) {
       return res.status(500).json({ error: '调度器未初始化' });
     }
 
-    await global.messageScheduler.triggerJob(id);
+    await registry.get('messageScheduler').triggerJob(id);
 
     return res.json({ success: true, message: '消息已发送' });
   } catch (error) {

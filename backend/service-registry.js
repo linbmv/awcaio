@@ -4,7 +4,24 @@
 const services = new Map();
 
 export const registry = {
-  set(name, instance) { services.set(name, instance); },
-  get(name) { return services.get(name); },
-  has(name) { return services.has(name); },
+  set(name, instance) {
+    services.set(name, instance);
+  },
+  get(name) {
+    return services.get(name);
+  },
+  has(name) {
+    return services.has(name);
+  },
+  delete(name) {
+    return services.delete(name);
+  },
+  clear() {
+    services.clear();
+  },
 };
+
+// 测试辅助：仅用于测试隔离，避免跨用例状态污染
+export function __resetRegistryForTests() {
+  services.clear();
+}

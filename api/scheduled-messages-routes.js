@@ -5,6 +5,7 @@ import { requireAdminAuth, requireAssistantAuth } from '../backend/middleware/au
 import { readJSON, writeJSON } from '../backend/data-store.js';
 import logger from '../backend/observability/logger/enhanced.js';
 import { isInConnectionWindow, nextWindowInfo } from '../backend/services/whatsapp/connection-windows.js';
+import { registry } from '../backend/service-registry.js';
 
 const router = express.Router();
 const DEFAULT_BROADCAST_GROUP_KEY = 'daily';
@@ -91,8 +92,8 @@ function validateBroadcastGroupExists(config, groupKey) {
 }
 
 async function reloadSchedulerIfNeeded() {
-  if (global.messageScheduler) {
-    await global.messageScheduler.reload();
+  if (registry.get('messageScheduler')) {
+    await registry.get('messageScheduler').reload();
   }
 }
 
@@ -234,9 +235,9 @@ router.post('/', requireAdminAuth, async (req, res) => {
         return res.status(400).json({ error: '缺少任务ID' });
       }
 
-      if (global.messageScheduler) {
+      if (registry.get('messageScheduler')) {
         try {
-          await global.messageScheduler.triggerJob(id);
+          await registry.get('messageScheduler').triggerJob(id);
           return res.json({ success: true, message: '任务已触发' });
         } catch (error) {
           return res.status(500).json({ error: error.message });

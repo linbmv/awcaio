@@ -1,4 +1,5 @@
 import { applyCheckinEvent } from './state-reducer.js';
+import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai',
@@ -22,18 +23,6 @@ function normalizeResetHour(config = {}) {
   const value = Number(config?.resetHour);
   if (Number.isInteger(value) && value >= 0 && value <= 23) return value;
   return 4;
-}
-
-function normalizeTimestamp(input) {
-  if (input === null || input === undefined || input === '') return null;
-  if (typeof input === 'number' && Number.isFinite(input)) return input;
-  if (typeof input === 'string') {
-    const direct = Number(input);
-    if (Number.isFinite(direct)) return direct;
-  }
-  const date = new Date(input);
-  const ms = date.getTime();
-  return Number.isFinite(ms) ? ms : null;
 }
 
 function shiftDate(dateStr, deltaDays) {

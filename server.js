@@ -8,6 +8,7 @@ import fs from 'fs';
 import { v4 as uuid } from 'uuid';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { validateEnvOrExit } from './config/env-validator.js';
+import { registry } from './backend/service-registry.js';
 import configDefault from './config/default.js';
 import { ingestManualCheckinEvent } from './backend/domain/checkin/event-service.js';
 import { buildStatistics } from './backend/domain/reporting/statistics-service.js';
@@ -74,8 +75,9 @@ async function gracefulShutdown(reason, exitCode = 0) {
     shuttingDown = true;
     console.log(`🛑 接收到 ${reason}，开始优雅关闭...`);
 
-    try { global.messageScheduler?.stop?.(); } catch (e) { console.error('停止定时消息调度失败:', e); }
-    try { global.autoCheckinService?.stop?.(); } catch (e) { console.error('停止自动打卡失败:', e); }
+    try { registry.get('messageScheduler')?.stop?.(); } catch (e) { console.error('停止定时消息调度失败:', e); }
+    try { registry.get('autoCheckinService')?.stop?.(); } catch (e) { console.error('停止自动打卡失败:', e); }
+    try { registry.get('debugScheduler')?.stop?.(); } catch (e) { console.error('停止调试器调度失败:', e); }
     try { stopBackupScheduler?.(); } catch (e) { console.error('停止备份调度失败:', e); }
     try { await disconnectWhatsApp(); } catch (e) { console.error('断开 WhatsApp 失败:', e); }
     try { stopLocalDbTasks?.(); } catch (e) { console.error('停止本地定时任务失败:', e); }
@@ -225,7 +227,7 @@ async function initializeComponents() {
         const ReadingReportParser = await getReadingReportParserModule();
         const readingReportParser = new ReadingReportParser(dbModule);
         await readingReportParser.loadConfig();
-        global.readingReportParser = readingReportParser;
+        registry.set('readingReportParser', readingReportParser);
     });
 
     await runCritical('messageScheduler', async () => {
@@ -236,13 +238,13 @@ async function initializeComponents() {
         const configPath = path.join(process.cwd(), 'data', 'scheduled-messages.json');
         await messageScheduler.loadConfig(configPath);
         await messageScheduler.start();
-        global.messageScheduler = messageScheduler;
+        registry.set('messageScheduler', messageScheduler);
     });
 
     try {
         const service = await initWhatsAppService();
-        if (service && global.readingReportParser) {
-            service.readingReportParser = global.readingReportParser;
+        if (service && registry.get('readingReportParser')) {
+            service.readingReportParser = registry.get('readingReportParser');
         }
     } catch (error) {
         console.error('关联 readingReportParser 到 WhatsApp 失败:', error);
@@ -252,13 +254,13 @@ async function initializeComponents() {
         const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;
         const autoCheckinService = new AutoCheckinService(dbModule, initWhatsAppService);
         await autoCheckinService.start();
-        global.autoCheckinService = autoCheckinService;
+        registry.set('autoCheckinService', autoCheckinService);
     });
 
     try {
         const debugScheduler = await getDebugSchedulerModule();
         debugScheduler.start();
-        global.debugScheduler = debugScheduler;
+        registry.set('debugScheduler', debugScheduler);
     } catch (error) {
         console.error('调试器初始化失败:', error);
     }

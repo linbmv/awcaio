@@ -5,6 +5,7 @@ import { signTokens } from '../../../backend/auth/jwt.js';
 import { ingestManualCheckinEvent } from '../../../backend/domain/checkin/event-service.js';
 import { buildContentRouter } from '../../../backend/routes/content.js';
 import { buildWhatsAppOpsRouter } from '../../../backend/routes/whatsapp-ops.js';
+import { registry, __resetRegistryForTests } from '../../../backend/service-registry.js';
 
 const mockSendReadingPackages = jest.fn();
 const mockEnhancedConnect = jest.fn();
@@ -378,7 +379,7 @@ describe('checkin routes integrations', () => {
     delete process.env.WHATSAPP_GROUP_2;
     delete process.env.WHATSAPP_GROUP_3;
 
-    global.autoCheckinService = {
+    registry.set('autoCheckinService', {
       processGroupIncrementalMessages: jest.fn().mockResolvedValue({
         success: true,
         fetched: 2,
@@ -389,13 +390,14 @@ describe('checkin routes integrations', () => {
         businessDate: '2026-03-12',
         cursor: { lastMessageId: 'msg-2' },
       }),
-    };
+    });
 
     app = createApp(db);
   });
 
   afterEach(() => {
     activeDb = null;
+    __resetRegistryForTests();
   });
 
   it('toggle-lock 使用 recordId 并按当前时间回算', async () => {
@@ -502,7 +504,7 @@ describe('checkin routes integrations', () => {
       success: false,
       error: 'WhatsApp未连接',
     });
-    global.autoCheckinService = { processGroupIncrementalMessages };
+    registry.set('autoCheckinService', { processGroupIncrementalMessages });
     mockConnectionStatus.mockReturnValue({
       phase: 'qr_ready',
       connected: false,
@@ -542,7 +544,7 @@ describe('checkin routes integrations', () => {
       businessDate: '2026-03-11',
       cursor: { lastMessageId: 'msg-5' },
     });
-    global.autoCheckinService = { processGroupIncrementalMessages };
+    registry.set('autoCheckinService', { processGroupIncrementalMessages });
 
     const res = await request(app)
       .post('/api/whatsapp/auto-checkin/refresh-group')

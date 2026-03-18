@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import logger from '../backend/observability/logger/enhanced.js';
+import { registry } from '../backend/service-registry.js';
 import { DEFAULT_CHECKIN_KEYWORDS } from '../backend/domain/checkin/default-keywords.js';
 
 const configPath = path.join(process.cwd(), 'data', 'reading-report-config.json');
@@ -57,8 +58,8 @@ export default async (req, res) => {
       await saveConfig(newConfig);
 
       // 重新加载解析器配置
-      if (global.readingReportParser) {
-        await global.readingReportParser.loadConfig();
+      if (registry.get('readingReportParser')) {
+        await registry.get('readingReportParser').loadConfig();
       }
 
       return res.json({ success: true, config: newConfig });

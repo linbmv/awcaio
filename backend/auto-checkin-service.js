@@ -9,17 +9,7 @@ import { schedulerRegistry } from './scheduler/registry.js';
 const DEFAULT_BATCH_FETCH_LIMIT = parseInt(process.env.AUTO_CHECKIN_BATCH_FETCH_LIMIT ?? '200', 10);
 const AUTO_CHECKIN_LEASE_REASON = 'auto-checkin-batch';
 
-function normalizeTimestamp(ts) {
-  if (ts === null || ts === undefined) return null;
-  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
-  if (typeof ts === 'string') {
-    const direct = Number(ts);
-    if (Number.isFinite(direct)) return direct;
-  }
-  const date = new Date(ts);
-  const ms = date.getTime();
-  return Number.isFinite(ms) ? ms : null;
-}
+import { normalizeTimestamp } from './utils/normalize-timestamp.js';
 
 function compareMessages(a, b) {
   const leftTs = normalizeTimestamp(a?.timestamp) ?? 0;

@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { jest } from '@jest/globals';
+import { registry, __resetRegistryForTests } from '../../../backend/service-registry.js';
 
 const readJSONMock = jest.fn();
 const writeJSONMock = jest.fn();
@@ -67,12 +68,12 @@ function createBaseConfig() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  global.messageScheduler = { reload: reloadMock };
+  registry.set('messageScheduler', { reload: reloadMock });
   readJSONMock.mockResolvedValue(createBaseConfig());
 });
 
 afterEach(() => {
-  delete global.messageScheduler;
+  __resetRegistryForTests();
 });
 
 describe('scheduled-messages routes', () => {

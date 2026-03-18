@@ -14,6 +14,7 @@ import {
 } from './_lib/user-mapping.js';
 import { refreshConnectionActivity } from '../backend/services/whatsapp/connection-enhanced.js';
 import { resolvePreferredGroupMemberSnapshot } from '../backend/services/whatsapp/group-members.js';
+import { registry } from '../backend/service-registry.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -818,7 +819,7 @@ class EnhancedWhatsAppService {
     console.log(`[批量处理] 开始为群组 ${groupId} 进行增量补偿...`);
 
     try {
-      const autoCheckinService = global.autoCheckinService || new AutoCheckinService(db, () => this);
+      const autoCheckinService = registry.get('autoCheckinService') || new AutoCheckinService(db, () => this);
       const config = await db.getAutoCheckinConfig();
       const batchState = typeof db.getBatchProcessState === 'function'
         ? await db.getBatchProcessState()
@@ -1655,7 +1656,7 @@ class EnhancedWhatsAppService {
         return;
       }
 
-      const autoCheckinService = global.autoCheckinService;
+      const autoCheckinService = registry.get('autoCheckinService');
       if (!autoCheckinService?.processGroupIncrementalMessages) {
         console.log('⚠️ 重连补拉跳过：自动打卡服务未初始化');
         return;

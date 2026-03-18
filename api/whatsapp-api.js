@@ -20,6 +20,7 @@ import { validateBodyCollect, validators as v } from '../backend/middleware/vali
 
 // 导入日志
 import logger from '../backend/observability/logger/enhanced.js';
+import { registry } from '../backend/service-registry.js';
 
 // 创建路由器
 const router = express.Router();
@@ -953,7 +954,7 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
     await db.saveAutoCheckinConfig(normalized);
 
     try {
-      const service = global.autoCheckinService;
+      const service = registry.get('autoCheckinService');
       if (service) {
         if (normalized.enabled) await service.start();
         else service.stop?.();
@@ -977,7 +978,7 @@ router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) =>
     return res.status(400).json({ success: false, error: '缺少groupId参数' });
   }
 
-  const autoCheckinService = global.autoCheckinService;
+  const autoCheckinService = registry.get('autoCheckinService');
   if (!autoCheckinService?.processGroupIncrementalMessages) {
     return res.status(503).json({
       success: false,
