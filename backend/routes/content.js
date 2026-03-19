@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import path from 'path';
-import { requireAdminAuth } from '../middleware/auth.js';
+import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 
 function normalizeBookKey(bookKey = '') {
     return String(bookKey || '')
@@ -313,7 +313,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         }
     });
 
-    router.get('/daily-plan', requireAdminAuth, async (req, res) => {
+    router.get('/daily-plan', requireAssistantAuth, async (req, res) => {
         try {
             const { date: queryDate, type, bookKey: rawBookKey } = req.query;
             const date = queryDate || new Date().toISOString().split('T')[0];

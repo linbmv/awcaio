@@ -404,9 +404,9 @@ async function saveDevotionalCalendar(bookKey, items = [], options = {}) {
 }
 
 async function getBibleReadingPlan(date) {
-  const staticDataPath = path.join(__dirname, '../static-data/reading-plans.json');
-  const localDataPath = path.join(__dirname, '../data/reading-plans.json');
-  const pathsToTry = [staticDataPath, localDataPath];
+  const runtimeDataPath = path.join(DATA_DIR, 'reading-plans.json');
+  const staticDataPath = path.join(__dirname, '../../static-data/reading-plans.json');
+  const pathsToTry = [runtimeDataPath, staticDataPath];
 
   const dateFormats = [date];
   const dateMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
