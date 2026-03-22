@@ -88,20 +88,22 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     return { success: true, saved: true, userUpdated: false };
   }
 
-  const latestUser = await db.getUserById(event.user.id);
-  if (!latestUser) {
+  // 在锁内读取最新用户状态再计算更新，避免与每日重置并发时覆盖对方的更新
+  const updatedUser = typeof db.modifyUser === 'function'
+    ? await db.modifyUser(event.user.id, (freshUser) => applyCheckinEvent(freshUser, event, config))
+    : null;
+
+  if (!updatedUser) {
     return { success: true, saved: true, userUpdated: false };
   }
 
-  const updates = applyCheckinEvent(latestUser, event, config);
-  await db.updateUser(event.user.id, updates);
   await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord });
 
   return {
     success: true,
     saved: true,
     userUpdated: true,
-    updates
+    updates: updatedUser
   };
 }
 
@@ -147,15 +149,21 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     savedRecord.id = saveResult.checkinId;
   }
 
-  const updates = applyCheckinEvent(user, event, config);
-  await db.updateUser(user.id, updates);
+  const updatedUser = typeof db.modifyUser === 'function'
+    ? await db.modifyUser(user.id, (freshUser) => applyCheckinEvent(freshUser, event, config))
+    : null;
+
+  if (!updatedUser) {
+    return { success: true, saved: true, userUpdated: false };
+  }
+
   await syncReadingStatusFiles({ db, userId: user.id, savedRecord });
 
   return {
     success: true,
     saved: true,
     userUpdated: true,
-    updates
+    updates: updatedUser
   };
 }
 

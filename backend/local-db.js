@@ -12,6 +12,7 @@ import * as groupRepo from './repositories/group-repository.js';
 const db = {
   // ===== 用户管理 =====
   getUsers: usersRepo.getUsers,
+  modifyUser: usersRepo.modifyUser,
   addUser: usersRepo.addUser,
   updateUser: usersRepo.updateUser,
   deleteUser: usersRepo.deleteUser,

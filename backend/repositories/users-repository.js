@@ -1,6 +1,7 @@
 // 用户数据仓库：用户 CRUD 与每日状态重置
+// 所有写操作通过 withDataLock 串行化，防止并发 read-modify-write 丢失更新
 import {
-  readData, writeData, normalizePhoneValue,
+  readData, writeData, normalizePhoneValue, phoneFromJid, withDataLock,
 } from './_shared.js';
 
 async function getUsers() {
@@ -8,35 +9,51 @@ async function getUsers() {
   return data.users || [];
 }
 
+// 原子变更：在锁内读取最新状态 → 调用 transformFn 计算更新 → 合并写入
+// transformFn(currentUser) 返回更新对象或 null（表示无需变更）
+async function modifyUser(userId, transformFn) {
+  return withDataLock(async () => {
+    const data = await readData();
+    const userIndex = data.users.findIndex(u => String(u.id) === String(userId));
+    if (userIndex === -1) return null;
+
+    const updates = transformFn(data.users[userIndex]);
+    if (!updates || Object.keys(updates).length === 0) return data.users[userIndex];
+
+    data.users[userIndex] = { ...data.users[userIndex], ...updates };
+    await writeData(data.users, data.config);
+    return data.users[userIndex];
+  });
+}
+
 async function addUser(userData) {
-  const data = await readData();
-  const newUser = {
-    id: Date.now(),
-    name: '',
-    isRead: false,
-    unreadDays: 1,
-    frozen: false,
-    createdAt: new Date().toISOString(),
-    ...userData
-  };
-  data.users.push(newUser);
-  await writeData(data.users, data.config);
-  return newUser;
+  return withDataLock(async () => {
+    const data = await readData();
+    const newUser = {
+      id: Date.now(),
+      name: '',
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+      createdAt: new Date().toISOString(),
+      ...userData
+    };
+    data.users.push(newUser);
+    await writeData(data.users, data.config);
+    return newUser;
+  });
 }
 
 async function updateUser(userId, updates) {
-  const data = await readData();
-  const userIndex = data.users.findIndex(u => String(u.id) === String(userId));
-  if (userIndex === -1) return null;
-  data.users[userIndex] = { ...data.users[userIndex], ...updates };
-  await writeData(data.users, data.config);
-  return data.users[userIndex];
+  return modifyUser(userId, () => updates);
 }
 
 async function deleteUser(userId) {
-  const data = await readData();
-  data.users = data.users.filter(u => String(u.id) !== String(userId));
-  await writeData(data.users, data.config);
+  return withDataLock(async () => {
+    const data = await readData();
+    data.users = data.users.filter(u => String(u.id) !== String(userId));
+    await writeData(data.users, data.config);
+  });
 }
 
 async function getUserById(userId) {
@@ -50,7 +67,7 @@ async function getUserByPhone(phone) {
   const normalizedPhone = normalizePhoneValue(phone);
   if (!normalizedPhone) return null;
   return users.find(u => {
-    const userPhone = normalizePhoneValue(u?.whatsapp_phone || u?.whatsapp_contact_id || '');
+    const userPhone = normalizePhoneValue(u?.whatsapp_phone || phoneFromJid(u?.whatsapp_contact_id) || '');
     return userPhone === normalizedPhone;
   }) || null;
 }
@@ -61,29 +78,34 @@ async function getConfig() {
 }
 
 async function updateLastResetTime() {
-  const data = await readData();
-  if (!data.config) data.config = {};
-  data.config.lastReset = new Date().toISOString();
-  await writeData(data.users, data.config);
+  return withDataLock(async () => {
+    const data = await readData();
+    if (!data.config) data.config = {};
+    data.config.lastReset = new Date().toISOString();
+    await writeData(data.users, data.config);
+  });
 }
 
 async function resetDailyStatus() {
-  const data = await readData();
-  data.users.forEach(user => {
-    if (!user.frozen) {
-      if (!user.isRead) {
-        user.unreadDays = (user.unreadDays || 0) + 1;
+  return withDataLock(async () => {
+    const data = await readData();
+    data.users.forEach(user => {
+      if (!user.frozen) {
+        if (!user.isRead) {
+          user.unreadDays = (user.unreadDays || 0) + 1;
+        }
+        user.isRead = false;
       }
-      user.isRead = false;
-    }
+    });
+    data.config.lastReset = new Date().toISOString();
+    await writeData(data.users, data.config);
+    return data;
   });
-  data.config.lastReset = new Date().toISOString();
-  await writeData(data.users, data.config);
-  return data;
 }
 
 export {
   getUsers,
+  modifyUser,
   addUser,
   updateUser,
   deleteUser,

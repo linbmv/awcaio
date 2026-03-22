@@ -6,6 +6,7 @@ import {
   DATA_DIR,
   CONTACTS_FILE,
   normalizePhoneValue,
+  phoneFromJid,
 } from './_shared.js';
 
 const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
@@ -196,7 +197,7 @@ async function createOrPromoteDevotionalUser(params, { getUserByWhatsappContactI
     throw new Error('缺少有效的 WhatsApp JID');
   }
 
-  const normalizedPhone = normalizePhoneValue(phone || normalizedJidVal.split('@')[0]) || null;
+  const normalizedPhone = normalizePhoneValue(phone || phoneFromJid(normalizedJidVal)) || null;
   const nowIso = new Date().toISOString();
   const existingByJid = await getUserByWhatsappContactIdFn(normalizedJidVal);
   const existingByPhone = !existingByJid && normalizedPhone ? await getUserByPhoneFn(normalizedPhone) : null;
@@ -252,7 +253,7 @@ async function markUserAsDevotional(userId, options, { getUserByIdFn, updateUser
   if (whatsappContactId) {
     updates.whatsapp_contact_id = normalizeJid(whatsappContactId) || whatsappContactId;
   }
-  const normalizedPhone = normalizePhoneValue(whatsappPhone || whatsappContactId);
+  const normalizedPhone = normalizePhoneValue(whatsappPhone || phoneFromJid(whatsappContactId));
   if (normalizedPhone) {
     updates.whatsapp_phone = normalizedPhone;
   }

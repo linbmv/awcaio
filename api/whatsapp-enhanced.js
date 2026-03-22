@@ -77,8 +77,6 @@ class EnhancedWhatsAppService {
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
     this._connecting = false; // 连接中标志
     this._connectionResolver = null; // connect() Promise resolver
-    this.autoCheckinDedupCache = new Map(); // 自动打卡去重缓存
-    this.autoCheckinDedupTTL = 6 * 60 * 60 * 1000; // 自动打卡去重TTL（6小时）
     this._incomingMessageQueue = Promise.resolve(); // 串行化 messages.upsert，避免并发导致的丢处理/竞态
     this._savePending = false; // 是否有待保存的数据
     this._lastSaveTime = 0; // 上次保存时间
@@ -774,40 +772,6 @@ class EnhancedWhatsAppService {
     await this.applyAutoCheckin(messageInfo, '实时');
   }
 
-  // 构建自动打卡去重缓存
-  buildAutoCheckinKey(messageInfo) {
-    if (messageInfo.id) {
-      return `${messageInfo.chatId || 'unknown'}:${messageInfo.id}`;
-    }
-    const sender = messageInfo.from?.id || 'unknown';
-    const snippet = (messageInfo.message || '').slice(0, 32);
-    return `${messageInfo.chatId || 'unknown'}:${sender}:${snippet}`;
-  }
-
-  // 判断是否命中去重缓存
-  isDuplicateAutoCheckin(key, timestamp) {
-    const now = Date.now();
-    this.purgeExpiredAutoCheckins(now);
-    const cached = this.autoCheckinDedupCache.get(key);
-    return Boolean(cached && now - cached < this.autoCheckinDedupTTL);
-  }
-
-  // 记录最新的自动打卡
-  markAutoCheckinProcessed(key, timestamp) {
-    const now = Date.now();
-    this.purgeExpiredAutoCheckins(now);
-    this.autoCheckinDedupCache.set(key, now);
-  }
-
-  // 清理过期的去重记录
-  purgeExpiredAutoCheckins(now = Date.now()) {
-    for (const [cacheKey, cacheTime] of this.autoCheckinDedupCache.entries()) {
-      if (now - cacheTime > this.autoCheckinDedupTTL) {
-        this.autoCheckinDedupCache.delete(cacheKey);
-      }
-    }
-  }
-
   // 检查是否为统计触发消息
   isStatisticTrigger(message) {
     const triggers = ['@统计', '@读经', '@admin', '@管理', '@状态'];
@@ -897,12 +861,11 @@ class EnhancedWhatsAppService {
     };
   }
 
-  // 验证并清理打卡记录
+  // 去重清理打卡记录（仅去重，不做撤回判定）
   async validateAndCleanupCheckins(groupId) {
     try {
-      console.log(`🔍 开始验证和清理打卡记录 (群组: ${groupId})`);
+      console.log(`🔍 开始去重清理打卡记录 (群组: ${groupId})`);
 
-      // 1. 获取最近2天的打卡记录
       const recentCheckins = await db.getRecentCheckins(2);
       console.log(`📊 找到最近2天的打卡记录: ${recentCheckins.length} 条`);
 
@@ -910,29 +873,7 @@ class EnhancedWhatsAppService {
         return { validated: 0, deleted: 0, deduplicated: 0 };
       }
 
-      // 2. 验证消息是否仍存在
-      let deletedCount = 0;
-      for (const checkin of recentCheckins) {
-        // 跳过审核记录（source='audit-fix'）
-        if (checkin.source === 'audit-fix') {
-          continue;
-        }
-
-        if (!checkin.messageId) {
-          continue; // 跳过没有 messageId 的记录（可能是手动打卡）
-        }
-
-        // 检查消息是否在 messageHistory 中
-        const messageExists = this.messageHistory.some(msg => msg.id === checkin.messageId);
-
-        if (!messageExists) {
-          console.log(`🚫 消息已撤回/删除，删除打卡记录 用户 ${checkin.userName}, 日期 ${checkin.date}, messageId: ${checkin.messageId}`);
-          await db.deleteCheckinRecord(checkin.id);
-          deletedCount++;
-        }
-      }
-
-      // 3. 去重：同一用户同一天只保留最早的记录
+      // 去重：同一用户同一天只保留最早的记录
       const userDateMap = new Map();
       for (const checkin of recentCheckins) {
         const key = `${checkin.userId}-${checkin.date}`;
@@ -943,21 +884,21 @@ class EnhancedWhatsAppService {
       }
 
       let deduplicatedCount = 0;
-      for (const [key, records] of userDateMap.entries()) {
+      for (const [, records] of userDateMap.entries()) {
         if (records.length > 1) {
-          const [userId, date] = key.split('-');
-          const result = await db.deduplicateCheckins(parseInt(userId), date);
+          const ref = records[0];
+          const result = await db.deduplicateCheckins(ref.userId, ref.date);
           if (result.success) {
             deduplicatedCount += result.deletedCount;
           }
         }
       }
 
-      console.log(`✅ 验证和清理完成 删除 ${deletedCount} 条撤回消息的记录, 去重 ${deduplicatedCount} 条重复记录`);
+      console.log(`✅ 去重清理完成, 去重 ${deduplicatedCount} 条重复记录`);
 
       return {
         validated: recentCheckins.length,
-        deleted: deletedCount,
+        deleted: 0,
         deduplicated: deduplicatedCount
       };
     } catch (error) {
@@ -1310,7 +1251,7 @@ class EnhancedWhatsAppService {
         displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
         notify: participant.notify || null,
         pushName: participant.pushName || participant.pushname || null,
-        phone: this.resolvePhoneFromLid(participant.id) || participant.id?.split('@')[0] || null,
+        phone: this.resolvePhoneFromLid(participant.id) || (!isLidFormat(participant.id) ? participant.id?.split('@')[0] : null) || null,
         isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
         isSuperAdmin: participant.admin === 'superadmin',
         lastSeenAt: new Date().toISOString(),
@@ -1368,7 +1309,7 @@ class EnhancedWhatsAppService {
           displayName: participant.name || participant.notify || participant.pushName || participant.id?.split('@')[0],
           notify: participant.notify || null,
           pushName: participant.pushName || participant.pushname || null,
-          phone: this.resolvePhoneFromLid(participant.id) || participant.id?.split('@')[0] || null,
+          phone: this.resolvePhoneFromLid(participant.id) || (!isLidFormat(participant.id) ? participant.id?.split('@')[0] : null) || null,
           isAdmin: participant.admin === 'admin' || participant.admin === 'superadmin',
           isSuperAdmin: participant.admin === 'superadmin',
           lastSeenAt: new Date().toISOString(),

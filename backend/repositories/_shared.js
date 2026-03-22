@@ -25,6 +25,28 @@ if (!fsSync.existsSync(DATA_DIR)) {
   fsSync.mkdirSync(DATA_DIR, { recursive: true });
 }
 
+// local-data.json 读-改-写 互斥锁
+// 所有对 local-data.json 的修改操作必须通过此锁串行化，
+// 避免并发 read-modify-write 导致后写覆盖先写的更新丢失
+let _dataLock = Promise.resolve();
+
+function withDataLock(fn) {
+  let releaseLock;
+  const acquired = new Promise(r => { releaseLock = r; });
+
+  const prevLock = _dataLock;
+  _dataLock = acquired;
+
+  return (async () => {
+    await prevLock;
+    try {
+      return await fn();
+    } finally {
+      releaseLock();
+    }
+  })();
+}
+
 // 读写核心数据文件
 async function readData() {
   try {
@@ -76,6 +98,20 @@ function normalizePhoneValue(value) {
   return cleaned.replace(/\D/g, '');
 }
 
+// 从 JID 安全提取手机号，仅支持 @s.whatsapp.net / @c.us；@lid 等非电话 JID 返回 null
+function phoneFromJid(jid) {
+  if (!jid) return null;
+  const str = String(jid).trim();
+  if (!str.includes('@')) return null;
+  const [local, domain] = str.split('@');
+  if (domain === 's.whatsapp.net' || domain === 'c.us') {
+    const base = (local || '').split(':')[0];
+    const digits = base.replace(/\D/g, '');
+    return digits || null;
+  }
+  return null;
+}
+
 // 数组数据提取
 function extractArrayData(raw) {
   if (Array.isArray(raw)) {
@@ -117,11 +153,13 @@ export {
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
   WEEKDAY_NAMES_ZH,
+  withDataLock,
   readData,
   writeData,
   readCheckinRecords,
   writeCheckinRecords,
   normalizePhoneValue,
+  phoneFromJid,
   extractArrayData,
   buildDateFormats,
 };

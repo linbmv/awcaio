@@ -14,24 +14,28 @@ export async function runCronJob() {
 
         let processedUsers = 0;
         for (const user of users) {
-            if (!user.frozen) {
-                if (!user.isRead) {
-                    user.unreadDays++;
-                    if (user.unreadDays >= maxUnreadDays) {
-                        user.frozen = true;
-                        user.unreadDays = maxUnreadDays;
-                    }
-                } else {
-                    user.isRead = false;
-                    user.unreadDays = 1;
+            if (user.frozen) continue;
+
+            // 使用 modifyUser 原子操作：锁内读取最新状态再计算，
+            // 避免与实时打卡并发时覆盖对方的更新
+            await dbModule.modifyUser(user.id, (freshUser) => {
+                if (freshUser.frozen) return null;
+
+                if (!freshUser.isRead) {
+                    const unreadDays = (freshUser.unreadDays || 0) + 1;
+                    return {
+                        isRead: false,
+                        unreadDays: Math.min(unreadDays, maxUnreadDays),
+                        frozen: unreadDays >= maxUnreadDays,
+                    };
                 }
-                await dbModule.updateUser(user.id, {
-                    isRead: user.isRead,
-                    unreadDays: user.unreadDays,
-                    frozen: user.frozen
-                });
-                processedUsers++;
-            }
+
+                return {
+                    isRead: false,
+                    unreadDays: 1,
+                };
+            });
+            processedUsers++;
         }
 
         try {
