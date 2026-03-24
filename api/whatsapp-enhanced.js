@@ -758,6 +758,24 @@ class EnhancedWhatsAppService {
             }
           }
         }
+        // 自动补充 whatsapp_lid：如果用户通过 @lid 格式发送消息且数据库中尚未存 LID
+        if (result.user && senderId.includes('@lid') && !result.user.whatsapp_lid) {
+          try {
+            await db.updateUser(result.user.id, { whatsapp_lid: senderId });
+            console.log(`🔗 自动补充用户 ${result.user.name} 的 LID: ${senderId}`);
+          } catch (e) {
+            console.warn('自动补充 LID 失败:', e.message);
+          }
+        }
+        // 自动补充 whatsapp_contact_id：如果用户通过手机号 JID 发送消息且数据库中尚未存
+        if (result.user && senderId.includes('@s.whatsapp.net') && !result.user.whatsapp_contact_id) {
+          try {
+            await db.updateUser(result.user.id, { whatsapp_contact_id: senderId });
+            console.log(`📲 自动补充用户 ${result.user.name} 的手机号 JID: ${senderId}`);
+          } catch (e) {
+            console.warn('自动补充手机号 JID 失败:', e.message);
+          }
+        }
       } else {
         console.log(`ℹ️[自动打卡分析 - ${source}] [${logTime}] chat=${chatId} messageId=${messageId} sender=${senderId} reason=${result.reason || 'unknown'}`);
       }

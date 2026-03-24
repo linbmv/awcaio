@@ -483,6 +483,12 @@ function updateUserMapWithUser(userMap, user) {
     userMap.set(user.whatsapp_contact_id, user);
   }
 
+  if (user.whatsapp_lid) {
+    const normalizedLid = normalizeJid(user.whatsapp_lid) || user.whatsapp_lid;
+    userMap.set(normalizedLid, user);
+    userMap.set(user.whatsapp_lid, user);
+  }
+
   const normalizedPhone = String(user.whatsapp_phone || user.phone || '').replace(/\D/g, '');
   if (normalizedPhone) {
     userMap.set(`${normalizedPhone}@s.whatsapp.net`, user);

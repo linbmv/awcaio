@@ -186,7 +186,9 @@ async function getUserByWhatsappContactId(jid, getUsersFn) {
   const users = await getUsersFn();
   return users.find(user => {
     const currentJid = normalizeJid(user?.whatsapp_contact_id) || user?.whatsapp_contact_id;
-    return currentJid === normalizedJidVal;
+    if (currentJid === normalizedJidVal) return true;
+    const currentLid = normalizeJid(user?.whatsapp_lid) || user?.whatsapp_lid;
+    return currentLid === normalizedJidVal;
   }) || null;
 }
 
@@ -197,15 +199,22 @@ async function createOrPromoteDevotionalUser(params, { getUserByWhatsappContactI
     throw new Error('缺少有效的 WhatsApp JID');
   }
 
-  const normalizedPhone = normalizePhoneValue(phone || phoneFromJid(normalizedJidVal)) || null;
+  const isLid = normalizedJidVal.endsWith('@lid');
+  const normalizedPhone = normalizePhoneValue(phone || (!isLid ? phoneFromJid(normalizedJidVal) : null)) || null;
   const nowIso = new Date().toISOString();
   const existingByJid = await getUserByWhatsappContactIdFn(normalizedJidVal);
   const existingByPhone = !existingByJid && normalizedPhone ? await getUserByPhoneFn(normalizedPhone) : null;
   const targetUser = existingByJid || existingByPhone;
 
+  // 推算手机号 JID（如果对方传来 LID，尝试从已有用户记录或 phone 推算）
+  const phoneJid = normalizedPhone ? `${normalizedPhone}@s.whatsapp.net` : null;
+  const lidJid = isLid ? normalizedJidVal : (targetUser?.whatsapp_lid || null);
+  const contactJid = !isLid ? normalizedJidVal : (phoneJid || targetUser?.whatsapp_contact_id || null);
+
   if (targetUser) {
     const updates = {
-      whatsapp_contact_id: normalizedJidVal,
+      ...(lidJid ? { whatsapp_lid: lidJid } : {}),
+      ...(contactJid ? { whatsapp_contact_id: contactJid } : {}),
       ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
       isDevotionalUser: true,
       devotionalSource: targetUser.devotionalSource || source,
@@ -225,7 +234,8 @@ async function createOrPromoteDevotionalUser(params, { getUserByWhatsappContactI
     unreadDays: 1,
     frozen: false,
     createdAt: nowIso,
-    whatsapp_contact_id: normalizedJidVal,
+    ...(lidJid ? { whatsapp_lid: lidJid } : {}),
+    ...(contactJid ? { whatsapp_contact_id: contactJid } : {}),
     ...(normalizedPhone ? { whatsapp_phone: normalizedPhone } : {}),
     ...(primaryGroupId ? { primaryGroupId } : {}),
     isDevotionalUser: true,
@@ -251,11 +261,20 @@ async function markUserAsDevotional(userId, options, { getUserByIdFn, updateUser
   };
 
   if (whatsappContactId) {
-    updates.whatsapp_contact_id = normalizeJid(whatsappContactId) || whatsappContactId;
+    const normalizedContactJid = normalizeJid(whatsappContactId) || whatsappContactId;
+    const isLidJid = normalizedContactJid.endsWith('@lid');
+    if (isLidJid) {
+      updates.whatsapp_lid = normalizedContactJid;
+    } else {
+      updates.whatsapp_contact_id = normalizedContactJid;
+    }
   }
-  const normalizedPhone = normalizePhoneValue(whatsappPhone || phoneFromJid(whatsappContactId));
+  const normalizedPhone = normalizePhoneValue(whatsappPhone || (!((normalizeJid(whatsappContactId) || whatsappContactId || '').endsWith('@lid')) ? phoneFromJid(whatsappContactId) : null));
   if (normalizedPhone) {
     updates.whatsapp_phone = normalizedPhone;
+    if (!updates.whatsapp_contact_id) {
+      updates.whatsapp_contact_id = `${normalizedPhone}@s.whatsapp.net`;
+    }
   }
 
   return await updateUserFn(userId, updates);

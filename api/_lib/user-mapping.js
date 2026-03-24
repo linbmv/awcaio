@@ -50,6 +50,12 @@ export function buildUserLookupMap(users = []) {
       lookup.set(user.whatsapp_contact_id, user);
     }
 
+    if (user.whatsapp_lid) {
+      const normalizedLid = normalizeJid(user.whatsapp_lid) || user.whatsapp_lid;
+      lookup.set(normalizedLid, user);
+      lookup.set(user.whatsapp_lid, user);
+    }
+
     const phone = normalizePhoneForMapping(user.whatsapp_phone || user.phone);
     if (phone) {
       lookup.set(`${phone}@s.whatsapp.net`, user);
@@ -75,24 +81,30 @@ export class UserMappingManager {
 
     for (const user of users) {
       if (!user?.id) continue;
-      if (!user.whatsapp_contact_id && !user.whatsapp_phone && !user.phone) continue;
+      if (!user.whatsapp_contact_id && !user.whatsapp_lid && !user.whatsapp_phone && !user.phone) continue;
 
       const whatsappId = user.whatsapp_contact_id || null;
       const normalizedJid = whatsappId ? (normalizeJid(whatsappId) || whatsappId) : null;
+      const lid = user.whatsapp_lid || null;
+      const normalizedLid = lid ? (normalizeJid(lid) || lid) : null;
       const phone = normalizePhoneForMapping(user.whatsapp_phone || user.phone);
 
       this.userMapping.set(user.id, {
         whatsappId: normalizedJid,
         originalWhatsappId: whatsappId,
+        lid: normalizedLid,
         phone
       });
 
       if (normalizedJid) {
         this.jidToUserIdMap.set(normalizedJid, user.id);
       }
+      if (normalizedLid) {
+        this.jidToUserIdMap.set(normalizedLid, user.id);
+      }
 
-      if (user.name && normalizedJid) {
-        this.usernameToJidMap.set(user.name, normalizedJid);
+      if (user.name && (normalizedJid || normalizedLid)) {
+        this.usernameToJidMap.set(user.name, normalizedJid || normalizedLid);
       }
 
       count += 1;
