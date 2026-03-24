@@ -67,6 +67,9 @@ const db = {
   markNoKeywordInboxProcessed(ids = []) {
     return checkinRepo.markNoKeywordInboxProcessed(ids, checkinRepo.getAutoCheckinConfig, checkinRepo.saveAutoCheckinConfig);
   },
+  dismissNoKeywordInbox(ids = []) {
+    return checkinRepo.dismissNoKeywordInbox(ids, checkinRepo.getAutoCheckinConfig, checkinRepo.saveAutoCheckinConfig);
+  },
 
   // 自动打卡配置
   saveAutoCheckinConfig: checkinRepo.saveAutoCheckinConfig,

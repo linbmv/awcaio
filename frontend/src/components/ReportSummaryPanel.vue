@@ -28,6 +28,7 @@
       @apply-normalization="handleAddNormalizationFromQueue"
       @fix-missing="handleFixMissingFromQueue"
       @associate-sender="handleAssociateSenderFromQueue"
+      @dismiss="handleDismissFromQueue"
     />
 
     <!-- 右侧：群组详情抽屉 -->
@@ -476,6 +477,19 @@ function handleAssociateSenderFromQueue(item) {
     }
   }
   showMappingModal.value = true
+}
+
+// 待处理队列：忽略条目
+async function handleDismissFromQueue(items) {
+  try {
+    const arr = Array.isArray(items) ? items : [items]
+    await ops.dismissNoKeywordItems(arr.map(i => i.id))
+    if (store.pinnedGroupIds.length > 0) {
+      await ops.loadOverview(store.pinnedGroupIds)
+    }
+  } catch (e) {
+    alert('忽略失败: ' + e.message)
+  }
 }
 
 // 联系人映射操作

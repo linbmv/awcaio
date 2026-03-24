@@ -1415,6 +1415,22 @@ router.post('/auto-checkin/no-keyword-inbox/normalization', requireAdminAuth, va
   }
 });
 
+router.post('/auto-checkin/no-keyword-inbox/dismiss', requireAdminAuth, validateBodyCollect({
+  ids: [v.required, v.array],
+}), async (req, res) => {
+  try {
+    const { ids } = req.body || {};
+    const result = await db.dismissNoKeywordInbox(ids);
+    if (!result?.success) {
+      return res.status(400).json({ success: false, error: result?.error || '忽略失败' });
+    }
+    res.json({ success: true, dismissed: result.updated || 0 });
+  } catch (error) {
+    logger.error('忽略未命中语料失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 获取打卡记录
 router.get('/auto-checkin/records', requireAssistantAuth, async (req, res) => {
   try {

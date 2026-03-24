@@ -58,7 +58,7 @@ function normalizeNoKeywordInbox(items = []) {
         normalizedText: item.normalizedText ? String(item.normalizedText) : rawText,
         timestamp: normalizeTimestamp(item.timestamp) ?? Date.now(),
         addedAt: item.addedAt || new Date().toISOString(),
-        status: item.status === 'processed' ? 'processed' : 'pending'
+        status: item.status === 'processed' ? 'processed' : item.status === 'dismissed' ? 'dismissed' : 'pending'
       };
     })
     .filter(Boolean)
@@ -474,7 +474,8 @@ async function appendNoKeywordInbox(items, getAutoCheckinConfigFn, saveAutoCheck
     }
 
     const processed = merged.filter(item => item.status === 'processed').slice(-200);
-    const nextInbox = [...trimmedPending, ...processed]
+    const dismissed = merged.filter(item => item.status === 'dismissed').slice(-500);
+    const nextInbox = [...trimmedPending, ...processed, ...dismissed]
       .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
     await saveAutoCheckinConfigFn({
@@ -552,6 +553,22 @@ async function markNoKeywordInboxProcessed(ids, getAutoCheckinConfigFn, saveAuto
     return { success: true, updated };
   } catch (error) {
     console.error('更新未命中语料状态失败:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+async function dismissNoKeywordInbox(ids, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
+  try {
+    const config = await getAutoCheckinConfigFn();
+    const inbox = normalizeNoKeywordInbox(config.noKeywordInbox);
+    const idSet = new Set(ids);
+    const updated = inbox.map(item =>
+      idSet.has(item.id) ? { ...item, status: 'dismissed' } : item
+    );
+    await saveAutoCheckinConfigFn({ ...config, noKeywordInbox: updated });
+    return { success: true, dismissed: ids.length };
+  } catch (error) {
+    console.error('忽略未命中语料失败:', error);
     return { success: false, error: error.message };
   }
 }
@@ -651,6 +668,7 @@ export {
   appendNoKeywordInbox,
   listNoKeywordInbox,
   markNoKeywordInboxProcessed,
+  dismissNoKeywordInbox,
   saveAutoCheckinConfig,
   getAutoCheckinConfig,
   getBatchProcessState,

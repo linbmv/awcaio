@@ -309,6 +309,19 @@ export function useReportOperations() {
     return data
   }
 
+  async function dismissNoKeywordItems(ids) {
+    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ ids })
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || data.error || '忽略失败')
+    }
+    return data
+  }
+
   async function addNoKeywordAsNormalization({ ids, from, to }) {
     const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/normalization`, {
       method: 'POST',
@@ -366,6 +379,7 @@ export function useReportOperations() {
     saveMonitoredGroups,
     addNoKeywordAsKeyword,
     addNoKeywordAsNormalization,
+    dismissNoKeywordItems,
     loadContacts,
     linkUser,
     unlinkUser,

@@ -19,19 +19,20 @@
       >
         <span class="item-type" :class="typeClass(item.type)">{{ typeLabel(item.type) }}</span>
         <span class="item-group">{{ item.groupName || item.groupId }}</span>
-        <span class="item-summary">{{ item.summary }}</span>
+        <span class="item-summary" :title="item.summary">{{ item.summary }}</span>
         <span class="item-date">{{ item.date }}</span>
 
         <div class="item-actions">
           <template v-if="item.type === 'no_keyword'">
-            <button class="btn-op" @click.stop="$emit('apply-keyword', item)">加入关键词</button>
-            <button class="btn-op" @click.stop="$emit('apply-normalization', item)">加入归一</button>
+            <button class="btn-op" @click.stop="$emit('apply-keyword', item)" title="把这条消息的内容加入打卡关键词">加关键词</button>
+            <button class="btn-op btn-norm" @click.stop="$emit('apply-normalization', item)" title="把发送人名称映射到已有成员">名称归一</button>
+            <button class="btn-op btn-ignore" @click.stop="$emit('dismiss', item)" title="这条消息不是打卡，不再提示">忽略</button>
           </template>
           <template v-else-if="item.type === 'missing_checkin'">
-            <button class="btn-op btn-fix" @click.stop="$emit('fix-missing', item)">补录</button>
+            <button class="btn-op btn-fix" @click.stop="$emit('fix-missing', item)">补录打卡</button>
           </template>
           <template v-else-if="item.type === 'unlinked_sender'">
-            <button class="btn-op btn-link" @click.stop="$emit('associate-sender', item)">关联</button>
+            <button class="btn-op btn-link" @click.stop="$emit('associate-sender', item)">关联成员</button>
           </template>
         </div>
       </div>
@@ -45,13 +46,13 @@ defineProps({
   loading: { type: Boolean, default: false }
 })
 
-defineEmits(['apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender'])
+defineEmits(['apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender', 'dismiss'])
 
 function typeLabel(type) {
   const map = {
-    missing_checkin: '缺记录',
+    missing_checkin: '缺打卡',
     unlinked_sender: '未关联',
-    no_keyword: '未命中'
+    no_keyword: '未识别'
   }
   return map[type] || type || '未知'
 }
@@ -131,9 +132,8 @@ function typeClass(type) {
   padding: 0.625rem 0.75rem;
   border: 1px solid #f1f5f9;
   border-radius: 0.5rem;
-  cursor: pointer;
-  transition: background 0.15s;
   font-size: 0.8125rem;
+  transition: background 0.15s;
 }
 
 .queue-item:hover {
@@ -207,6 +207,24 @@ function typeClass(type) {
 
 .btn-op:hover {
   background: #eff6ff;
+}
+
+.btn-norm {
+  color: #0369a1;
+  border-color: #bae6fd;
+}
+
+.btn-norm:hover {
+  background: #f0f9ff;
+}
+
+.btn-ignore {
+  color: #64748b;
+  border-color: #e2e8f0;
+}
+
+.btn-ignore:hover {
+  background: #f1f5f9;
 }
 
 .btn-fix {
