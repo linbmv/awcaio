@@ -314,6 +314,18 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
   } else {
     // 自己打卡模式：按JID查找
     found = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+
+    // userMap 未命中时回落到 DB 查询（处理前端手动新建、尚未同步到 map 的用户）
+    if (!found && db && normalizedSender) {
+      try {
+        found = await db.getUserByWhatsappContactId(normalizedSender) || null;
+        if (found) {
+          console.log(`[resolveUser] userMap miss → DB fallback 命中: ${found.name} (${normalizedSender})`);
+        }
+      } catch (err) {
+        console.warn('[resolveUser] DB fallback 查询失败:', err.message);
+      }
+    }
   }
 
   return { user: found, mode };

@@ -117,11 +117,13 @@ export class UserMappingManager {
     if (!userId || !whatsappContactId) return false;
 
     const normalizedJid = normalizeJid(whatsappContactId) || whatsappContactId;
-    const phone = normalizePhoneForMapping(phoneOverride || whatsappContactId);
+    const isLid = normalizedJid.endsWith('@lid');
+    const phone = normalizePhoneForMapping(phoneOverride || (!isLid ? whatsappContactId : null));
 
     this.userMapping.set(userId, {
-      whatsappId: normalizedJid,
+      whatsappId: isLid ? null : normalizedJid,
       originalWhatsappId: whatsappContactId,
+      lid: isLid ? normalizedJid : null,
       phone
     });
 
@@ -141,11 +143,14 @@ export class UserMappingManager {
     if (mapping.whatsappId) {
       this.jidToUserIdMap.delete(mapping.whatsappId);
     }
+    if (mapping.lid) {
+      this.jidToUserIdMap.delete(mapping.lid);
+    }
 
     this.userMapping.delete(userId);
 
     for (const [name, jid] of this.usernameToJidMap.entries()) {
-      if (jid === mapping.whatsappId) {
+      if (jid === mapping.whatsappId || jid === mapping.lid) {
         this.usernameToJidMap.delete(name);
       }
     }

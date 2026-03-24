@@ -28,6 +28,11 @@ data/whatsapp-messages.json
 data/reading-status_*.json
 .ace-tool/
 
+# 临时文件
+.tmp-*
+*.tgz
+.claude/
+
 # 日志审计文件（运行时生成）
 logs/*-audit.json
 
