@@ -25,7 +25,7 @@
         <div class="item-actions">
           <template v-if="item.type === 'no_keyword'">
             <button class="btn-op" @click.stop="$emit('apply-keyword', item)" title="把这条消息的内容加入打卡关键词">加关键词</button>
-            <button class="btn-op btn-norm" @click.stop="$emit('apply-normalization', item)" title="把发送人名称映射到已有成员">名称归一</button>
+            <button class="btn-op btn-norm" @click.stop="$emit('apply-normalization', item)" title="纠正错别字（如 '读経完成' → '读经完成'）">纠正写法</button>
             <button class="btn-op btn-ignore" @click.stop="$emit('dismiss', item)" title="这条消息不是打卡，不再提示">忽略</button>
           </template>
           <template v-else-if="item.type === 'missing_checkin'">

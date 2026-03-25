@@ -363,6 +363,10 @@ function looksLikeCheckinReport(text) {
   const noisePatterns = [
     /^(早|晚|大家|兄弟|姐妹|弟兄|感谢|谢谢|阿[门們]|哈利路亚|赞美|祷告|祈祷)/,
     /http|www\.|\.com|\.cn/i,
+    /未读/,                      // 统计提醒消息（如"@xxx 四日未读"）
+    /读经计划/,                  // 每日读经计划推送
+    /聚会|团契|敬拜|崇拜|主日/,  // 活动通知
+    /^@\d+/,                     // @纯数字 开头的统计 mention
   ];
   if (noisePatterns.some(pattern => pattern.test(trimmed))) return false;
 
