@@ -19,6 +19,22 @@ import { registry } from '../backend/service-registry.js';
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
 const MAX_MENTION_STATS_ENTRIES = parseInt(process.env.MAX_MENTION_STATS_ENTRIES ?? '5000', 10);
+const MAX_SEND_QUEUE_SIZE = parseInt(process.env.MAX_SEND_QUEUE_SIZE ?? '500', 10);
+const MAX_PUSH_NAME_CACHE_SIZE = parseInt(process.env.MAX_PUSH_NAME_CACHE_SIZE ?? '10000', 10);
+const MAX_LID_PHONE_CACHE_SIZE = parseInt(process.env.MAX_LID_PHONE_CACHE_SIZE ?? '5000', 10);
+const MAX_GROUP_CACHE_SIZE = parseInt(process.env.MAX_GROUP_CACHE_SIZE ?? '500', 10);
+
+// 裁剪 Map 到指定上限（保留最早插入的 keepSize 条）
+function trimMapToSize(map, maxSize) {
+  if (map.size <= maxSize) return;
+  const toDelete = map.size - maxSize;
+  let count = 0;
+  for (const key of map.keys()) {
+    if (count >= toDelete) break;
+    map.delete(key);
+    count++;
+  }
+}
 
 // 导入数据库模块
 const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
@@ -72,6 +88,7 @@ class EnhancedWhatsAppService {
     this.connectionPhase = 'disconnected'; // disconnected | connecting | qr_ready | ready_for_send
     this.keepAliveInterval = null; // 保活定时器
     this.sendQueue = []; // 发送队列
+    this.maxSendQueueSize = MAX_SEND_QUEUE_SIZE; // 发送队列上限
     this.isProcessingQueue = false; // 队列处理标志
     this._loadingGroups = false; // 是否正在加载群组
     this._nextGroupLoadAllowed = 0; // 下次允许加载群组的时间
@@ -100,6 +117,7 @@ class EnhancedWhatsAppService {
         const phoneNumber = JSON.parse(content);
         if (lidUser && phoneNumber) {
           this._lidPhoneCache.set(lidUser, String(phoneNumber));
+          trimMapToSize(this._lidPhoneCache, MAX_LID_PHONE_CACHE_SIZE);
         }
       }
     } catch {
@@ -320,6 +338,7 @@ class EnhancedWhatsAppService {
               const existing = this.pushNameCache.get(id);
               if (existing !== name) {
                 this.pushNameCache.set(id, name);
+                trimMapToSize(this.pushNameCache, MAX_PUSH_NAME_CACHE_SIZE);
                 this._pushNameDirty = true;
               }
             }
@@ -355,6 +374,7 @@ class EnhancedWhatsAppService {
           const name = contact.notify || contact.name || contact.pushName || contact.pushname;
           if (id && name && !/^\d+$/.test(name)) {
             this.pushNameCache.set(id, name);
+            trimMapToSize(this.pushNameCache, MAX_PUSH_NAME_CACHE_SIZE);
             this._pushNameDirty = true;
           }
           // 更新 internalContacts
@@ -451,6 +471,7 @@ class EnhancedWhatsAppService {
           const existing = this.pushNameCache.get(senderId);
           if (existing !== message.pushName) {
             this.pushNameCache.set(senderId, message.pushName);
+            trimMapToSize(this.pushNameCache, MAX_PUSH_NAME_CACHE_SIZE);
             this._pushNameDirty = true;
           }
         }
@@ -1300,7 +1321,9 @@ class EnhancedWhatsAppService {
     };
 
     this.groupChats.set(groupId, runtimeGroup);
+    trimMapToSize(this.groupChats, MAX_GROUP_CACHE_SIZE);
     this.groupSummaries.set(groupId, this.buildGroupSummary(runtimeGroup));
+    trimMapToSize(this.groupSummaries, MAX_GROUP_CACHE_SIZE);
     const snapshot = await this.persistGroupMemberSnapshot(groupId, runtimeGroup);
     this._savePending = true;
     return snapshot;
@@ -1379,7 +1402,9 @@ class EnhancedWhatsAppService {
           lastActivity: this.getGroupLastActivity(groupData.id)
         };
         this.groupChats.set(groupId, runtimeGroup);
+        trimMapToSize(this.groupChats, MAX_GROUP_CACHE_SIZE);
         this.groupSummaries.set(groupId, this.buildGroupSummary(runtimeGroup));
+        trimMapToSize(this.groupSummaries, MAX_GROUP_CACHE_SIZE);
         await this.persistGroupMemberSnapshot(groupId, runtimeGroup);
       }
       // 成功后设置1分钟冷却
@@ -1428,6 +1453,7 @@ class EnhancedWhatsAppService {
       // 更新摘要缓存，不覆盖带 participants 的运行时快照
       for (const group of groups) {
         this.groupSummaries.set(group.id, group);
+        trimMapToSize(this.groupSummaries, MAX_GROUP_CACHE_SIZE);
         const existing = this.groupChats.get(group.id);
         if (!existing && Array.isArray(chats[group.id]?.participants)) {
           this.groupChats.set(group.id, {
@@ -1438,6 +1464,7 @@ class EnhancedWhatsAppService {
             isActive: group.isActive,
             lastActivity: group.lastActivity,
           });
+          trimMapToSize(this.groupChats, MAX_GROUP_CACHE_SIZE);
         }
       }
       // 成功后设置1分钟冷却
@@ -1676,6 +1703,7 @@ class EnhancedWhatsAppService {
       if (existingGroup) {
         existingGroup.lastActivity = new Date();
         this.groupChats.set(group.id, existingGroup);
+        trimMapToSize(this.groupChats, MAX_GROUP_CACHE_SIZE);
       }
     }
   }
@@ -1744,6 +1772,11 @@ class EnhancedWhatsAppService {
     }
 
     return new Promise((resolve, reject) => {
+      if (this.sendQueue.length >= MAX_SEND_QUEUE_SIZE) {
+        const err = new Error(`发送队列已满（上限 ${MAX_SEND_QUEUE_SIZE}），请稍后重试`);
+        err.code = 'SEND_QUEUE_FULL';
+        return reject(err);
+      }
       this.sendQueue.push({ to, message, maxRetries, timeoutMs, mentionedJids, resolve, reject });
       this.processQueue();
     });
@@ -2114,7 +2147,8 @@ class EnhancedWhatsAppService {
         for (const [jid, name] of Object.entries(data.entries)) {
           this.pushNameCache.set(jid, name);
         }
-        console.log(`📇 已加载 ${this.pushNameCache.size} 条 pushName 缓存`);
+        trimMapToSize(this.pushNameCache, MAX_PUSH_NAME_CACHE_SIZE);
+        console.log(`📇 已加载 ${this.pushNameCache.size} 条 pushName 缓存（上限 ${MAX_PUSH_NAME_CACHE_SIZE}）`);
       }
     } catch {
       // 文件不存在或解析失败，忽略
@@ -2482,6 +2516,35 @@ class EnhancedWhatsAppService {
     }
 
     return results;
+  }
+
+  // 只读运行时健康快照：用于监控与排查长时间运行问题
+  getRuntimeHealth() {
+    return {
+      connected: this.isConnected(),
+      sendQueue: {
+        size: this.sendQueue.length,
+        maxSize: this.maxSendQueueSize,
+        isProcessing: this.isProcessingQueue,
+      },
+      caches: {
+        pushNameCache: this.pushNameCache.size,
+        pushNameCacheMax: MAX_PUSH_NAME_CACHE_SIZE,
+        lidPhoneCache: this._lidPhoneCache.size,
+        lidPhoneCacheMax: MAX_LID_PHONE_CACHE_SIZE,
+        groupChats: this.groupChats.size,
+        groupSummaries: this.groupSummaries.size,
+        groupCacheMax: MAX_GROUP_CACHE_SIZE,
+        mentionStats: this.userMentionCounts.size,
+        mentionStatsMax: MAX_MENTION_STATS_ENTRIES,
+        messageHistory: this.messageHistory.length,
+        messageHistoryMax: MAX_HISTORY_MESSAGES,
+      },
+      timestamps: {
+        lastActivity: this._disconnectedAt ? null : Date.now(),
+        disconnectedAt: this._disconnectedAt || null,
+      },
+    };
   }
 }
 
