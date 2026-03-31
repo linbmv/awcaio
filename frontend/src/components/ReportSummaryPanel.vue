@@ -11,6 +11,8 @@
       @open-devices="showDevicesModal = true"
     />
 
+    <ReportLedgerMiniPanel />
+
     <!-- 中部：三张群组总览卡 -->
     <ReportGroupOverviewGrid
       :items="overviewItems"
@@ -139,6 +141,7 @@ import { useReportOpsStore } from '../stores/report-ops-store'
 import { useUserStore } from '../stores/user-store'
 import { useReportOperations } from '../composables/use-report-operations'
 import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
+import ReportLedgerMiniPanel from './report/ReportLedgerMiniPanel.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
 import ReportPendingQueue from './report/ReportPendingQueue.vue'
 import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'

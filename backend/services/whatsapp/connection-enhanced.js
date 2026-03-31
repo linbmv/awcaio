@@ -552,6 +552,11 @@ export function getConnectionStatus() {
   };
 }
 
+export async function getQRCode() {
+  const service = await getService();
+  return typeof service?.getQRCode === 'function' ? service.getQRCode() : null;
+}
+
 // 监听状态变化
 export function onStatusChange(listener) {
   statusEmitter.on('status', listener);

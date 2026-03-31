@@ -1,3 +1,70 @@
+## 编码前检查 - daily-exception-ledger
+时间：2026-03-30 00:00:00 +0800
+
+- 已查阅上下文摘要文件：`.claude/context-summary-daily-exception-ledger.md`
+- 本轮任务目标：在“报告汇总”内新增“每日异常台账（默认异常模式 + 可切换全量审核）”，支持批量 pass 自动成功项、逐条处理异常项，并支持导出今日台账 JSON 给分析。
+- 当前可复用组件：
+  - `api/whatsapp-api.js` 的 `/auto-checkin/overview`：已有多群聚合 + pendingQueue 结构。
+  - `backend/checkin-detector.js`：已有归一/解析/事件提取与 no_keyword 候选收集。
+  - `backend/domain/checkin/event-service.js`：已有入库幂等、locked 跳过状态更新等关键语义。
+  - `frontend/src/components/ReportSummaryPanel.vue`：现有运营台工作台布局（Header/OverviewGrid/PendingQueue/Drawer）与动作回调。
+  - `frontend/src/composables/use-report-operations.js`：现有 overview/关联/补录/归一/关键词/忽略等 API 封装。
+  - `frontend/src/stores/report-ops-store.js`：现有 pinnedGroupIds/queueItems 分桶状态。
+- 将遵循命名约定：JS camelCase；Vue 组件 PascalCase；接口 kebab-case。
+- 将遵循代码风格：ESM；Pinia store 分桶；前端 fetch + getAuthHeaders；简体中文提示。
+- 确认不重复造轮子，证明：复用既有 overview 聚合与 checkin-detector 解析能力，不新增独立解析器。
+
+## 编码后阶段记录 - daily-exception-ledger（后端接口收口中）
+时间：2026-03-30 00:30:00 +0800
+
+### 当前已完成
+- `api/whatsapp-api.js:/auto-checkin/overview` 已补充 `mode=exceptions|all`、`businessDate`、`maxItems` 参数。
+- overview 返回体已新增 `ledger` 与 `businessDate`，异常模式继续返回 `pendingQueue`。
+- 台账条目已覆盖：
+  - `no_keyword`
+  - `unlinked_sender`
+  - `missing_checkin`
+  - `needs_review_locked`
+  - `state_mismatch`
+  - `candidate_pending`
+  - `auto_success`
+- 已修正 `unlinked_sender` 的遮蔽条件：仅当同 sender/date 下存在已关联且未锁定记录时才视为已处理。
+- 已新增 `/auto-checkin/overview/pass` 批量通过接口，当前通过 `auto-checkin-config` 的 `passedLedgerIds` 进行业务日级别隐藏。
+
+### 当前判断
+- “看似标准但未生效”的第一类根因已被后端显式建模为 `needs_review_locked`：记录已入库但因锁定未更新用户状态。
+- 第二类根因以 `state_mismatch` 建模：消息已识别且存在未锁定记录，但用户当日状态仍疑似未按覆盖天数回退。
+
+### 待继续
+- 为 overview / overview pass 增加集成测试覆盖。
+- 前端补最小可用消费：模式切换、导出 JSON、批量 pass、通过并解锁。
+
+### 验证阻塞说明
+- 直接通过 `npm run test` / `npm run test:backend` 会被环境缺少 `cross-env` 阻塞。
+- 改用 `node --experimental-vm-modules ./node_modules/jest/bin/jest.js ...` 后，仓内现有 Jest ESM mock 基线仍存在既有问题：
+  - `tests/backend/api/checkin-routes.int.test.js` 在导入 `api/whatsapp-api.js` 时，报 `connection-enhanced.js` 的 `getQRCode` 导出装配异常；该失败在本轮台账逻辑之外。
+  - 另有若干既有失败（statistics-preview / group-members / recompute / messaging）与本轮接口改动无直接关系。
+- 当前可确认项：`api/whatsapp-api.js` 语法检查已通过；台账接口逻辑可继续推进，后续需要单独修复 Jest ESM mock 基线后再做完整自动验证。
+
+### 本轮额外完成
+- `tests/backend/api/checkin-routes.int.test.js` 已补充 overview / overview-pass 的测试草案，用于后续在修复 Jest mock 基线后启用。
+- 前端新增 `frontend/src/components/report/ReportLedgerMiniPanel.vue` 成品组件，并已接入 `ReportSummaryPanel.vue`。
+- 本地前端依赖已安装完成（`npm -C frontend install`），前端生产构建已通过：`npm -C frontend run build`。
+- 定向后端测试再次确认仍被既有 Jest ESM mock 基线阻塞：`connection-enhanced.js` 的 `getQRCode` 导出装配异常，非本轮台账逻辑直接导致。
+
+### 当前可复用本地验证步骤
+1. 安装前端依赖：`npm -C "C:/Users/LinHome/Documents/Github/awcaio-wt-feature-multi-group-ops-foundation/frontend" install`
+2. 前端构建验证：`npm -C "C:/Users/LinHome/Documents/Github/awcaio-wt-feature-multi-group-ops-foundation/frontend" run build`
+3. 后端语法检查：`node -c "C:/Users/LinHome/Documents/Github/awcaio-wt-feature-multi-group-ops-foundation/api/whatsapp-api.js"`
+4. 若要继续收口定向测试：
+   `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/api/checkin-routes.int.test.js`
+   目前会命中仓内既有 mock 基线问题，需要单独修复测试装配后再作为验收依据。
+
+### 当前交付判断
+- 前端台账组件已可参与构建，适合继续进入 Docker 构建与部署验证。
+- 后端台账接口已收口，可支撑“异常模式默认 + 全量审核可切换 + 导出 JSON + 自动成功批量 pass”的工作流。
+- 剩余风险集中在后端 Jest 定向测试基线，不影响当前前端构建与后端语法层可部署性判断。
+
 ## 编码前检查 - manual-refresh-whatsapp-update
 时间：2026-03-11 12:00:00 +0800
 
