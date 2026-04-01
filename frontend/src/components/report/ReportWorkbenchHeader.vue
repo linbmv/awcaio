@@ -29,7 +29,7 @@
       </div>
     </div>
     <div class="header-right">
-      <button class="btn-tool" @click="$emit('open-keywords')">关键词配置</button>
+      <button class="btn-tool" @click="$emit('open-config')">打卡识别配置</button>
       <button class="btn-tool" @click="$emit('open-devices')">设备管理</button>
     </div>
   </header>
@@ -45,7 +45,7 @@ const props = defineProps({
   loading: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['update:pinnedGroupIds', 'open-keywords', 'open-devices'])
+const emit = defineEmits(['update:pinnedGroupIds', 'open-config', 'open-devices'])
 
 const availableGroups = computed(() =>
   (props.allGroups.length > 0 ? props.allGroups : props.groups)

@@ -7,7 +7,7 @@
       :pinned-group-ids="store.pinnedGroupIds"
       :loading="store.overviewLoading"
       @update:pinned-group-ids="handlePinnedChange"
-      @open-keywords="showKeywordsModal = true"
+      @open-config="openConfigModal"
       @open-devices="showDevicesModal = true"
     />
 
@@ -49,13 +49,11 @@
       @associate-sender="handleAssociateSender"
     />
 
-    <!-- 关键词配置模态框 -->
-    <ReportKeywordConfigModal
-      v-model="showKeywordsModal"
-      :keywords="editingKeywords"
-      :config="currentConfig"
-      :groups="groups"
-      @save="handleSaveKeywords"
+    <!-- 打卡识别统一配置模态框 -->
+    <ReportAutoCheckinConfigModal
+      v-model="showConfigModal"
+      :config="configDraft"
+      @save="handleSaveConfig"
     />
 
     <!-- 联系人映射模态框 -->
@@ -145,7 +143,7 @@ import ReportLedgerMiniPanel from './report/ReportLedgerMiniPanel.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
 import ReportPendingQueue from './report/ReportPendingQueue.vue'
 import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
-import ReportKeywordConfigModal from './report/ReportKeywordConfigModal.vue'
+import ReportAutoCheckinConfigModal from './report/ReportAutoCheckinConfigModal.vue'
 import ReportContactMappingModal from './report/ReportContactMappingModal.vue'
 import DeviceManager from './DeviceManager.vue'
 
@@ -163,11 +161,11 @@ const groups = ref([])
 const users = ref([])
 
 // UI 状态
-const showKeywordsModal = ref(false)
+const showConfigModal = ref(false)
 const showDevicesModal = ref(false)
 const showAuditModal = ref(false)
 const showMappingModal = ref(false)
-const editingKeywords = ref([])
+const configDraft = ref({ keywords: [], normalizationRules: [] })
 const auditResult = ref(null)
 const fixLoading = ref(false)
 const currentConfig = ref(null)
@@ -176,6 +174,16 @@ function normalizeGroupIds(groupIds) {
   return Array.isArray(groupIds)
     ? groupIds.map(groupId => String(groupId || '').trim()).filter(Boolean)
     : []
+}
+
+function syncConfigDraft(config = {}) {
+  configDraft.value = {
+    ...(config || {}),
+    keywords: Array.isArray(config?.keywords) ? [...config.keywords] : [],
+    normalizationRules: Array.isArray(config?.normalizationRules)
+      ? config.normalizationRules.map(rule => ({ ...rule }))
+      : []
+  }
 }
 
 function applyMonitoredGroups(config = {}) {
@@ -207,13 +215,38 @@ async function loadUsers() {
   }
 }
 
-watch(
-  () => showMappingModal.value,
-  async (open) => {
-    if (!open) return
-    await loadUsers()
+async function loadConfigData() {
+  try {
+    const config = await ops.loadKeywords()
+    currentConfig.value = config
+    syncConfigDraft(config)
+    applyMonitoredGroups(config)
+  } catch {
+    currentConfig.value = { keywords: [], normalizationRules: [] }
+    syncConfigDraft(currentConfig.value)
   }
-)
+}
+
+async function reloadOverviewIfNeeded() {
+  if (store.pinnedGroupIds.length > 0) {
+    await ops.loadOverview(store.pinnedGroupIds)
+  }
+}
+
+async function reloadConfigAndOverview() {
+  await loadConfigData()
+  await reloadOverviewIfNeeded()
+}
+
+function openConfigModal() {
+  syncConfigDraft(currentConfig.value || {})
+  showConfigModal.value = true
+}
+
+watch(showMappingModal, async (open) => {
+  if (!open) return
+  await loadUsers()
+})
 
 // 计算总览卡片数据
 const overviewItems = computed(() =>
@@ -239,8 +272,8 @@ onMounted(async () => {
   // 加载用户列表
   await loadUsers()
 
-  // 加载关键词
-  await loadKeywordsData()
+  // 加载配置
+  await loadConfigData()
   applyMonitoredGroups(currentConfig.value || {})
 
   // 如果有固定群组，加载总览
@@ -248,7 +281,6 @@ onMounted(async () => {
     await ops.loadOverview(store.pinnedGroupIds)
   }
 })
-
 
 // KeepAlive 恢复时软刷新
 onActivated(async () => {
@@ -266,6 +298,7 @@ async function handlePinnedChange(ids) {
   try {
     const savedConfig = await ops.saveMonitoredGroups(normalizedIds)
     currentConfig.value = savedConfig
+    syncConfigDraft(savedConfig)
   } catch (e) {
     console.error('同步监控群组到后端失败:', e)
   }
@@ -355,37 +388,16 @@ async function handleToggleLock(record) {
   }
 }
 
-// 关联消息发送者
-function handleAssociateSender(message) {
-  const jid = message?.from?.id
-  if (!jid) {
-    alert('无法获取发送者 JID')
-    return
-  }
-  openMappingForSender(message)
-}
-
-// 关键词管理
-async function loadKeywordsData() {
-  try {
-    const config = await ops.loadKeywords()
-    currentConfig.value = config
-    editingKeywords.value = config.keywords || []
-    applyMonitoredGroups(config)
-  } catch {
-    editingKeywords.value = []
-  }
-}
-
-async function handleSaveKeywords(updatedConfig) {
+// 保存统一配置
+async function handleSaveConfig(updatedConfig) {
   try {
     const savedConfig = await ops.saveKeywords(updatedConfig)
     currentConfig.value = savedConfig
-    editingKeywords.value = savedConfig.keywords || []
+    syncConfigDraft(savedConfig)
     applyMonitoredGroups(savedConfig)
     await loadUsers()
-    alert('关键词已保存')
-    showKeywordsModal.value = false
+    alert('打卡识别配置已保存')
+    showConfigModal.value = false
   } catch (e) {
     alert('保存失败: ' + e.message)
   }
@@ -402,10 +414,7 @@ async function handleAddKeywordFromQueue(item) {
       keyword: keyword.trim()
     })
 
-    await loadKeywordsData()
-    if (store.pinnedGroupIds.length > 0) {
-      await ops.loadOverview(store.pinnedGroupIds)
-    }
+    await reloadConfigAndOverview()
     alert('已加入关键词并从待处理移除')
   } catch (e) {
     alert('加入关键词失败: ' + e.message)
@@ -427,10 +436,7 @@ async function handleAddNormalizationFromQueue(item) {
       to: to.trim()
     })
 
-    await loadKeywordsData()
-    if (store.pinnedGroupIds.length > 0) {
-      await ops.loadOverview(store.pinnedGroupIds)
-    }
+    await reloadConfigAndOverview()
     alert('已加入归一规则并从待处理移除')
   } catch (e) {
     alert('加入归一规则失败: ' + e.message)
@@ -447,10 +453,7 @@ async function handleFixMissingFromQueue(item) {
     }
     const data = await ops.auditGroup(groupId, { autoFix: true })
     alert(`已自动补录 ${data.fixed || 0} 条记录`)
-    // 刷新总览以更新待处理队列
-    if (store.pinnedGroupIds.length > 0) {
-      await ops.loadOverview(store.pinnedGroupIds)
-    }
+    await reloadOverviewIfNeeded()
   } catch (e) {
     alert('补录失败: ' + e.message)
   }
@@ -471,7 +474,6 @@ function handleAssociateSenderFromQueue(item) {
     timestamp: '',
     groupName: ''
   }
-  // 找到群组名
   const gid = item.groupId
   if (gid) {
     const g = groups.value.find(x => x.id === gid) || allGroups.value.find(x => x.id === gid)
@@ -487,9 +489,7 @@ async function handleDismissFromQueue(items) {
   try {
     const arr = Array.isArray(items) ? items : [items]
     await ops.dismissNoKeywordItems(arr.map(i => i.id))
-    if (store.pinnedGroupIds.length > 0) {
-      await ops.loadOverview(store.pinnedGroupIds)
-    }
+    await reloadOverviewIfNeeded()
   } catch (e) {
     alert('忽略失败: ' + e.message)
   }
@@ -516,9 +516,9 @@ async function handleLinkUser({ userId, whatsappId }) {
     mappingSelectedUser.value = null
     mappingPendingJid.value = ''
     mappingPendingSender.value = null
-    // 刷新待处理队列，移除已关联的项
-    if (store.pinnedGroupIds.length > 0) {
-      await ops.loadOverview(store.pinnedGroupIds)
+    await reloadOverviewIfNeeded()
+    if (store.activeGroupId) {
+      await ops.loadGroupDetail(store.activeGroupId)
     }
   } catch (e) {
     alert('关联失败: ' + e.message)
@@ -537,6 +537,15 @@ function openMappingForSender(message) {
     groupName: activeGroupMeta.value?.name || activeGroupMeta.value?.subject || activeGroupMeta.value?.id || store.activeGroupId || ''
   }
   showMappingModal.value = true
+}
+
+function handleAssociateSender(message) {
+  const jid = message?.from?.id
+  if (!jid) {
+    alert('无法获取发送者 JID')
+    return
+  }
+  openMappingForSender(message)
 }
 </script>
 

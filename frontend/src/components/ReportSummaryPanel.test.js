@@ -1,0 +1,156 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import ReportSummaryPanel from './ReportSummaryPanel.vue'
+
+const opsMock = {
+  loadGroups: vi.fn(),
+  loadOverview: vi.fn(),
+  loadGroupDetail: vi.fn(),
+  refreshGroup: vi.fn(),
+  rerunStatistics: vi.fn(),
+  auditGroup: vi.fn(),
+  toggleRecordLock: vi.fn(),
+  loadKeywords: vi.fn(),
+  saveKeywords: vi.fn(),
+  saveMonitoredGroups: vi.fn(),
+  addNoKeywordAsKeyword: vi.fn(),
+  addNoKeywordAsNormalization: vi.fn(),
+  dismissNoKeywordItems: vi.fn(),
+  loadContacts: vi.fn(),
+  linkUser: vi.fn(),
+  unlinkUser: vi.fn(),
+}
+
+const userStoreMock = {
+  users: [],
+  fetchUsers: vi.fn(),
+}
+
+vi.mock('../composables/use-report-operations', () => ({
+  useReportOperations: () => opsMock,
+}))
+
+vi.mock('../stores/user-store', () => ({
+  useUserStore: () => userStoreMock,
+}))
+
+vi.mock('./report/ReportLedgerMiniPanel.vue', () => ({
+  default: { name: 'ReportLedgerMiniPanel', template: '<div class="ledger-stub" />' }
+}))
+
+vi.mock('./report/ReportGroupOverviewGrid.vue', () => ({
+  default: { name: 'ReportGroupOverviewGrid', template: '<div class="grid-stub" />' }
+}))
+
+vi.mock('./report/ReportPendingQueue.vue', () => ({
+  default: { name: 'ReportPendingQueue', template: '<div class="queue-stub" />' }
+}))
+
+vi.mock('./report/ReportGroupDetailDrawer.vue', () => ({
+  default: { name: 'ReportGroupDetailDrawer', template: '<div class="drawer-stub" />' }
+}))
+
+vi.mock('./report/ReportContactMappingModal.vue', () => ({
+  default: { name: 'ReportContactMappingModal', template: '<div class="mapping-stub" />' }
+}))
+
+vi.mock('./DeviceManager.vue', () => ({
+  default: { name: 'DeviceManager', template: '<div class="device-stub" />' }
+}))
+
+function flushPromises() {
+  return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+describe('ReportSummaryPanel', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.restoreAllMocks()
+
+    userStoreMock.users = []
+    userStoreMock.fetchUsers.mockReset().mockResolvedValue([])
+
+    opsMock.loadGroups.mockReset().mockResolvedValue([
+      { id: 'group@g.us', name: '测试群' }
+    ])
+    opsMock.loadOverview.mockReset().mockResolvedValue(undefined)
+    opsMock.loadGroupDetail.mockReset().mockResolvedValue(undefined)
+    opsMock.refreshGroup.mockReset().mockResolvedValue({ message: '刷新完成' })
+    opsMock.rerunStatistics.mockReset().mockResolvedValue(undefined)
+    opsMock.auditGroup.mockReset().mockResolvedValue({ stats: {}, issues: [] })
+    opsMock.toggleRecordLock.mockReset().mockResolvedValue(undefined)
+    opsMock.loadKeywords.mockReset().mockResolvedValue({
+      monitoredGroups: ['group@g.us'],
+      keywords: ['读经完成'],
+      normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
+    })
+    opsMock.saveKeywords.mockReset().mockImplementation(async config => config)
+    opsMock.saveMonitoredGroups.mockReset().mockResolvedValue({ monitoredGroups: ['group@g.us'] })
+    opsMock.addNoKeywordAsKeyword.mockReset().mockResolvedValue({ success: true })
+    opsMock.addNoKeywordAsNormalization.mockReset().mockResolvedValue({ success: true })
+    opsMock.dismissNoKeywordItems.mockReset().mockResolvedValue({ success: true })
+    opsMock.loadContacts.mockReset().mockResolvedValue([])
+    opsMock.linkUser.mockReset().mockResolvedValue(undefined)
+    opsMock.unlinkUser.mockReset().mockResolvedValue(undefined)
+
+    vi.stubGlobal('alert', vi.fn())
+    vi.stubGlobal('prompt', vi.fn())
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    vi.stubGlobal('localStorage', {
+      getItem: vi.fn(() => '[]'),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+    })
+  })
+
+  test('头部统一入口可打开统一配置面板并透传配置', async () => {
+    const wrapper = mount(ReportSummaryPanel)
+    await flushPromises()
+
+    const header = wrapper.findComponent({ name: 'ReportWorkbenchHeader' })
+    await header.vm.$emit('open-config')
+    await flushPromises()
+
+    const modal = wrapper.findComponent({ name: 'ReportAutoCheckinConfigModal' })
+    expect(modal.exists()).toBe(true)
+    expect(modal.props('modelValue')).toBe(true)
+    expect(modal.props('config')).toEqual(expect.objectContaining({
+      keywords: ['读经完成'],
+      normalizationRules: [
+        { from: '全部已读', to: '全部读经完成', enabled: true }
+      ]
+    }))
+  })
+
+  test('保存统一配置时只调用一次保存入口并关闭弹窗', async () => {
+    const wrapper = mount(ReportSummaryPanel)
+    await flushPromises()
+
+    const header = wrapper.findComponent({ name: 'ReportWorkbenchHeader' })
+    await header.vm.$emit('open-config')
+    await flushPromises()
+
+    const modal = wrapper.findComponent({ name: 'ReportAutoCheckinConfigModal' })
+    const payload = {
+      monitoredGroups: ['group@g.us'],
+      keywords: ['新关键词'],
+      normalizationRules: [
+        { from: '都已读了', to: '全部读经完成', enabled: false }
+      ]
+    }
+
+    opsMock.saveKeywords.mockResolvedValue(payload)
+
+    await modal.vm.$emit('save', payload)
+    await flushPromises()
+
+    expect(opsMock.saveKeywords).toHaveBeenCalledTimes(1)
+    expect(opsMock.saveKeywords).toHaveBeenCalledWith(payload)
+    expect(globalThis.alert).toHaveBeenCalledWith('打卡识别配置已保存')
+
+    const modalAfterSave = wrapper.findComponent({ name: 'ReportAutoCheckinConfigModal' })
+    expect(modalAfterSave.props('modelValue')).toBe(false)
+    expect(modalAfterSave.props('config')).toEqual(payload)
+  })
+})
