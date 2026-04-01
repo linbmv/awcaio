@@ -620,6 +620,72 @@ describe('checkin routes integrations', () => {
     }));
   });
 
+  it('normalization-rules 支持新增、开关与删除', async () => {
+    const addRes = await request(app)
+      .post('/api/whatsapp/auto-checkin/normalization-rules/add')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ from: '都已读了', to: '全部读经完成' });
+
+    expect(addRes.status).toBe(200);
+    expect(addRes.body.success).toBe(true);
+    expect(addRes.body.normalizationRules).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: '都已读了', to: '全部读经完成', enabled: true })
+    ]));
+
+    const listRes = await request(app)
+      .get('/api/whatsapp/auto-checkin/normalization-rules')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.success).toBe(true);
+    expect(listRes.body.normalizationRules).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: '都已读了', to: '全部读经完成', enabled: true })
+    ]));
+
+    const toggleRes = await request(app)
+      .post('/api/whatsapp/auto-checkin/normalization-rules/toggle')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ from: '都已读了', to: '全部读经完成', enabled: false });
+
+    expect(toggleRes.status).toBe(200);
+    expect(toggleRes.body.success).toBe(true);
+    expect(toggleRes.body.normalizationRules).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from: '都已读了', to: '全部读经完成', enabled: false })
+    ]));
+
+    const removeRes = await request(app)
+      .post('/api/whatsapp/auto-checkin/normalization-rules/remove')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ from: '都已读了', to: '全部读经完成' });
+
+    expect(removeRes.status).toBe(200);
+    expect(removeRes.body.success).toBe(true);
+    expect(removeRes.body.normalizationRules).toEqual([]);
+  });
+
+  it('normalization-rules/save 支持整表保存', async () => {
+    const res = await request(app)
+      .post('/api/whatsapp/auto-checkin/normalization-rules')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        normalizationRules: [
+          { from: '全部已读', to: '全部读经完成', enabled: true },
+          { from: '全都已读', to: '全部读经完成', enabled: false },
+        ],
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.normalizationRules).toEqual([
+      { from: '全部已读', to: '全部读经完成', enabled: true },
+      { from: '全都已读', to: '全部读经完成', enabled: false },
+    ]);
+    expect(db.autoCheckinConfig.normalizationRules).toEqual([
+      { from: '全部已读', to: '全部读经完成', enabled: true },
+      { from: '全都已读', to: '全部读经完成', enabled: false },
+    ]);
+  });
+
   it('send-daily-plan 通过统一发送服务下发每日内容', async () => {
     process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
     process.env.WHATSAPP_GROUP_2 = 'group-2@g.us';

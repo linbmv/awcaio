@@ -179,4 +179,57 @@ describe('useReportOperations', () => {
     await expect(ops.refreshGroup('group-1@g.us')).rejects.toThrow('WhatsApp 尚未完成连接，请先扫码登录后再重试刷新')
     expect(store.errorByGroupId['group-1@g.us']).toBe('WhatsApp 尚未完成连接，请先扫码登录后再重试刷新')
   })
+
+  test('loadKeywords 返回包含 normalizationRules 的配置对象', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: {
+          keywords: ['读经完成'],
+          normalizationRules: [{ from: '都已读了', to: '全部读经完成', enabled: true }]
+        }
+      })
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+    const ops = useReportOperations()
+
+    const config = await ops.loadKeywords()
+
+    expect(config).toEqual({
+      keywords: ['读经完成'],
+      normalizationRules: [{ from: '都已读了', to: '全部读经完成', enabled: true }]
+    })
+    expect(fetchMock).toHaveBeenCalledWith('/api/whatsapp/auto-checkin/config', expect.any(Object))
+  })
+
+  test('saveKeywords 可提交 normalizationRules 并返回保存结果', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: {
+          keywords: ['读经完成'],
+          normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
+        }
+      })
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+    const ops = useReportOperations()
+    const payload = {
+      keywords: ['读经完成'],
+      normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
+    }
+
+    const saved = await ops.saveKeywords(payload)
+
+    expect(saved).toEqual({
+      keywords: ['读经完成'],
+      normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
+    })
+    expect(fetchMock).toHaveBeenCalledWith('/api/whatsapp/auto-checkin/config', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }))
+  })
 })

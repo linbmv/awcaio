@@ -137,7 +137,76 @@ describe('checkin-detector parse rules', () => {
     expect(result.days).toBe(1);
   });
 
+  test('parses "全部已读" as all-catch-up completion', () => {
+    const result = parseMessage('全部已读', {});
+    expect(result).not.toBeNull();
+    expect(result.allCatchUp).toBe(true);
+    expect(result.days).toBe(1);
+    expect(result.userName).toBeNull();
+  });
+
   test('parses "补完2天了" as 2 day makeup', () => {
+    const result = parseMessage('补完2天了', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(2);
+  });
+
+  test('extractCheckinEvents turns "全部已读" into all-catch-up event days', async () => {
+    const messageObj = {
+      id: 'm-catchup-1',
+      chatId: 'group@g.us',
+      from: { id: '8613800000000@s.whatsapp.net', name: '测试用户' },
+      message: '全部已读',
+      timestamp: Date.now()
+    };
+
+    const userMap = new Map();
+    userMap.set('8613800000000@s.whatsapp.net', { id: 'u-1', name: '测试用户', unreadDays: 4, frozen: false, isRead: false });
+
+    const events = await extractCheckinEvents(messageObj, {}, null, userMap);
+    expect(events).toHaveLength(1);
+    expect(events[0].days).toBe(4);
+  });
+
+  test('detectAndSave unfreezes frozen user when receiving "全部已读"', async () => {
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue({
+        jid: '8613800000000@s.whatsapp.net',
+        displayName: '冻结用户',
+        lastSeenAt: Date.now(),
+      }),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      saveCheckinRecord: jest.fn().mockResolvedValue({ checkinId: 'c-freeze-1' }),
+      modifyUser: jest.fn().mockImplementation(async (userId, modifier) => {
+        const current = { id: userId, name: '冻结用户', frozen: true, unreadDays: 7, isRead: false };
+        const updates = modifier(current);
+        return { ...current, ...updates };
+      }),
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUsers: jest.fn().mockResolvedValue([]),
+    };
+
+    const userMap = new Map();
+    userMap.set('8613800000000@s.whatsapp.net', { id: 'u-frozen', name: '冻结用户', frozen: true, unreadDays: 7, isRead: false });
+
+    const result = await detectAndSave({
+      id: 'm-freeze-1',
+      chatId: 'group@g.us',
+      from: { id: '8613800000000@s.whatsapp.net', name: '冻结用户' },
+      message: '全部已读',
+      timestamp: Date.now(),
+    }, {
+      monitoredGroups: ['group@g.us'],
+    }, db, userMap);
+
+    expect(result.success).toBe(true);
+    expect(db.modifyUser).toHaveBeenCalledWith('u-frozen', expect.any(Function));
+    expect(result.results[0].userUpdated).toBe(true);
+  });
+
+  test('parses "3月11日 完成" date-style message', () => {
     const result = parseMessage('补完2天了', {});
     expect(result).not.toBeNull();
     expect(result.days).toBe(2);
