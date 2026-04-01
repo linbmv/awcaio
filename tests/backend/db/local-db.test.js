@@ -92,14 +92,16 @@ describe('Local Database', () => {
     const first = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
     expect(first).toBeTruthy();
     expect(first.content).toContain('今日圣徒内容正文');
-    expect(first.content).toContain('以上内容节选自');
+    expect(first.content).toContain('以上内容选自');
     expect(first.content).toContain('倪柝声弟兄的《圣徒日历》');
     const bookTitleCount = (first.content.match(/《圣徒日历》/g) || []).length;
     expect(bookTitleCount).toBe(1);
-    expect(first.content).toContain('由泛亚基督徒聚会中文查经组按日转载');
+    expect(first.content).toContain('由泛亚基督徒聚会中文读经组按日转载');
+    expect(first.content).not.toContain('以上内容节选自');
+    expect(first.content).not.toContain('由泛亚基督徒聚会中文查经组按日转载');
 
     const second = await db.getSaintCalendar('2026-03-11', { bookKey: 'shengtulili', forSend: true });
-    const footnoteCount = (second.content.match(/以上内容节选自/g) || []).length;
+    const footnoteCount = (second.content.match(/以上内容选自/g) || []).length;
     expect(footnoteCount).toBe(1);
   });
 

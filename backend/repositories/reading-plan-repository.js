@@ -2,7 +2,7 @@
 import { setTimeout as sleep } from 'timers/promises';
 import {
   fs, path, fsSync,
-  readJSON, writeJSON,
+  writeJSON,
   DATA_DIR,
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
@@ -200,7 +200,7 @@ function normalizeDevotionalCalendarItems(items = [], options = {}) {
 
 // --- 灵修脚注 ---
 
-const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容节选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文查经组按日转载';
+const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文读经组按日转载';
 
 function resolveDevotionalFootnoteTemplate(bookInfo = {}) {
   const suffix = String(bookInfo?.suffix || '').trim();
