@@ -75,7 +75,7 @@ describe('Local Database', () => {
   });
 
 
-  test('getSaintCalendar forSend=true 追加统一脚标且书名自动加书名号', async () => {
+  test('getSaintCalendar forSend=true 优先使用原始属灵书籍作者与书名生成脚标', async () => {
     const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
     await fs.writeFile(calendarPath, JSON.stringify({
       data: [
@@ -84,7 +84,10 @@ describe('Local Database', () => {
           date: '2026-03-11',
           content: '今日圣徒内容正文',
           source: '圣徒日历',
-          author: '倪柝声'
+          bookKey: 'kuangye',
+          bookName: '旷野的筵席',
+          author: '倪柝声',
+          honorific: '弟兄'
         }
       ]
     }), 'utf-8');
@@ -93,10 +96,11 @@ describe('Local Database', () => {
     expect(first).toBeTruthy();
     expect(first.content).toContain('今日圣徒内容正文');
     expect(first.content).toContain('以上内容选自');
-    expect(first.content).toContain('倪柝声弟兄的《圣徒日历》');
-    const bookTitleCount = (first.content.match(/《圣徒日历》/g) || []).length;
+    expect(first.content).toContain('倪柝声弟兄的《旷野的筵席》');
+    const bookTitleCount = (first.content.match(/《旷野的筵席》/g) || []).length;
     expect(bookTitleCount).toBe(1);
     expect(first.content).toContain('由泛亚基督徒聚会中文读经组按日转载');
+    expect(first.content).not.toContain('《圣徒日历》');
     expect(first.content).not.toContain('以上内容节选自');
     expect(first.content).not.toContain('由泛亚基督徒聚会中文查经组按日转载');
 

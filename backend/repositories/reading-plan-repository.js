@@ -177,7 +177,7 @@ function normalizeDevotionalCalendarItem(item, { defaultYear = new Date().getFul
     updated_at: nowIso,
   };
 
-  for (const field of ['verse', 'quote', 'explanation', 'source']) {
+  for (const field of ['verse', 'quote', 'explanation', 'source', 'bookKey', 'bookName', 'author', 'honorific']) {
     const value = String(item[field] || '').trim();
     if (value) normalized[field] = value;
   }
@@ -271,9 +271,9 @@ function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
 
   const template = resolveDevotionalFootnoteTemplate(bookInfo);
   const footnote = renderDevotionalFootnote(template, {
-    author: String(bookInfo?.author || calendarEntry?.author || '').trim(),
-    bookName: String(bookInfo?.name || calendarEntry?.source || '').trim(),
-    honorific: String(bookInfo?.honorific || calendarEntry?.honorific || '').trim(),
+    author: String(calendarEntry?.author || bookInfo?.author || '').trim(),
+    bookName: String(calendarEntry?.bookName || calendarEntry?.source || bookInfo?.name || '').trim(),
+    honorific: String(calendarEntry?.honorific || bookInfo?.honorific || '').trim(),
     suffix: String(bookInfo?.suffix || '').trim(),
   });
 
