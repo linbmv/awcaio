@@ -1,5 +1,4 @@
 // 读经计划与灵修书籍仓库：读经计划、圣徒日历、灵修书籍管理、用户读经状态
-import { setTimeout as sleep } from 'timers/promises';
 import {
   fs, path, fsSync,
   writeJSON,
@@ -14,30 +13,7 @@ import {
 const __filename = import.meta.url;
 const __dirname = path.dirname(new URL(__filename).pathname).replace(/^\/([A-Z]:)/i, '$1');
 
-const SAINT_CALENDAR_GIST_URL = 'https://gist.githubusercontent.com/linbmv/8adb195011a6422d4ee40f773f32a8fa/raw/daily_word.txt';
-
-// --- 网络请求工具 ---
-
-async function fetchTextWithRetry(url, retries = 3, delayMs = 1000) {
-  for (let i = 0; i < retries; i++) {
-    try {
-      console.log(`Attempting to fetch data from: ${url} (Attempt ${i + 1})`);
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-      const text = await response.text();
-      console.log(`Successfully fetched data from: ${url}`);
-      return text;
-    } catch (error) {
-      console.error(`Attempt ${i + 1} for ${url} failed: ${error.message}`);
-      if (i < retries - 1) {
-        await sleep(delayMs);
-      } else {
-        console.error(`Failed to fetch from ${url} after ${retries} attempts.`);
-        return null;
-      }
-    }
-  }
-}
+// --- 灵修书籍规范化 ---
 
 // --- 灵修书籍规范化 ---
 
@@ -196,6 +172,156 @@ function normalizeDevotionalCalendarItems(items = [], options = {}) {
   }
 
   return Array.from(dedupe.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function resolveActiveDevotionalBookKey() {
+  return normalizeDevotionalBookKey(process.env.DEVOTIONAL_BOOK || 'kuangye') || 'kuangye';
+}
+
+async function readCalendarPayload(filePath) {
+  if (!fsSync.existsSync(filePath)) {
+    return { data: [], meta: {} };
+  }
+  const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+  if (Array.isArray(raw)) {
+    return { data: raw, meta: {} };
+  }
+  return raw && typeof raw === 'object'
+    ? { ...raw, data: extractArrayData(raw), meta: raw.meta || {} }
+    : { data: [], meta: {} };
+}
+
+function toAuthoritySaintCalendarEntry(item, bookInfo = {}, bookKey = '') {
+  const normalized = normalizeDevotionalCalendarItem(item);
+  if (!normalized) return null;
+  return {
+    ...normalized,
+    bookKey: String(item?.bookKey || bookKey || '').trim(),
+    bookName: String(item?.bookName || bookInfo?.name || normalized.source || '').trim(),
+    author: String(item?.author || bookInfo?.author || '').trim(),
+    honorific: String(item?.honorific || bookInfo?.honorific || '').trim(),
+  };
+}
+
+async function writeSaintCalendarAuthorityEntries(entries = [], metadata = {}) {
+  const filePath = path.join(DATA_DIR, 'saint-calendar.json');
+  const currentVersion = Number(metadata.currentVersion || 0) || 0;
+  const payload = {
+    data: entries.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''))),
+    total_count: entries.length,
+    meta: {
+      version: currentVersion + 1,
+      updated_at: new Date().toISOString(),
+      source: metadata.source || 'saint-calendar-authority',
+      bookKey: metadata.bookKey || null,
+    }
+  };
+  await writeJSON(filePath, payload);
+  return { added: entries.length, updated: 0, total: entries.length };
+}
+
+async function readSaintCalendarAuthorityEntry(dateText, bookKey = '') {
+  const authorityFilePath = path.join(DATA_DIR, 'saint-calendar.json');
+  if (!fsSync.existsSync(authorityFilePath)) {
+    return null;
+  }
+
+  const payload = await readCalendarPayload(authorityFilePath);
+  const list = payload.data || [];
+  const dateFormats = buildDateFormats(dateText);
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+
+  return list.find(item => {
+    const itemDate = String(item?.id || item?.date || '').trim();
+    const itemBookKey = normalizeDevotionalBookKey(item?.bookKey || '');
+    if (normalizedBookKey && itemBookKey !== normalizedBookKey) return false;
+    return dateFormats.includes(itemDate);
+  }) || null;
+}
+
+async function readCalendarItemsByBook(dateText, bookKey, booksMap = {}) {
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+  if (!normalizedBookKey) return null;
+  const selectedBook = booksMap[normalizedBookKey] || null;
+  if (!selectedBook?.file) return null;
+
+  const dateFormats = buildDateFormats(dateText);
+  const dataPaths = [
+    path.join(DATA_DIR, selectedBook.file),
+    path.join(__dirname, '../../static-data', selectedBook.file),
+  ];
+
+  for (const dataPath of dataPaths) {
+    try {
+      if (!fsSync.existsSync(dataPath)) continue;
+      const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+      const list = extractArrayData(raw);
+      for (const dateFormat of dateFormats) {
+        const matched = list.find(item => item.id === dateFormat || item.date === dateFormat);
+        if (matched) return matched;
+      }
+    } catch (error) {
+      console.warn(`读取书籍日历失败(${dataPath}):`, error.message);
+    }
+  }
+
+  return null;
+}
+
+async function rebuildSaintCalendarAuthorityFromBook(booksMap = {}, bookKey = resolveActiveDevotionalBookKey()) {
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+  const selectedBook = booksMap[normalizedBookKey] || null;
+  if (!selectedBook?.file) {
+    return { data: [], total_count: 0, meta: { version: 1, updated_at: new Date().toISOString(), source: 'saint-calendar-authority-rebuild', bookKey: normalizedBookKey || null } };
+  }
+
+  const dataPaths = [
+    path.join(DATA_DIR, selectedBook.file),
+    path.join(__dirname, '../../static-data', selectedBook.file),
+  ];
+
+  for (const dataPath of dataPaths) {
+    try {
+      if (!fsSync.existsSync(dataPath)) continue;
+      const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
+      const list = extractArrayData(raw);
+      const entries = list
+        .map(item => toAuthoritySaintCalendarEntry(item, selectedBook, normalizedBookKey))
+        .filter(Boolean);
+      await writeSaintCalendarAuthorityEntries(entries, {
+        source: 'saint-calendar-authority-rebuild',
+        bookKey: normalizedBookKey,
+        currentVersion: 0,
+      });
+      return { data: entries, total_count: entries.length };
+    } catch (error) {
+      console.warn(`重建 saint-calendar 权威源失败(${dataPath}):`, error.message);
+    }
+  }
+
+  return { data: [], total_count: 0, meta: { version: 1, updated_at: new Date().toISOString(), source: 'saint-calendar-authority-rebuild', bookKey: normalizedBookKey || null } };
+}
+
+async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey = resolveActiveDevotionalBookKey()) {
+  const authorityFilePath = path.join(DATA_DIR, 'saint-calendar.json');
+  const normalizedBookKey = normalizeDevotionalBookKey(bookKey);
+  if (!fsSync.existsSync(authorityFilePath)) {
+    await rebuildSaintCalendarAuthorityFromBook(booksMap, normalizedBookKey);
+    return;
+  }
+
+  try {
+    const payload = await readCalendarPayload(authorityFilePath);
+    const list = payload.data || [];
+    const hasStructuredMetadata = list.every(item => String(item?.bookKey || '').trim() && String(item?.bookName || '').trim() && String(item?.author || '').trim());
+    const payloadBookKey = normalizeDevotionalBookKey(payload?.meta?.bookKey || '');
+    if (!hasStructuredMetadata || payloadBookKey !== normalizedBookKey) {
+      await rebuildSaintCalendarAuthorityFromBook(booksMap, normalizedBookKey);
+    }
+  } catch (error) {
+    console.warn(`读取 saint-calendar 权威源失败: ${error.message}`);
+    await rebuildSaintCalendarAuthorityFromBook(booksMap, normalizedBookKey);
+  }
 }
 
 // --- 灵修脚注 ---
@@ -392,13 +518,22 @@ async function saveDevotionalCalendar(bookKey, items = [], options = {}) {
   };
   await writeJSON(filePath, nextPayload);
 
+  const authorityEntries = normalizedItems
+    .map(item => toAuthoritySaintCalendarEntry(item, normalizedBook, normalizedBookKey))
+    .filter(Boolean);
+  const authorityResult = await writeSaintCalendarAuthorityEntries(authorityEntries, {
+    source: `saint-calendar-authority:${normalizedBookKey}`,
+    bookKey: normalizedBookKey,
+  });
+
   await saveDevotionalBook(normalizedBookKey, normalizedBook);
 
   return {
     bookKey: normalizedBookKey,
-    file: normalizedBook.file,
-    added, updated,
-    total: mergedData.length,
+    file: 'saint-calendar.json',
+    added: authorityResult.added,
+    updated: authorityResult.updated,
+    total: authorityResult.total,
     parsed: normalizedItems.length,
   };
 }
@@ -445,119 +580,48 @@ async function getSaintCalendar(date, options = {}) {
   const dateText = String(date || '').trim();
   if (!dateText) return null;
 
-  const selectedBookKey = normalizeDevotionalBookKey(options.bookKey || process.env.DEVOTIONAL_BOOK || 'kuangye') || 'kuangye';
-  const dateFormats = buildDateFormats(dateText);
-  const dateMatch = dateText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  const requestMonth = dateMatch ? Number(dateMatch[2]) : null;
-  const requestDay = dateMatch ? Number(dateMatch[3]) : null;
-
   const booksMap = await loadDevotionalBooksMap();
-  const selectedBook = booksMap[selectedBookKey] || null;
-  const shouldAppendFootnote = options?.forSend === true;
+  const activeBookKey = normalizeDevotionalBookKey(options.bookKey || resolveActiveDevotionalBookKey()) || resolveActiveDevotionalBookKey();
+  await ensureSaintCalendarAuthorityFresh(booksMap, activeBookKey);
 
-  const withFootnoteForSend = (entry, bookInfo = {}) => {
-    if (!shouldAppendFootnote) return entry;
-    return buildSaintCalendarContentForSend(entry, bookInfo);
+  const authorityEntry = await readSaintCalendarAuthorityEntry(dateText, options.bookKey || '');
+  if (!authorityEntry) {
+    return null;
+  }
+
+  if (options?.forSend === true) {
+    return buildSaintCalendarContentForSend(authorityEntry, booksMap[activeBookKey] || booksMap.shengtulili || {});
+  }
+
+  return authorityEntry;
+}
+
+async function getDevotionalCalendarByBook(date, bookKey) {
+  const dateText = String(date || '').trim();
+  if (!dateText) return null;
+  const booksMap = await loadDevotionalBooksMap();
+  return await readCalendarItemsByBook(dateText, bookKey, booksMap);
+}
+
+async function saveSaintCalendar(items = []) {
+  const booksMap = await loadDevotionalBooksMap();
+  const activeBookKey = resolveActiveDevotionalBookKey();
+  await ensureSaintCalendarAuthorityFresh(booksMap, activeBookKey);
+  const authorityEntries = normalizeDevotionalCalendarItems(items)
+    .map(item => toAuthoritySaintCalendarEntry(item, booksMap[activeBookKey] || booksMap.shengtulili || {}, activeBookKey))
+    .filter(Boolean);
+  const result = await writeSaintCalendarAuthorityEntries(authorityEntries, {
+    source: 'saint-calendar-import',
+    bookKey: activeBookKey,
+  });
+  return {
+    bookKey: activeBookKey,
+    file: 'saint-calendar.json',
+    added: result.added,
+    updated: result.updated,
+    total: result.total,
+    parsed: authorityEntries.length,
   };
-  const legacyBook = booksMap.shengtulili || selectedBook || null;
-
-  if (selectedBook?.file) {
-    const dataPaths = [
-      path.join(DATA_DIR, selectedBook.file),
-      path.join(__dirname, '../static-data', selectedBook.file),
-    ];
-
-    for (const dataPath of dataPaths) {
-      try {
-        if (!fsSync.existsSync(dataPath)) continue;
-        const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
-        const list = extractArrayData(raw);
-        for (const dateFormat of dateFormats) {
-          const matched = list.find(item => item.id === dateFormat || item.date === dateFormat);
-          if (matched) return withFootnoteForSend(matched, selectedBook || {});
-        }
-      } catch (error) {
-        console.warn(`读取书籍日历失败(${dataPath}):`, error.message);
-      }
-    }
-  }
-
-  const legacyPaths = [
-    path.join(__dirname, '../static-data/saint-calendar.json'),
-    path.join(DATA_DIR, 'saint-calendar.json')
-  ];
-  for (const dataPath of legacyPaths) {
-    try {
-      if (!fsSync.existsSync(dataPath)) continue;
-      const raw = JSON.parse(await fs.readFile(dataPath, 'utf-8'));
-      const list = extractArrayData(raw);
-      for (const dateFormat of dateFormats) {
-        const matched = list.find(item => item.id === dateFormat || item.date === dateFormat);
-        if (matched) return withFootnoteForSend(matched, legacyBook || {});
-      }
-    } catch (error) {
-      console.warn(`读取 ${dataPath} 失败:`, error.message);
-    }
-  }
-
-  console.log('本地无数据，从 Gist 获取圣徒日历...');
-  let calendar = null;
-
-  const content = await fetchTextWithRetry(SAINT_CALENDAR_GIST_URL);
-  if (content) {
-    const gistDateMatch = content.match(/[🌹🌿🏜️🌾🌅][^\n]+ (\d{1,2})\.(\d{1,2})[🌹🌿🏜️🌾🌅]/);
-    if (gistDateMatch) {
-      const gistMonth = Number(gistDateMatch[1]);
-      const gistDay = Number(gistDateMatch[2]);
-
-      if (requestMonth === gistMonth && requestDay === gistDay) {
-        calendar = {
-          id: dateText,
-          date: dateText,
-          year: dateMatch ? Number(dateMatch[1]) : new Date().getFullYear(),
-          month: gistMonth,
-          day: gistDay,
-          content: content.trim(),
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          source: 'gist'
-        };
-      }
-    }
-  }
-
-  if (calendar) {
-    const localDataPath = path.join(DATA_DIR, 'saint-calendar.json');
-    try {
-      let allCalendars = [];
-      let currentVersion = 0;
-      if (fsSync.existsSync(localDataPath)) {
-        const existing = JSON.parse(await fs.readFile(localDataPath, 'utf-8'));
-        allCalendars = extractArrayData(existing);
-        currentVersion = Number(Array.isArray(existing) ? 0 : existing?.meta?.version || 0) || 0;
-      }
-
-      const exists = allCalendars.some(c => (c.id && c.id === calendar.id) || (c.date && c.date === calendar.date));
-      if (!exists) {
-        allCalendars.push(calendar);
-        const payload = {
-          data: allCalendars,
-          total_count: allCalendars.length,
-          meta: {
-            version: currentVersion + 1,
-            updated_at: new Date().toISOString(),
-            source: 'gist-sync'
-          }
-        };
-        await writeJSON(localDataPath, payload);
-      }
-    } catch (error) {
-      console.error('保存圣徒日历失败:', error.message);
-    }
-    return withFootnoteForSend(calendar, legacyBook || {});
-  }
-
-  return null;
 }
 
 async function saveBibleReadingPlans(plans = []) {
@@ -594,22 +658,6 @@ async function saveBibleReadingPlans(plans = []) {
     throw error;
   }
 }
-
-async function saveSaintCalendar(items = []) {
-  try {
-    return await saveDevotionalCalendar('shengtulili', items, {
-      name: '圣徒日历',
-      author: '倪柝声',
-      emoji: '🌹',
-      file: 'shengtulili-calendar.json',
-      overwrite: false,
-    });
-  } catch (error) {
-    console.error('保存圣徒日历失败:', error);
-    throw error;
-  }
-}
-
 // --- 用户读经状态（文件级 KV 存储）---
 
 async function updateUserReadingStatus(userId, date, status) {

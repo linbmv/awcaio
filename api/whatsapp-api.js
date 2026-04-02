@@ -1742,6 +1742,148 @@ router.post('/auto-checkin/no-keyword-inbox/normalization', requireAdminAuth, va
   }
 });
 
+// ===== 归一规则管理（与关键词配置对齐） =====
+
+router.get('/auto-checkin/normalization-rules', requireAssistantAuth, async (_req, res) => {
+  try {
+    const existing = await db.getAutoCheckinConfig();
+    const rules = Array.isArray(existing?.normalizationRules) ? existing.normalizationRules : [];
+    res.json({ success: true, normalizationRules: rules });
+  } catch (error) {
+    logger.error('获取归一规则失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/normalization-rules', requireAdminAuth, validateBodyCollect({
+  normalizationRules: [v.required, v.array],
+}), async (req, res) => {
+  try {
+    const { normalizationRules } = req.body || {};
+    const existing = await db.getAutoCheckinConfig();
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      normalizationRules,
+    });
+
+    const saved = await db.getAutoCheckinConfig();
+    res.json({
+      success: true,
+      message: '归一规则已保存',
+      normalizationRules: Array.isArray(saved?.normalizationRules) ? saved.normalizationRules : [],
+    });
+  } catch (error) {
+    logger.error('保存归一规则失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/normalization-rules/add', requireAdminAuth, validateBodyCollect({
+  from: [v.required, v.string],
+  to: [v.required, v.string],
+  enabled: [v.optional(v.boolean)],
+}), async (req, res) => {
+  try {
+    const { from, to, enabled } = req.body || {};
+    const fromText = String(from || '').trim();
+    const toText = String(to || '').trim();
+    if (!fromText || !toText) {
+      return res.status(400).json({ success: false, error: 'from/to 不能为空' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const rules = Array.isArray(existing?.normalizationRules) ? existing.normalizationRules : [];
+    const nextEnabled = typeof enabled === 'boolean' ? enabled : true;
+    const exists = rules.some(rule => String(rule?.from || '') === fromText && String(rule?.to || '') === toText);
+    const nextRules = exists
+      ? rules.map(rule => (String(rule?.from || '') === fromText && String(rule?.to || '') === toText)
+        ? { ...rule, enabled: nextEnabled }
+        : rule)
+      : [...rules, { from: fromText, to: toText, enabled: nextEnabled }];
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      normalizationRules: nextRules,
+    });
+
+    res.json({
+      success: true,
+      message: `已加入归一规则：${fromText} -> ${toText}`,
+      normalizationRules: nextRules,
+    });
+  } catch (error) {
+    logger.error('加入归一规则失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/normalization-rules/remove', requireAdminAuth, validateBodyCollect({
+  from: [v.required, v.string],
+  to: [v.required, v.string],
+}), async (req, res) => {
+  try {
+    const { from, to } = req.body || {};
+    const fromText = String(from || '').trim();
+    const toText = String(to || '').trim();
+    if (!fromText || !toText) {
+      return res.status(400).json({ success: false, error: 'from/to 不能为空' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const rules = Array.isArray(existing?.normalizationRules) ? existing.normalizationRules : [];
+    const nextRules = rules.filter(rule => !(String(rule?.from || '') === fromText && String(rule?.to || '') === toText));
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      normalizationRules: nextRules,
+    });
+
+    res.json({
+      success: true,
+      message: `已移除归一规则：${fromText} -> ${toText}`,
+      normalizationRules: nextRules,
+    });
+  } catch (error) {
+    logger.error('移除归一规则失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/normalization-rules/toggle', requireAdminAuth, validateBodyCollect({
+  from: [v.required, v.string],
+  to: [v.required, v.string],
+  enabled: [v.required, v.boolean],
+}), async (req, res) => {
+  try {
+    const { from, to, enabled } = req.body || {};
+    const fromText = String(from || '').trim();
+    const toText = String(to || '').trim();
+
+    const existing = await db.getAutoCheckinConfig();
+    const rules = Array.isArray(existing?.normalizationRules) ? existing.normalizationRules : [];
+    const nextRules = rules.map(rule => {
+      if (String(rule?.from || '') !== fromText) return rule;
+      if (String(rule?.to || '') !== toText) return rule;
+      return { ...rule, enabled };
+    });
+
+    await db.saveAutoCheckinConfig({
+      ...(existing || {}),
+      normalizationRules: nextRules,
+    });
+
+    res.json({
+      success: true,
+      message: `已${enabled ? '启用' : '禁用'}归一规则：${fromText} -> ${toText}`,
+      normalizationRules: nextRules,
+    });
+  } catch (error) {
+    logger.error('切换归一规则启用状态失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.post('/auto-checkin/no-keyword-inbox/dismiss', requireAdminAuth, validateBodyCollect({
   ids: [v.required, v.array],
 }), async (req, res) => {

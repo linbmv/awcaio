@@ -322,11 +322,13 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (type === 'reading') {
                 result = await db.getBibleReadingPlan(date);
             } else if (type === 'calendar') {
-                result = await db.getSaintCalendar(date, bookKey ? { bookKey } : undefined);
+                result = bookKey
+                    ? await db.getDevotionalCalendarByBook(date, bookKey)
+                    : await db.getSaintCalendar(date);
             } else {
                 const [readingPlan, saintCalendar] = await Promise.all([
                     db.getBibleReadingPlan(date),
-                    db.getSaintCalendar(date, bookKey ? { bookKey } : undefined)
+                    bookKey ? db.getDevotionalCalendarByBook(date, bookKey) : db.getSaintCalendar(date)
                 ]);
                 result = { readingPlan, saintCalendar };
             }
@@ -433,7 +435,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (!date) {
                 return res.status(400).json({ error: '缺少 date 参数' });
             }
-            const result = await db.getSaintCalendar(date, { bookKey });
+            const result = await db.getDevotionalCalendarByBook(date, bookKey);
             if (!result) {
                 return res.status(404).json({ error: '未找到指定日期的内容' });
             }

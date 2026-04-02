@@ -379,6 +379,9 @@ function createDbStub() {
     async getSaintCalendar() {
       return null;
     },
+    async getDevotionalCalendarByBook() {
+      return null;
+    },
     async listDevotionalBooks() {
       return [];
     },
@@ -1206,8 +1209,8 @@ describe('checkin routes integrations', () => {
     }));
   });
 
-  it('daily-plan 按 bookKey 查询圣徒日历', async () => {
-    db.getSaintCalendar = jest.fn(async () => ({ id: '2026-03-11', content: '荒漠甘泉内容' }));
+  it('daily-plan 按 bookKey 查询圣徒日历时走按书读取函数', async () => {
+    db.getDevotionalCalendarByBook = jest.fn(async () => ({ id: '2026-03-11', content: '荒漠甘泉内容' }));
 
     const res = await request(app)
       .get('/api/daily-plan')
@@ -1215,7 +1218,7 @@ describe('checkin routes integrations', () => {
       .query({ type: 'calendar', date: '2026-03-11', bookKey: ' KuangYe ' });
 
     expect(res.status).toBe(200);
-    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', { bookKey: 'kuangye' });
+    expect(db.getDevotionalCalendarByBook).toHaveBeenCalledWith('2026-03-11', 'kuangye');
     expect(res.body).toEqual(expect.objectContaining({
       id: '2026-03-11',
       content: '荒漠甘泉内容',
@@ -1267,8 +1270,8 @@ describe('checkin routes integrations', () => {
     }));
   });
 
-  it('admin/devotional-books/:bookKey/calendar 按日期读取指定书籍内容', async () => {
-    db.getSaintCalendar = jest.fn(async () => ({ id: '2026-03-11', content: '指定书籍内容' }));
+  it('admin/devotional-books/:bookKey/calendar 按日期读取指定书籍内容时走按书读取函数', async () => {
+    db.getDevotionalCalendarByBook = jest.fn(async () => ({ id: '2026-03-11', content: '指定书籍内容' }));
 
     const res = await request(app)
       .get('/api/admin/devotional-books/kuangye/calendar')
@@ -1276,7 +1279,7 @@ describe('checkin routes integrations', () => {
       .query({ date: '2026-03-11' });
 
     expect(res.status).toBe(200);
-    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', { bookKey: 'kuangye' });
+    expect(db.getDevotionalCalendarByBook).toHaveBeenCalledWith('2026-03-11', 'kuangye');
     expect(res.body).toEqual(expect.objectContaining({
       id: '2026-03-11',
       content: '指定书籍内容',

@@ -32,6 +32,7 @@ const db = {
   // ===== 读经计划 / 圣徒日历 =====
   getBibleReadingPlan: readingPlanRepo.getBibleReadingPlan,
   getSaintCalendar: readingPlanRepo.getSaintCalendar,
+  getDevotionalCalendarByBook: readingPlanRepo.getDevotionalCalendarByBook,
   saveBibleReadingPlans: readingPlanRepo.saveBibleReadingPlans,
   saveSaintCalendar: readingPlanRepo.saveSaintCalendar,
   updateUserReadingStatus: readingPlanRepo.updateUserReadingStatus,
