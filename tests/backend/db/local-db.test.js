@@ -124,6 +124,40 @@ describe('Local Database', () => {
     expect(result.content).toBe('仅原始内容');
   });
 
+  test('shengtulili 未配置 suffix 时回退统一默认脚标模板', async () => {
+    const runtimeBooksPath = path.join(tempDir, 'devotional-books.json');
+    await fs.writeFile(runtimeBooksPath, JSON.stringify({
+      shengtulili: {
+        name: '圣徒日历',
+        author: '倪柝声',
+        emoji: '🌹',
+        file: 'shengtulili-calendar.json'
+      }
+    }), 'utf-8');
+
+    const calendarPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(calendarPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-13',
+          date: '2026-03-13',
+          content: '默认模板内容',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ]
+    }), 'utf-8');
+
+    const result = await db.getSaintCalendar('2026-03-13', { bookKey: 'shengtulili', forSend: true });
+    expect(result).toBeTruthy();
+    expect(result.content).toContain('以上内容选自倪柝声弟兄的《圣徒日历》');
+    expect(result.content).toContain('由泛亚基督徒聚会中文读经组按日转载');
+    expect(result.content).not.toContain('以上为倪柝声弟兄之信息选辑');
+    expect(result.content).not.toContain('天粮书室出版');
+  });
+
+
+
 
   test('getCheckinRecordById returns copied record by id', async () => {
     const saveResult = await db.saveCheckinRecord({
