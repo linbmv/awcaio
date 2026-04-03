@@ -15,6 +15,7 @@ import {
 import { refreshConnectionActivity } from '../backend/services/whatsapp/connection-enhanced.js';
 import { resolvePreferredGroupMemberSnapshot } from '../backend/services/whatsapp/group-members.js';
 import { registry } from '../backend/service-registry.js';
+import { messageBus, BusEvents } from '../backend/messaging/message-bus.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -586,8 +587,12 @@ class EnhancedWhatsAppService {
           await this.processGroupMessage(messageInfo);
         }
 
-        // 实时处理自动打卡
-        await this.processAutoCheckin(messageInfo);
+        // 事件驱动优先：存在编排器时走 messageBus，否则回落旧链路
+        if (registry.get('checkinOrchestrator')) {
+          messageBus.emit(BusEvents.MESSAGE_RECEIVED, messageInfo);
+        } else {
+          await this.processAutoCheckin(messageInfo);
+        }
         refreshConnectionActivity('incoming-message');
 
       } catch (error) {
@@ -642,7 +647,12 @@ class EnhancedWhatsAppService {
           mentionedUsers: []
         };
 
-        await this.processAutoCheckin(messageInfo);
+        if (registry.get('checkinOrchestrator')) {
+          messageBus.emit(BusEvents.MESSAGE_EDITED, messageInfo);
+          messageBus.emit(BusEvents.MESSAGE_RECEIVED, messageInfo);
+        } else {
+          await this.processAutoCheckin(messageInfo);
+        }
         refreshConnectionActivity('incoming-message-update');
       } catch (error) {
         console.error('处理编辑消息时出错', error);
@@ -782,7 +792,15 @@ class EnhancedWhatsAppService {
         // 自动补充 whatsapp_lid：如果用户通过 @lid 格式发送消息且数据库中尚未存 LID
         if (result.user && senderId.includes('@lid') && !result.user.whatsapp_lid) {
           try {
-            await db.updateUser(result.user.id, { whatsapp_lid: senderId });
+            const updates = { whatsapp_lid: senderId };
+            const resolvedPhone = this.resolvePhoneFromLid(senderId);
+            if (resolvedPhone && !result.user.whatsapp_phone) {
+              updates.whatsapp_phone = resolvedPhone;
+            }
+            if (resolvedPhone && !result.user.whatsapp_contact_id) {
+              updates.whatsapp_contact_id = `${resolvedPhone}@s.whatsapp.net`;
+            }
+            await db.updateUser(result.user.id, updates);
             console.log(`🔗 自动补充用户 ${result.user.name} 的 LID: ${senderId}`);
           } catch (e) {
             console.warn('自动补充 LID 失败:', e.message);

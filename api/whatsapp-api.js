@@ -997,7 +997,7 @@ router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) =>
 
   try {
     const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
-      limit: Math.min(parseInt(limit || 200, 10) || 200, 500),
+      limit: Math.min(parseInt(limit || 500, 10) || 500, 500),
       referenceTime: Date.now(),
     });
 
@@ -1738,6 +1738,93 @@ router.post('/auto-checkin/no-keyword-inbox/normalization', requireAdminAuth, va
     });
   } catch (error) {
     logger.error('加入归一规则失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/auto-checkin/no-keyword-inbox/force-checkin', requireAdminAuth, validateBodyCollect({
+  ids: [v.required, v.array],
+}), async (req, res) => {
+  try {
+    const normalizedIds = Array.isArray(req.body?.ids)
+      ? req.body.ids.map(id => String(id || '').trim()).filter(Boolean)
+      : [];
+    if (!normalizedIds.length) {
+      return res.status(400).json({ success: false, error: 'ids 不能为空' });
+    }
+
+    const queueItems = await db.listNoKeywordInbox({ status: 'pending', limit: 1000 });
+    const queueMap = new Map(queueItems.map(item => [String(item.id), item]));
+    const selectedItems = normalizedIds.map(id => queueMap.get(id)).filter(Boolean);
+
+    if (!selectedItems.length) {
+      return res.status(404).json({ success: false, error: '未找到待处理项' });
+    }
+
+    const config = await db.getAutoCheckinConfig();
+    const users = await db.getUsers();
+    const userMap = buildUserLookupMap(users);
+    const results = [];
+    const succeededIds = [];
+    let detected = 0;
+    let skipped = 0;
+
+    for (const item of selectedItems) {
+      const messageObj = {
+        id: item.messageId || item.id,
+        chatId: item.groupId,
+        from: {
+          id: item.senderId,
+          name: item.senderName || item.senderId || '未知发送者',
+        },
+        message: item.rawText || item.normalizedText || '',
+        timestamp: item.timestamp || Date.now(),
+      };
+
+      const checkinDetectorModule = await import('../backend/checkin-detector.js');
+      const result = await checkinDetectorModule.detectAndSave(messageObj, config, db, userMap, {
+        skipKeywordCheck: true,
+        onAutoPromote: async (user) => {
+          if (!user?.id || typeof enhancedWhatsAppService?.linkReadingUser !== 'function') {
+            return;
+          }
+          await enhancedWhatsAppService.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null);
+        }
+      });
+
+      results.push({
+        id: item.id,
+        success: Boolean(result?.success),
+        reason: result?.reason || null,
+        saved: result?.saved || 0,
+        skipped: result?.skipped || 0,
+        userName: result?.userName || null,
+      });
+
+      if (result?.success) {
+        detected += result.saved || 0;
+        skipped += result.skipped || 0;
+        succeededIds.push(item.id);
+      }
+    }
+
+    if (succeededIds.length > 0) {
+      const markResult = await db.markNoKeywordInboxProcessed(succeededIds);
+      if (!markResult?.success) {
+        return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
+      }
+    }
+
+    res.json({
+      success: true,
+      processed: succeededIds.length,
+      detected,
+      skipped,
+      results,
+      message: `已确认 ${succeededIds.length} 条待处理消息，识别 ${detected} 条打卡记录`,
+    });
+  } catch (error) {
+    logger.error('强制确认打卡失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });

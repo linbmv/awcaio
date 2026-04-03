@@ -26,6 +26,7 @@
     <ReportPendingQueue
       :items="store.queueItems"
       :loading="store.queueLoading"
+      @force-checkin="handleForceCheckinFromQueue"
       @apply-keyword="handleAddKeywordFromQueue"
       @apply-normalization="handleAddNormalizationFromQueue"
       @fix-missing="handleFixMissingFromQueue"
@@ -400,6 +401,25 @@ async function handleSaveConfig(updatedConfig) {
     showConfigModal.value = false
   } catch (e) {
     alert('保存失败: ' + e.message)
+  }
+}
+
+async function handleForceCheckinFromQueue(item) {
+  try {
+    const text = (item?.rawText || item?.normalizedText || '').trim()
+    if (!text) {
+      alert('缺少消息内容，无法确认打卡')
+      return
+    }
+
+    const confirmed = confirm(`确认将这条消息直接记为打卡？\n\n${text}`)
+    if (!confirmed) return
+
+    const data = await ops.forceCheckinNoKeywordItems([item.id])
+    await reloadOverviewIfNeeded()
+    alert(data?.message || '已确认打卡')
+  } catch (e) {
+    alert('确认打卡失败: ' + e.message)
   }
 }
 

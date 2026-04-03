@@ -65,5 +65,8 @@ if [ ! -f /app/data/checkin-records.json ]; then
   echo "打卡记录文件已创建"
 fi
 
+# 兜底设置 V8 堆限制（避免 NODE_OPTIONS 未配置导致 Baileys 握手期 OOM）
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=1024}"
+
 # 启动应用
 exec "$@"

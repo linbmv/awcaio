@@ -5,6 +5,56 @@ import {
   GROUP_MEMBERS_FILE,
   normalizePhoneValue,
 } from './_shared.js';
+import { getRuntimeDb } from '../runtime-db.js';
+
+async function openRuntimeDb() {
+  try {
+    return await getRuntimeDb();
+  } catch {
+    return null;
+  }
+}
+
+function mapRuntimeGroupSnapshot(row = {}) {
+  return {
+    groupId: row.group_id,
+    groupName: row.group_name || row.group_id,
+    syncedAt: row.synced_at || new Date().toISOString(),
+    memberCount: Number(row.member_count) || 0,
+    members: row.members_json ? JSON.parse(row.members_json) : [],
+  };
+}
+
+async function readGroupSnapshotsFromRuntimeDb() {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return null;
+  const rows = runtimeDb.prepare(`
+    SELECT group_id, group_name, synced_at, member_count, members_json
+    FROM group_snapshots
+    ORDER BY group_name ASC
+  `).all();
+  return rows.map(mapRuntimeGroupSnapshot);
+}
+
+async function writeGroupSnapshotsToRuntimeDb(snapshots = []) {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return false;
+  runtimeDb.exec('DELETE FROM group_snapshots');
+  const insert = runtimeDb.prepare(`
+    INSERT OR REPLACE INTO group_snapshots(group_id, group_name, synced_at, member_count, members_json)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  for (const snapshot of snapshots) {
+    insert.run(
+      snapshot.groupId,
+      snapshot.groupName || snapshot.groupId,
+      snapshot.syncedAt || new Date().toISOString(),
+      Number(snapshot.memberCount) || (snapshot.members || []).length || 0,
+      JSON.stringify(snapshot.members || []),
+    );
+  }
+  return true;
+}
 
 function normalizeGroupMember(member = {}) {
   if (!member || typeof member !== 'object') return null;
@@ -62,6 +112,12 @@ function buildDefaultGroupMembershipStore() {
 }
 
 async function readGroupMembershipStore() {
+  const runtimeSnapshots = await readGroupSnapshotsFromRuntimeDb();
+  if (Array.isArray(runtimeSnapshots)) {
+    return {
+      groups: Object.fromEntries(runtimeSnapshots.map(snapshot => [snapshot.groupId, snapshot]))
+    };
+  }
   const data = await readJSON(GROUP_MEMBERS_FILE, { defaultValue: buildDefaultGroupMembershipStore() });
   if (!data || typeof data !== 'object' || typeof data.groups !== 'object' || data.groups === null) {
     return buildDefaultGroupMembershipStore();
@@ -70,6 +126,7 @@ async function readGroupMembershipStore() {
 }
 
 async function writeGroupMembershipStore(data) {
+  await writeGroupSnapshotsToRuntimeDb(Object.values(data.groups || {}));
   await writeJSON(GROUP_MEMBERS_FILE, data);
 }
 

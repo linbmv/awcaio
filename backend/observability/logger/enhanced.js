@@ -1,6 +1,6 @@
 import { createLogger, format, transports } from 'winston';
 import DailyRotateFile from 'winston-daily-rotate-file';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -33,7 +33,7 @@ const LOG_ERROR_MAX_FILES = parseMaxFiles(
 );
 
 const traceFormat = format((info) => {
-  info.traceId = info.traceId || global.__traceId || uuid();
+  info.traceId = info.traceId || global.__traceId || randomUUID();
   return info;
 });
 
@@ -119,7 +119,7 @@ export function setLogLevel(level) {
 }
 
 export function getCurrentTraceId() {
-  return global.__traceId || uuid();
+  return global.__traceId || randomUUID();
 }
 
 export function setTraceId(traceId) {

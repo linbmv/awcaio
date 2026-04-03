@@ -84,12 +84,13 @@ describe('AutoCheckinService', () => {
     const operationalContext = {
       businessDate: '2026-03-10',
       windowStart: Date.UTC(2026, 2, 9, 20, 0, 0),
+      windowStartWithOverlap: Date.UTC(2026, 2, 9, 19, 30, 0),
       windowEnd: Date.UTC(2026, 2, 10, 19, 59, 59, 999),
     };
 
     const result = await service.fetchAndSaveMessages('group-1@g.us', {
       service: whatsappService,
-      limit: 200,
+      limit: 500,
       cursor: {
         lastMessageId: 'cursor-1',
         lastTimestamp: Date.UTC(2026, 2, 9, 23, 59, 0),
@@ -98,7 +99,7 @@ describe('AutoCheckinService', () => {
       operationalContext,
     });
 
-    expect(fetchMessages).toHaveBeenCalledWith('group-1@g.us', 200, 'cursor-1');
+    expect(fetchMessages).toHaveBeenCalledWith('group-1@g.us', 500, 'cursor-1');
     expect(saveWhatsAppMessages).toHaveBeenCalledWith(expect.arrayContaining([
       expect.objectContaining({ id: 'msg-1' }),
       expect.objectContaining({ id: 'msg-2' }),
@@ -171,6 +172,7 @@ describe('AutoCheckinService', () => {
       operationalContext: {
         businessDate: '2026-03-10',
         windowStart: Date.UTC(2026, 2, 9, 20, 0, 0),
+        windowStartWithOverlap: Date.UTC(2026, 2, 9, 19, 30, 0),
         windowEnd: Date.UTC(2026, 2, 10, 19, 59, 59, 999),
       },
       referenceTime: Date.UTC(2026, 2, 10, 1, 0, 0),
@@ -234,6 +236,7 @@ describe('AutoCheckinService', () => {
       operationalContext: {
         businessDate: '2026-03-10',
         windowStart: Date.UTC(2026, 2, 9, 20, 0, 0),
+        windowStartWithOverlap: Date.UTC(2026, 2, 9, 19, 30, 0),
         windowEnd: Date.UTC(2026, 2, 10, 19, 59, 59, 999),
       },
     });

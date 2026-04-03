@@ -6,7 +6,8 @@ import { buildUserLookupMap } from '../api/_lib/user-mapping.js';
 import { ensureConnected, releaseConnection } from './services/whatsapp/connection-enhanced.js';
 import { schedulerRegistry } from './scheduler/registry.js';
 
-const DEFAULT_BATCH_FETCH_LIMIT = parseInt(process.env.AUTO_CHECKIN_BATCH_FETCH_LIMIT ?? '200', 10);
+const DEFAULT_BATCH_FETCH_LIMIT = parseInt(process.env.AUTO_CHECKIN_BATCH_FETCH_LIMIT ?? '500', 10);
+const DEFAULT_WINDOW_OVERLAP_MS = parseInt(process.env.AUTO_CHECKIN_WINDOW_OVERLAP_MS ?? '1800000', 10); // 30 分钟
 const AUTO_CHECKIN_LEASE_REASON = 'auto-checkin-batch';
 
 import { normalizeTimestamp } from './utils/normalize-timestamp.js';
@@ -26,7 +27,11 @@ function isMessageInWindow(message, operationalContext = {}) {
     return false;
   }
 
-  if (operationalContext.windowStart !== null && operationalContext.windowStart !== undefined && ts < operationalContext.windowStart) {
+  const effectiveWindowStart = Number.isFinite(operationalContext.windowStartWithOverlap)
+    ? operationalContext.windowStartWithOverlap
+    : operationalContext.windowStart;
+
+  if (effectiveWindowStart !== null && effectiveWindowStart !== undefined && ts < effectiveWindowStart) {
     return false;
   }
 
@@ -137,9 +142,17 @@ class AutoCheckinService {
       ? await this.db.getConfig()
       : { resetHour: 4, timezone: 'Asia/Shanghai' };
 
+    const window = resolveOperationalDayWindow(referenceTime, config || {});
+    const windowStart = window?.windowStart;
+    const overlap = Number.isFinite(DEFAULT_WINDOW_OVERLAP_MS) ? DEFAULT_WINDOW_OVERLAP_MS : 0;
+    const windowStartWithOverlap = Number.isFinite(windowStart)
+      ? Math.max(0, windowStart - Math.max(0, overlap))
+      : windowStart;
+
     return {
       operationalConfig: config || { resetHour: 4, timezone: 'Asia/Shanghai' },
-      ...resolveOperationalDayWindow(referenceTime, config || {}),
+      ...window,
+      windowStartWithOverlap,
     };
   }
 
@@ -363,11 +376,30 @@ class AutoCheckinService {
         return { success: false, error: 'WhatsApp未连接', fetched: 0, saved: 0, messages: [] };
       }
 
-      const fetchedMessages = await whatsappService.fetchMessages(
-        groupId,
-        limit,
-        effectiveCursor?.lastMessageId || null,
-      );
+      let fetchedMessages = [];
+      let cursorHealthy = true;
+
+      try {
+        fetchedMessages = await whatsappService.fetchMessages(
+          groupId,
+          limit,
+          effectiveCursor?.lastMessageId || null,
+        );
+      } catch (fetchError) {
+        console.warn('⚠️  增量拉取失败，回退到全量拉取:', fetchError.message);
+        cursorHealthy = false;
+      }
+
+      const rawMessages = Array.isArray(fetchedMessages) ? fetchedMessages : [];
+      if (cursorHealthy && effectiveCursor?.lastMessageId && rawMessages.length === 0) {
+        console.warn('⚠️  增量拉取返回 0 条，疑似游标异常，回退到全量拉取');
+        cursorHealthy = false;
+      }
+
+      if (!cursorHealthy) {
+        fetchedMessages = await whatsappService.fetchMessages(groupId, limit, null);
+      }
+
       const windowMessages = (Array.isArray(fetchedMessages) ? fetchedMessages : [])
         .filter(message => isMessageInWindow(message, context))
         .sort(compareMessages);

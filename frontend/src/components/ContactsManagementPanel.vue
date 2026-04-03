@@ -34,6 +34,23 @@
       <button type="button" class="refresh-btn" @click="loadContacts">刷新</button>
     </div>
 
+    <section class="binding-audit" v-if="bindingAudit">
+      <div class="binding-audit__summary">
+        <span class="audit-pill audit-pill--ok">完整 {{ bindingAudit.complete }}</span>
+        <span class="audit-pill audit-pill--warn">缺失 {{ bindingAudit.incomplete }}</span>
+        <button type="button" class="refresh-btn" @click="loadBindingAudit">刷新绑定审计</button>
+      </div>
+      <div v-if="bindingAudit.incompleteItems?.length" class="binding-audit__list">
+        <span
+          v-for="item in bindingAudit.incompleteItems.slice(0, 12)"
+          :key="item.userId"
+          class="binding-audit__item"
+          :title="`JID: ${item.whatsappContactId || '未绑定'}\nLID: ${item.whatsappLid || '未绑定'}\n电话: ${item.whatsappPhone || '未绑定'}`"
+        >{{ item.name }}（缺：{{ item.missing.join('、') }}）</span>
+      </div>
+      <p v-else class="binding-audit__empty">所有用户身份字段已完整绑定。</p>
+    </section>
+
     <p v-if="errorMessage" class="feedback feedback--error">{{ errorMessage }}</p>
     <p v-else-if="successMessage" class="feedback feedback--success">{{ successMessage }}</p>
 
@@ -184,6 +201,7 @@ const linkableUsers = ref([])
 
 // 运营群组列表
 const monitoredGroups = ref([])
+const bindingAudit = ref(null)
 
 const monitoredGroupNameMap = computed(() => new Map(
   monitoredGroups.value
@@ -284,6 +302,7 @@ function resolveLinkedUserPrimaryGroupId(linkedIds) {
 async function refreshUserMappings({ reloadContacts = false, preserveFeedback = true } = {}) {
   const tasks = [
     loadLinkableUsers(),
+    loadBindingAudit(),
     userStore.fetchUsers()
   ]
 
@@ -292,6 +311,21 @@ async function refreshUserMappings({ reloadContacts = false, preserveFeedback = 
   }
 
   await Promise.all(tasks)
+}
+
+async function loadBindingAudit() {
+  try {
+    const res = await fetch(`${baseURL}/contacts/binding-audit`, {
+      headers: getAuthHeaders()
+    })
+    if (!res.ok) {
+      bindingAudit.value = null
+      return
+    }
+    bindingAudit.value = await res.json()
+  } catch {
+    bindingAudit.value = null
+  }
 }
 
 async function setPrimaryGroup(contact, event) {
@@ -528,7 +562,7 @@ async function nextPage() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadContacts(), loadLinkableUsers()])
+  await Promise.all([loadContacts(), loadLinkableUsers(), loadBindingAudit()])
 })
 </script>
 
@@ -597,6 +631,63 @@ onMounted(async () => {
   font-size: 0.875rem;
   color: #334155;
   background: white;
+}
+
+.binding-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  background: #f8fafc;
+}
+
+.binding-audit__summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.audit-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.25rem 0.65rem;
+  border-radius: 9999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.audit-pill--ok {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.audit-pill--warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.binding-audit__list {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.binding-audit__item {
+  display: inline-flex;
+  padding: 0.3rem 0.55rem;
+  border-radius: 0.5rem;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 0.8rem;
+}
+
+.binding-audit__empty {
+  margin: 0;
+  color: #475569;
+  font-size: 0.9rem;
 }
 
 .feedback {

@@ -77,8 +77,28 @@ function getDynamicNormalizationRules(config = {}) {
 function hasKeyword(text, config) {
   const userKeywords = Array.isArray(config?.keywords) ? config.keywords : [];
   const keywords = [...new Set([...DEFAULT_CHECKIN_KEYWORDS, ...userKeywords])];
-  const lower = normalizeCheckinTypos(String(text || ''), config).toLowerCase();
-  return keywords.some(k => lower.includes(normalizeCheckinTypos(String(k), config).toLowerCase()));
+  const normalized = normalizeCheckinTypos(String(text || ''), config);
+  const lower = normalized.toLowerCase();
+
+  const hitExact = keywords.some(k => lower.includes(normalizeCheckinTypos(String(k), config).toLowerCase()));
+  if (hitExact) return true;
+
+  // 模糊匹配：覆盖常见的“读了X章/✅/创1-3”类表达，减少漏打
+  // 仅对短消息启用，避免误判转发长文
+  const trimmed = normalized.trim();
+  if (!trimmed || trimmed.length > 80) return false;
+
+  // 1) “读/补” + “章/节/篇”组合
+  if (/读了?.{0,15}[章节篇]/u.test(trimmed)) return true;
+  if (/补读?.{0,15}[章节篇]/u.test(trimmed)) return true;
+
+  // 2) ✅ emoji 短消息
+  if (trimmed.includes('✅') && trimmed.length < 50) return true;
+
+  // 3) 章节范围简写（如“创1-3”“出2~4”）
+  if (/^[\u4e00-\u9fff]{1,5}\d+[-~]\d+/.test(trimmed) && trimmed.length < 30) return true;
+
+  return false;
 }
 
 function resolveAdminReviewKeywords(config = {}) {
@@ -412,7 +432,7 @@ function collectNoKeywordCandidates(messageObj = {}) {
     }));
 }
 
-function validateMessageForProcessing(messageObj, config = {}) {
+function validateMessageForProcessing(messageObj, config = {}, options = {}) {
   if (!messageObj || !messageObj.message || !messageObj.from?.id) {
     return { valid: false, reason: 'invalid_message' };
   }
@@ -431,7 +451,7 @@ function validateMessageForProcessing(messageObj, config = {}) {
     }
   }
 
-  if (!hasKeyword(messageObj.message, config)) {
+  if (!options?.skipKeywordCheck && !hasKeyword(messageObj.message, config)) {
     return {
       valid: false,
       reason: 'no_keyword',
@@ -445,12 +465,12 @@ function validateMessageForProcessing(messageObj, config = {}) {
 /**
  * 提取消息中的逐行逐日期打卡事件
  */
-async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
+async function extractCheckinEvents(messageObj, config = {}, db, userMap, options = {}) {
   const lines = messageObj.message.split('\n').map(l => l.trim()).filter(l => l);
   const events = [];
 
   for (const line of lines) {
-    const parsed = parseMessage(line, config);
+    const parsed = parseMessage(line, config, options);
     if (!parsed) continue;
 
     const baseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
@@ -657,7 +677,7 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
  */
 async function detectAndSave(messageObj, config, db, userMap, options = {}) {
   try {
-    const validation = validateMessageForProcessing(messageObj, config);
+    const validation = validateMessageForProcessing(messageObj, config, options);
     if (!validation.valid) {
       return {
         success: false,
@@ -667,7 +687,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
     }
 
     const observedSender = await recordObservedSenderJid(db, messageObj);
-    const events = await extractCheckinEvents(messageObj, config, db, userMap);
+    const events = await extractCheckinEvents(messageObj, config, db, userMap, options);
     let totalSaved = 0;
     let totalSkipped = 0;
     let autoPromotedUser = null;

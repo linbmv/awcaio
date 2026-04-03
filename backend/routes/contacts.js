@@ -1,6 +1,42 @@
 import { Router } from 'express';
 import { requireAssistantAuth } from '../middleware/auth.js';
 
+function buildBindingAudit(users = []) {
+  const items = users.map(user => {
+    const whatsappJid = String(user?.whatsapp_contact_id || '').trim()
+    const whatsappLid = String(user?.whatsapp_lid || '').trim()
+    const phone = String(user?.whatsapp_phone || user?.phone || '').replace(/\D/g, '')
+    const missing = []
+    if (!whatsappJid) missing.push('whatsapp_contact_id')
+    if (!whatsappLid) missing.push('whatsapp_lid')
+    if (!phone) missing.push('whatsapp_phone')
+
+    return {
+      userId: user?.id,
+      name: user?.name || user?.username || '未命名用户',
+      whatsappContactId: whatsappJid || null,
+      whatsappLid: whatsappLid || null,
+      whatsappPhone: phone || null,
+      hasJid: Boolean(whatsappJid),
+      hasLid: Boolean(whatsappLid),
+      hasPhone: Boolean(phone),
+      missing,
+      complete: missing.length === 0,
+    }
+  })
+
+  const complete = items.filter(item => item.complete)
+  const incomplete = items.filter(item => !item.complete)
+
+  return {
+    total: items.length,
+    complete: complete.length,
+    incomplete: incomplete.length,
+    items,
+    incompleteItems: incomplete,
+  }
+}
+
 /**
  * 联系人通讯录路由
  * 依赖注入：db（数据层）、getWhatsAppContacts（WhatsApp 联系人同步源）
@@ -110,6 +146,15 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       res.json({ users: linkable, monitoredGroups });
     } catch (error) {
       res.status(500).json({ error: '获取可关联用户失败', message: error.message });
+    }
+  });
+
+  router.get('/binding-audit', requireAssistantAuth, async (_req, res) => {
+    try {
+      const users = await db.getUsers();
+      res.json(buildBindingAudit(users));
+    } catch (error) {
+      res.status(500).json({ error: '获取绑定审计失败', message: error.message });
     }
   });
 

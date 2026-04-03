@@ -8,12 +8,127 @@ import {
   normalizePhoneValue,
   phoneFromJid,
 } from './_shared.js';
+import { getRuntimeDb } from '../runtime-db.js';
 
 const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
+
+async function openRuntimeDb() {
+  try {
+    return await getRuntimeDb();
+  } catch {
+    return null;
+  }
+}
+
+function mapRuntimeContact(row = {}) {
+  return {
+    id: row.id,
+    displayName: row.display_name || '',
+    pushName: row.push_name || '',
+    phones: row.phones_json ? JSON.parse(row.phones_json) : [],
+    whatsappJids: row.whatsapp_jids_json ? JSON.parse(row.whatsapp_jids_json) : [],
+    tags: row.tags_json ? JSON.parse(row.tags_json) : [],
+    note: row.note || '',
+    linkedUserIds: row.linked_user_ids_json ? JSON.parse(row.linked_user_ids_json) : [],
+    source: row.source || 'manual',
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null,
+  };
+}
+
+async function readContactsFromRuntimeDb() {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return null;
+  const rows = runtimeDb.prepare(`
+    SELECT id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
+    FROM contacts
+    ORDER BY COALESCE(updated_at, created_at, '') DESC
+  `).all();
+  const tagsRow = runtimeDb.prepare('SELECT tags_json FROM contact_tags WHERE id = 1').get();
+  return {
+    contacts: rows.map(mapRuntimeContact),
+    tags: tagsRow?.tags_json ? JSON.parse(tagsRow.tags_json) : [],
+    lastSyncAt: null,
+  };
+}
+
+async function writeContactsToRuntimeDb(data = {}) {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return false;
+
+  runtimeDb.exec('DELETE FROM contacts');
+  const insert = runtimeDb.prepare(`
+    INSERT OR REPLACE INTO contacts(
+      id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  for (const contact of (data.contacts || [])) {
+    insert.run(
+      contact.id,
+      contact.displayName || '',
+      contact.pushName || '',
+      JSON.stringify(contact.phones || []),
+      JSON.stringify(contact.whatsappJids || []),
+      JSON.stringify(contact.tags || []),
+      contact.note || '',
+      JSON.stringify(contact.linkedUserIds || []),
+      contact.source || 'manual',
+      contact.createdAt || new Date().toISOString(),
+      contact.updatedAt || new Date().toISOString(),
+    );
+  }
+
+  runtimeDb.prepare('INSERT OR REPLACE INTO contact_tags(id, tags_json) VALUES (1, ?)').run(JSON.stringify(data.tags || []));
+  return true;
+}
+
+async function readUserJidsFromRuntimeDb() {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return null;
+  const rows = runtimeDb.prepare(`
+    SELECT jid, display_name, last_seen_at, last_message_id, created_at, updated_at
+    FROM user_jids
+    ORDER BY updated_at DESC
+  `).all();
+  return rows.map(row => ({
+    jid: row.jid,
+    displayName: row.display_name || null,
+    lastSeenAt: Number(row.last_seen_at) || null,
+    lastMessageId: row.last_message_id || null,
+    createdAt: Number(row.created_at) || null,
+    updatedAt: Number(row.updated_at) || null,
+  }));
+}
+
+async function writeUserJidsToRuntimeDb(jids = []) {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) return false;
+  runtimeDb.exec('DELETE FROM user_jids');
+  const insert = runtimeDb.prepare(`
+    INSERT OR REPLACE INTO user_jids(jid, display_name, last_seen_at, last_message_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  for (const row of jids) {
+    insert.run(
+      row.jid,
+      row.displayName || null,
+      Number(row.lastSeenAt) || null,
+      row.lastMessageId || null,
+      Number(row.createdAt) || Date.now(),
+      Number(row.updatedAt) || Date.now(),
+    );
+  }
+  return true;
+}
 
 // --- User JID 管理 ---
 
 async function readUserJids() {
+  const runtimeRows = await readUserJidsFromRuntimeDb();
+  if (Array.isArray(runtimeRows)) {
+    return runtimeRows;
+  }
   try {
     const content = await fs.readFile(USER_JIDS_FILE, 'utf8');
     return JSON.parse(content);
@@ -23,6 +138,7 @@ async function readUserJids() {
 }
 
 async function writeUserJids(jids) {
+  await writeUserJidsToRuntimeDb(jids);
   await writeJSON(USER_JIDS_FILE, jids);
 }
 
@@ -61,11 +177,16 @@ async function listUserJids() {
 // --- 联系人 CRUD ---
 
 async function readContacts() {
+  const runtimeData = await readContactsFromRuntimeDb();
+  if (runtimeData) {
+    return runtimeData;
+  }
   const data = await readJSON(CONTACTS_FILE, { defaultValue: { contacts: [], tags: [], lastSyncAt: null } });
   return data;
 }
 
 async function writeContacts(data) {
+  await writeContactsToRuntimeDb(data);
   await writeJSON(CONTACTS_FILE, data);
 }
 

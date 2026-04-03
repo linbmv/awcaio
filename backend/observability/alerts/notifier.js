@@ -1,6 +1,7 @@
 // backend/observability/alerts/notifier.js
 import logger from '../logger/index.js';
-import fetch from 'node-fetch';
+// Node.js 18+ 内置 fetch
+const fetch = globalThis.fetch;
 
 // 限流：记录最近发送的通知
 const recentAlerts = new Map();

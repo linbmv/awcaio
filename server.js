@@ -5,13 +5,18 @@ import path, { dirname } from 'path';
 import { schedulerRegistry } from './backend/scheduler/registry.js';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
-import { v4 as uuid } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { validateEnvOrExit } from './config/env-validator.js';
 import { registry } from './backend/service-registry.js';
 import configDefault from './config/default.js';
 import { ingestManualCheckinEvent } from './backend/domain/checkin/event-service.js';
 import { buildStatistics } from './backend/domain/reporting/statistics-service.js';
+import { CheckinOrchestrator } from './backend/domain/checkin/orchestrator.js';
+import { StatisticsOrchestrator } from './backend/domain/reporting/statistics-orchestrator.js';
+import { messageBus } from './backend/messaging/message-bus.js';
+import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
+import { getRuntimeDb } from './backend/runtime-db.js';
 import { buildUserLookupMap } from './api/_lib/user-mapping.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -99,7 +104,7 @@ app.use(express.json({ encoding: 'utf-8' }));
 app.use((req, res, next) => {
     const headerTraceId = req.headers['x-trace-id'] || req.headers['x-request-id'];
     const candidate = Array.isArray(headerTraceId) ? headerTraceId[0] : headerTraceId;
-    req.traceId = typeof candidate === 'string' && candidate.trim() ? candidate : uuid();
+    req.traceId = typeof candidate === 'string' && candidate.trim() ? candidate : randomUUID();
     if (!res.getHeader('X-Trace-Id')) res.setHeader('X-Trace-Id', req.traceId);
     next();
 });
@@ -223,6 +228,10 @@ async function initializeComponents() {
         catch (error) { criticalFailures.push({ name, error }); console.error(`${name} 初始化失败:`, error); }
     };
 
+    await runCritical('runtimeDb', async () => {
+        await getRuntimeDb();
+    });
+
     await runCritical('readingReportParser', async () => {
         const ReadingReportParser = await getReadingReportParserModule();
         const readingReportParser = new ReadingReportParser(dbModule);
@@ -257,6 +266,33 @@ async function initializeComponents() {
         registry.set('autoCheckinService', autoCheckinService);
     });
 
+    await runCritical('messageBusAdapter', async () => {
+        const adapter = new BaileysAdapter({ messageBus });
+        messageBus.registerAdapter(adapter);
+        registry.set('messageBus', messageBus);
+        registry.set('messageBusAdapter', adapter);
+    });
+
+    await runCritical('checkinOrchestrator', async () => {
+        const service = await initWhatsAppService();
+        const checkinOrchestrator = new CheckinOrchestrator({
+            db: dbModule,
+            messageBus,
+            linkReadingUser: typeof service?.linkReadingUser === 'function' ? service.linkReadingUser.bind(service) : null,
+        });
+        checkinOrchestrator.start();
+        registry.set('checkinOrchestrator', checkinOrchestrator);
+    });
+
+    await runCritical('statisticsOrchestrator', async () => {
+        const statisticsOrchestrator = new StatisticsOrchestrator({
+            db: dbModule,
+            messageBus,
+        });
+        statisticsOrchestrator.start();
+        registry.set('statisticsOrchestrator', statisticsOrchestrator);
+    });
+
     try {
         const debugScheduler = await getDebugSchedulerModule();
         debugScheduler.start();
@@ -269,7 +305,7 @@ async function initializeComponents() {
 
     // 持续在线：启动时自动建立 WhatsApp 连接
     try {
-        const svc = await ensureConnected(false, { reason: 'startup-auto-connect' });
+        await ensureConnected(false, { reason: 'startup-auto-connect' });
         console.log('✅ WhatsApp 启动自动连接成功');
     } catch (error) {
         console.warn('⚠️  WhatsApp 启动自动连接失败，将在首次业务调用时重试:', error.message);

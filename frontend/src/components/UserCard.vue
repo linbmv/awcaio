@@ -7,6 +7,7 @@
       'frozen': user.frozen
     }"
     :style="cardStyle"
+    :title="rootTitle"
     @click="handleClick"
     @contextmenu="handleContextMenu"
     @touchstart="handleTouchStart"
@@ -14,7 +15,13 @@
     @touchend="handleTouchEnd"
     @touchcancel="handleTouchCancel"
   >
-    <span>{{ user.name }}</span>
+    <span class="user-name">{{ user.name }}</span>
+    <span
+      class="binding-badge"
+      :class="bindingStatus.className"
+      :title="bindingStatus.tooltip"
+      :aria-label="bindingStatus.label"
+    >{{ bindingStatus.icon }}</span>
     <div
       v-if="!user.isRead && !user.frozen && user.unreadDays > 0"
       class="unread-badge"
@@ -45,6 +52,49 @@ const cardStyle = computed(() => {
   if (props.user.frozen || props.user.isRead || !props.groupColor) return {}
   return { backgroundColor: props.groupColor, color: 'white' }
 })
+
+const bindingStatus = computed(() => {
+  const jid = String(props.user?.whatsapp_contact_id || '').trim()
+  const lid = String(props.user?.whatsapp_lid || '').trim()
+  const phone = String(props.user?.whatsapp_phone || props.user?.phone || '').replace(/\D/g, '')
+  const missing = []
+  if (!jid) missing.push('JID')
+  if (!lid) missing.push('LID')
+  if (!phone) missing.push('电话')
+
+  const detail = [
+    `JID: ${jid || '未绑定'}`,
+    `LID: ${lid || '未绑定'}`,
+    `电话: ${phone || '未绑定'}`
+  ].join('\n')
+
+  if (missing.length === 0) {
+    return {
+      icon: '绿',
+      className: 'binding--ok',
+      label: '身份绑定完整',
+      tooltip: `身份绑定完整\n${detail}`
+    }
+  }
+
+  if (missing.length === 3) {
+    return {
+      icon: '红',
+      className: 'binding--missing',
+      label: '身份未绑定',
+      tooltip: `身份未绑定\n${detail}`
+    }
+  }
+
+  return {
+    icon: '黄',
+    className: 'binding--partial',
+    label: `身份部分缺失：${missing.join('、')}`,
+    tooltip: `缺失：${missing.join('、')}\n${detail}`
+  }
+})
+
+const rootTitle = computed(() => `${props.user?.name || '未命名用户'}\n${bindingStatus.value.tooltip}`)
 
 // 设备检测
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
@@ -174,5 +224,38 @@ const handleContextMenu = (e) => {
 </script>
 
 <style scoped>
-/* 样式将在main.css中定义 */
+.user-card {
+  position: relative;
+}
+
+.user-name {
+  display: inline-block;
+  max-width: calc(100% - 1.5rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.binding-badge {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.35rem;
+  font-size: 0.625rem;
+  line-height: 1;
+  padding: 0.15rem 0.2rem;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.binding--ok {
+  color: #16a34a;
+}
+
+.binding--partial {
+  color: #ca8a04;
+}
+
+.binding--missing {
+  color: #dc2626;
+}
 </style>

@@ -572,7 +572,7 @@ describe('checkin routes integrations', () => {
 
     expect(res.status).toBe(503);
     expect(processGroupIncrementalMessages).toHaveBeenCalledWith('group@g.us', expect.objectContaining({
-      limit: 200,
+      limit: 500,
       referenceTime: expect.any(Number),
     }));
     expect(res.body).toEqual(expect.objectContaining({
@@ -621,6 +621,35 @@ describe('checkin routes integrations', () => {
       cursor: { lastMessageId: 'msg-5' },
       message: '刷新完成：拉取 5 条消息，识别 2 条打卡记录',
     }));
+  });
+
+  it('no-keyword 队列支持直接确认打卡', async () => {
+    db.noKeywordInbox = [{
+      id: 'nok-force-1',
+      type: 'no_keyword',
+      groupId: 'group@g.us',
+      date: '2026-03-30',
+      senderId: '8613800000000@s.whatsapp.net',
+      senderName: '张三',
+      messageId: 'msg-force-1',
+      summary: '未命中关键词：✅',
+      rawText: '✅',
+      normalizedText: '✅',
+      timestamp: Date.parse('2026-03-30T02:00:00.000Z'),
+      status: 'pending',
+    }];
+
+    const res = await request(app)
+      .post('/api/whatsapp/auto-checkin/no-keyword-inbox/force-checkin')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ ids: ['nok-force-1'] });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.processed).toBe(1);
+    expect(res.body.detected).toBe(1);
+    expect(db.noKeywordInbox.find(item => item.id === 'nok-force-1')?.status).toBe('processed');
+    expect(db.checkins.some(record => record.messageId === 'msg-force-1')).toBe(true);
   });
 
   it('normalization-rules 支持新增、开关与删除', async () => {

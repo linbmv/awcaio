@@ -24,6 +24,7 @@
 
         <div class="item-actions">
           <template v-if="item.type === 'no_keyword'">
+            <button class="btn-op btn-confirm" @click.stop="$emit('force-checkin', item)" title="直接按这条消息确认打卡">确认打卡</button>
             <button class="btn-op" @click.stop="$emit('apply-keyword', item)" title="把这条消息的内容加入打卡关键词">加关键词</button>
             <button class="btn-op btn-norm" @click.stop="$emit('apply-normalization', item)" title="纠正错别字（如 '读経完成' → '读经完成'）">纠正写法</button>
             <button class="btn-op btn-ignore" @click.stop="$emit('dismiss', item)" title="这条消息不是打卡，不再提示">忽略</button>
@@ -46,7 +47,7 @@ defineProps({
   loading: { type: Boolean, default: false }
 })
 
-defineEmits(['apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender', 'dismiss'])
+defineEmits(['force-checkin', 'apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender', 'dismiss'])
 
 function typeLabel(type) {
   const map = {
@@ -207,6 +208,15 @@ function typeClass(type) {
 
 .btn-op:hover {
   background: #eff6ff;
+}
+
+.btn-confirm {
+  color: #16a34a;
+  border-color: #bbf7d0;
+}
+
+.btn-confirm:hover {
+  background: #f0fdf4;
 }
 
 .btn-norm {

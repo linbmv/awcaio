@@ -5,15 +5,50 @@ services:
       - "3001:3001"
     env_file:
       - .env
+    environment:
+      # V8 堆限制 1536MB，容器 2G（避免 Baileys 握手峰值 OOM）
+      - "NODE_OPTIONS=${AWCAIO_NODE_OPTIONS:---max-old-space-size=1536}"
     volumes:
       - ./data:/app/data
       - ./whatsapp_auth:/app/whatsapp_auth
       - ./logs:/app/logs
+      - ./static-data:/app/static-data
     restart: unless-stopped
+
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+
+    # Compose 本地模式下，顶层 limit 与 deploy limit 必须保持同值
+    mem_limit: ${AWCAIO_MEM_LIMIT:-2g}
+    mem_reservation: ${AWCAIO_MEM_RESERVATION:-512m}
+    cpus: ${AWCAIO_CPUS:-1.0}
+
+    deploy:
+      resources:
+        limits:
+          memory: ${AWCAIO_MEM_LIMIT:-2g}
+          cpus: '${AWCAIO_CPUS:-1.0}'
+        reservations:
+          memory: ${AWCAIO_MEM_RESERVATION:-512m}
+          cpus: '${AWCAIO_DEPLOY_CPUS_RESERVATION:-0.25}'
 
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/whatsapp/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 30s
+      interval: 60s
       timeout: 10s
       retries: 3
       start_period: 40s
+
+    # 如果你本地没有该网络，可删除此段
+    # networks:
+    #   - D_Home
+
+# networks:
+#   D_Home:
+#     external: true
+

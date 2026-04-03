@@ -234,7 +234,8 @@ async function readSaintCalendarAuthorityEntry(dateText, bookKey = '') {
   return list.find(item => {
     const itemDate = String(item?.id || item?.date || '').trim();
     const itemBookKey = normalizeDevotionalBookKey(item?.bookKey || '');
-    if (normalizedBookKey && itemBookKey !== normalizedBookKey) return false;
+    // 兼容旧 authority 数据：当权威源未写入 bookKey 时，仍以 saint-calendar 为唯一来源
+    if (normalizedBookKey && itemBookKey && itemBookKey !== normalizedBookKey) return false;
     return dateFormats.includes(itemDate);
   }) || null;
 }
@@ -313,10 +314,9 @@ async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey = resolv
   try {
     const payload = await readCalendarPayload(authorityFilePath);
     const list = payload.data || [];
-    const hasStructuredMetadata = list.every(item => String(item?.bookKey || '').trim() && String(item?.bookName || '').trim() && String(item?.author || '').trim());
-    const payloadBookKey = normalizeDevotionalBookKey(payload?.meta?.bookKey || '');
-    if (!hasStructuredMetadata || payloadBookKey !== normalizedBookKey) {
-      await rebuildSaintCalendarAuthorityFromBook(booksMap, normalizedBookKey);
+    // 已存在权威源时，优先信任其内容；仅在文件为空时才尝试重建
+    if (list.length === 0) {
+      return;
     }
   } catch (error) {
     console.warn(`读取 saint-calendar 权威源失败: ${error.message}`);

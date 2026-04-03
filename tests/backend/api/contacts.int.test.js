@@ -114,6 +114,53 @@ describe('GET /api/contacts/linkable-users', () => {
   });
 });
 
+describe('GET /api/contacts/binding-audit', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('返回用户身份字段完整性审计结果', async () => {
+    const { app } = createApp({
+      getUsers: jest.fn(async () => [
+        {
+          id: 'u-1',
+          name: '完整用户',
+          whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+          whatsapp_lid: '8613800000000@lid',
+          whatsapp_phone: '8613800000000'
+        },
+        {
+          id: 'u-2',
+          name: '缺少LID',
+          whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+          whatsapp_phone: '8613900000000'
+        }
+      ])
+    });
+
+    const res = await request(app)
+      .get('/api/contacts/binding-audit')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(2);
+    expect(res.body.complete).toBe(1);
+    expect(res.body.incomplete).toBe(1);
+    expect(res.body.incompleteItems).toEqual([
+      expect.objectContaining({
+        userId: 'u-2',
+        name: '缺少LID',
+        missing: ['whatsapp_lid'],
+        hasJid: true,
+        hasLid: false,
+        hasPhone: true,
+      })
+    ]);
+  });
+});
+
 describe('POST /api/contacts/sync', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';

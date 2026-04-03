@@ -8,7 +8,8 @@ export default {
     scheduledMessages: 'data/scheduled-messages.json',
     readingReportConfig: 'data/reading-report-config.json',
     whatsappContacts: 'data/whatsapp-contacts.json',
-    localData: 'data/local-data.json'
+    localData: 'data/local-data.json',
+    runtimeDb: process.env.AWCAIO_RUNTIME_DB || 'data/runtime.db'
   },
 
   // 缓存配置

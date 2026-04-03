@@ -100,7 +100,7 @@ describe('checkin-detector parse rules', () => {
       timestamp: Date.now()
     };
 
-    const events = await extractCheckinEvents(messageObj, {}, null, new Map());
+    const events = await extractCheckinEvents(messageObj, {}, null, new Map(), { skipKeywordCheck: true });
     expect(events).toHaveLength(1);
     expect(events[0].days).toBe(3);
     expect(events[0].needsAdminReview).toBe(true);
@@ -120,7 +120,7 @@ describe('checkin-detector parse rules', () => {
       timestamp: '2026-03-08T03:30:00+08:00'
     };
 
-    const events = await extractCheckinEvents(messageObj, { resetHour: 4 }, null, new Map());
+    const events = await extractCheckinEvents(messageObj, { resetHour: 4 }, null, new Map(), { skipKeywordCheck: true });
     expect(events).toHaveLength(1);
     expect(events[0].date).toBe('2026-03-07');
   });
@@ -135,6 +135,20 @@ describe('checkin-detector parse rules', () => {
     const result = parseMessage('已读完', {});
     expect(result).not.toBeNull();
     expect(result.days).toBe(1);
+  });
+
+  test('parses emoji short message "✅" as self checkin', () => {
+    const result = parseMessage('✅', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+    expect(result.isProxy).toBe(false);
+  });
+
+  test('parses fuzzy chapter message "读了创世记1-3章" as self checkin', () => {
+    const result = parseMessage('读了创世记1-3章', {});
+    expect(result).not.toBeNull();
+    expect(result.days).toBe(1);
+    expect(result.isProxy).toBe(false);
   });
 
   test('parses "全部已读" as all-catch-up completion', () => {
@@ -163,7 +177,7 @@ describe('checkin-detector parse rules', () => {
     const userMap = new Map();
     userMap.set('8613800000000@s.whatsapp.net', { id: 'u-1', name: '测试用户', unreadDays: 4, frozen: false, isRead: false });
 
-    const events = await extractCheckinEvents(messageObj, {}, null, userMap);
+    const events = await extractCheckinEvents(messageObj, {}, null, userMap, { skipKeywordCheck: true });
     expect(events).toHaveLength(1);
     expect(events[0].days).toBe(4);
   });
@@ -232,7 +246,7 @@ describe('checkin-detector parse rules', () => {
 
     const events = await extractCheckinEvents(messageObj, {}, {
       getUsers: async () => [{ id: 'u-self', name: '李四' }, { id: 'u-zs', name: '张三' }]
-    }, userMap);
+    }, userMap, { skipKeywordCheck: true });
 
     expect(events).toHaveLength(2);
     const names = events.map(e => e.parsedUserName).filter(Boolean);
