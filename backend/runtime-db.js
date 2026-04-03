@@ -5,6 +5,14 @@ import path from 'node:path'
 import configDefault from '../config/default.js'
 
 let db = null
+let runtimeDbUnavailableReason = null
+let runtimeDbWarned = false
+
+function warnRuntimeDbUnavailable(reason) {
+  if (runtimeDbWarned) return
+  runtimeDbWarned = true
+  console.warn(`runtimeDb 不可用，已回退到 JSON 热数据路径: ${reason}`)
+}
 
 function resolveDbPath() {
   return path.isAbsolute(configDefault.paths?.runtimeDb)
@@ -14,10 +22,26 @@ function resolveDbPath() {
 
 export async function getRuntimeDb() {
   if (db) return db
+  if (runtimeDbUnavailableReason) return null
 
-  const { DatabaseSync } = await import('node:sqlite')
-  const dbPath = resolveDbPath()
-  db = new DatabaseSync(dbPath)
+  let DatabaseSync
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'))
+  } catch (error) {
+    runtimeDbUnavailableReason = error?.code || error?.message || 'node:sqlite unavailable'
+    warnRuntimeDbUnavailable(runtimeDbUnavailableReason)
+    return null
+  }
+
+  try {
+    const dbPath = resolveDbPath()
+    db = new DatabaseSync(dbPath)
+  } catch (error) {
+    runtimeDbUnavailableReason = error?.message || 'open_failed'
+    warnRuntimeDbUnavailable(runtimeDbUnavailableReason)
+    return null
+  }
+
   db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA synchronous = NORMAL;')
   db.exec('PRAGMA busy_timeout = 5000;')
