@@ -580,15 +580,27 @@ onUnmounted(() => {
 
 async function loadContacts() {
   try {
-    const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) {
-      console.error('加载联系人失败:', res.status);
+    const [groupsRes, contactsRes] = await Promise.all([
+      fetch(`${baseURL}/whatsapp/groups`, {
+        headers: getAuthHeaders()
+      }),
+      fetch(`${baseURL}/whatsapp/contacts`, {
+        headers: getAuthHeaders()
+      })
+    ]);
+
+    if (!groupsRes.ok) {
+      console.error('加载群组失败:', groupsRes.status);
       return;
     }
-    const data = await res.json();
-    groups.value = data.groups || [];
+    if (!contactsRes.ok) {
+      console.error('加载联系人失败:', contactsRes.status);
+      return;
+    }
+
+    const groupsData = await groupsRes.json();
+    const contactsData = await contactsRes.json();
+    groups.value = groupsData.groups || [];
 
     // 从消息记录中提取联系人信息
     const msgRes = await fetch(`${baseURL}/whatsapp/message-history?limit=1000`, {
@@ -596,7 +608,7 @@ async function loadContacts() {
     });
     if (!msgRes.ok) {
       console.error('加载消息记录失败:', msgRes.status);
-      contacts.value = data.contacts || [];
+      contacts.value = contactsData.contacts || [];
       loadPhoneNumbers();
       return;
     }
@@ -604,7 +616,7 @@ async function loadContacts() {
 
     // 构建联系人映射
     const contactMap = new Map();
-    (data.contacts || []).forEach(c => contactMap.set(c.jid, c));
+    (contactsData.contacts || []).forEach(c => contactMap.set(c.jid, c));
 
     // 从消息中更新联系人名称
     (msgData.messages || []).forEach(msg => {

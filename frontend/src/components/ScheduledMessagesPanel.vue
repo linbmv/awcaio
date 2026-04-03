@@ -285,7 +285,7 @@ export default {
       if (!this.authToken) return;
       try {
         const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/contacts`, {
+        const response = await fetch(`${baseURL}/whatsapp/groups`, {
           headers: {
             'Authorization': `Bearer ${this.authToken}`
           }

@@ -14,7 +14,7 @@ export function useReportOperations() {
   // 加载群组列表（供选择器使用）
   async function loadGroups() {
     try {
-      const res = await fetch(`${baseURL}/whatsapp/contacts`, {
+      const res = await fetch(`${baseURL}/whatsapp/groups`, {
         headers: getAuthHeaders()
       })
       const data = await res.json()

@@ -9,7 +9,7 @@ export function useSendWorkflow(baseURL) {
 
   const loadGroups = async () => {
     try {
-      const res = await fetch(`${baseURL}/whatsapp/contacts`, {
+      const res = await fetch(`${baseURL}/whatsapp/groups`, {
         headers: getAuthHeaders()
       });
       const data = await res.json();
