@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import UserCard from './UserCard.vue'
 
 describe('UserCard', () => {
-  test('完整绑定用户显示绿色状态徽标', () => {
+  test('不再显示红黄绿身份徽标', () => {
     const wrapper = mount(UserCard, {
       props: {
         user: {
@@ -19,31 +19,25 @@ describe('UserCard', () => {
       }
     })
 
-    const badge = wrapper.find('.binding-badge')
-    expect(badge.exists()).toBe(true)
-    expect(badge.classes()).toContain('binding--ok')
-    expect(wrapper.attributes('title')).toContain('身份绑定完整')
+    expect(wrapper.find('.binding-badge').exists()).toBe(false)
+    expect(wrapper.attributes('title')).toContain('完整用户')
   })
 
-  test('缺失绑定字段的用户显示黄色或红色状态徽标', () => {
+  test('完整用户名直接渲染，不使用省略号类名行为', () => {
+    const longName = '杨恩典测试用户全名'
     const wrapper = mount(UserCard, {
       props: {
         user: {
           id: 'u-2',
-          name: '缺失用户',
+          name: longName,
           isRead: false,
           unreadDays: 2,
           frozen: false,
-          whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-          whatsapp_lid: '',
-          whatsapp_phone: ''
         }
       }
     })
 
-    const badge = wrapper.find('.binding-badge')
-    expect(badge.exists()).toBe(true)
-    expect(badge.classes()).toContain('binding--partial')
-    expect(wrapper.attributes('title')).toContain('缺失：LID、电话')
+    expect(wrapper.find('.user-name').text()).toBe(longName)
+    expect(wrapper.find('.binding-badge').exists()).toBe(false)
   })
 })

@@ -196,7 +196,9 @@ h1 {
 .user-card {
     position: relative;
     flex: 0 0 100px;       /* 固定宽度，不伸缩 */
-    padding: 15px;
+    width: 100px;
+    height: 90px;
+    padding: 12px 10px;
     border-radius: 8px;
     background-color: white;
     cursor: pointer;
@@ -204,10 +206,10 @@ h1 {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 50px;
-    word-break: break-word;
+    text-align: center;
     box-shadow: var(--card-shadow);
     font-size: 18px;
+    overflow: hidden;
 }
 
 .user-card.read {
