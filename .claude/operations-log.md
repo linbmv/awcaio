@@ -1018,3 +1018,68 @@
 - 已执行：`npm --prefix "C:/Users/LinHome/Documents/Github/awcaio/frontend" run build`
 - 结果：前端 Vite 生产构建通过，`ContactsManagementPanel.vue` 与 `ReportSummaryPanel.vue` 最新模板/脚本/样式可正常编译。
 
+## 编码前检查 - admin-page-redesign
+时间：2026-04-05 00:03:03
+
+- 已查阅上下文摘要文件：`.claude/context-summary-admin-page-redesign.md`
+- 本轮任务目标：重做 `/lh` 管理页壳层与导航，在不改动四个业务面板逻辑的前提下，补齐桌面侧边导航、移动底部导航、`section` query 深链、`localStorage` 分区记忆和可访问性焦点管理。
+- 当前可复用组件：
+  - `frontend/src/views/AdminPage.vue`：现有认证壳层 + `KeepAlive` 动态组件切换。
+  - `frontend/src/components/ReportSummaryPanel.vue`：`onActivated` 软刷新依赖 `KeepAlive`。
+  - `frontend/src/components/MessageSenderPanel.vue`：内部大量 `position: fixed` 弹层，可作为布局不裁切约束证据。
+  - `frontend/src/stores/auth-store.js`：`restoreSession()` / `login()` / `isAuthenticated` 登录态入口。
+  - `frontend/src/components/ReportSummaryPanel.test.js`：Vitest + `mount()` + `localStorage` mock 测试风格基线。
+- 将遵循命名约定：继续使用 `report/message/contacts/devotional` 作为 section key；JS 保持 camelCase；Vue 页面继续使用 `<script setup>`。
+- 将遵循代码风格：Vue 组合式 API、2 空格缩进、`scoped` 样式、简体中文界面文案、最小改动范围。
+- 确认不重复造轮子，证明：已检查 `frontend/src/views/AdminPage.vue`、`frontend/src/App.vue`、`frontend/src/router/index.js`、`frontend/src/components/ReportSummaryPanel.vue`、`frontend/src/components/MessageSenderPanel.vue`、`frontend/src/components/ReportSummaryPanel.test.js`，确认现有仓内已具备认证壳层、动态面板、`KeepAlive` 生命周期、固定弹层模式与 Vitest 测试基线，本轮只做前端壳层收口与对应页面测试。
+- 工具说明：当前环境未提供 `sequential-thinking`、`desktop-commander`、`context7`、`github.search_code`、`mcp__ace-tool__search_context`，本轮已使用 `Glob` / `Grep` / `Read` 完成等效检索，并在上下文摘要中留痕。
+
+## 编码后声明 - admin-page-redesign
+时间：2026-04-05 01:28:20
+
+### 1. 复用了以下既有组件
+- `frontend/src/views/AdminPage.vue`：沿用现有“认证壳层 + 动态组件 + KeepAlive”的组织方式，仅重做导航与布局。
+- `frontend/src/components/ReportSummaryPanel.vue`：保持 `<KeepAlive><component :is>`，不触碰 `onActivated` 软刷新语义。
+- `frontend/src/components/MessageSenderPanel.vue`：不改其内部 `position: fixed` 弹层逻辑；父层避免 `overflow/transform` 裁切。
+- `frontend/src/stores/auth-store.js`：继续使用 `restoreSession()` / `login()` / `isAuthenticated`。
+
+### 2. 遵循了以下项目约定
+- 命名约定：section key 使用 `report/message/contacts/devotional`；JS camelCase；Vue `<script setup>`。
+- 代码风格：2 空格缩进、`scoped` 样式、简体中文界面文案、最小改动范围。
+- 文件组织：壳层落在 `frontend/src/views/AdminPage.vue`，测试落在 `frontend/src/views/AdminPage.test.js`。
+
+### 3. 对比了以下相似实现
+- 旧 `AdminPage.vue`：原为顶部 tablist；本次改为桌面侧边栏 + 移动底部导航，但仍保留 KeepAlive 动态组件切换。
+- `frontend/src/App.vue`：仍按 route name `admin` 走 standalone 布局；本次未引入嵌套路由，避免破坏现有判断。
+- `frontend/src/components/ReportSummaryPanel.test.js`：测试风格沿用 Vitest + mount + 全量 stub + localStorage mock。
+
+### 4. 未重复造轮子的证明
+- 已检查并复用现有认证壳层、动态面板与 KeepAlive 语义；未新建第二套路由/布局系统。
+
+### 5. 本地验证结果
+- 前端单测（定向）：`npm --prefix frontend test -- src/views/AdminPage.test.js` ✅ 通过（1 文件 / 6 用例）
+- 前端构建：`npm --prefix frontend run build` ✅ 通过
+
+### 6. 多模型审计摘要
+- Codex：修复前指出 2 个中等问题（未认证 skip-link、移动端键盘导航缺失）；已修复后复审评分 91/100，结论 PASS。
+- Gemini：评分 92/100，结论 PASS；补充建议关注二级文案对比度与可见焦点样式（可选优化，不阻断）。
+
+### 7. 可重复手工验证清单
+1. `/lh` 默认进入报告。
+2. `/lh?section=contacts` 可直达联系人管理。
+3. 切到 message 后刷新页面仍停留在 message。
+4. 浏览器前进/后退：分区随 URL 变化。
+5. 报表抽屉/弹窗、消息发送的弹窗不被外层布局裁切。
+6. 移动端底部切换栏不遮挡主要内容（已预留 padding-bottom）。
+
+## 验证报告 - admin-page-redesign
+时间：2026-04-05 01:28:20
+
+- 需求匹配：已实现桌面侧边导航 + 移动底部导航 + 深链 + 记忆 + 焦点管理，且不触碰四个业务面板逻辑。
+- 回归风险：保持 KeepAlive 动态组件切换，副作用主要局限在管理页壳层。
+- 已知可选改进：可按需提升 `#64748b` 次级文字对比度与焦点可见性（非阻断）。
+
+综合结论：通过（可交付）。
+
+记住：若未来需要进一步增强回归保护，建议补一条 KeepAlive 实例不卸载的测试用例。
+
