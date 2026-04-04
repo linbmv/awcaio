@@ -193,9 +193,19 @@ describe('Local Database', () => {
     expect(result.content).toBe('仅原始内容');
   });
 
-  test('getSaintCalendar 在 saint-calendar 缺当天条目时返回 null，不再走 legacy 或 Gist fallback', async () => {
+  test('getSaintCalendar 在 saint-calendar 缺当天条目时会从书籍源补齐权威源并返回内容', async () => {
     const authorityPath = path.join(tempDir, 'saint-calendar.json');
     await fs.writeFile(authorityPath, JSON.stringify({ data: [] }), 'utf-8');
+
+    const runtimeBooksPath = path.join(tempDir, 'devotional-books.json');
+    await fs.writeFile(runtimeBooksPath, JSON.stringify({
+      kuangye: {
+        name: '旷野的筵席',
+        author: '倪柝声',
+        emoji: '🌿',
+        file: 'kuangye-calendar.json'
+      }
+    }), 'utf-8');
 
     const legacyPath = path.join(tempDir, 'kuangye-calendar.json');
     await fs.writeFile(legacyPath, JSON.stringify({
@@ -211,7 +221,12 @@ describe('Local Database', () => {
     }), 'utf-8');
 
     const result = await db.getSaintCalendar('2026-03-13', { forSend: true });
-    expect(result).toBeNull();
+    expect(result).toBeTruthy();
+    expect(result.content).toContain('旧原始书籍文件内容');
+
+    const authority = JSON.parse(await fs.readFile(authorityPath, 'utf-8'));
+    expect(Array.isArray(authority.data)).toBe(true);
+    expect(authority.data.some(item => item.date === '2026-03-13')).toBe(true);
   });
 
   test('shengtulili 未配置 suffix 时在唯一权威源中仍使用默认脚标模板', async () => {

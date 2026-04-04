@@ -18,6 +18,7 @@ import { messageBus } from './backend/messaging/message-bus.js';
 import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
 import { getRuntimeDb } from './backend/runtime-db.js';
 import { buildUserLookupMap } from './api/_lib/user-mapping.js';
+import { warmupDailyContent } from './backend/daily-content-warmup.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -188,23 +189,56 @@ schedulerRegistry.registerCron({
 
 schedulerRegistry.registerCron({
     id: 'daily-content-fetch',
-    name: '每日内容预取',
-    cronTime: '15 0 * * *',
+    name: '每日内容预热',
+    cronTime: '1 0 * * *',
     timezone: process.env.TIMEZONE || 'Asia/Shanghai',
     handler: async () => {
         try {
-            const today = new Date().toISOString().split('T')[0];
-            const tomorrow = new Date();
-            tomorrow.setDate(tomorrow.getDate() + 1);
-            await Promise.all([
-                dbModule.getBibleReadingPlan(today),
-                dbModule.getBibleReadingPlan(tomorrow.toISOString().split('T')[0]),
-                dbModule.getSaintCalendar(today)
-            ]);
+            await warmupDailyContent({
+                db: dbModule,
+                timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+                phase: 'warmup',
+                includeTomorrowReading: true,
+                notifyOnSuccess: true,
+                notifyOnFailure: true,
+            });
         } catch (error) {
-            console.error('数据获取定时任务执行失败:', error);
+            console.error('每日内容预热任务执行失败:', error);
         }
     }
+});
+
+schedulerRegistry.registerCron({
+    id: 'daily-content-preflight',
+    name: '发送前内容兜底',
+    cronTime: '50 3 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    handler: async () => {
+        try {
+            await warmupDailyContent({
+                db: dbModule,
+                timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+                phase: 'preflight',
+                includeTomorrowReading: false,
+                notifyOnSuccess: false,
+                notifyOnFailure: true,
+            });
+        } catch (error) {
+            console.error('发送前内容兜底任务执行失败:', error);
+        }
+    }
+});
+
+// 启动时做一次静默预热，尽早生成 saint-calendar 权威源并验证当天数据
+warmupDailyContent({
+    db: dbModule,
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    phase: 'startup',
+    includeTomorrowReading: false,
+    notifyOnSuccess: false,
+    notifyOnFailure: false,
+}).catch(error => {
+    console.warn('启动预热内容失败（可重试）:', error?.message || error);
 });
 
 scheduleConnectionWindows();

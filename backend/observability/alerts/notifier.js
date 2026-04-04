@@ -112,8 +112,8 @@ async function sendBarkNotification(title, message, severity) {
  * @param {object} alert.metadata - 额外元数据
  */
 export async function sendAlert(alert) {
-  const { title, message, severity = 'info', metadata = {} } = alert;
-  const safeMessage = sanitizeMessage(message);
+  const { title, message, severity = 'info', metadata = {}, notifyBark = false } = alert;
+  const safeMessage = sanitizeMessage(message);'} invalid maybe? use valid json.{
 
   try {
     // 记录到日志
@@ -127,8 +127,8 @@ export async function sendAlert(alert) {
       timestamp: new Date().toISOString()
     });
 
-    // 对于 error 和 critical 级别，发送 Bark 通知
-    if (severity === 'error' || severity === 'critical') {
+    // 对于 error / critical，或显式要求 notifyBark 的场景，发送 Bark 通知
+    if (severity === 'error' || severity === 'critical' || notifyBark) {
       const severityEmoji = severity === 'critical' ? '🚨' : '⚠️';
       const barkResult = await sendBarkNotification(
         `${severityEmoji} ${title}`,

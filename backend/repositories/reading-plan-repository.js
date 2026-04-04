@@ -220,6 +220,37 @@ async function writeSaintCalendarAuthorityEntries(entries = [], metadata = {}) {
   return { added: entries.length, updated: 0, total: entries.length };
 }
 
+async function upsertSaintCalendarAuthorityEntry(entry, metadata = {}) {
+  if (!entry || typeof entry !== 'object') return null;
+
+  const filePath = path.join(DATA_DIR, 'saint-calendar.json');
+  const payload = fsSync.existsSync(filePath)
+    ? await readCalendarPayload(filePath)
+    : { data: [], meta: {} };
+
+  const list = Array.isArray(payload.data) ? [...payload.data] : [];
+  const nextEntry = { ...entry };
+  const nextId = String(nextEntry.id || nextEntry.date || '').trim();
+  if (!nextId) return null;
+  nextEntry.id = nextId;
+  nextEntry.date = String(nextEntry.date || nextId).trim();
+
+  const index = list.findIndex(item => String(item?.id || item?.date || '').trim() === nextId);
+  if (index >= 0) {
+    list[index] = { ...list[index], ...nextEntry, updated_at: new Date().toISOString() };
+  } else {
+    list.push(nextEntry);
+  }
+
+  await writeSaintCalendarAuthorityEntries(list, {
+    currentVersion: Number(payload?.meta?.version || 0) || 0,
+    source: metadata.source || 'saint-calendar-authority-heal',
+    bookKey: metadata.bookKey || payload?.meta?.bookKey || null,
+  });
+
+  return nextEntry;
+}
+
 async function readSaintCalendarAuthorityEntry(dateText, bookKey = '') {
   const authorityFilePath = path.join(DATA_DIR, 'saint-calendar.json');
   if (!fsSync.existsSync(authorityFilePath)) {
@@ -584,7 +615,28 @@ async function getSaintCalendar(date, options = {}) {
   const activeBookKey = normalizeDevotionalBookKey(options.bookKey || resolveActiveDevotionalBookKey()) || resolveActiveDevotionalBookKey();
   await ensureSaintCalendarAuthorityFresh(booksMap, activeBookKey);
 
-  const authorityEntry = await readSaintCalendarAuthorityEntry(dateText, options.bookKey || '');
+  let authorityEntry = await readSaintCalendarAuthorityEntry(dateText, options.bookKey || '');
+
+  // 权威源文件存在但缺当天条目时，自动从当前启用书籍源补齐并回写，避免发送时失败
+  if (!authorityEntry) {
+    const sourceItem = await readCalendarItemsByBook(dateText, activeBookKey, booksMap);
+    if (sourceItem) {
+      const healedEntry = toAuthoritySaintCalendarEntry(sourceItem, booksMap[activeBookKey] || booksMap.shengtulili || {}, activeBookKey)
+      if (healedEntry) {
+        await upsertSaintCalendarAuthorityEntry(healedEntry, {
+          source: 'saint-calendar-authority-heal',
+          bookKey: activeBookKey,
+        })
+        authorityEntry = await readSaintCalendarAuthorityEntry(dateText, options.bookKey || '')
+      }
+    }
+  }
+
+  if (!authorityEntry) {
+    await rebuildSaintCalendarAuthorityFromBook(booksMap, activeBookKey)
+    authorityEntry = await readSaintCalendarAuthorityEntry(dateText, options.bookKey || '')
+  }
+
   if (!authorityEntry) {
     return null;
   }
