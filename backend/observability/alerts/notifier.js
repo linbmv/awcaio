@@ -113,7 +113,7 @@ async function sendBarkNotification(title, message, severity) {
  */
 export async function sendAlert(alert) {
   const { title, message, severity = 'info', metadata = {}, notifyBark = false } = alert;
-  const safeMessage = sanitizeMessage(message);'} invalid maybe? use valid json.{
+  const safeMessage = sanitizeMessage(message);
 
   try {
     // 记录到日志
