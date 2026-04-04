@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import UserCard from './UserCard.vue'
 
 describe('UserCard', () => {
-  test('不再显示红黄绿身份徽标', () => {
+  test('只渲染用户名与未读角标，不显示身份徽标', () => {
     const wrapper = mount(UserCard, {
       props: {
         user: {
@@ -12,18 +12,16 @@ describe('UserCard', () => {
           isRead: false,
           unreadDays: 1,
           frozen: false,
-          whatsapp_contact_id: '8613800000000@s.whatsapp.net',
-          whatsapp_lid: '8613800000000@lid',
-          whatsapp_phone: '8613800000000'
         }
       }
     })
 
+    expect(wrapper.text()).toContain('完整用户')
+    expect(wrapper.find('.unread-badge').exists()).toBe(true)
     expect(wrapper.find('.binding-badge').exists()).toBe(false)
-    expect(wrapper.attributes('title')).toContain('完整用户')
   })
 
-  test('完整用户名直接渲染，不使用省略号类名行为', () => {
+  test('完整用户名直接渲染', () => {
     const longName = '杨恩典测试用户全名'
     const wrapper = mount(UserCard, {
       props: {
@@ -31,13 +29,13 @@ describe('UserCard', () => {
           id: 'u-2',
           name: longName,
           isRead: false,
-          unreadDays: 2,
+          unreadDays: 0,
           frozen: false,
         }
       }
     })
 
-    expect(wrapper.find('.user-name').text()).toBe(longName)
+    expect(wrapper.text()).toContain(longName)
     expect(wrapper.find('.binding-badge').exists()).toBe(false)
   })
 })

@@ -7,7 +7,6 @@
       'frozen': user.frozen
     }"
     :style="cardStyle"
-    :title="rootTitle"
     @click="handleClick"
     @contextmenu="handleContextMenu"
     @touchstart="handleTouchStart"
@@ -15,7 +14,7 @@
     @touchend="handleTouchEnd"
     @touchcancel="handleTouchCancel"
   >
-    <span class="user-name">{{ user.name }}</span>
+    <span>{{ user.name }}</span>
     <div
       v-if="!user.isRead && !user.frozen && user.unreadDays > 0"
       class="unread-badge"
@@ -46,8 +45,6 @@ const cardStyle = computed(() => {
   if (props.user.frozen || props.user.isRead || !props.groupColor) return {}
   return { backgroundColor: props.groupColor, color: 'white' }
 })
-
-const rootTitle = computed(() => props.user?.name || '未命名用户')
 
 // 设备检测
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
@@ -177,19 +174,5 @@ const handleContextMenu = (e) => {
 </script>
 
 <style scoped>
-.user-card {
-  position: relative;
-}
-
-.user-name {
-  display: block;
-  width: 100%;
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  word-break: break-all;
-  overflow-wrap: anywhere;
-  text-align: center;
-  line-height: 1.2;
-}
+/* 样式将在main.css中定义 */
 </style>
