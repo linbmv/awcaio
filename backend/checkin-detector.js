@@ -724,6 +724,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
         skipped: Boolean(ingestResult.success && ingestResult.saved === false),
         reason: ingestResult.reason || null,
         userUpdated: Boolean(ingestResult.userUpdated),
+        compensated: Boolean(ingestResult.compensated),
         autoPromoted: Boolean(event.autoPromoted)
       });
     }

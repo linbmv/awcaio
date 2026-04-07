@@ -10,18 +10,20 @@ async function getUsers() {
 }
 
 // 原子变更：在锁内读取最新状态 → 调用 transformFn 计算更新 → 合并写入
-// transformFn(currentUser) 返回更新对象或 null（表示无需变更）
+// transformFn(currentUser, currentConfig) 返回更新对象或 null（表示无需变更）
 async function modifyUser(userId, transformFn) {
   return withDataLock(async () => {
     const data = await readData();
     const userIndex = data.users.findIndex(u => String(u.id) === String(userId));
     if (userIndex === -1) return null;
 
-    const updates = transformFn(data.users[userIndex]);
-    if (!updates || Object.keys(updates).length === 0) return data.users[userIndex];
+    const currentUser = data.users[userIndex];
+    const currentConfig = data.config || {};
+    const updates = transformFn(currentUser, currentConfig);
+    if (!updates || Object.keys(updates).length === 0) return currentUser;
 
-    data.users[userIndex] = { ...data.users[userIndex], ...updates };
-    await writeData(data.users, data.config);
+    data.users[userIndex] = { ...currentUser, ...updates };
+    await writeData(data.users, currentConfig);
     return data.users[userIndex];
   });
 }

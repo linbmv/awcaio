@@ -328,6 +328,64 @@ async function syncReadingStatusFiles({ db, userId, records = [], affectedRecord
   }
 }
 
+// 纯函数：基于记录推导用户应有状态，不做持久化
+// 供重复消息补偿路径和完整重算路径共用
+export function deriveUserStateFromRecordChange({
+  currentUser,
+  userId,
+  beforeRecords = [],
+  afterRecords = [],
+  affectedRecords = [],
+  config = {},
+  referenceTime = Date.now(),
+}) {
+  const effectiveUserId = userId || currentUser?.id;
+  const todayOperationalDate = resolveOperationalDate(referenceTime, config);
+  const lookbackStartDate = shiftDate(todayOperationalDate, -(normalizeMaxUnreadDays(config) + 2));
+  const candidateDates = [lookbackStartDate];
+
+  for (const record of [...beforeRecords, ...afterRecords, ...affectedRecords]) {
+    const operationalDate = resolveOperationalDateForRecord(record, config);
+    if (operationalDate) {
+      candidateDates.push(operationalDate);
+    }
+  }
+
+  const startDate = [...candidateDates].sort(compareDateStrings)[0] || lookbackStartDate;
+  const filteredBeforeRecords = filterUnlockedRecords(beforeRecords, effectiveUserId);
+  const filteredAfterRecords = filterUnlockedRecords(afterRecords, effectiveUserId);
+
+  const { baselineState, baselineMatched } = selectBaselineState({
+    currentUser,
+    beforeRecords: filteredBeforeRecords,
+    startDate,
+    endDate: todayOperationalDate,
+    config,
+  });
+
+  const updates = simulateUserState({
+    baselineState,
+    records: filteredAfterRecords,
+    startDate,
+    endDate: todayOperationalDate,
+    config,
+  });
+
+  return {
+    updates: {
+      isRead: updates.isRead,
+      unreadDays: updates.unreadDays,
+      frozen: updates.frozen,
+      maxUnreadDays: updates.maxUnreadDays,
+    },
+    baselineMatched,
+    window: {
+      startDate,
+      endDate: todayOperationalDate,
+    },
+  };
+}
+
 export async function recomputeUserStateFromRecordChange({
   db,
   userId,
@@ -347,55 +405,22 @@ export async function recomputeUserStateFromRecordChange({
     return { success: false, reason: 'user_not_found' };
   }
 
-  const todayOperationalDate = resolveOperationalDate(referenceTime, config);
-  const lookbackStartDate = shiftDate(todayOperationalDate, -(normalizeMaxUnreadDays(config) + 2));
-  const candidateDates = [lookbackStartDate];
-
-  for (const record of [...beforeRecords, ...afterRecords, ...affectedRecords]) {
-    const operationalDate = resolveOperationalDateForRecord(record, config);
-    if (operationalDate) {
-      candidateDates.push(operationalDate);
-    }
-  }
-
-  const startDate = [...candidateDates].sort(compareDateStrings)[0] || lookbackStartDate;
-  const filteredBeforeRecords = filterUnlockedRecords(beforeRecords, userId);
-  const filteredAfterRecords = filterUnlockedRecords(afterRecords, userId);
-
-  const { baselineState, baselineMatched } = selectBaselineState({
+  const result = deriveUserStateFromRecordChange({
     currentUser: user,
-    beforeRecords: filteredBeforeRecords,
-    startDate,
-    endDate: todayOperationalDate,
+    userId,
+    beforeRecords,
+    afterRecords,
+    affectedRecords,
     config,
+    referenceTime,
   });
 
-  const updates = simulateUserState({
-    baselineState,
-    records: filteredAfterRecords,
-    startDate,
-    endDate: todayOperationalDate,
-    config,
-  });
-
-  const persistedUpdates = {
-    isRead: updates.isRead,
-    unreadDays: updates.unreadDays,
-    frozen: updates.frozen,
-    maxUnreadDays: updates.maxUnreadDays,
-  };
-
-  await db.updateUser(userId, persistedUpdates);
+  await db.updateUser(userId, result.updates);
   await syncReadingStatusFiles({ db, userId, records: afterRecords, affectedRecords });
 
   return {
     success: true,
-    updates: persistedUpdates,
-    baselineMatched,
-    window: {
-      startDate,
-      endDate: todayOperationalDate,
-    },
+    ...result,
   };
 }
 
@@ -404,5 +429,6 @@ export default {
   resolveOperationalDayWindow,
   shiftOperationalDate,
   expandRecordCoverageDates,
+  deriveUserStateFromRecordChange,
   recomputeUserStateFromRecordChange,
 };

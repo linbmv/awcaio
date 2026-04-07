@@ -1,5 +1,10 @@
 import { applyCheckinEvent } from './state-reducer.js';
-import { expandRecordCoverageDates } from './recompute-service.js';
+import {
+  expandRecordCoverageDates,
+  resolveOperationalDate,
+  deriveUserStateFromRecordChange,
+} from './recompute-service.js';
+import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 function resolveCheckinSource(event) {
   if (event?.source) return event.source;
@@ -48,7 +53,7 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
         : { whatsappId: event.senderJid, date };
 
       const existing = await db.getCheckinRecords(filters);
-      const duplicated = Array.isArray(existing) && existing.some(r => {
+      const duplicateRecord = Array.isArray(existing) && existing.find(r => {
         if (!r) return false;
         if (r.messageId !== messageId) return false;
         if (r.content !== content) return false;
@@ -56,8 +61,58 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
         return true;
       });
 
-      if (duplicated) {
-        return { success: true, saved: false, userUpdated: false, reason: 'duplicate_message_event' };
+      if (duplicateRecord) {
+        // 重复消息补偿：锁内业务日校验 + 按记录重算 + 文件同步
+        if (event.user?.id && !event.needsAdminReview && typeof db.modifyUser === 'function') {
+          const userRecords = await db.getCheckinRecords({ userId: event.user.id });
+          let compensationApplied = false;
+
+          const updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
+            // 锁内校验：重复记录覆盖当前业务日 且 每日重置发生在记录之后
+            const currentBusinessDate = resolveOperationalDate(Date.now(), currentConfig);
+            const coveredDates = expandRecordCoverageDates(duplicateRecord);
+            if (!coveredDates.includes(currentBusinessDate)) return null;
+
+            const lastResetTs = normalizeTimestamp(currentConfig?.lastReset);
+            const recordTs = normalizeTimestamp(duplicateRecord.timestamp ?? event.timestamp);
+            if (!Number.isFinite(lastResetTs) || !Number.isFinite(recordTs)) return null;
+            if (lastResetTs <= recordTs) return null;
+
+            // 基于持久化记录重算用户状态（幂等）
+            const recomputed = deriveUserStateFromRecordChange({
+              currentUser: freshUser,
+              userId: event.user.id,
+              beforeRecords: userRecords,
+              afterRecords: userRecords,
+              affectedRecords: [duplicateRecord],
+              config: currentConfig,
+              referenceTime: Date.now(),
+            });
+
+            // 状态无变化时跳过
+            if (Boolean(freshUser?.isRead) === Boolean(recomputed.updates?.isRead)
+              && Boolean(freshUser?.frozen) === Boolean(recomputed.updates?.frozen)
+              && Number(freshUser?.unreadDays) === Number(recomputed.updates?.unreadDays)) {
+              return null;
+            }
+
+            compensationApplied = true;
+            return recomputed.updates;
+          });
+
+          if (compensationApplied) {
+            await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord: duplicateRecord });
+            return {
+              success: true,
+              saved: false,
+              userUpdated: true,
+              compensated: true,
+              updates: updatedUser,
+              reason: 'duplicate_compensated',
+            };
+          }
+        }
+        return { success: true, saved: false, userUpdated: false, compensated: false, reason: 'duplicate_message_event' };
       }
     }
   } catch (error) {
