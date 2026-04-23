@@ -140,6 +140,12 @@
                 >
                   → {{ item.normalizedText }}
                 </div>
+                <div
+                  v-if="item.type === 'state_mismatch' && item.mismatchReason"
+                  class="normalized-text"
+                >
+                  异常原因：{{ item.mismatchReason }}
+                </div>
                 <div v-if="item.days || item.parsedDate" class="meta-text">
                   <span v-if="item.parsedDate">{{ item.parsedDate }}</span>
                   <span v-if="item.days"> · {{ item.days }}天</span>

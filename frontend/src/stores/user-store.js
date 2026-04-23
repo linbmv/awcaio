@@ -135,6 +135,17 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
+  async function executeReadingStateCommand(command = {}) {
+    try {
+      const response = await apiService.executeReadingStateCommand(command)
+      await fetchUsers()
+      return response.data
+    } catch (error) {
+      console.error('执行读经状态裁定失败:', error)
+      throw error
+    }
+  }
+
   // 删除用户
   async function deleteUser(userId) {
     ensureAdmin()
@@ -164,21 +175,45 @@ export const useUserStore = defineStore('user', () => {
     if (!userId) {
       throw new Error('缺少用户ID')
     }
-    try {
-      const response = await apiService.updateUser(userId, {
-        isRead: true,
-        unreadDays: 0
-      })
-      const user = users.value.find(u => u.id === userId)
-      if (user) {
-        user.isRead = true
-        user.unreadDays = 0
-      }
-      return response.data
-    } catch (error) {
-      console.error('标记用户已读失败:', error)
-      throw error
+    return executeReadingStateCommand({
+      userId,
+      action: 'mark_read',
+      source: 'admin_card',
+    })
+  }
+
+  async function setUserUnreadDays(userId, unreadDays) {
+    if (!userId) {
+      throw new Error('缺少用户ID')
     }
+    return executeReadingStateCommand({
+      userId,
+      action: 'set_unread_days',
+      payload: { unreadDays },
+      source: 'admin_card',
+    })
+  }
+
+  async function freezeUser(userId) {
+    if (!userId) {
+      throw new Error('缺少用户ID')
+    }
+    return executeReadingStateCommand({
+      userId,
+      action: 'freeze_user',
+      source: 'admin_card',
+    })
+  }
+
+  async function unfreezeUser(userId) {
+    if (!userId) {
+      throw new Error('缺少用户ID')
+    }
+    return executeReadingStateCommand({
+      userId,
+      action: 'unfreeze_user',
+      source: 'admin_card',
+    })
   }
 
   return {
@@ -193,8 +228,12 @@ export const useUserStore = defineStore('user', () => {
     setActiveGroup,
     addUsers,
     updateUser,
+    executeReadingStateCommand,
     deleteUser,
     sendStatistics,
-    markUserAsReadToday
+    markUserAsReadToday,
+    setUserUnreadDays,
+    freezeUser,
+    unfreezeUser
   }
 })

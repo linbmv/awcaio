@@ -392,10 +392,7 @@ async function handleUserStateChange(user) {
 // 确认未读天数
 async function confirmUnreadDays(days) {
   if (currentUser.value && days !== null) {
-    await userStore.updateUser(currentUser.value.id, {
-      isRead: false,
-      unreadDays: days
-    })
+    await userStore.setUserUnreadDays(currentUser.value.id, days)
   }
   showUnreadDaysModal.value = false
   currentUser.value = null
@@ -496,11 +493,11 @@ function showContextMenu(event, user) {
 
   freezeBtn.onclick = async () => {
     closeContextMenu()
-    await userStore.updateUser(user.id, {
-      frozen: !user.frozen,
-      isRead: true,  // 解冻时设置为已读状态
-      unreadDays: 0
-    })
+    if (user.frozen) {
+      await userStore.unfreezeUser(user.id)
+      return
+    }
+    await userStore.freezeUser(user.id)
   }
 
   dialog.appendChild(deleteBtn)

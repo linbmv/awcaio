@@ -50,6 +50,14 @@ async function updateUser(userId, updates) {
   return modifyUser(userId, () => updates);
 }
 
+async function applyDerivedReadingState(userId, updates) {
+  return modifyUser(userId, () => ({
+    isRead: Boolean(updates?.isRead),
+    unreadDays: Number.isFinite(Number(updates?.unreadDays)) ? Number(updates.unreadDays) : 0,
+    frozen: Boolean(updates?.frozen),
+  }));
+}
+
 async function deleteUser(userId) {
   return withDataLock(async () => {
     const data = await readData();
@@ -110,6 +118,7 @@ export {
   modifyUser,
   addUser,
   updateUser,
+  applyDerivedReadingState,
   deleteUser,
   getUserById,
   getUserByPhone,

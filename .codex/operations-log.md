@@ -13,3 +13,6 @@
 - 2026-04-23 Codex: Attempted ACE codebase retrieval for the realtime sync scope, but MCP transport closed; fell back to direct file inspection and targeted diffs.
 - 2026-04-23 Codex: Added module-scoped realtime sync path: backend live-sync emitter + `/api/whatsapp/auto-checkin/stream` SSE route + frontend auto-checkin stream subscriber for user cards, report summary, and ledger panel.
 - 2026-04-23 Codex: Verified realtime changes with module-only backend/frontend tests; frontend Vitest required sandbox escalation because Vite/esbuild spawn hit `EPERM` inside sandbox.
+- 2026-04-23 Codex: User requested a written enhancement plan first; created `.codex/devotional-state-enhancement-plan.md` with phased implementation order, strict forbidden-module boundaries, and acceptance criteria before further coding.
+- 2026-04-23 Codex: Attempted ACE codebase retrieval again for the devotional-state enhancement implementation, but MCP transport closed; continued with direct repository inspection per fallback policy.
+- 2026-04-23 Codex: Continued the devotional-state enhancement plan without touching daily reading plan / saint calendar / message sending modules; added formal reading-state command events, strict user-state write blocking, overview final-state reconciliation, audit log, migration script, and daily devotional-state reconcile service.

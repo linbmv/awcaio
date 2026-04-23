@@ -1,0 +1,70 @@
+import { randomUUID } from 'crypto';
+import path from 'path';
+import {
+  DATA_DIR,
+  fsSync,
+  readJSONIfMissing,
+  writeJSON,
+} from './_shared.js';
+import { normalizeReadingStateEvent } from '../domain/checkin/reading-state-event-model.js';
+
+const EVENTS_FILE = path.join(DATA_DIR, 'reading-state-events.json');
+
+function sortEvents(events = []) {
+  return [...events].sort((left, right) => {
+    const leftTimestamp = Number(left?.timestamp || 0);
+    const rightTimestamp = Number(right?.timestamp || 0);
+    if (leftTimestamp !== rightTimestamp) {
+      return leftTimestamp - rightTimestamp;
+    }
+    return String(left?.id || '').localeCompare(String(right?.id || ''));
+  });
+}
+
+async function readEvents() {
+  const raw = await readJSONIfMissing(EVENTS_FILE, []);
+  const normalized = Array.isArray(raw)
+    ? raw.map(event => normalizeReadingStateEvent(event)).filter(Boolean)
+    : [];
+
+  if (!fsSync.existsSync(EVENTS_FILE)) {
+    await writeJSON(EVENTS_FILE, normalized);
+  }
+  return sortEvents(normalized);
+}
+
+export async function listReadingStateEvents(filters = {}) {
+  const events = await readEvents();
+  return events.filter(event => {
+    if (filters.userId && String(event.userId) !== String(filters.userId)) return false;
+    if (filters.final === true && event.final !== true) return false;
+    if (filters.businessDate && String(event.businessDate || '') !== String(filters.businessDate)) return false;
+    if (filters.fromTimestamp && Number(event.timestamp || 0) < Number(filters.fromTimestamp)) return false;
+    if (filters.toTimestamp && Number(event.timestamp || 0) > Number(filters.toTimestamp)) return false;
+    return true;
+  });
+}
+
+export async function appendReadingStateEvent(event = {}, config = {}) {
+  const nextEvent = normalizeReadingStateEvent({
+    id: event?.id || randomUUID(),
+    timestamp: event?.timestamp || Date.now(),
+    createdAt: event?.createdAt || new Date().toISOString(),
+    final: true,
+    ...event,
+  }, config);
+
+  if (!nextEvent) {
+    throw new Error('invalid_reading_state_event');
+  }
+
+  const current = await readEvents();
+  current.push(nextEvent);
+  await writeJSON(EVENTS_FILE, sortEvents(current));
+  return nextEvent;
+}
+
+export default {
+  listReadingStateEvents,
+  appendReadingStateEvent,
+};

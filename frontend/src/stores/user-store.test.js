@@ -9,6 +9,7 @@ const { apiServiceMock, authStoreMock } = vi.hoisted(() => ({
     getAutoCheckinConfig: vi.fn(),
     addUsers: vi.fn(),
     updateUser: vi.fn(),
+    executeReadingStateCommand: vi.fn(),
     deleteUser: vi.fn(),
     sendStatistics: vi.fn()
   },
@@ -34,6 +35,7 @@ describe('useUserStore', () => {
     apiServiceMock.getAutoCheckinConfig.mockReset()
     apiServiceMock.addUsers.mockReset()
     apiServiceMock.updateUser.mockReset()
+    apiServiceMock.executeReadingStateCommand.mockReset()
     apiServiceMock.deleteUser.mockReset()
     apiServiceMock.sendStatistics.mockReset()
   })
@@ -167,6 +169,39 @@ describe('useUserStore', () => {
       'g1@g.us': '#a855f7',
       'g2@g.us': '#2563eb',
       'g3@g.us': '#16a34a'
+    })
+  })
+
+  test('markUserAsReadToday 走正式状态裁定接口', async () => {
+    const store = useUserStore()
+    apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
+    apiServiceMock.getUsers.mockResolvedValue({ data: [] })
+    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
+    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
+
+    await store.markUserAsReadToday('u-1')
+
+    expect(apiServiceMock.executeReadingStateCommand).toHaveBeenCalledWith({
+      userId: 'u-1',
+      action: 'mark_read',
+      source: 'admin_card',
+    })
+  })
+
+  test('setUserUnreadDays 走正式状态裁定接口', async () => {
+    const store = useUserStore()
+    apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
+    apiServiceMock.getUsers.mockResolvedValue({ data: [] })
+    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
+    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
+
+    await store.setUserUnreadDays('u-2', 3)
+
+    expect(apiServiceMock.executeReadingStateCommand).toHaveBeenCalledWith({
+      userId: 'u-2',
+      action: 'set_unread_days',
+      payload: { unreadDays: 3 },
+      source: 'admin_card',
     })
   })
 })

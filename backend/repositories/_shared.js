@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
 import { fileURLToPath } from 'url';
-import { readJSON, writeJSON } from '../data-store.js';
+import { readJSON, readJSONIfMissing, readJSONStrict, writeJSON } from '../data-store.js';
 import { normalizeJid } from '../../api/_lib/user-mapping.js';
 import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
 
@@ -49,15 +49,10 @@ function withDataLock(fn) {
 
 // 读写核心数据文件
 async function readData() {
-  try {
-    const data = await fs.readFile(DATA_FILE, 'utf8');
-    return JSON.parse(data);
-  } catch (error) {
-    return {
-      users: [],
-      config: { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null }
-    };
-  }
+  return readJSONIfMissing(DATA_FILE, {
+    users: [],
+    config: { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null }
+  });
 }
 
 async function writeData(users, config) {
@@ -66,25 +61,15 @@ async function writeData(users, config) {
 
 // 打卡记录读写
 async function readCheckinRecords() {
-  try {
-    if (!fsSync.existsSync(CHECKINS_FILE)) {
-      return [];
-    }
-    const content = await fs.readFile(CHECKINS_FILE, 'utf-8');
-    if (!content || !content.trim()) {
-      console.warn('⚠️ checkin-records.json 文件为空，返回空数组');
-      return [];
-    }
-    const parsed = JSON.parse(content);
-    if (!Array.isArray(parsed)) {
-      console.warn('⚠️ checkin-records.json 内容不是数组，返回空数组');
-      return [];
-    }
-    return parsed;
-  } catch (error) {
-    console.error('❌ 读取打卡记录文件失败:', error.message);
+  if (!fsSync.existsSync(CHECKINS_FILE)) {
     return [];
   }
+
+  const parsed = await readJSONStrict(CHECKINS_FILE);
+  if (!Array.isArray(parsed)) {
+    throw new Error('invalid_checkin_records_shape');
+  }
+  return parsed;
 }
 
 async function writeCheckinRecords(records) {
@@ -142,6 +127,8 @@ export {
   path,
   fsSync,
   readJSON,
+  readJSONIfMissing,
+  readJSONStrict,
   writeJSON,
   normalizeJid,
   normalizeTimestamp,

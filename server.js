@@ -14,6 +14,7 @@ import { ingestManualCheckinEvent } from './backend/domain/checkin/event-service
 import { buildStatistics } from './backend/domain/reporting/statistics-service.js';
 import { CheckinOrchestrator } from './backend/domain/checkin/orchestrator.js';
 import { StatisticsOrchestrator } from './backend/domain/reporting/statistics-orchestrator.js';
+import { reconcileDevotionalUserStates } from './backend/domain/checkin/reconciliation-service.js';
 import { messageBus } from './backend/messaging/message-bus.js';
 import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
 import { getRuntimeDb } from './backend/runtime-db.js';
@@ -61,6 +62,7 @@ import { buildWhatsAppOpsRouter } from './backend/routes/whatsapp-ops.js';
 import { buildStatisticsRouter } from './backend/routes/statistics.js';
 import { buildContentRouter } from './backend/routes/content.js';
 import { buildContactsRouter } from './backend/routes/contacts.js';
+import { buildReadingStateRouter } from './backend/routes/reading-state.js';
 import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
 import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
 import { runCronJob } from './server-cron.js';
@@ -122,6 +124,7 @@ const notificationHandler = await (async () => (await import('./api/notification
 app.use('/api/notification', notificationHandler);
 
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
+app.use('/api/reading-state', buildReadingStateRouter({ db: dbModule }));
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
 app.use('/api/contacts', buildContactsRouter({
@@ -185,6 +188,23 @@ schedulerRegistry.registerCron({
     cronTime: '5 4 * * *',
     timezone: process.env.TIMEZONE || 'Asia/Shanghai',
     handler: runCronJob
+});
+
+schedulerRegistry.registerCron({
+    id: 'devotional-state-reconcile',
+    name: '读经状态日对账',
+    cronTime: '15 4 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    handler: async () => {
+        try {
+            await reconcileDevotionalUserStates({
+                db: dbModule,
+                source: 'daily_reconcile',
+            });
+        } catch (error) {
+            console.error('读经状态日对账失败:', error);
+        }
+    }
 });
 
 schedulerRegistry.registerCron({

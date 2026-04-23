@@ -9,6 +9,7 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 import { sendText } from './_lib/message-sender.js';
 import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
 import { ingestWhatsAppCheckinEvent } from '../backend/domain/checkin/event-service.js';
+import { applyReadingStateFromRecord } from '../backend/domain/checkin/reading-state-command-service.js';
 import {
   deriveUserStateFromRecordChange,
   recomputeUserStateFromRecordChange,
@@ -114,6 +115,23 @@ function hasSameReadingState(currentUser = {}, nextState = {}) {
     && Number(currentUser?.unreadDays) === Number(nextState?.unreadDays);
 }
 
+function buildStateMismatchReason(currentUser = {}, expectedUserState = {}, latestStateEvent = null) {
+  const reasons = [];
+  if (Boolean(currentUser?.isRead) !== Boolean(expectedUserState?.isRead)) {
+    reasons.push(`isRead:${Boolean(currentUser?.isRead)}→${Boolean(expectedUserState?.isRead)}`);
+  }
+  if (Boolean(currentUser?.frozen) !== Boolean(expectedUserState?.frozen)) {
+    reasons.push(`frozen:${Boolean(currentUser?.frozen)}→${Boolean(expectedUserState?.frozen)}`);
+  }
+  if (Number(currentUser?.unreadDays) !== Number(expectedUserState?.unreadDays)) {
+    reasons.push(`unreadDays:${Number(currentUser?.unreadDays || 0)}→${Number(expectedUserState?.unreadDays || 0)}`);
+  }
+  if (latestStateEvent?.action) {
+    reasons.push(`latestFinalDecision:${latestStateEvent.action}`);
+  }
+  return reasons.join(', ');
+}
+
 function normalizeLedgerRowForRecompute(row = {}) {
   const id = String(row?.id || '').trim();
   if (!id) return null;
@@ -179,10 +197,6 @@ async function recomputeLedgerRows({
       continue;
     }
 
-    if (!userRecordsCache.has(userId)) {
-      userRecordsCache.set(userId, await db.getCheckinRecords({ userId }));
-    }
-    const relatedRecords = userRecordsCache.get(userId) || [];
     const currentUser = await db.getUserById?.(userId);
     if (!currentUser) {
       results.push({ id: row.id, userId, success: false, reason: 'user_not_found' });
@@ -200,14 +214,12 @@ async function recomputeLedgerRows({
       timestamp: referenceTime,
     };
 
-    const recompute = await recomputeUserStateFromRecordChange({
+    const recompute = await applyReadingStateFromRecord({
       db,
       userId,
-      currentUser,
-      beforeRecords: relatedRecords,
-      afterRecords: relatedRecords,
-      affectedRecords: [affectedRecord],
-      config,
+      record: affectedRecord,
+      businessDate: row.date || affectedRecord.date || null,
+      source: 'audit_panel',
       referenceTime,
     });
 
@@ -1512,6 +1524,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 
     const maxNoKeywordPerGroup = 60;
     const userRecordsCache = new Map();
+    const userStateEventsCache = new Map();
 
     const getUserRecords = async (userId) => {
       const key = String(userId || '');
@@ -1520,6 +1533,15 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
         userRecordsCache.set(key, await db.getCheckinRecords({ userId: key }));
       }
       return userRecordsCache.get(key) || [];
+    };
+
+    const getUserStateEvents = async (userId) => {
+      const key = String(userId || '');
+      if (!key || typeof db.listReadingStateEvents !== 'function') return [];
+      if (!userStateEventsCache.has(key)) {
+        userStateEventsCache.set(key, await db.listReadingStateEvents({ userId: key, final: true }));
+      }
+      return userStateEventsCache.get(key) || [];
     };
 
     for (const gid of groupIds) {
@@ -1719,12 +1741,14 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
             const currentUser = userById.get(String(event.user.id));
             if (currentUser) {
               const relatedRecords = await getUserRecords(event.user.id);
+              const stateEvents = await getUserStateEvents(event.user.id);
               const derivedState = deriveUserStateFromRecordChange({
                 currentUser,
                 userId: event.user.id,
                 beforeRecords: relatedRecords,
                 afterRecords: relatedRecords,
                 affectedRecords: [effectiveRecord],
+                stateEvents,
                 config: operationalConfig,
                 referenceTime,
               });
@@ -1732,6 +1756,14 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               userStateLooksInconsistent = expectedUserState
                 ? !hasSameReadingState(currentUser, expectedUserState)
                 : false;
+              baseRow.currentUserState = currentUser
+                ? {
+                  isRead: Boolean(currentUser.isRead),
+                  unreadDays: Number(currentUser.unreadDays || 0),
+                  frozen: Boolean(currentUser.frozen),
+                }
+                : null;
+              baseRow.latestFinalDecision = stateEvents.at(-1) || null;
             }
           }
 
@@ -1750,6 +1782,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               summary: `${event.user.name} 消息已识别，但用户状态未按正式记录同步`,
               suggestedAction: 'review',
               expectedUserState,
+              mismatchReason: buildStateMismatchReason(baseRow.currentUserState, expectedUserState, baseRow.latestFinalDecision),
             };
             pendingCount++;
             pendingQueue.push(row);

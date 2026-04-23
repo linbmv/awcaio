@@ -185,12 +185,14 @@ function createDbStub() {
     }],
   ]);
   const statuses = new Map();
+  const stateEvents = [];
 
   return {
     users,
     checkins,
     statuses,
     contacts,
+    stateEvents,
     groupSnapshots,
     async getConfig() {
       return { ...configData };
@@ -254,6 +256,26 @@ function createDbStub() {
       if (index === -1) return null;
       users[index] = { ...users[index], ...updates };
       return users[index];
+    },
+    async applyDerivedReadingState(userId, updates) {
+      return this.updateUser(userId, updates);
+    },
+    async listReadingStateEvents(filters = {}) {
+      return stateEvents.filter(event => {
+        if (filters.userId && String(event.userId) !== String(filters.userId)) return false;
+        if (filters.final === true && event.final !== true) return false;
+        return true;
+      }).map(event => ({ ...event, state: { ...event.state } }));
+    },
+    async appendReadingStateEvent(event) {
+      const saved = {
+        id: event.id || `state-${stateEvents.length + 1}`,
+        final: true,
+        createdAt: event.createdAt || new Date().toISOString(),
+        ...event,
+      };
+      stateEvents.push(saved);
+      return { ...saved, state: { ...saved.state } };
     },
     async getGroupMemberSnapshot(groupId) {
       return groupSnapshots.get(groupId) || null;

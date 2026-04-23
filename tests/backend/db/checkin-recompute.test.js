@@ -6,6 +6,7 @@ process.env.DATA_DIR = tempDir;
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 const { ingestWhatsAppCheckinEvent, ingestManualCheckinEvent } = await import('../../../backend/domain/checkin/event-service.js');
+const { executeReadingStateCommand } = await import('../../../backend/domain/checkin/reading-state-command-service.js');
 const {
   recomputeUserStateFromRecordChange,
   expandRecordCoverageDates,
@@ -249,15 +250,15 @@ describe('checkin recompute service', () => {
     expect(recomputeResult.window).toEqual(expect.objectContaining({ endDate: '2026-03-10' }));
     expect(recomputeResult.updates).toEqual(expect.objectContaining({
       isRead: false,
-      unreadDays: 7,
-      frozen: true,
+      unreadDays: 3,
+      frozen: false,
     }));
 
     const updatedUser = await db.getUserById(user.id);
     expect(updatedUser).toEqual(expect.objectContaining({
       isRead: false,
-      unreadDays: 7,
-      frozen: true,
+      unreadDays: 3,
+      frozen: false,
     }));
   });
 
@@ -281,5 +282,62 @@ describe('checkin recompute service', () => {
       '2026-03-07',
       '2026-03-06',
     ]);
+  });
+
+  test('正式人工裁定事件会覆盖记录推导并持久化为最终结果', async () => {
+    const user = await db.addUser({
+      name: '人工裁定用户',
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+      whatsapp_contact_id: '8613822222222@s.whatsapp.net',
+    });
+
+    await ingestManualCheckinEvent({
+      db,
+      user,
+      config: { maxUnreadDays: 7, resetHour: 4 },
+      event: {
+        date: '2026-03-08',
+        days: 1,
+        source: 'manual',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        line: '读经完成',
+        messageId: 'manual-final-1',
+      },
+    });
+
+    const commandResult = await executeReadingStateCommand({
+      db,
+      userId: user.id,
+      action: 'set_unread_days',
+      payload: { unreadDays: 3 },
+      source: 'admin_card',
+      businessDate: '2026-03-08',
+      referenceTime: Date.parse('2026-03-08T15:00:00.000Z'),
+      operator: { operatorId: 'admin-1', operatorRole: 'admin' },
+    });
+
+    expect(commandResult.success).toBe(true);
+    expect(commandResult.updates).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 3,
+      frozen: false,
+    }));
+
+    const savedEvents = await db.listReadingStateEvents({ userId: user.id, final: true });
+    expect(savedEvents).toHaveLength(1);
+    expect(savedEvents[0]).toEqual(expect.objectContaining({
+      action: 'set_unread_days',
+      source: 'admin_card',
+      state: expect.objectContaining({ unreadDays: 3 }),
+    }));
+
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 3,
+      frozen: false,
+    }));
   });
 });

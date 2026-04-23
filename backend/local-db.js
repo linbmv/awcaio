@@ -7,6 +7,8 @@ import * as readingPlanRepo from './repositories/reading-plan-repository.js';
 import * as messageRepo from './repositories/message-repository.js';
 import * as contactsRepo from './repositories/contacts-repository.js';
 import * as groupRepo from './repositories/group-repository.js';
+import * as readingStateEventRepo from './repositories/reading-state-event-repository.js';
+import * as readingStateAuditRepo from './repositories/reading-state-audit-repository.js';
 
 // db 对象：保持与原始导出完全一致的公共 API
 const db = {
@@ -15,6 +17,7 @@ const db = {
   modifyUser: usersRepo.modifyUser,
   addUser: usersRepo.addUser,
   updateUser: usersRepo.updateUser,
+  applyDerivedReadingState: usersRepo.applyDerivedReadingState,
   deleteUser: usersRepo.deleteUser,
   getUserById: usersRepo.getUserById,
   getUserByPhone: usersRepo.getUserByPhone,
@@ -79,6 +82,12 @@ const db = {
   // 批量处理状态
   getBatchProcessState: checkinRepo.getBatchProcessState,
   updateBatchProcessState: checkinRepo.updateBatchProcessState,
+
+  // ===== 正式状态裁定事件 =====
+  listReadingStateEvents: readingStateEventRepo.listReadingStateEvents,
+  appendReadingStateEvent: readingStateEventRepo.appendReadingStateEvent,
+  listReadingStateAuditEntries: readingStateAuditRepo.listReadingStateAuditEntries,
+  appendReadingStateAuditEntry: readingStateAuditRepo.appendReadingStateAuditEntry,
 
   // ===== 联系人 =====
   readContacts: contactsRepo.readContacts,

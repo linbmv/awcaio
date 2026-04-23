@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { validateBodyCollect, validators as v } from '../middleware/validation.js';
 
-const ASSISTANT_ALLOWED_USER_FIELDS = ['isRead', 'unreadDays', 'frozen', 'primaryGroupId'];
+const ASSISTANT_ALLOWED_USER_FIELDS = ['primaryGroupId'];
 
 export function buildUsersRouter({ db, validateUser }) {
     const router = Router();
@@ -63,9 +63,13 @@ export function buildUsersRouter({ db, validateUser }) {
                     }
                 }
                 if (Object.keys(filteredUpdates).length === 0) {
-                    return res.status(400).json({ error: '请提供读经状态字段（isRead、unreadDays、frozen）' });
+                    return res.status(400).json({ error: '请提供允许修改的字段（primaryGroupId）' });
                 }
                 updates = filteredUpdates;
+            }
+
+            if (['isRead', 'unreadDays', 'frozen'].some(field => Object.prototype.hasOwnProperty.call(updates, field))) {
+                return res.status(400).json({ error: '读经状态字段只能通过正式状态裁定接口修改' });
             }
 
             const updatedUser = await db.updateUser(req.params.id, updates);

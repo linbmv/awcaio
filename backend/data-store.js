@@ -9,6 +9,14 @@ const DEFAULT_TTL_MS = 5_000;            // 复用 local-db 的 5s 缓存策略
 
 const resolvePath = (p) => path.isAbsolute(p) ? p : path.join(process.cwd(), p);
 
+function isMissingFileError(error) {
+  return error?.code === 'ENOENT';
+}
+
+function shouldPreserveDefaultValue(value) {
+  return value !== undefined;
+}
+
 // 内存缓存读
 function getCache(filePath) {
   const entry = cache.get(filePath);
@@ -34,6 +42,33 @@ export async function readJSON(relPath, { useCache = true, ttlMs = DEFAULT_TTL_M
     return parsed;
   } catch (err) {
     if (useCache) setCache(filePath, defaultValue, ttlMs);
+    return defaultValue;
+  }
+}
+
+export async function readJSONStrict(relPath, { useCache = true, ttlMs = DEFAULT_TTL_MS } = {}) {
+  const filePath = resolvePath(relPath);
+  if (useCache) {
+    const cached = getCache(filePath);
+    if (cached !== null) return cached;
+  }
+
+  const raw = await fs.readFile(filePath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (useCache) setCache(filePath, parsed, ttlMs);
+  return parsed;
+}
+
+export async function readJSONIfMissing(relPath, defaultValue, { useCache = true, ttlMs = DEFAULT_TTL_MS } = {}) {
+  try {
+    return await readJSONStrict(relPath, { useCache, ttlMs });
+  } catch (error) {
+    if (!isMissingFileError(error)) {
+      throw error;
+    }
+    if (useCache && shouldPreserveDefaultValue(defaultValue)) {
+      setCache(resolvePath(relPath), defaultValue, ttlMs);
+    }
     return defaultValue;
   }
 }
@@ -98,6 +133,8 @@ export async function getStopLocalDbTasks() { return (await getLocalDb()).stopLo
 // 同步兼容导出（供已直接 import data-store default 的调用方使用）
 export default {
   readJSON,
+  readJSONStrict,
+  readJSONIfMissing,
   writeJSON,
   clearCache,
   get db() { throw new Error('Use: import localDb from "./local-db.js" directly to avoid circular dep'); },

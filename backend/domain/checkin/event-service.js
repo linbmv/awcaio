@@ -20,6 +20,7 @@ function resolveRecomputedUserUpdates({
   currentUser,
   userId,
   records = [],
+  stateEvents = [],
   affectedRecord,
   config = {},
   referenceTime = Date.now(),
@@ -34,6 +35,7 @@ function resolveRecomputedUserUpdates({
     beforeRecords: records,
     afterRecords: records,
     affectedRecords: [affectedRecord],
+    stateEvents,
     config,
     referenceTime,
   });
@@ -123,6 +125,9 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
         // 用于修复“记录已在，但用户缓存状态仍未回退/未解冻”的历史脏数据。
         if (event.user?.id && !event.needsAdminReview && typeof db.modifyUser === 'function') {
           const userRecords = await db.getCheckinRecords({ userId: event.user.id });
+          const stateEvents = typeof db.listReadingStateEvents === 'function'
+            ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
+            : [];
           let compensationApplied = false;
 
           const updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
@@ -130,6 +135,7 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
               currentUser: freshUser,
               userId: event.user.id,
               records: userRecords,
+              stateEvents,
               affectedRecord: duplicateRecord,
               config: currentConfig,
               referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
@@ -195,6 +201,9 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   const relatedRecords = typeof db.getCheckinRecords === 'function'
     ? await db.getCheckinRecords({ userId: event.user.id })
     : [];
+  const stateEvents = typeof db.listReadingStateEvents === 'function'
+    ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
+    : [];
 
   // 正式入账后始终按正式记录统一回算，避免“打卡记录已存在但缓存状态未回退/未解冻”。
   const updatedUser = typeof db.modifyUser === 'function'
@@ -202,6 +211,7 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
       currentUser: freshUser,
       userId: event.user.id,
       records: relatedRecords,
+      stateEvents,
       affectedRecord: savedRecord,
       config: currentConfig || config,
       referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
@@ -276,12 +286,16 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
   const relatedRecords = typeof db.getCheckinRecords === 'function'
     ? await db.getCheckinRecords({ userId: user.id })
     : [];
+  const stateEvents = typeof db.listReadingStateEvents === 'function'
+    ? await db.listReadingStateEvents({ userId: user.id, final: true })
+    : [];
 
   const updatedUser = typeof db.modifyUser === 'function'
     ? await db.modifyUser(user.id, (freshUser, currentConfig) => resolveRecomputedUserUpdates({
       currentUser: freshUser,
       userId: user.id,
       records: relatedRecords,
+      stateEvents,
       affectedRecord: savedRecord,
       config: currentConfig || config,
       referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),

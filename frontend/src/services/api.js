@@ -149,6 +149,10 @@ export const apiService = {
     return await api.put(`/users/${userId}`, data);
   },
 
+  async executeReadingStateCommand(command = {}) {
+    return await api.post('/reading-state/commands', command)
+  },
+
   // 删除用户
   async deleteUser(userId) {
     return await api.delete(`/users/${userId}`);

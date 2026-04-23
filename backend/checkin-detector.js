@@ -1,7 +1,10 @@
 // 统一打卡检测引擎
 // 提供统一的消息解析、用户解析与保存逻辑，供实时/批量/手动检测复用
 import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
-import { resolveOperationalDate } from './domain/checkin/recompute-service.js';
+import {
+  deriveOutstandingUnreadDaysFromHistory,
+  resolveOperationalDate,
+} from './domain/checkin/recompute-service.js';
 import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
 import { normalizeTimestamp } from './utils/normalize-timestamp.js';
@@ -485,8 +488,20 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
       // 全量补读：用用户当前的未读天数作为打卡天数
       let eventDays = days;
       if (parsed.allCatchUp && user) {
-        const currentUnread = Number(user.unreadDays);
-        eventDays = Number.isFinite(currentUnread) && currentUnread > 0 ? currentUnread : 1;
+        const userRecords = typeof db?.getCheckinRecords === 'function'
+          ? await db.getCheckinRecords({ userId: user.id })
+          : [];
+        const stateEvents = typeof db?.listReadingStateEvents === 'function'
+          ? await db.listReadingStateEvents({ userId: user.id, final: true })
+          : [];
+        eventDays = deriveOutstandingUnreadDaysFromHistory({
+          currentUser: user,
+          userId: user.id,
+          records: userRecords,
+          stateEvents,
+          config,
+          referenceTime: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+        });
       }
 
       events.push({
