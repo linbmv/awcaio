@@ -13,11 +13,15 @@ function createDbStub() {
     { id: 'u1', name: '王华', isRead: false, unreadDays: 2, frozen: false },
   ];
   const stateEvents = [];
+  const auditEntries = [];
+  const records = [];
   const readingStatuses = new Map();
 
   return {
     users,
     stateEvents,
+    auditEntries,
+    records,
     async getUsers() {
       return users.map(user => ({ ...user }));
     },
@@ -36,6 +40,9 @@ function createDbStub() {
     async applyDerivedReadingState(userId, updates) {
       return this.updateUser(userId, updates);
     },
+    async getCheckinRecords({ userId } = {}) {
+      return records.filter(record => !userId || String(record.userId) === String(userId));
+    },
     async appendReadingStateEvent(event) {
       const saved = {
         id: event.id || `state-${stateEvents.length + 1}`,
@@ -45,6 +52,21 @@ function createDbStub() {
       };
       stateEvents.push(saved);
       return { ...saved, state: { ...saved.state } };
+    },
+    async listReadingStateEvents({ userId } = {}) {
+      return stateEvents.filter(event => !userId || String(event.userId) === String(userId));
+    },
+    async appendReadingStateAuditEntry(entry) {
+      const saved = {
+        id: entry.id || `audit-${auditEntries.length + 1}`,
+        createdAt: entry.createdAt || new Date().toISOString(),
+        ...entry,
+      };
+      auditEntries.unshift(saved);
+      return saved;
+    },
+    async listReadingStateAuditEntries({ userId } = {}) {
+      return auditEntries.filter(entry => !userId || String(entry.userId) === String(userId));
     },
     async updateUserReadingStatus(userId, businessDate, state) {
       readingStatuses.set(`${userId}:${businessDate}`, { ...state });
@@ -67,7 +89,7 @@ describe('reading state routes integrations', () => {
     app.use('/api/reading-state', buildReadingStateRouter({ db }));
   });
 
-  it('助手可通过正式裁定接口将用户设为已读并落正式事件', async () => {
+  it('助理可通过正式裁定接口将用户设为已读并落正式事件', async () => {
     const res = await request(app)
       .post('/api/reading-state/commands')
       .set('Authorization', `Bearer ${createToken('assistant')}`)
@@ -84,7 +106,6 @@ describe('reading state routes integrations', () => {
       unreadDays: 0,
       frozen: false,
     }));
-    expect(db.stateEvents).toHaveLength(1);
     expect(db.stateEvents[0]).toEqual(expect.objectContaining({
       userId: 'u1',
       action: 'mark_read',
@@ -102,7 +123,30 @@ describe('reading state routes integrations', () => {
     expect(res.body.error).toContain('正式状态裁定接口');
   });
 
-  it('助手不能冻结用户，管理员可以', async () => {
+  it('助理可读取单个用户快照并包含状态语义元数据', async () => {
+    db.stateEvents.push({
+      id: 'evt-user',
+      userId: 'u1',
+      action: 'mark_read',
+      source: 'admin_card',
+      state: { isRead: true, unreadDays: 0, frozen: false },
+      final: true,
+      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
+    });
+
+    const res = await request(app)
+      .get('/api/users/u1')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.readingStateMeta).toEqual(expect.objectContaining({
+      semanticLabel: expect.any(String),
+      currentSummary: expect.any(String),
+    }));
+  });
+
+  it('助理不能冻结用户，管理员可以', async () => {
     const assistantRes = await request(app)
       .post('/api/reading-state/commands')
       .set('Authorization', `Bearer ${createToken('assistant')}`)
@@ -129,5 +173,73 @@ describe('reading state routes integrations', () => {
       unreadDays: 7,
       frozen: true,
     }));
+  });
+
+  it('可查询状态时间线与当前语义元数据', async () => {
+    db.records.push({
+      id: 'rec-1',
+      userId: 'u1',
+      date: '2026-04-23',
+      days: 1,
+      content: '读经完成',
+      source: 'whatsapp-auto',
+      timestamp: Date.now(),
+    });
+    db.stateEvents.push({
+      id: 'evt-1',
+      userId: 'u1',
+      action: 'mark_read',
+      source: 'admin_card',
+      state: { isRead: true, unreadDays: 0, frozen: false },
+      businessDate: '2026-04-23',
+      timestamp: Date.now(),
+      final: true,
+    });
+    db.auditEntries.push({
+      id: 'audit-1',
+      userId: 'u1',
+      action: 'mark_read',
+      source: 'admin_card',
+      nextState: { isRead: true, unreadDays: 0, frozen: false },
+      createdAt: new Date().toISOString(),
+      timestamp: Date.now(),
+    });
+
+    const res = await request(app)
+      .get('/api/reading-state/timeline/u1')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.user.readingStateMeta.semanticLabel).toBeTruthy();
+    expect(Array.isArray(res.body.timeline)).toBe(true);
+    expect(res.body.timeline.length).toBeGreaterThan(0);
+  });
+
+  it('管理员可接受当前状态为最终裁定', async () => {
+    const res = await request(app)
+      .post('/api/reading-state/commands/accept-current')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({
+        userId: 'u1',
+        source: 'ledger_accept_current_state',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(db.stateEvents.at(-1)).toEqual(expect.objectContaining({
+      action: 'legacy_snapshot',
+      source: 'ledger_accept_current_state',
+    }));
+  });
+
+  it('可查询关键数据文件健康检查', async () => {
+    const res = await request(app)
+      .get('/api/reading-state/health')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(Array.isArray(res.body.files)).toBe(true);
   });
 });

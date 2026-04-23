@@ -41,6 +41,9 @@ export async function readJSON(relPath, { useCache = true, ttlMs = DEFAULT_TTL_M
     if (useCache) setCache(filePath, parsed, ttlMs);
     return parsed;
   } catch (err) {
+    if (!isMissingFileError(err)) {
+      throw err;
+    }
     if (useCache) setCache(filePath, defaultValue, ttlMs);
     return defaultValue;
   }

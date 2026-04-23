@@ -3,29 +3,42 @@ import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ReportSummaryPanel from './ReportSummaryPanel.vue'
 
-const opsMock = {
-  loadGroups: vi.fn(),
-  loadOverview: vi.fn(),
-  loadGroupDetail: vi.fn(),
-  refreshGroup: vi.fn(),
-  rerunStatistics: vi.fn(),
-  auditGroup: vi.fn(),
-  toggleRecordLock: vi.fn(),
-  loadKeywords: vi.fn(),
-  saveKeywords: vi.fn(),
-  saveMonitoredGroups: vi.fn(),
-  addNoKeywordAsKeyword: vi.fn(),
-  addNoKeywordAsNormalization: vi.fn(),
-  dismissNoKeywordItems: vi.fn(),
-  loadContacts: vi.fn(),
-  linkUser: vi.fn(),
-  unlinkUser: vi.fn(),
-}
-
-const userStoreMock = {
-  users: [],
-  fetchUsers: vi.fn(),
-}
+const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() => ({
+  apiServiceMock: {
+    getReadingStateHealth: vi.fn(),
+  },
+  opsMock: {
+    loadGroups: vi.fn(),
+    loadOverview: vi.fn(),
+    loadGroupDetail: vi.fn(),
+    refreshGroup: vi.fn(),
+    rerunStatistics: vi.fn(),
+    auditGroup: vi.fn(),
+    toggleRecordLock: vi.fn(),
+    loadKeywords: vi.fn(),
+    saveKeywords: vi.fn(),
+    saveMonitoredGroups: vi.fn(),
+    addNoKeywordAsKeyword: vi.fn(),
+    addNoKeywordAsNormalization: vi.fn(),
+    dismissNoKeywordItems: vi.fn(),
+    loadContacts: vi.fn(),
+    linkUser: vi.fn(),
+    unlinkUser: vi.fn(),
+  },
+  userStoreMock: {
+    users: [],
+    fetchUsers: vi.fn(),
+    fetchUserById: vi.fn(),
+  },
+  liveStoreMock: {
+    versions: { users: 0, overview: 0, groupDetail: 0 },
+    connectionStatus: 'connected',
+    connectionText: '实时同步已连接',
+    lastEvent: null,
+    retain: vi.fn(),
+    release: vi.fn(),
+  },
+}))
 
 vi.mock('../composables/use-report-operations', () => ({
   useReportOperations: () => opsMock,
@@ -33,6 +46,14 @@ vi.mock('../composables/use-report-operations', () => ({
 
 vi.mock('../stores/user-store', () => ({
   useUserStore: () => userStoreMock,
+}))
+
+vi.mock('../stores/checkin-live-store', () => ({
+  useCheckinLiveStore: () => liveStoreMock,
+}))
+
+vi.mock('../services/api', () => ({
+  default: apiServiceMock,
 }))
 
 vi.mock('./report/ReportLedgerMiniPanel.vue', () => ({
@@ -70,6 +91,16 @@ describe('ReportSummaryPanel', () => {
 
     userStoreMock.users = []
     userStoreMock.fetchUsers.mockReset().mockResolvedValue([])
+    userStoreMock.fetchUserById.mockReset().mockResolvedValue(null)
+    liveStoreMock.retain.mockReset()
+    liveStoreMock.release.mockReset()
+    liveStoreMock.versions = { users: 0, overview: 0, groupDetail: 0 }
+    liveStoreMock.lastEvent = null
+    liveStoreMock.connectionStatus = 'connected'
+    liveStoreMock.connectionText = '实时同步已连接'
+    apiServiceMock.getReadingStateHealth.mockReset().mockResolvedValue({
+      data: { success: true, healthy: true, files: [] }
+    })
 
     opsMock.loadGroups.mockReset().mockResolvedValue([
       { id: 'group@g.us', name: '测试群' }
@@ -152,5 +183,23 @@ describe('ReportSummaryPanel', () => {
     const modalAfterSave = wrapper.findComponent({ name: 'ReportAutoCheckinConfigModal' })
     expect(modalAfterSave.props('modelValue')).toBe(false)
     expect(modalAfterSave.props('config')).toEqual(payload)
+  })
+
+  test('会显示关键数据文件健康状态', async () => {
+    apiServiceMock.getReadingStateHealth.mockResolvedValue({
+      data: {
+        success: true,
+        healthy: false,
+        files: [
+          { fileName: 'checkin-records.json', healthy: false, error: 'invalid_json' }
+        ]
+      }
+    })
+
+    const wrapper = mount(ReportSummaryPanel)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('关键数据文件异常 1 项')
+    expect(wrapper.text()).toContain('checkin-records.json')
   })
 })

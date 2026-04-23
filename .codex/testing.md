@@ -28,3 +28,28 @@
   - PASS (escalated): npm --prefix frontend run test -- src/stores/user-store.test.js src/components/report/ReportLedgerMiniPanel.test.js src/services/checkin-live-sync.test.js src/components/UserCard.test.js
   - PASS: npm run build (workdir=`frontend`)
 - Notes: 仅覆盖读经自动打卡 / 审核 / 未读状态 / 冻结解冻 / 卡片状态正式入账 / 实时同步增强链路；未修改每日读经计划、圣徒日历、消息发送模块。
+
+- Date: 2026-04-23
+- Task: 读经状态增强二阶段（异常明细 / 时间线 / 规则建议 / 健康检查 / 单一 live store / 增量刷新 / E2E）
+- Tests:
+  - PASS: npm run lint
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/api/checkin-routes.int.test.js tests/backend/db/checkin-recompute.test.js tests/backend/api/reading-state-routes.int.test.js
+  - PASS (escalated): npm --prefix frontend run test -- src/components/UserCard.test.js src/components/ReadingStateTimelineModal.test.js src/components/ReportSummaryPanel.test.js src/components/report/ReportLedgerMiniPanel.test.js src/stores/checkin-live-store.test.js src/e2e/devotional-live-sync.e2e.test.js src/services/checkin-live-sync.test.js src/stores/user-store.test.js
+  - PASS: npm run test:e2e
+  - PASS: npm run build (workdir=`frontend`)
+- Notes:
+  - `npm run lint` 当前通过但仍保留仓库历史 warning，未越权清理到读经模块之外。
+  - 前端 Vitest 因 Vite/esbuild `spawn EPERM` 需提权后执行。
+  - 本轮新增/验证范围仍严格限制在读经自动打卡 / 审核台账 / 未读状态 / 冻结解冻 / 卡片状态最终入账 / 实时同步相关链路。
+
+- Date: 2026-04-23
+- Task: 全量 CI 回归验证（含 detector 回归修正）
+- Tests:
+  - FAIL (first run): npm run test:ci
+    - Root cause: `tests/backend/db/checkin-detector.test.js` 仍断言旧的“全部已读必定自动解冻”行为；当前高风险补读策略已改为锁定待审。
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/db/checkin-detector.test.js tests/backend/db/checkin-recompute.test.js tests/backend/api/checkin-routes.int.test.js tests/backend/api/reading-state-routes.int.test.js
+  - PASS: npm run test:e2e
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - 已将 `deriveOutstandingUnreadDaysFromHistory(...)` 调整为“无历史时优先回退当前快照 unreadDays”。
+  - 已把 detector 测试更新为当前策略：高风险“全部已读”补读写入锁定记录，待审核后再生效。

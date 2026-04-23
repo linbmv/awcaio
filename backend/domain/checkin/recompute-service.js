@@ -484,6 +484,15 @@ export function deriveOutstandingUnreadDaysFromHistory({
   config = {},
   referenceTime = Date.now(),
 }) {
+  const hasHistory = Array.isArray(records) && records.length > 0
+    || Array.isArray(stateEvents) && stateEvents.length > 0;
+  if (!hasHistory) {
+    const snapshotUnreadDays = Number(currentUser?.unreadDays);
+    if (Number.isFinite(snapshotUnreadDays) && snapshotUnreadDays > 0) {
+      return snapshotUnreadDays;
+    }
+  }
+
   const result = deriveUserStateFromRecordChange({
     currentUser,
     userId,

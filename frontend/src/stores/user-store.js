@@ -31,6 +31,25 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
+  async function fetchUserById(userId) {
+    try {
+      const response = await apiService.getUser(userId)
+      const nextUser = response.data
+      const index = users.value.findIndex(user => String(user.id) === String(userId))
+      if (index === -1) {
+        users.value = [...users.value, nextUser]
+      } else {
+        const nextUsers = [...users.value]
+        nextUsers.splice(index, 1, nextUser)
+        users.value = nextUsers
+      }
+      return nextUser
+    } catch (error) {
+      console.error('获取单个用户失败:', error)
+      throw error
+    }
+  }
+
   // 获取群组标签
   async function fetchGroupTabs() {
     try {
@@ -146,6 +165,28 @@ export const useUserStore = defineStore('user', () => {
     }
   }
 
+  async function executeReadingStateBatch(commands = []) {
+    try {
+      const response = await apiService.executeReadingStateBatch(commands)
+      await fetchUsers()
+      return response.data
+    } catch (error) {
+      console.error('批量执行读经状态裁定失败:', error)
+      throw error
+    }
+  }
+
+  async function acceptCurrentState(userId, businessDate = null) {
+    try {
+      const response = await apiService.acceptCurrentReadingState(userId, businessDate)
+      await fetchUsers()
+      return response.data
+    } catch (error) {
+      console.error('接受当前状态为最终裁定失败:', error)
+      throw error
+    }
+  }
+
   // 删除用户
   async function deleteUser(userId) {
     ensureAdmin()
@@ -224,11 +265,14 @@ export const useUserStore = defineStore('user', () => {
     activeGroupId,
     ungroupedUserIds,
     fetchUsers,
+    fetchUserById,
     fetchGroupTabs,
     setActiveGroup,
     addUsers,
     updateUser,
     executeReadingStateCommand,
+    executeReadingStateBatch,
+    acceptCurrentState,
     deleteUser,
     sendStatistics,
     markUserAsReadToday,

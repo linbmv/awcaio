@@ -6,6 +6,7 @@ const listeners = new Set()
 let activeController = null
 let reconnectTimer = null
 let activeStreamPromise = null
+let reconnectAttempts = 0
 
 function emitToListeners(payload) {
   listeners.forEach(listener => {
@@ -30,11 +31,19 @@ function stopStream() {
     activeController = null
   }
   activeStreamPromise = null
+  reconnectAttempts = 0
 }
 
 function scheduleReconnect(delay = 3000) {
   clearReconnectTimer()
   if (listeners.size === 0) return
+  reconnectAttempts += 1
+  emitToListeners({
+    type: 'stream_reconnecting',
+    attempts: reconnectAttempts,
+    delay,
+    timestamp: Date.now(),
+  })
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
     void ensureStream()
@@ -118,6 +127,12 @@ async function openStream() {
     return
   }
 
+  emitToListeners({
+    type: reconnectAttempts > 0 ? 'stream_reconnecting' : 'stream_connecting',
+    attempts: reconnectAttempts,
+    timestamp: Date.now(),
+  })
+
   const controller = new AbortController()
   activeController = controller
 
@@ -141,6 +156,7 @@ async function openStream() {
     }
 
     await consumeStream(response.body.getReader(), controller.signal)
+    reconnectAttempts = 0
   } catch (error) {
     if (!controller.signal.aborted) {
       emitToListeners({

@@ -16,6 +16,17 @@ import {
   resolveOperationalDayWindow,
 } from '../backend/domain/checkin/recompute-service.js';
 import {
+  buildRootCauseSummary,
+  buildStateMismatchDetails,
+  formatReadingStateSummary,
+  getReadingStateSemantic,
+} from '../backend/domain/checkin/reading-state-presentation-service.js';
+import {
+  buildNoKeywordSuggestions,
+  buildRuleSuggestion,
+  evaluateCheckinQuality,
+} from '../backend/domain/checkin/checkin-quality-service.js';
+import {
   publishCheckinLiveSync,
   subscribeCheckinLiveSync,
 } from '../backend/domain/checkin/live-sync-service.js';
@@ -130,6 +141,39 @@ function buildStateMismatchReason(currentUser = {}, expectedUserState = {}, late
     reasons.push(`latestFinalDecision:${latestStateEvent.action}`);
   }
   return reasons.join(', ');
+}
+
+function buildRowQuality({
+  type,
+  parsed = null,
+  event = null,
+  userId = null,
+  locked = false,
+  targetNames = [],
+}) {
+  return evaluateCheckinQuality({
+    type,
+    parsed,
+    userId,
+    locked,
+    targetNames,
+    days: event?.days || parsed?.days || 1,
+    needsAdminReview: Boolean(event?.needsAdminReview || parsed?.needsAdminReview),
+  });
+}
+
+function buildStateMismatchPayload({
+  currentUserState = null,
+  expectedUserState = null,
+  latestStateEvent = null,
+  effectiveRecord = null,
+}) {
+  return buildStateMismatchDetails({
+    currentUserState,
+    expectedUserState,
+    latestStateEvent,
+    basisRecord: effectiveRecord,
+  });
 }
 
 function normalizeLedgerRowForRecompute(row = {}) {
@@ -1548,6 +1592,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
       const gName = groupNameMap.get(gid) || '';
       const noKeywordList = (noKeywordByGroup.get(gid) || []).slice(0, maxNoKeywordPerGroup);
       for (const item of noKeywordList) {
+        const quality = buildRowQuality({ type: 'no_keyword' });
         const ledgerRow = {
           ...item,
           id: item.id,
@@ -1558,6 +1603,8 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
           summary: item.summary || `未命中关键词：${item.rawText}`,
           suggestedAction: 'add_normalization',
           reviewState: 'exception',
+          quality,
+          ruleSuggestion: buildRuleSuggestion(item),
         };
         pendingQueue.push(ledgerRow);
         pushLedger(ledgerRow);
@@ -1615,6 +1662,11 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
             const normalizedText = normalizeCheckinTypos(line, config);
             const parsed = parsedLineMap.get(line)?.parsed || null;
             const parsedDate = parsed?.date || resolveCheckinDate(msg.timestamp, operationalConfig);
+            const quality = buildRowQuality({
+              type: 'candidate_pending',
+              parsed,
+              targetNames: parsed?.userName ? String(parsed.userName).split(/[\u3001\uFF0C\u53CA\u4E0E\u8DDF\u548C]/u).filter(Boolean) : [],
+            });
             const row = {
               id: `candidate-${gid}-${msg.id}-${line}`.slice(0, 512),
               type: 'candidate_pending',
@@ -1637,6 +1689,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               summary: `疑似打卡消息待人工审核：${line}`,
               suggestedAction: 'review',
               timestamp: normalizeTimestamp(msg.timestamp) ?? Date.now(),
+              quality,
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1685,6 +1738,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               reviewState: 'exception',
               summary: `发送者 ${event.senderName || event.senderJid} 未关联用户`,
               suggestedAction: 'link_sender',
+              quality: buildRowQuality({ type: 'unlinked_sender', event }),
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1709,6 +1763,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               locked: true,
               summary: `${event.user.name} 打卡已入库但处于待复核锁定，未自动更新状态`,
               suggestedAction: 'unlock_and_apply',
+              quality: buildRowQuality({ type: 'needs_review_locked', event, userId: event.user.id, locked: true }),
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1728,6 +1783,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               userName: event.user.name,
               summary: `${event.user.name} 有关键词消息但无打卡记录（${event.days || 1}天）`,
               suggestedAction: 'auto_fix',
+              quality: buildRowQuality({ type: 'missing_checkin', event, userId: event.user.id }),
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1783,6 +1839,13 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               suggestedAction: 'review',
               expectedUserState,
               mismatchReason: buildStateMismatchReason(baseRow.currentUserState, expectedUserState, baseRow.latestFinalDecision),
+              mismatchDetails: buildStateMismatchPayload({
+                currentUserState: baseRow.currentUserState,
+                expectedUserState,
+                latestStateEvent: baseRow.latestFinalDecision,
+                effectiveRecord,
+              }),
+              quality: buildRowQuality({ type: 'state_mismatch', event, userId: event.user.id, locked: Boolean(effectiveRecord?.locked) }),
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1803,6 +1866,8 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
             locked: Boolean(effectiveRecord?.locked),
             summary: `${event.user.name} 自动统计成功（${event.days || 1}天）`,
             suggestedAction: 'pass',
+            quality: buildRowQuality({ type: 'auto_success', event, userId: event.user.id, locked: Boolean(effectiveRecord?.locked) }),
+            statusSemantic: getReadingStateSemantic('apply_record_state', effectiveRecord?.source || 'auto_checkin'),
           };
           if (!shouldIncludeOnlyExceptions) {
             pushLedger(successRow);
@@ -1844,6 +1909,8 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
       ledgerMode: isFullMode ? 'all' : 'exceptions',
       businessDate,
       noKeywordInbox,
+      rootCauseSummary: buildRootCauseSummary(isFullMode ? ledger.filter(item => item?.reviewState === 'exception') : pendingQueue),
+      noKeywordSuggestions: buildNoKeywordSuggestions(noKeywordInbox),
       serverTime: Date.now()
     });
   } catch (error) {

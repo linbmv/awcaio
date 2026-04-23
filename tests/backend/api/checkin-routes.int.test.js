@@ -1041,6 +1041,69 @@ describe('checkin routes integrations', () => {
     });
   });
 
+  it('前端卡片人工裁定后的最终状态不会再次被 overview 判成 state_mismatch', async () => {
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
+      db.autoCheckinConfig.adminReviewMinDays = 99;
+      db.users.push({
+        id: 'u2',
+        name: '林宏',
+        isRead: false,
+        unreadDays: 2,
+        frozen: false,
+        whatsapp_contact_id: '8613900000011@s.whatsapp.net',
+      });
+      db.stateEvents.push({
+        id: 'evt-final',
+        userId: 'u2',
+        action: 'legacy_snapshot',
+        source: 'admin_card',
+        businessDate: '2026-03-30',
+        state: {
+          isRead: false,
+          unreadDays: 2,
+          frozen: false,
+        },
+        final: true,
+        timestamp: Date.parse('2026-03-30T05:00:00.000Z'),
+        createdAt: new Date('2026-03-30T05:00:00.000Z').toISOString(),
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-manual-final',
+          chatId: 'group@g.us',
+          from: { id: '8613900000011@s.whatsapp.net', name: '林宏' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+      ]);
+      db.checkins.push({
+        id: 'rec-manual-final',
+        userId: 'u2',
+        userName: '林宏',
+        whatsappId: '8613900000011@s.whatsapp.net',
+        chatId: 'group@g.us',
+        date: '2026-03-30',
+        messageId: 'msg-manual-final',
+        content: '读经完成',
+        days: 1,
+        timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
+
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch' && item.userId === 'u2')).toBe(false);
+    });
+  });
+
   it('overview 在异常模式下识别冻结用户的一日状态异常', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];

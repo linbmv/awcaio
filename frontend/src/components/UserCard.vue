@@ -1,12 +1,10 @@
 <template>
   <div
     class="user-card"
-    :class="{
-      'read': user.isRead && !user.frozen,
-      'unread': !user.isRead && !user.frozen && !groupColor,
-      'frozen': user.frozen
-    }"
+    :class="cardClasses"
     :style="cardStyle"
+    :title="cardTitle"
+    :data-user-id="user.id"
     @click="handleClick"
     @contextmenu="handleContextMenu"
     @touchstart="handleTouchStart"
@@ -14,7 +12,16 @@
     @touchend="handleTouchEnd"
     @touchcancel="handleTouchCancel"
   >
-    <span>{{ user.name }}</span>
+    <span class="user-name">{{ user.name }}</span>
+
+    <span
+      v-if="stateSemanticLabel"
+      class="state-semantic-badge"
+      :class="`semantic-${stateSemanticKey}`"
+    >
+      {{ stateSemanticLabel }}
+    </span>
+
     <div
       v-if="!user.isRead && !user.frozen && user.unreadDays > 0"
       class="unread-badge"
@@ -25,7 +32,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 
 const props = defineProps({
   user: {
@@ -40,16 +47,7 @@ const props = defineProps({
 
 const emit = defineEmits(['state-change', 'context-menu'])
 
-// 未读状态下使用群组颜色
-const cardStyle = computed(() => {
-  if (props.user.frozen || props.user.isRead || !props.groupColor) return {}
-  return { backgroundColor: props.groupColor, color: 'white' }
-})
-
-// 设备检测
 const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-
-// 触摸事件相关状态
 const lastTap = ref(0)
 const touchStartTime = ref(0)
 const longPressTimer = ref(null)
@@ -57,122 +55,163 @@ const preventClick = ref(false)
 const touchStartY = ref(0)
 const hasMoved = ref(false)
 
-// 禁用文字选择的样式
-const disableSelectionStyle = `
-  -webkit-touch-callout: none;
-  -webkit-user-select: none;
-  -khtml-user-select: none;
-  -moz-user-select: none;
-  -ms-user-select: none;
-  user-select: none;
-  touch-action: manipulation;
-`
-
-// 双击处理
-const handleDoubleClick = (e) => {
-  if (!isMobile) return
-
-  e.preventDefault()
-  e.stopPropagation()
-
-  const now = Date.now()
-  const DOUBLE_TAP_DELAY = 300
-
-  if (lastTap.value && (now - lastTap.value) < DOUBLE_TAP_DELAY) {
-    // 是双击
-    if (props.user.frozen) {
-      // 如果是冻结状态，切换冻结状态（解冻）
-      emit('state-change', props.user)
-    } else {
-      // 非冻结状态，切换读经状态
-      emit('state-change', props.user)
-    }
-    lastTap.value = 0
-  } else {
-    lastTap.value = now
+const stateMeta = computed(() => props.user?.readingStateMeta || {})
+const stateSemanticLabel = computed(() => stateMeta.value?.semanticLabel || '')
+const stateSemanticKey = computed(() => stateMeta.value?.semanticKey || 'unknown')
+const cardTitle = computed(() => {
+  const parts = [props.user?.name || '']
+  if (stateMeta.value?.currentSummary) {
+    parts.push(`当前状态：${stateMeta.value.currentSummary}`)
   }
-}
-
-// 触摸开始处理
-const handleTouchStart = (e) => {
-  if (!isMobile) return
-
-  e.stopPropagation()
-  touchStartTime.value = Date.now()
-  touchStartY.value = e.touches[0].clientY
-  hasMoved.value = false
-
-  longPressTimer.value = setTimeout(() => {
-    if (!hasMoved.value) {
-      preventClick.value = true
-      lastTap.value = 0 // 清除双击状态
-
-      // 显示移动端操作菜单
-      emit('context-menu', e, props.user)
-    }
-  }, 500)
-}
-
-// 触摸移动处理
-const handleTouchMove = (e) => {
-  if (!isMobile) return
-
-  e.stopPropagation()
-  const touchY = e.touches[0].clientY
-  const deltaY = Math.abs(touchY - touchStartY.value)
-
-  if (deltaY > 10) {
-    hasMoved.value = true
-    clearTimeout(longPressTimer.value)
-    lastTap.value = 0 // 清除双击状态
+  if (stateMeta.value?.semanticLabel) {
+    parts.push(`来源：${stateMeta.value.semanticLabel}`)
   }
-}
+  if (stateMeta.value?.sourceLabel) {
+    parts.push(`入口：${stateMeta.value.sourceLabel}`)
+  }
+  return parts.filter(Boolean).join('\n')
+})
 
-// 触摸结束处理
-const handleTouchEnd = (e) => {
-  if (!isMobile) return
+const cardClasses = computed(() => ({
+  read: props.user.isRead && !props.user.frozen,
+  unread: !props.user.isRead && !props.user.frozen && !props.groupColor,
+  frozen: props.user.frozen,
+}))
 
-  e.stopPropagation()
+const cardStyle = computed(() => {
+  if (props.user.frozen || props.user.isRead || !props.groupColor) return {}
+  return { backgroundColor: props.groupColor, color: 'white' }
+})
+
+function clearLongPressTimer() {
+  if (!longPressTimer.value) return
   clearTimeout(longPressTimer.value)
-
-  const touchEndTime = Date.now()
-  const touchDuration = touchEndTime - touchStartTime.value
-
-  if (!hasMoved.value && touchDuration < 500 && !preventClick.value) {
-    handleDoubleClick(e)
-  }
-
-  preventClick.value = false
+  longPressTimer.value = null
 }
 
-// 触摸取消处理
-const handleTouchCancel = () => {
-  if (!isMobile) return
-
-  clearTimeout(longPressTimer.value)
-  preventClick.value = false
-  hasMoved.value = false
-  lastTap.value = 0 // 清除双击状态
-}
-
-// 点击处理
-const handleClick = (e) => {
-  if (isMobile) return // 移动端使用触摸事件
-
-  e.stopPropagation()
+function emitStateChange() {
   emit('state-change', props.user)
 }
 
-// 右键菜单处理
-const handleContextMenu = (e) => {
-  if (isMobile) return // 移动端使用触摸长按
+function handleDoubleClick(event) {
+  if (!isMobile) return
 
-  e.preventDefault()
-  e.stopPropagation()
-  emit('context-menu', e, props.user)
+  event.preventDefault()
+  event.stopPropagation()
+
+  const now = Date.now()
+  const doubleTapDelay = 300
+  if (lastTap.value && now - lastTap.value < doubleTapDelay) {
+    emitStateChange()
+    lastTap.value = 0
+    return
+  }
+
+  lastTap.value = now
 }
+
+function handleTouchStart(event) {
+  if (!isMobile) return
+
+  event.stopPropagation()
+  touchStartTime.value = Date.now()
+  touchStartY.value = event.touches[0].clientY
+  hasMoved.value = false
+
+  longPressTimer.value = setTimeout(() => {
+    if (hasMoved.value) return
+    preventClick.value = true
+    lastTap.value = 0
+    emit('context-menu', event, props.user)
+  }, 500)
+}
+
+function handleTouchMove(event) {
+  if (!isMobile) return
+
+  event.stopPropagation()
+  const deltaY = Math.abs(event.touches[0].clientY - touchStartY.value)
+  if (deltaY > 10) {
+    hasMoved.value = true
+    clearLongPressTimer()
+    lastTap.value = 0
+  }
+}
+
+function handleTouchEnd(event) {
+  if (!isMobile) return
+
+  event.stopPropagation()
+  clearLongPressTimer()
+
+  const touchDuration = Date.now() - touchStartTime.value
+  if (!hasMoved.value && touchDuration < 500 && !preventClick.value) {
+    handleDoubleClick(event)
+  }
+
+  preventClick.value = false
+}
+
+function handleTouchCancel() {
+  if (!isMobile) return
+  clearLongPressTimer()
+  preventClick.value = false
+  hasMoved.value = false
+  lastTap.value = 0
+}
+
+function handleClick(event) {
+  if (isMobile) return
+  event.stopPropagation()
+  emitStateChange()
+}
+
+function handleContextMenu(event) {
+  if (isMobile) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('context-menu', event, props.user)
+}
+
+onUnmounted(() => {
+  clearLongPressTimer()
+})
 </script>
 
 <style scoped>
-/* 样式将在main.css中定义 */
+.user-card {
+  position: relative;
+}
+
+.state-semantic-badge {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  color: inherit;
+}
+
+.semantic-manual_decision,
+.semantic-snapshot_accepted {
+  background: rgba(37, 99, 235, 0.18);
+}
+
+.semantic-manual_freeze,
+.semantic-manual_unfreeze {
+  background: rgba(107, 114, 128, 0.22);
+}
+
+.semantic-record_recomputed,
+.semantic-audit_confirmed,
+.semantic-daily_reconcile {
+  background: rgba(16, 185, 129, 0.18);
+}
 </style>

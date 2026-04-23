@@ -6,6 +6,7 @@ import {
   resolveOperationalDate,
 } from './domain/checkin/recompute-service.js';
 import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
+import { buildRuleSuggestion, evaluateCheckinQuality } from './domain/checkin/checkin-quality-service.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
 import { normalizeTimestamp } from './utils/normalize-timestamp.js';
 
@@ -432,6 +433,11 @@ function collectNoKeywordCandidates(messageObj = {}) {
       rawText: line,
       normalizedText: normalizeCheckinTypos(line),
       timestamp,
+      quality: evaluateCheckinQuality({ type: 'no_keyword' }),
+      ruleSuggestion: buildRuleSuggestion({
+        rawText: line,
+        normalizedText: normalizeCheckinTypos(line),
+      }),
     }));
 }
 
@@ -504,6 +510,15 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
         });
       }
 
+      const quality = evaluateCheckinQuality({
+        type: 'checkin_event',
+        parsed,
+        userId: user?.id || null,
+        targetNames,
+        days: eventDays,
+        needsAdminReview: parsed?.needsAdminReview,
+      });
+
       events.push({
         user,
         mode,
@@ -511,12 +526,13 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
         date: baseDate,
         days: eventDays,
         parsedUserName: targetName || null,
-        needsAdminReview: Boolean(parsed.needsAdminReview),
+        needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),
         senderJid: normalizeJid(messageObj.from.id),
         senderName: messageObj.from?.name || null,
         messageId: messageObj.id,
         chatId: messageObj.chatId || null,
-        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
+        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+        quality,
       });
     }
   }

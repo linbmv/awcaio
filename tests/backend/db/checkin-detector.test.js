@@ -182,7 +182,7 @@ describe('checkin-detector parse rules', () => {
     expect(events[0].days).toBe(4);
   });
 
-  test('detectAndSave unfreezes frozen user when receiving "全部已读"', async () => {
+  test('detectAndSave 将高风险“全部已读”补读落为待审锁定记录', async () => {
     const db = {
       upsertUserJid: jest.fn().mockResolvedValue({
         jid: '8613800000000@s.whatsapp.net',
@@ -216,8 +216,13 @@ describe('checkin-detector parse rules', () => {
     }, db, userMap);
 
     expect(result.success).toBe(true);
-    expect(db.modifyUser).toHaveBeenCalledWith('u-frozen', expect.any(Function));
-    expect(result.results[0].userUpdated).toBe(true);
+    expect(db.modifyUser).not.toHaveBeenCalled();
+    expect(db.saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u-frozen',
+      locked: true,
+      days: 7,
+    }));
+    expect(result.results[0].userUpdated).toBe(false);
   });
 
   test('parses "3月11日 完成" date-style message', () => {

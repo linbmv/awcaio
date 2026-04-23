@@ -139,6 +139,10 @@ export const apiService = {
     return await api.get('/users');
   },
 
+  async getUser(userId) {
+    return await api.get(`/users/${userId}`);
+  },
+
   // 添加用户
   async addUsers(names) {
     return await api.post('/users', { names });
@@ -151,6 +155,26 @@ export const apiService = {
 
   async executeReadingStateCommand(command = {}) {
     return await api.post('/reading-state/commands', command)
+  },
+
+  async executeReadingStateBatch(commands = []) {
+    return await api.post('/reading-state/commands/batch', { commands })
+  },
+
+  async acceptCurrentReadingState(userId, businessDate = null, source = 'admin_accept_current_state') {
+    return await api.post('/reading-state/commands/accept-current', {
+      userId,
+      ...(businessDate ? { businessDate } : {}),
+      source,
+    })
+  },
+
+  async getReadingStateTimeline(userId) {
+    return await api.get(`/reading-state/timeline/${userId}`)
+  },
+
+  async getReadingStateHealth() {
+    return await api.get('/reading-state/health')
   },
 
   // 删除用户

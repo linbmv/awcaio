@@ -120,6 +120,14 @@
       @confirm="confirmUnreadDays"
     />
 
+    <ReadingStateTimelineModal
+      :show="showTimelineModal"
+      :user="timelineUser"
+      :timeline="timelineEntries"
+      :loading="timelineLoading"
+      @close="closeTimelineModal"
+    />
+
     <!-- 统计面板 -->
     <StatisticsPanel
       :users="users"
@@ -135,17 +143,19 @@ import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
+import ReadingStateTimelineModal from './components/ReadingStateTimelineModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/user-store'
 import { useAuthStore } from './stores/auth-store'
+import { useCheckinLiveStore } from './stores/checkin-live-store'
 import apiService, { resolvePreferredGroupId } from './services/api'
-import { subscribeCheckinLiveEvents } from './services/checkin-live-sync'
 
 const userStore = useUserStore()
 const authStore = useAuthStore()
+const checkinLiveStore = useCheckinLiveStore()
 
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const userRole = computed(() => authStore.role)
@@ -162,12 +172,15 @@ const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
+const showTimelineModal = ref(false)
+const timelineUser = ref(null)
+const timelineEntries = ref([])
+const timelineLoading = ref(false)
 const liveStatistics = ref('')
 const sendableStatistics = ref('')
 const updateLoading = ref(false)
 const currentUpdateGroupId = ref('')
 let appLiveSyncTimer = null
-let unsubscribeAppLiveSync = null
 
 function clearAppLiveSyncTimer() {
   if (!appLiveSyncTimer) return
@@ -175,37 +188,30 @@ function clearAppLiveSyncTimer() {
   appLiveSyncTimer = null
 }
 
-async function refreshMainPageLiveData() {
+async function refreshMainPageLiveData(event = null) {
   if (!authStore.isAuthenticated || isStandaloneRoute.value) return
   try {
+    const eventUserId = event?.userId ? String(event.userId).trim() : ''
+    const shouldPatchSingleUser = ['reading_state_command_applied', 'user_state_recomputed'].includes(String(event?.type || ''))
+      && Boolean(eventUserId)
+
+    if (shouldPatchSingleUser) {
+      await userStore.fetchUserById(eventUserId)
+      return
+    }
+
     await userStore.fetchUsers()
   } catch (error) {
     console.error('实时同步用户列表失败:', error)
   }
 }
 
-function scheduleMainPageLiveRefresh(delay = 200) {
+function scheduleMainPageLiveRefresh(event = null, delay = 200) {
   clearAppLiveSyncTimer()
   appLiveSyncTimer = setTimeout(() => {
     appLiveSyncTimer = null
-    void refreshMainPageLiveData()
+    void refreshMainPageLiveData(event)
   }, delay)
-}
-
-function teardownAppLiveSync() {
-  clearAppLiveSyncTimer()
-  if (!unsubscribeAppLiveSync) return
-  unsubscribeAppLiveSync()
-  unsubscribeAppLiveSync = null
-}
-
-function ensureAppLiveSync() {
-  if (unsubscribeAppLiveSync) return
-  unsubscribeAppLiveSync = subscribeCheckinLiveEvents((event = {}) => {
-    if (!authStore.isAuthenticated || isStandaloneRoute.value) return
-    if (event?.type === 'stream_error') return
-    scheduleMainPageLiveRefresh(event?.type === 'connected' ? 0 : 200)
-  })
 }
 
 watch(
@@ -223,12 +229,24 @@ watch(
   () => [authStore.isAuthenticated, isStandaloneRoute.value],
   ([loggedIn, standalone]) => {
     if (loggedIn && !standalone) {
-      ensureAppLiveSync()
+      checkinLiveStore.retain()
       return
     }
-    teardownAppLiveSync()
+    checkinLiveStore.release()
   },
   { immediate: true }
+)
+
+watch(
+  () => ({
+    version: checkinLiveStore.versions.users,
+    lastEvent: checkinLiveStore.lastEvent,
+  }),
+  ({ version, lastEvent }, previousValue) => {
+    if (!authStore.isAuthenticated || isStandaloneRoute.value) return
+    if (version === previousValue?.version) return
+    scheduleMainPageLiveRefresh(lastEvent, checkinLiveStore.connectionStatus === 'connected' ? 0 : 200)
+  }
 )
 
 watch(canManageUsers, (allowed) => {
@@ -246,7 +264,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  teardownAppLiveSync()
+  clearAppLiveSyncTimer()
+  checkinLiveStore.release()
 })
 
 const handleLogin = async (inputPassword) => {
@@ -398,6 +417,30 @@ async function confirmUnreadDays(days) {
   currentUser.value = null
 }
 
+async function openTimelineModal(user) {
+  if (!user?.id) return
+  timelineUser.value = user
+  timelineEntries.value = []
+  showTimelineModal.value = true
+  timelineLoading.value = true
+  try {
+    const response = await apiService.getReadingStateTimeline(user.id)
+    timelineEntries.value = Array.isArray(response?.data?.timeline) ? response.data.timeline : []
+  } catch (error) {
+    console.error('加载状态时间线失败:', error)
+    alert('加载状态时间线失败')
+  } finally {
+    timelineLoading.value = false
+  }
+}
+
+function closeTimelineModal() {
+  showTimelineModal.value = false
+  timelineUser.value = null
+  timelineEntries.value = []
+  timelineLoading.value = false
+}
+
 // 显示上下文菜单
 function showContextMenu(event, user) {
   if (!canManageUsers.value) {
@@ -468,6 +511,21 @@ function showContextMenu(event, user) {
     user-select: none;
   `
 
+  const timelineBtn = document.createElement('button')
+  timelineBtn.textContent = '状态时间线'
+  timelineBtn.style.cssText = `
+    flex: 1;
+    padding: 10px;
+    border: none;
+    border-radius: 6px;
+    background: #475569;
+    color: white;
+    font-size: 16px;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  `
+
   // Function to close the context menu
   function closeContextMenu() {
     dialogContainer.remove()
@@ -500,8 +558,14 @@ function showContextMenu(event, user) {
     await userStore.freezeUser(user.id)
   }
 
+  timelineBtn.onclick = async () => {
+    closeContextMenu()
+    await openTimelineModal(user)
+  }
+
   dialog.appendChild(deleteBtn)
   dialog.appendChild(freezeBtn)
+  dialog.appendChild(timelineBtn)
   dialogContainer.appendChild(dialog)
   document.body.appendChild(dialogContainer)
 

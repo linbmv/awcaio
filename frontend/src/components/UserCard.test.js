@@ -2,40 +2,54 @@ import { describe, expect, test } from 'vitest'
 import { mount } from '@vue/test-utils'
 import UserCard from './UserCard.vue'
 
+function createUser(overrides = {}) {
+  return {
+    id: 'u-1',
+    name: '完整用户',
+    isRead: false,
+    unreadDays: 1,
+    frozen: false,
+    readingStateMeta: {
+      currentSummary: '未读1天',
+      semanticKey: 'manual_decision',
+      semanticLabel: '人工裁定',
+      sourceLabel: '前端卡片',
+    },
+    ...overrides,
+  }
+}
+
 describe('UserCard', () => {
-  test('只渲染用户名与未读角标，不显示身份徽标', () => {
+  test('渲染用户名、未读角标与状态语义徽标', () => {
     const wrapper = mount(UserCard, {
       props: {
-        user: {
-          id: 'u-1',
-          name: '完整用户',
-          isRead: false,
-          unreadDays: 1,
-          frozen: false,
-        }
-      }
+        user: createUser(),
+      },
     })
 
     expect(wrapper.text()).toContain('完整用户')
     expect(wrapper.find('.unread-badge').exists()).toBe(true)
-    expect(wrapper.find('.binding-badge').exists()).toBe(false)
+    expect(wrapper.find('.state-semantic-badge').text()).toContain('人工裁定')
   })
 
-  test('完整用户名直接渲染', () => {
-    const longName = '杨恩典测试用户全名'
+  test('冻结用户仍显示状态语义但不显示未读角标', () => {
     const wrapper = mount(UserCard, {
       props: {
-        user: {
-          id: 'u-2',
-          name: longName,
-          isRead: false,
-          unreadDays: 0,
-          frozen: false,
-        }
-      }
+        user: createUser({
+          frozen: true,
+          unreadDays: 7,
+          readingStateMeta: {
+            currentSummary: '冻结（未读7天）',
+            semanticKey: 'manual_freeze',
+            semanticLabel: '人工冻结',
+            sourceLabel: '前端卡片',
+          },
+        }),
+      },
     })
 
-    expect(wrapper.text()).toContain(longName)
-    expect(wrapper.find('.binding-badge').exists()).toBe(false)
+    expect(wrapper.classes()).toContain('frozen')
+    expect(wrapper.find('.unread-badge').exists()).toBe(false)
+    expect(wrapper.find('.state-semantic-badge').text()).toContain('人工冻结')
   })
 })

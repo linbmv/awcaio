@@ -5,11 +5,14 @@ import { useUserStore } from './user-store'
 const { apiServiceMock, authStoreMock } = vi.hoisted(() => ({
   apiServiceMock: {
     getUsers: vi.fn(),
+    getUser: vi.fn(),
     getGroupTabs: vi.fn(),
     getAutoCheckinConfig: vi.fn(),
     addUsers: vi.fn(),
     updateUser: vi.fn(),
     executeReadingStateCommand: vi.fn(),
+    executeReadingStateBatch: vi.fn(),
+    acceptCurrentReadingState: vi.fn(),
     deleteUser: vi.fn(),
     sendStatistics: vi.fn()
   },
@@ -31,11 +34,14 @@ describe('useUserStore', () => {
     setActivePinia(createPinia())
     authStoreMock.role = 'admin'
     apiServiceMock.getUsers.mockReset()
+    apiServiceMock.getUser.mockReset()
     apiServiceMock.getGroupTabs.mockReset()
     apiServiceMock.getAutoCheckinConfig.mockReset()
     apiServiceMock.addUsers.mockReset()
     apiServiceMock.updateUser.mockReset()
     apiServiceMock.executeReadingStateCommand.mockReset()
+    apiServiceMock.executeReadingStateBatch.mockReset()
+    apiServiceMock.acceptCurrentReadingState.mockReset()
     apiServiceMock.deleteUser.mockReset()
     apiServiceMock.sendStatistics.mockReset()
   })
@@ -203,5 +209,32 @@ describe('useUserStore', () => {
       payload: { unreadDays: 3 },
       source: 'admin_card',
     })
+  })
+
+  test('fetchUserById 会增量更新单个用户快照', async () => {
+    const store = useUserStore()
+    store.users = [{ id: 'u-1', name: '旧状态', isRead: false, unreadDays: 1, frozen: false }]
+    apiServiceMock.getUser.mockResolvedValue({
+      data: { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false },
+    })
+
+    await store.fetchUserById('u-1')
+
+    expect(apiServiceMock.getUser).toHaveBeenCalledWith('u-1')
+    expect(store.users).toEqual([
+      { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false },
+    ])
+  })
+
+  test('acceptCurrentState 走接受当前状态接口', async () => {
+    const store = useUserStore()
+    apiServiceMock.acceptCurrentReadingState.mockResolvedValue({ data: { success: true } })
+    apiServiceMock.getUsers.mockResolvedValue({ data: [] })
+    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
+    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
+
+    await store.acceptCurrentState('u-3', '2026-04-23')
+
+    expect(apiServiceMock.acceptCurrentReadingState).toHaveBeenCalledWith('u-3', '2026-04-23')
   })
 })

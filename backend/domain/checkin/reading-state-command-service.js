@@ -56,6 +56,11 @@ export async function executeReadingStateCommand({
   }
 
   const config = await db.getConfig?.() || {};
+  const previousState = {
+    isRead: Boolean(user.isRead),
+    unreadDays: Number(user.unreadDays || 0),
+    frozen: Boolean(user.frozen),
+  };
   const state = buildReadingStateSnapshot({ action, payload, config });
   const event = await db.appendReadingStateEvent({
     userId,
@@ -83,6 +88,7 @@ export async function executeReadingStateCommand({
     operatorRole: event.operatorRole,
     eventId: event.id,
     recordId: payload?.recordId || null,
+    previousState,
     nextState: state,
   });
 
@@ -103,6 +109,7 @@ export async function executeReadingStateCommand({
     userName: user.name || null,
     businessDate: event.businessDate,
     source,
+    action,
     groupIds: [],
   });
 
@@ -112,6 +119,37 @@ export async function executeReadingStateCommand({
     user: updatedUser,
     event,
   };
+}
+
+export async function acceptCurrentUserStateAsFinal({
+  db,
+  userId,
+  source = 'admin_card_accept_snapshot',
+  businessDate = null,
+  referenceTime = Date.now(),
+  operator = {},
+}) {
+  const user = await db.getUserById?.(userId);
+  if (!user) {
+    return { success: false, reason: 'user_not_found' };
+  }
+
+  return executeReadingStateCommand({
+    db,
+    userId,
+    action: READING_STATE_ACTIONS.LEGACY_SNAPSHOT,
+    payload: {
+      state: {
+        isRead: Boolean(user.isRead),
+        unreadDays: Number(user.unreadDays || 0),
+        frozen: Boolean(user.frozen),
+      },
+    },
+    source,
+    businessDate,
+    referenceTime,
+    operator,
+  });
 }
 
 export async function applyReadingStateFromRecord({
@@ -165,6 +203,7 @@ export async function applyReadingStateFromRecord({
 }
 
 export default {
+  acceptCurrentUserStateAsFinal,
   executeReadingStateCommand,
   applyReadingStateFromRecord,
   READING_STATE_ACTIONS,

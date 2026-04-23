@@ -15,6 +15,7 @@ import { buildStatistics } from './backend/domain/reporting/statistics-service.j
 import { CheckinOrchestrator } from './backend/domain/checkin/orchestrator.js';
 import { StatisticsOrchestrator } from './backend/domain/reporting/statistics-orchestrator.js';
 import { reconcileDevotionalUserStates } from './backend/domain/checkin/reconciliation-service.js';
+import { inspectCriticalDevotionalFiles } from './backend/domain/checkin/data-health-service.js';
 import { messageBus } from './backend/messaging/message-bus.js';
 import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
 import { getRuntimeDb } from './backend/runtime-db.js';
@@ -203,6 +204,29 @@ schedulerRegistry.registerCron({
             });
         } catch (error) {
             console.error('读经状态日对账失败:', error);
+        }
+    }
+});
+
+schedulerRegistry.registerCron({
+    id: 'devotional-data-health',
+    name: '读经关键数据健康检查',
+    cronTime: '25 4 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    handler: async () => {
+        try {
+            const report = await inspectCriticalDevotionalFiles();
+            if (!report.healthy) {
+                const files = (report.files || [])
+                    .filter(item => item.healthy === false)
+                    .map(item => `${item.fileName}:${item.error || 'invalid'}`)
+                    .join(', ');
+                console.error(`读经关键数据健康检查异常: ${files}`);
+                return;
+            }
+            console.log('读经关键数据健康检查通过');
+        } catch (error) {
+            console.error('读经关键数据健康检查失败:', error);
         }
     }
 });

@@ -2,7 +2,7 @@
 import { randomUUID } from 'crypto';
 import {
   fs, path, fsSync,
-  readJSON, writeJSON,
+  readJSONIfMissing, writeJSON,
   normalizeTimestamp,
   DATA_DIR,
   readCheckinRecords, writeCheckinRecords,
@@ -587,24 +587,15 @@ async function saveAutoCheckinConfig(config) {
 }
 
 async function getAutoCheckinConfig() {
-  try {
-    const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
-
-    if (!fsSync.existsSync(configFile)) {
-      return buildDefaultAutoCheckinConfig();
-    }
-
-    const content = await fs.readFile(configFile, 'utf-8');
-    const parsed = JSON.parse(content);
-    const normalized = normalizeAutoCheckinConfig(parsed);
-    if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
-      await writeJSON(configFile, normalized);
-    }
-    return normalized;
-  } catch (error) {
-    console.error('获取自动打卡配置失败:', error);
-    return buildDefaultAutoCheckinConfig();
+  const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
+  const parsed = await readJSONIfMissing(configFile, buildDefaultAutoCheckinConfig(), {
+    useCache: false,
+  });
+  const normalized = normalizeAutoCheckinConfig(parsed);
+  if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
+    await writeJSON(configFile, normalized);
   }
+  return normalized;
 }
 
 // --- 批量处理状态 ---

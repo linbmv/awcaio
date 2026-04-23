@@ -11,6 +11,20 @@
       @open-devices="showDevicesModal = true"
     />
 
+    <div class="live-sync-banner" :class="`status-${checkinLiveStore.connectionStatus}`">
+      {{ checkinLiveStore.connectionText }}
+    </div>
+
+    <div class="health-banner" :class="{ unhealthy: healthSummary.unhealthyCount > 0 }">
+      <span v-if="healthLoading">数据健康检查中...</span>
+      <template v-else>
+        <span>{{ healthSummary.label }}</span>
+        <span v-if="healthSummary.unhealthyFiles.length" class="health-files">
+          {{ healthSummary.unhealthyFiles.join(' / ') }}
+        </span>
+      </template>
+    </div>
+
     <ReportLedgerMiniPanel />
 
     <!-- 中部：三张群组总览卡 -->
@@ -138,8 +152,9 @@
 import { ref, computed, onMounted, onActivated, onUnmounted, watch } from 'vue'
 import { useReportOpsStore } from '../stores/report-ops-store'
 import { useUserStore } from '../stores/user-store'
+import { useCheckinLiveStore } from '../stores/checkin-live-store'
 import { useReportOperations } from '../composables/use-report-operations'
-import { subscribeCheckinLiveEvents } from '../services/checkin-live-sync'
+import apiService from '../services/api'
 import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
 import ReportLedgerMiniPanel from './report/ReportLedgerMiniPanel.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
@@ -151,6 +166,7 @@ import DeviceManager from './DeviceManager.vue'
 
 const store = useReportOpsStore()
 const userStore = useUserStore()
+const checkinLiveStore = useCheckinLiveStore()
 const ops = useReportOperations()
 
 // 所有群组（用于按 monitoredGroups 重新过滤）
@@ -171,8 +187,9 @@ const configDraft = ref({ keywords: [], normalizationRules: [] })
 const auditResult = ref(null)
 const fixLoading = ref(false)
 const currentConfig = ref(null)
+const healthLoading = ref(false)
+const healthReport = ref({ success: true, healthy: true, files: [] })
 let reportLiveSyncTimer = null
-let unsubscribeReportLiveSync = null
 
 function normalizeGroupIds(groupIds) {
   return Array.isArray(groupIds)
@@ -219,16 +236,42 @@ async function loadUsers() {
   }
 }
 
+const healthSummary = computed(() => {
+  const files = Array.isArray(healthReport.value?.files) ? healthReport.value.files : []
+  const unhealthyFiles = files.filter(file => file?.healthy === false).map(file => file.fileName)
+  return {
+    unhealthyCount: unhealthyFiles.length,
+    unhealthyFiles,
+    label: unhealthyFiles.length === 0
+      ? '关键数据文件健康'
+      : `关键数据文件异常 ${unhealthyFiles.length} 项`,
+  }
+})
+
 function clearReportLiveSyncTimer() {
   if (!reportLiveSyncTimer) return
   clearTimeout(reportLiveSyncTimer)
   reportLiveSyncTimer = null
 }
 
-async function refreshReportLiveData() {
+async function refreshReportLiveData(event = null) {
   try {
-    await loadUsers()
-    await reloadOverviewIfNeeded()
+    const eventType = String(event?.type || '')
+    const eventUserId = event?.userId ? String(event.userId).trim() : ''
+    const shouldPatchSingleUser = ['reading_state_command_applied', 'user_state_recomputed'].includes(eventType)
+      && Boolean(eventUserId)
+
+    if (shouldPatchSingleUser && typeof userStore.fetchUserById === 'function') {
+      await userStore.fetchUserById(eventUserId)
+      users.value = Array.isArray(userStore.users) ? [...userStore.users] : []
+    } else {
+      await loadUsers()
+    }
+
+    if (eventType !== 'stream_error') {
+      await reloadOverviewIfNeeded()
+    }
+
     if (store.drawerOpen && store.activeGroupId) {
       await ops.loadGroupDetail(store.activeGroupId)
     }
@@ -237,27 +280,28 @@ async function refreshReportLiveData() {
   }
 }
 
-function scheduleReportLiveRefresh(delay = 200) {
+function scheduleReportLiveRefresh(event = null, delay = 200) {
   clearReportLiveSyncTimer()
   reportLiveSyncTimer = setTimeout(() => {
     reportLiveSyncTimer = null
-    void refreshReportLiveData()
+    void refreshReportLiveData(event)
   }, delay)
 }
 
-function ensureReportLiveSync() {
-  if (unsubscribeReportLiveSync) return
-  unsubscribeReportLiveSync = subscribeCheckinLiveEvents((event = {}) => {
-    if (event?.type === 'stream_error') return
-    scheduleReportLiveRefresh(event?.type === 'connected' ? 0 : 200)
-  })
-}
-
-function teardownReportLiveSync() {
-  clearReportLiveSyncTimer()
-  if (!unsubscribeReportLiveSync) return
-  unsubscribeReportLiveSync()
-  unsubscribeReportLiveSync = null
+async function loadReadingStateHealth() {
+  healthLoading.value = true
+  try {
+    const response = await apiService.getReadingStateHealth()
+    healthReport.value = response?.data || { success: false, healthy: false, files: [] }
+  } catch (error) {
+    healthReport.value = {
+      success: false,
+      healthy: false,
+      files: [{ fileName: 'health-endpoint', healthy: false, error: error?.message || 'health_check_failed' }],
+    }
+  } finally {
+    healthLoading.value = false
+  }
 }
 
 async function loadConfigData() {
@@ -293,6 +337,26 @@ watch(showMappingModal, async (open) => {
   await loadUsers()
 })
 
+watch(
+  () => ({
+    versions: [
+      checkinLiveStore.versions.users,
+      checkinLiveStore.versions.overview,
+      checkinLiveStore.versions.groupDetail,
+    ],
+    lastEvent: checkinLiveStore.lastEvent,
+  }),
+  ({ versions, lastEvent }, previousValue) => {
+    const [usersVersion, overviewVersion, detailVersion] = versions
+    const [previousUsersVersion, previousOverviewVersion, previousDetailVersion] = previousValue?.versions || []
+    const changed = usersVersion !== previousUsersVersion
+      || overviewVersion !== previousOverviewVersion
+      || detailVersion !== previousDetailVersion
+    if (!changed) return
+    scheduleReportLiveRefresh(lastEvent, checkinLiveStore.connectionStatus === 'connected' ? 0 : 200)
+  }
+)
+
 // 计算总览卡片数据
 const overviewItems = computed(() =>
   store.pinnedGroupIds.map(gid => ({
@@ -311,12 +375,13 @@ const activeGroupMeta = computed(() =>
 // 初始化
 onMounted(async () => {
   // 加载群组列表
-  ensureReportLiveSync()
+  checkinLiveStore.retain()
   allGroups.value = await ops.loadGroups()
   groups.value = allGroups.value
 
   // 加载用户列表
   await loadUsers()
+  await loadReadingStateHealth()
 
   // 加载配置
   await loadConfigData()
@@ -333,10 +398,12 @@ onActivated(async () => {
   if (store.pinnedGroupIds.length > 0) {
     await ops.loadOverview(store.pinnedGroupIds)
   }
+  await loadReadingStateHealth()
 })
 
 onUnmounted(() => {
-  teardownReportLiveSync()
+  clearReportLiveSyncTimer()
+  checkinLiveStore.release()
 })
 
 // 固定群组变更
@@ -624,6 +691,55 @@ function handleAssociateSender(message) {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+.live-sync-banner {
+  align-self: flex-start;
+  margin-top: -0.25rem;
+  font-size: 0.75rem;
+  border-radius: 999px;
+  padding: 0.25rem 0.65rem;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.live-sync-banner.status-connected {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.live-sync-banner.status-reconnecting,
+.live-sync-banner.status-connecting {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.live-sync-banner.status-error {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.health-banner {
+  align-self: flex-start;
+  margin-top: -0.5rem;
+  font-size: 0.75rem;
+  border-radius: 999px;
+  padding: 0.25rem 0.65rem;
+  background: #ecfeff;
+  color: #0f766e;
+  display: inline-flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.health-banner.unhealthy {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.health-files {
+  color: inherit;
+  opacity: 0.9;
 }
 
 /* 模态框通用样式 */

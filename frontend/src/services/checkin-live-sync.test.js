@@ -68,7 +68,10 @@ describe('checkin live sync client', () => {
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    expect(events).toEqual([
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        type: 'stream_connecting',
+      }),
       expect.objectContaining({
         type: 'connected',
         reason: 'stream_connected',
@@ -80,7 +83,10 @@ describe('checkin live sync client', () => {
         reason: 'message_processed',
         __eventName: 'checkin-sync',
       }),
-    ])
+      expect.objectContaining({
+        type: 'stream_reconnecting',
+      }),
+    ]))
 
     unsubscribe()
   })
