@@ -1,7 +1,5 @@
-import { applyCheckinEvent } from './state-reducer.js';
 import {
   expandRecordCoverageDates,
-  resolveOperationalDate,
   deriveUserStateFromRecordChange,
 } from './recompute-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
@@ -9,6 +7,41 @@ import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 function resolveCheckinSource(event) {
   if (event?.source) return event.source;
   return event?.mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto';
+}
+
+function hasSameUserState(user = {}, updates = {}) {
+  return Boolean(user?.isRead) === Boolean(updates?.isRead)
+    && Boolean(user?.frozen) === Boolean(updates?.frozen)
+    && Number(user?.unreadDays) === Number(updates?.unreadDays);
+}
+
+function resolveRecomputedUserUpdates({
+  currentUser,
+  userId,
+  records = [],
+  affectedRecord,
+  config = {},
+  referenceTime = Date.now(),
+}) {
+  if (!currentUser || !userId || !affectedRecord) {
+    return null;
+  }
+
+  const recomputed = deriveUserStateFromRecordChange({
+    currentUser,
+    userId,
+    beforeRecords: records,
+    afterRecords: records,
+    affectedRecords: [affectedRecord],
+    config,
+    referenceTime,
+  });
+
+  if (hasSameUserState(currentUser, recomputed?.updates)) {
+    return null;
+  }
+
+  return recomputed.updates;
 }
 
 async function syncReadingStatusFiles({ db, userId, savedRecord }) {
@@ -62,42 +95,25 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
       });
 
       if (duplicateRecord) {
-        // 重复消息补偿：锁内业务日校验 + 按记录重算 + 文件同步
+        // 重复消息补偿：只要正式记录已存在，就尝试按记录统一回算，
+        // 用于修复“记录已在，但用户缓存状态仍未回退/未解冻”的历史脏数据。
         if (event.user?.id && !event.needsAdminReview && typeof db.modifyUser === 'function') {
           const userRecords = await db.getCheckinRecords({ userId: event.user.id });
           let compensationApplied = false;
 
           const updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
-            // 锁内校验：重复记录覆盖当前业务日 且 每日重置发生在记录之后
-            const currentBusinessDate = resolveOperationalDate(Date.now(), currentConfig);
-            const coveredDates = expandRecordCoverageDates(duplicateRecord);
-            if (!coveredDates.includes(currentBusinessDate)) return null;
-
-            const lastResetTs = normalizeTimestamp(currentConfig?.lastReset);
-            const recordTs = normalizeTimestamp(duplicateRecord.timestamp ?? event.timestamp);
-            if (!Number.isFinite(lastResetTs) || !Number.isFinite(recordTs)) return null;
-            if (lastResetTs <= recordTs) return null;
-
-            // 基于持久化记录重算用户状态（幂等）
-            const recomputed = deriveUserStateFromRecordChange({
+            const updates = resolveRecomputedUserUpdates({
               currentUser: freshUser,
               userId: event.user.id,
-              beforeRecords: userRecords,
-              afterRecords: userRecords,
-              affectedRecords: [duplicateRecord],
+              records: userRecords,
+              affectedRecord: duplicateRecord,
               config: currentConfig,
-              referenceTime: Date.now(),
+              referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
             });
-
-            // 状态无变化时跳过
-            if (Boolean(freshUser?.isRead) === Boolean(recomputed.updates?.isRead)
-              && Boolean(freshUser?.frozen) === Boolean(recomputed.updates?.frozen)
-              && Number(freshUser?.unreadDays) === Number(recomputed.updates?.unreadDays)) {
-              return null;
-            }
+            if (!updates) return null;
 
             compensationApplied = true;
-            return recomputed.updates;
+            return updates;
           });
 
           if (compensationApplied) {
@@ -143,9 +159,20 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     return { success: true, saved: true, userUpdated: false };
   }
 
-  // 在锁内读取最新用户状态再计算更新，避免与每日重置并发时覆盖对方的更新
+  const relatedRecords = typeof db.getCheckinRecords === 'function'
+    ? await db.getCheckinRecords({ userId: event.user.id })
+    : [];
+
+  // 正式入账后始终按正式记录统一回算，避免“打卡记录已存在但缓存状态未回退/未解冻”。
   const updatedUser = typeof db.modifyUser === 'function'
-    ? await db.modifyUser(event.user.id, (freshUser) => applyCheckinEvent(freshUser, event, config))
+    ? await db.modifyUser(event.user.id, (freshUser, currentConfig) => resolveRecomputedUserUpdates({
+      currentUser: freshUser,
+      userId: event.user.id,
+      records: relatedRecords,
+      affectedRecord: savedRecord,
+      config: currentConfig || config,
+      referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
+    }))
     : null;
 
   if (!updatedUser) {
@@ -204,8 +231,19 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     savedRecord.id = saveResult.checkinId;
   }
 
+  const relatedRecords = typeof db.getCheckinRecords === 'function'
+    ? await db.getCheckinRecords({ userId: user.id })
+    : [];
+
   const updatedUser = typeof db.modifyUser === 'function'
-    ? await db.modifyUser(user.id, (freshUser) => applyCheckinEvent(freshUser, event, config))
+    ? await db.modifyUser(user.id, (freshUser, currentConfig) => resolveRecomputedUserUpdates({
+      currentUser: freshUser,
+      userId: user.id,
+      records: relatedRecords,
+      affectedRecord: savedRecord,
+      config: currentConfig || config,
+      referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
+    }))
     : null;
 
   if (!updatedUser) {

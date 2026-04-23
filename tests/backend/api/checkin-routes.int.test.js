@@ -131,6 +131,16 @@ function createAdminAuthHeaders() {
   return { Authorization: `Bearer ${token}` };
 }
 
+async function withMockedSystemTime(isoString, runner) {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date(isoString));
+  try {
+    return await runner();
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
 function createDbStub() {
   const users = [
     { id: 'u1', name: '张三', isRead: true, unreadDays: 0, frozen: false, whatsapp_contact_id: '8613800000000@s.whatsapp.net' },
@@ -860,194 +870,248 @@ describe('checkin routes integrations', () => {
   });
 
   it('overview 在异常模式下返回 pendingQueue 与 needs_review_locked/state_mismatch', async () => {
-    db.users.push({
-      id: 'u2',
-      name: '文文',
-      isRead: false,
-      unreadDays: 2,
-      frozen: false,
-      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-    });
-    db.checkins.push({
-      id: 'rec-locked-1',
-      userId: 'u2',
-      userName: '文文',
-      whatsappId: '8613900000000@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-30',
-      messageId: 'msg-locked',
-      content: '两日读经完成',
-      days: 2,
-      timestamp: Date.parse('2026-03-30T03:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: true,
-    });
-    db.checkins.push({
-      id: 'rec-ok-1',
-      userId: 'u2',
-      userName: '文文',
-      whatsappId: '8613900000000@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-30',
-      messageId: 'msg-mismatch',
-      content: '两日读经完成',
-      days: 2,
-      timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
-    });
-    db.noKeywordInbox.push({
-      id: 'nok-1',
-      type: 'no_keyword',
-      groupId: 'group@g.us',
-      date: '2026-03-30',
-      senderId: '8613888888888@s.whatsapp.net',
-      senderName: '候选用户',
-      messageId: 'msg-nok',
-      summary: '未命中关键词：读经完成啦',
-      rawText: '读经完成啦',
-      normalizedText: '读经完成啦',
-      timestamp: Date.parse('2026-03-30T02:00:00.000Z'),
-      status: 'pending',
-    });
-    db.getWhatsAppMessages = jest.fn(async () => [
-      {
-        id: 'msg-locked',
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.users.push({
+        id: 'u2',
+        name: '文文',
+        isRead: false,
+        unreadDays: 2,
+        frozen: false,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      });
+      db.checkins.push({
+        id: 'rec-locked-1',
+        userId: 'u2',
+        userName: '文文',
+        whatsappId: '8613900000000@s.whatsapp.net',
         chatId: 'group@g.us',
-        from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-        message: '两日读经完成',
+        date: '2026-03-30',
+        messageId: 'msg-locked',
+        content: '两日读经完成',
+        days: 2,
         timestamp: Date.parse('2026-03-30T03:00:00.000Z'),
-      },
-      {
-        id: 'msg-mismatch',
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: true,
+      });
+      db.checkins.push({
+        id: 'rec-ok-1',
+        userId: 'u2',
+        userName: '文文',
+        whatsappId: '8613900000000@s.whatsapp.net',
         chatId: 'group@g.us',
-        from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-        message: '两日读经完成',
+        date: '2026-03-30',
+        messageId: 'msg-mismatch',
+        content: '两日读经完成',
+        days: 2,
         timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      },
-      {
-        id: 'msg-unlinked',
-        chatId: 'group@g.us',
-        from: { id: '8613999999999@s.whatsapp.net', name: '陌生用户' },
-        message: '读经完成',
-        timestamp: Date.parse('2026-03-30T05:00:00.000Z'),
-      },
-      {
-        id: 'msg-candidate',
-        chatId: 'group@g.us',
-        from: { id: '8613777777777@s.whatsapp.net', name: '候选用户' },
-        message: '今天已完成',
-        timestamp: Date.parse('2026-03-30T06:00:00.000Z'),
-      },
-    ]);
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
+      db.noKeywordInbox.push({
+        id: 'nok-1',
+        type: 'no_keyword',
+        groupId: 'group@g.us',
+        date: '2026-03-30',
+        senderId: '8613888888888@s.whatsapp.net',
+        senderName: '候选用户',
+        messageId: 'msg-nok',
+        summary: '未命中关键词：读经完成啦',
+        rawText: '读经完成啦',
+        normalizedText: '读经完成啦',
+        timestamp: Date.parse('2026-03-30T02:00:00.000Z'),
+        status: 'pending',
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-locked',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
+          message: '两日读经完成',
+          timestamp: Date.parse('2026-03-30T03:00:00.000Z'),
+        },
+        {
+          id: 'msg-mismatch',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
+          message: '两日读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+        {
+          id: 'msg-unlinked',
+          chatId: 'group@g.us',
+          from: { id: '8613999999999@s.whatsapp.net', name: '陌生用户' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T05:00:00.000Z'),
+        },
+        {
+          id: 'msg-candidate',
+          chatId: 'group@g.us',
+          from: { id: '8613777777777@s.whatsapp.net', name: '候选用户' },
+          message: '今天已完成',
+          timestamp: Date.parse('2026-03-30T06:00:00.000Z'),
+        },
+      ]);
 
-    const res = await request(app)
-      .get('/api/whatsapp/auto-checkin/overview')
-      .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
-      .set(createAdminAuthHeaders());
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
 
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.businessDate).toBe('2026-03-30');
-    expect(Array.isArray(res.body.pendingQueue)).toBe(true);
-    expect(res.body.pendingQueue.some(item => item.type === 'no_keyword')).toBe(true);
-    expect(res.body.pendingQueue.some(item => item.type === 'unlinked_sender')).toBe(true);
-    expect(res.body.pendingQueue.some(item => item.type === 'needs_review_locked')).toBe(true);
-    expect(res.body.ledger.every(item => item.reviewState === 'exception')).toBe(true);
-    expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.businessDate).toBe('2026-03-30');
+      expect(Array.isArray(res.body.pendingQueue)).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'no_keyword')).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'unlinked_sender')).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'needs_review_locked')).toBe(true);
+      expect(res.body.ledger.every(item => item.reviewState === 'exception')).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+    });
   });
 
   it('overview 在异常模式下返回 state_mismatch 条目', async () => {
-    db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
-    db.autoCheckinConfig.adminReviewMinDays = 99;
-    db.users.push({
-      id: 'u2',
-      name: '文文',
-      isRead: false,
-      unreadDays: 2,
-      frozen: false,
-      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-    });
-    db.getWhatsAppMessages = jest.fn(async () => [
-      {
-        id: 'msg-mismatch',
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
+      db.autoCheckinConfig.adminReviewMinDays = 99;
+      db.users.push({
+        id: 'u2',
+        name: '文文',
+        isRead: false,
+        unreadDays: 2,
+        frozen: false,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-mismatch',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
+          message: '两日读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+      ]);
+      db.checkins.push({
+        id: 'rec-mismatch',
+        userId: 'u2',
+        userName: '文文',
+        whatsappId: '8613900000000@s.whatsapp.net',
         chatId: 'group@g.us',
-        from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-        message: '两日读经完成',
+        date: '2026-03-30',
+        messageId: 'msg-mismatch',
+        content: '两日读经完成',
+        days: 2,
         timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      },
-    ]);
-    db.checkins.push({
-      id: 'rec-mismatch',
-      userId: 'u2',
-      userName: '文文',
-      whatsappId: '8613900000000@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-30',
-      messageId: 'msg-mismatch',
-      content: '两日读经完成',
-      days: 2,
-      timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
+
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
     });
+  });
 
-    const res = await request(app)
-      .get('/api/whatsapp/auto-checkin/overview')
-      .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
-      .set(createAdminAuthHeaders());
+  it('overview 在异常模式下识别冻结用户的一日状态异常', async () => {
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
+      db.autoCheckinConfig.adminReviewMinDays = 99;
+      db.users.push({
+        id: 'u2',
+        name: '冻结成员',
+        isRead: false,
+        unreadDays: 7,
+        frozen: true,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-frozen',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '冻结成员' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+      ]);
+      db.checkins.push({
+        id: 'rec-frozen',
+        userId: 'u2',
+        userName: '冻结成员',
+        whatsappId: '8613900000000@s.whatsapp.net',
+        chatId: 'group@g.us',
+        date: '2026-03-30',
+        messageId: 'msg-frozen',
+        content: '读经完成',
+        days: 1,
+        timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
 
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+    });
   });
 
   it('overview 在全量审核模式下返回 auto_success 条目', async () => {
-    db.users.push({
-      id: 'u2',
-      name: '文文',
-      isRead: true,
-      unreadDays: 0,
-      frozen: false,
-      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-    });
-    db.getWhatsAppMessages = jest.fn(async () => [
-      {
-        id: 'msg-success',
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.users.push({
+        id: 'u2',
+        name: '文文',
+        isRead: true,
+        unreadDays: 0,
+        frozen: false,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-success',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+      ]);
+      db.checkins.push({
+        id: 'rec-success',
+        userId: 'u2',
+        userName: '文文',
+        whatsappId: '8613900000000@s.whatsapp.net',
         chatId: 'group@g.us',
-        from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-        message: '读经完成',
+        date: '2026-03-30',
+        messageId: 'msg-success',
+        content: '读经完成',
+        days: 1,
         timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      },
-    ]);
-    db.checkins.push({
-      id: 'rec-success',
-      userId: 'u2',
-      userName: '文文',
-      whatsappId: '8613900000000@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-30',
-      messageId: 'msg-success',
-      content: '读经完成',
-      days: 1,
-      timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
+
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'all', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.ledger)).toBe(true);
+      expect(res.body.ledger.some(item => item.type === 'auto_success')).toBe(true);
     });
-
-    const res = await request(app)
-      .get('/api/whatsapp/auto-checkin/overview')
-      .query({ groupIds: 'group@g.us', mode: 'all', businessDate: '2026-03-30' })
-      .set(createAdminAuthHeaders());
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(Array.isArray(res.body.ledger)).toBe(true);
-    expect(res.body.ledger.some(item => item.type === 'auto_success')).toBe(true);
   });
 
   it('overview/pass 可按业务日记录 passedLedgerIds', async () => {
@@ -1067,32 +1131,69 @@ describe('checkin routes integrations', () => {
   });
 
   it('overview 会过滤已 pass 的 ledger 条目', async () => {
-    db.autoCheckinConfig.passedLedgerIds['2026-03-30::passed'] = ['success-group@g.us-msg-success-u2'];
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.autoCheckinConfig.passedLedgerIds['2026-03-30::passed'] = ['success-group@g.us-u2-2026-03-30-读经完成'];
+      db.users.push({
+        id: 'u2',
+        name: '文文',
+        isRead: true,
+        unreadDays: 0,
+        frozen: false,
+        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      });
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-success',
+          chatId: 'group@g.us',
+          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        },
+      ]);
+      db.checkins.push({
+        id: 'rec-success',
+        userId: 'u2',
+        userName: '文文',
+        whatsappId: '8613900000000@s.whatsapp.net',
+        chatId: 'group@g.us',
+        date: '2026-03-30',
+        messageId: 'msg-success',
+        content: '读经完成',
+        days: 1,
+        timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
+        autoDetected: true,
+        source: 'whatsapp-auto',
+        locked: false,
+      });
+
+      const res = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'all', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.ledger.some(item => item.id === 'success-group@g.us-u2-2026-03-30-读经完成')).toBe(false);
+    });
+  });
+
+  it('overview/pass 会按记录回算冻结用户并解冻', async () => {
     db.users.push({
       id: 'u2',
-      name: '文文',
-      isRead: true,
-      unreadDays: 0,
-      frozen: false,
+      name: '冻结成员',
+      isRead: false,
+      unreadDays: 7,
+      frozen: true,
       whatsapp_contact_id: '8613900000000@s.whatsapp.net',
     });
-    db.getWhatsAppMessages = jest.fn(async () => [
-      {
-        id: 'msg-success',
-        chatId: 'group@g.us',
-        from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-        message: '读经完成',
-        timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      },
-    ]);
     db.checkins.push({
-      id: 'rec-success',
+      id: 'rec-frozen-pass',
       userId: 'u2',
-      userName: '文文',
+      userName: '冻结成员',
       whatsappId: '8613900000000@s.whatsapp.net',
       chatId: 'group@g.us',
       date: '2026-03-30',
-      messageId: 'msg-success',
+      messageId: 'msg-frozen-pass',
       content: '读经完成',
       days: 1,
       timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
@@ -1102,13 +1203,34 @@ describe('checkin routes integrations', () => {
     });
 
     const res = await request(app)
-      .get('/api/whatsapp/auto-checkin/overview')
-      .query({ groupIds: 'group@g.us', mode: 'all', businessDate: '2026-03-30' })
-      .set(createAdminAuthHeaders());
+      .post('/api/whatsapp/auto-checkin/overview/pass')
+      .set(createAdminAuthHeaders())
+      .send({
+        groupIds: ['group@g.us'],
+        businessDate: '2026-03-30',
+        ids: ['state-mismatch-group@g.us-u2-2026-03-30-读经完成'],
+        rows: [{
+          id: 'state-mismatch-group@g.us-u2-2026-03-30-读经完成',
+          groupId: 'group@g.us',
+          userId: 'u2',
+          recordId: 'rec-frozen-pass',
+          parsedDate: '2026-03-30',
+          date: '2026-03-30',
+          messageId: 'msg-frozen-pass',
+          rawText: '读经完成',
+          days: 1,
+          locked: false,
+        }],
+      });
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.ledger.some(item => item.id === 'success-group@g.us-msg-success-u2')).toBe(false);
+    expect(res.body.repairedUsers).toBe(1);
+    expect(db.users.find(user => user.id === 'u2')).toEqual(expect.objectContaining({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+    }));
   });
 
   it('groups/:groupId/sync-members 在线时返回实时同步结果', async () => {

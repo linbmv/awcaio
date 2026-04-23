@@ -173,6 +173,10 @@
                   <button class="btn-inline" @click="passOne(item)">通过</button>
                 </template>
 
+                <template v-else-if="item.type === 'state_mismatch'">
+                  <button class="btn-inline" @click="repairState(item)">修正状态</button>
+                </template>
+
                 <template v-else-if="item.type === 'candidate_pending'">
                   <button class="btn-inline danger" @click="dismissItem(item)">移除</button>
                 </template>
@@ -385,6 +389,31 @@ function toggleAllPassable(event) {
   }
 }
 
+function buildPassRows(items = []) {
+  return (Array.isArray(items) ? items : [])
+    .map(item => {
+      const id = String(item?.id || '').trim()
+      if (!id) return null
+      return {
+        id,
+        userId: item?.userId ?? null,
+        recordId: item?.recordId ?? null,
+        groupId: item?.groupId ?? null,
+        parsedDate: item?.parsedDate || item?.date || null,
+        date: item?.date || item?.parsedDate || null,
+        messageId: item?.messageId ?? null,
+        rawText: item?.rawText || item?.summary || '',
+        days: item?.days ?? 1,
+        locked: Boolean(item?.locked),
+      }
+    })
+    .filter(Boolean)
+}
+
+async function refreshUsers() {
+  await userStore.fetchUsers()
+}
+
 async function requestOverview(targetMode = mode.value) {
   if (!hasGroups.value) return { groups: [], pendingQueue: [], ledger: [], businessDate: businessDate.value }
 
@@ -472,7 +501,7 @@ async function exportJson() {
   }
 }
 
-async function passIds(ids) {
+async function passIds(ids, items = []) {
   const normalizedIds = (Array.isArray(ids) ? ids : [])
     .map(id => String(id || '').trim())
     .filter(Boolean)
@@ -489,6 +518,7 @@ async function passIds(ids) {
         groupIds: store.pinnedGroupIds,
         businessDate: businessDate.value,
         ids: normalizedIds,
+        rows: buildPassRows(items),
       }),
     })
     const data = await res.json().catch(() => ({}))
@@ -496,9 +526,8 @@ async function passIds(ids) {
       throw new Error(data.message || data.error || '批量通过失败')
     }
 
-    const removeSet = new Set(normalizedIds)
-    rows.value = rows.value.filter(item => !removeSet.has(item.id))
-    selectedIds.value = selectedIds.value.filter(id => !removeSet.has(id))
+    await refreshUsers()
+    await loadLedger()
   } catch (e) {
     error.value = e.message || '批量通过失败'
     alert(`批量通过失败: ${error.value}`)
@@ -508,11 +537,16 @@ async function passIds(ids) {
 }
 
 async function passOne(item) {
-  await passIds([item?.id])
+  await passIds([item?.id], [item])
 }
 
 async function passSelected() {
-  await passIds(selectedPassableIds.value)
+  const selectedItems = rows.value.filter(item => selectedPassableIds.value.includes(item.id))
+  await passIds(selectedPassableIds.value, selectedItems)
+}
+
+async function repairState(item) {
+  await passIds([item?.id], [item])
 }
 
 async function unlockAndApply(item) {
@@ -525,6 +559,7 @@ async function unlockAndApply(item) {
       date: item.parsedDate || item.date,
       locked: true,
     })
+    await refreshUsers()
     await loadLedger()
   } catch (e) {
     error.value = e.message || '通过并解锁失败'
@@ -539,6 +574,7 @@ async function autoFix(item) {
   error.value = ''
   try {
     await ops.auditGroup(item.groupId, { autoFix: true })
+    await refreshUsers()
     await loadLedger()
   } catch (e) {
     error.value = e.message || '自动补录失败'

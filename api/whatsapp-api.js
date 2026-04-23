@@ -9,7 +9,11 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 import { sendText } from './_lib/message-sender.js';
 import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
 import { ingestWhatsAppCheckinEvent } from '../backend/domain/checkin/event-service.js';
-import { recomputeUserStateFromRecordChange, resolveOperationalDayWindow } from '../backend/domain/checkin/recompute-service.js';
+import {
+  deriveUserStateFromRecordChange,
+  recomputeUserStateFromRecordChange,
+  resolveOperationalDayWindow,
+} from '../backend/domain/checkin/recompute-service.js';
 import { normalizeTimestamp } from '../backend/utils/normalize-timestamp.js';
 import {
   extractCheckinEvents,
@@ -98,6 +102,121 @@ async function upsertLinkedContactForDevotionalUser(user, jid, member = {}) {
     whatsappJids,
     linkedUserIds,
   });
+}
+
+function hasSameReadingState(currentUser = {}, nextState = {}) {
+  return Boolean(currentUser?.isRead) === Boolean(nextState?.isRead)
+    && Boolean(currentUser?.frozen) === Boolean(nextState?.frozen)
+    && Number(currentUser?.unreadDays) === Number(nextState?.unreadDays);
+}
+
+function normalizeLedgerRowForRecompute(row = {}) {
+  const id = String(row?.id || '').trim();
+  if (!id) return null;
+
+  return {
+    id,
+    userId: row?.userId != null ? String(row.userId) : null,
+    recordId: row?.recordId != null ? String(row.recordId) : null,
+    groupId: row?.groupId != null ? String(row.groupId) : null,
+    date: row?.parsedDate || row?.date || null,
+    messageId: row?.messageId != null ? String(row.messageId) : null,
+    rawText: row?.rawText != null ? String(row.rawText) : null,
+    days: Number.isFinite(Number(row?.days)) ? Number(row.days) : 1,
+    locked: Boolean(row?.locked),
+  };
+}
+
+async function resolveLedgerRecordForRow({ db, row, recordCache, userRecordsCache }) {
+  if (row?.recordId && typeof db?.getCheckinRecordById === 'function') {
+    if (!recordCache.has(row.recordId)) {
+      recordCache.set(row.recordId, await db.getCheckinRecordById(row.recordId));
+    }
+    const cachedRecord = recordCache.get(row.recordId);
+    if (cachedRecord) return cachedRecord;
+  }
+
+  const userId = row?.userId ? String(row.userId) : '';
+  if (!userId) return null;
+
+  if (!userRecordsCache.has(userId)) {
+    userRecordsCache.set(userId, await db.getCheckinRecords({ userId }));
+  }
+  const relatedRecords = userRecordsCache.get(userId) || [];
+
+  return relatedRecords.find(record => {
+    if (!record) return false;
+    if (row?.messageId && String(record.messageId || '') === String(row.messageId)) return true;
+    if (row?.date && String(record.date || '') !== String(row.date)) return false;
+    if (row?.groupId && String(record.chatId || '') !== String(row.groupId)) return false;
+    if (row?.rawText && String(record.content || '').trim() !== String(row.rawText).trim()) return false;
+    return true;
+  }) || null;
+}
+
+async function recomputeLedgerRows({
+  db,
+  rows = [],
+  config = {},
+  referenceTime = Date.now(),
+}) {
+  const normalizedRows = rows
+    .map(normalizeLedgerRowForRecompute)
+    .filter(Boolean);
+  const recordCache = new Map();
+  const userRecordsCache = new Map();
+  const results = [];
+
+  for (const row of normalizedRows) {
+    const record = await resolveLedgerRecordForRow({ db, row, recordCache, userRecordsCache });
+    const userId = String(row.userId || record?.userId || '');
+    if (!userId) {
+      results.push({ id: row.id, success: false, reason: 'user_not_found_for_row' });
+      continue;
+    }
+
+    if (!userRecordsCache.has(userId)) {
+      userRecordsCache.set(userId, await db.getCheckinRecords({ userId }));
+    }
+    const relatedRecords = userRecordsCache.get(userId) || [];
+    const currentUser = await db.getUserById?.(userId);
+    if (!currentUser) {
+      results.push({ id: row.id, userId, success: false, reason: 'user_not_found' });
+      continue;
+    }
+
+    const affectedRecord = record || {
+      userId,
+      date: row.date,
+      days: row.days,
+      messageId: row.messageId,
+      chatId: row.groupId,
+      content: row.rawText,
+      locked: row.locked,
+      timestamp: referenceTime,
+    };
+
+    const recompute = await recomputeUserStateFromRecordChange({
+      db,
+      userId,
+      currentUser,
+      beforeRecords: relatedRecords,
+      afterRecords: relatedRecords,
+      affectedRecords: [affectedRecord],
+      config,
+      referenceTime,
+    });
+
+    results.push({
+      id: row.id,
+      userId,
+      success: Boolean(recompute?.success),
+      reason: recompute?.reason || null,
+      updates: recompute?.updates || null,
+    });
+  }
+
+  return results;
 }
 
 // 检查WhatsApp连接状态（增强服务）
@@ -1202,9 +1321,12 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     const shouldIncludeEventLedger = true;
     const shouldIncludeOnlyExceptions = !isFullMode;
 
+    const config = await db.getAutoCheckinConfig();
     const ledger = [];
     const passKey = `${businessDate || 'unknown'}::passed`;
-    const passedIds = [];
+    const passedIds = Array.isArray(config?.passedLedgerIds?.[passKey])
+      ? config.passedLedgerIds[passKey].map(id => String(id || '').trim()).filter(Boolean)
+      : [];
     const passedSet = new Set(passedIds);
     const pushLedger = (row) => {
       if (!row || !row.id) return;
@@ -1251,7 +1373,6 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 
     // 读经用户映射
 
-    const config = await db.getAutoCheckinConfig();
     const users = await db.getUsers();
     const userMap = buildUserLookupMap(users);
     const allCheckins = await db.getCheckinRecords({ fromDate, toDate });
@@ -1304,6 +1425,16 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     }
 
     const maxNoKeywordPerGroup = 60;
+    const userRecordsCache = new Map();
+
+    const getUserRecords = async (userId) => {
+      const key = String(userId || '');
+      if (!key) return [];
+      if (!userRecordsCache.has(key)) {
+        userRecordsCache.set(key, await db.getCheckinRecords({ userId: key }));
+      }
+      return userRecordsCache.get(key) || [];
+    };
 
     for (const gid of groupIds) {
       const gName = groupNameMap.get(gid) || '';
@@ -1329,16 +1460,6 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
       const messages = await db.getWhatsAppMessages({ chatId: gid, fromTimestamp: windowStart, toTimestamp: windowEnd });
       const records = await db.getCheckinRecords({ chatId: gid, fromDate, toDate });
       const userById = new Map(users.map(user => [String(user.id), user]));
-      const resolveUserUnreadDays = (userId) => {
-        const key = String(userId || '');
-        const user = key ? userById.get(key) : null;
-        return Number.isFinite(Number(user?.unreadDays)) ? Number(user.unreadDays) : null;
-      };
-      const resolveUserIsRead = (userId) => {
-        const key = String(userId || '');
-        const user = key ? userById.get(key) : null;
-        return user ? Boolean(user.isRead) : null;
-      };
       const autoRecords = records.filter(r =>
         r.source?.startsWith('whatsapp-auto') || r.autoDetected === true || r.source === 'matched'
       );
@@ -1506,15 +1627,27 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
             continue;
           }
 
-          const userUnreadDays = resolveUserUnreadDays(event.user?.id);
-          const userIsRead = resolveUserIsRead(event.user?.id);
-          const userStateLooksInconsistent = effectiveRecord && !effectiveRecord.locked
-            && Number(event.days || 1) > 1
-            && userUnreadDays !== null
-            && userIsRead !== null
-            && userIsRead === false
-            && userUnreadDays >= Number(event.days || 1)
-            && event.date === businessDate;
+          let userStateLooksInconsistent = false;
+          let expectedUserState = null;
+          if (effectiveRecord && !effectiveRecord.locked) {
+            const currentUser = userById.get(String(event.user.id));
+            if (currentUser) {
+              const relatedRecords = await getUserRecords(event.user.id);
+              const derivedState = deriveUserStateFromRecordChange({
+                currentUser,
+                userId: event.user.id,
+                beforeRecords: relatedRecords,
+                afterRecords: relatedRecords,
+                affectedRecords: [effectiveRecord],
+                config: operationalConfig,
+                referenceTime,
+              });
+              expectedUserState = derivedState?.updates || null;
+              userStateLooksInconsistent = expectedUserState
+                ? !hasSameReadingState(currentUser, expectedUserState)
+                : false;
+            }
+          }
 
           if (userStateLooksInconsistent) {
             const row = {
@@ -1528,8 +1661,9 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               userName: event.user.name,
               recordId: effectiveRecord?.id || null,
               locked: Boolean(effectiveRecord?.locked),
-              summary: `${event.user.name} 消息已识别，但用户未读状态疑似未按 ${event.days || 1} 天正确回退`,
+              summary: `${event.user.name} 消息已识别，但用户状态未按正式记录同步`,
               suggestedAction: 'review',
+              expectedUserState,
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1603,9 +1737,10 @@ router.post('/auto-checkin/overview/pass', requireAdminAuth, validateBodyCollect
   groupIds: [v.required, v.array],
   ids: [v.required, v.array],
   businessDate: [v.optional, v.string],
+  rows: [v.optional(v.array)],
 }), async (req, res) => {
   try {
-    const { ids, businessDate } = req.body || {};
+    const { ids, businessDate, rows: rawRows } = req.body || {};
     const normalizedIds = Array.isArray(ids)
       ? ids.map(id => String(id || '').trim()).filter(Boolean)
       : [];
@@ -1617,6 +1752,33 @@ router.post('/auto-checkin/overview/pass', requireAdminAuth, validateBodyCollect
     const passDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '').trim())
       ? String(businessDate).trim()
       : resolveOperationalDayWindow(Date.now(), await db.getConfig?.()).businessDate;
+    const configData = await db.getConfig?.();
+    const normalizedRows = Array.isArray(rawRows)
+      ? rawRows
+        .map(normalizeLedgerRowForRecompute)
+        .filter(Boolean)
+        .filter(row => normalizedIds.includes(row.id))
+      : [];
+
+    let repairResults = [];
+    if (normalizedRows.length > 0) {
+      repairResults = await recomputeLedgerRows({
+        db,
+        rows: normalizedRows,
+        config: configData || {},
+        referenceTime: normalizeTimestamp(`${passDate}T12:00:00+08:00`) ?? Date.now(),
+      });
+
+      const repairFailures = repairResults.filter(result => !result?.success);
+      if (repairFailures.length > 0) {
+        return res.status(409).json({
+          success: false,
+          error: 'pass_recompute_failed',
+          message: '通过前回算用户状态失败，未隐藏台账项',
+          repairFailures,
+        });
+      }
+    }
 
     const existing = await db.getAutoCheckinConfig();
     const current = existing?.passedLedgerIds && typeof existing.passedLedgerIds === 'object'
@@ -1638,6 +1800,8 @@ router.post('/auto-checkin/overview/pass', requireAdminAuth, validateBodyCollect
       passed: normalizedIds.length,
       businessDate: passDate,
       ids: normalizedIds,
+      repairedUsers: repairResults.filter(result => result?.success).length,
+      repairResults,
     });
   } catch (error) {
     logger.error('批量通过台账失败:', { error: error.message });

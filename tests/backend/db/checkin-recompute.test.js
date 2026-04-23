@@ -61,6 +61,66 @@ describe('checkin recompute service', () => {
     expect(previousDay).toEqual(expect.objectContaining({ is_read: true, completed: true, messageId: 'auto-msg-1' }));
   });
 
+  test('重复上报会按已入账记录修复冻结用户状态', async () => {
+    const user = await db.addUser({
+      name: '冻结补偿用户',
+      isRead: false,
+      unreadDays: 7,
+      frozen: true,
+      whatsapp_contact_id: '8613811111111@s.whatsapp.net',
+    });
+
+    await db.saveCheckinRecord({
+      userId: user.id,
+      userName: user.name,
+      whatsappId: '8613811111111@s.whatsapp.net',
+      chatId: 'group@g.us',
+      date: '2026-03-08',
+      messageId: 'dup-msg-1',
+      content: '读经完成',
+      days: 1,
+      timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      locked: false,
+    });
+
+    const ingestResult = await ingestWhatsAppCheckinEvent({
+      db,
+      config: { maxUnreadDays: 7 },
+      event: {
+        user: await db.getUserById(user.id),
+        mode: 'self',
+        line: '读经完成',
+        date: '2026-03-08',
+        days: 1,
+        parsedUserName: user.name,
+        needsAdminReview: false,
+        senderJid: '8613811111111@s.whatsapp.net',
+        senderName: user.name,
+        messageId: 'dup-msg-1',
+        chatId: 'group@g.us',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        source: 'whatsapp-auto',
+      },
+    });
+
+    expect(ingestResult).toEqual(expect.objectContaining({
+      success: true,
+      saved: false,
+      userUpdated: true,
+      compensated: true,
+      reason: 'duplicate_compensated',
+    }));
+
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+    }));
+  });
+
   test('锁定记录后按未锁定记录重新计算用户状态与 reading-status', async () => {
     const user = await db.addUser({ name: '回算用户', isRead: true, unreadDays: 0, frozen: false });
     const config = { maxUnreadDays: 7, resetHour: 4 };

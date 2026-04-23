@@ -8,3 +8,5 @@
 - 2025-11-24 08:15 Codex: Documented key questions (scheduleForm compile failure, CRUD wiring, placeholder normalization) and answered two deep dives.
 - 2025-11-24 08:20 Codex: Updated sufficiency checklist (ready for planning and execution).
 - 2025-11-24 09:00 Codex: Attempted sequential-thinking prior to re-review; binary still unavailable.
+- 2026-04-23 Codex: Scoped change strictly to devotional auto-checkin/audit/unread-state/unfreeze module; updated backend ingest recompute path, overview pass repair flow, and ledger panel refresh path.
+- 2026-04-23 Codex: Added targeted regression coverage for duplicate frozen-user compensation, overview state-mismatch/frozen repair, and frontend pass-row refresh behavior.
