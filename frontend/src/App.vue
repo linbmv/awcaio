@@ -131,7 +131,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
@@ -142,6 +142,7 @@ import LoginModal from './components/LoginModal.vue'
 import { useUserStore } from './stores/user-store'
 import { useAuthStore } from './stores/auth-store'
 import apiService, { resolvePreferredGroupId } from './services/api'
+import { subscribeCheckinLiveEvents } from './services/checkin-live-sync'
 
 const userStore = useUserStore()
 const authStore = useAuthStore()
@@ -165,6 +166,47 @@ const liveStatistics = ref('')
 const sendableStatistics = ref('')
 const updateLoading = ref(false)
 const currentUpdateGroupId = ref('')
+let appLiveSyncTimer = null
+let unsubscribeAppLiveSync = null
+
+function clearAppLiveSyncTimer() {
+  if (!appLiveSyncTimer) return
+  clearTimeout(appLiveSyncTimer)
+  appLiveSyncTimer = null
+}
+
+async function refreshMainPageLiveData() {
+  if (!authStore.isAuthenticated || isStandaloneRoute.value) return
+  try {
+    await userStore.fetchUsers()
+  } catch (error) {
+    console.error('实时同步用户列表失败:', error)
+  }
+}
+
+function scheduleMainPageLiveRefresh(delay = 200) {
+  clearAppLiveSyncTimer()
+  appLiveSyncTimer = setTimeout(() => {
+    appLiveSyncTimer = null
+    void refreshMainPageLiveData()
+  }, delay)
+}
+
+function teardownAppLiveSync() {
+  clearAppLiveSyncTimer()
+  if (!unsubscribeAppLiveSync) return
+  unsubscribeAppLiveSync()
+  unsubscribeAppLiveSync = null
+}
+
+function ensureAppLiveSync() {
+  if (unsubscribeAppLiveSync) return
+  unsubscribeAppLiveSync = subscribeCheckinLiveEvents((event = {}) => {
+    if (!authStore.isAuthenticated || isStandaloneRoute.value) return
+    if (event?.type === 'stream_error') return
+    scheduleMainPageLiveRefresh(event?.type === 'connected' ? 0 : 200)
+  })
+}
 
 watch(
   () => authStore.isAuthenticated,
@@ -175,6 +217,18 @@ watch(
       userStore.users = []
     }
   }
+)
+
+watch(
+  () => [authStore.isAuthenticated, isStandaloneRoute.value],
+  ([loggedIn, standalone]) => {
+    if (loggedIn && !standalone) {
+      ensureAppLiveSync()
+      return
+    }
+    teardownAppLiveSync()
+  },
+  { immediate: true }
 )
 
 watch(canManageUsers, (allowed) => {
@@ -189,6 +243,10 @@ onMounted(async () => {
   if (restored) {
     await userStore.fetchUsers()
   }
+})
+
+onUnmounted(() => {
+  teardownAppLiveSync()
 })
 
 const handleLogin = async (inputPassword) => {

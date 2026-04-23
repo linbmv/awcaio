@@ -10,3 +10,6 @@
 - 2025-11-24 09:00 Codex: Attempted sequential-thinking prior to re-review; binary still unavailable.
 - 2026-04-23 Codex: Scoped change strictly to devotional auto-checkin/audit/unread-state/unfreeze module; updated backend ingest recompute path, overview pass repair flow, and ledger panel refresh path.
 - 2026-04-23 Codex: Added targeted regression coverage for duplicate frozen-user compensation, overview state-mismatch/frozen repair, and frontend pass-row refresh behavior.
+- 2026-04-23 Codex: Attempted ACE codebase retrieval for the realtime sync scope, but MCP transport closed; fell back to direct file inspection and targeted diffs.
+- 2026-04-23 Codex: Added module-scoped realtime sync path: backend live-sync emitter + `/api/whatsapp/auto-checkin/stream` SSE route + frontend auto-checkin stream subscriber for user cards, report summary, and ledger panel.
+- 2026-04-23 Codex: Verified realtime changes with module-only backend/frontend tests; frontend Vitest required sandbox escalation because Vite/esbuild spawn hit `EPERM` inside sandbox.

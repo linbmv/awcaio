@@ -135,10 +135,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onActivated, watch } from 'vue'
+import { ref, computed, onMounted, onActivated, onUnmounted, watch } from 'vue'
 import { useReportOpsStore } from '../stores/report-ops-store'
 import { useUserStore } from '../stores/user-store'
 import { useReportOperations } from '../composables/use-report-operations'
+import { subscribeCheckinLiveEvents } from '../services/checkin-live-sync'
 import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
 import ReportLedgerMiniPanel from './report/ReportLedgerMiniPanel.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
@@ -170,6 +171,8 @@ const configDraft = ref({ keywords: [], normalizationRules: [] })
 const auditResult = ref(null)
 const fixLoading = ref(false)
 const currentConfig = ref(null)
+let reportLiveSyncTimer = null
+let unsubscribeReportLiveSync = null
 
 function normalizeGroupIds(groupIds) {
   return Array.isArray(groupIds)
@@ -214,6 +217,47 @@ async function loadUsers() {
   } catch (error) {
     console.error('加载用户列表失败:', error)
   }
+}
+
+function clearReportLiveSyncTimer() {
+  if (!reportLiveSyncTimer) return
+  clearTimeout(reportLiveSyncTimer)
+  reportLiveSyncTimer = null
+}
+
+async function refreshReportLiveData() {
+  try {
+    await loadUsers()
+    await reloadOverviewIfNeeded()
+    if (store.drawerOpen && store.activeGroupId) {
+      await ops.loadGroupDetail(store.activeGroupId)
+    }
+  } catch (error) {
+    console.error('实时同步运营台数据失败:', error)
+  }
+}
+
+function scheduleReportLiveRefresh(delay = 200) {
+  clearReportLiveSyncTimer()
+  reportLiveSyncTimer = setTimeout(() => {
+    reportLiveSyncTimer = null
+    void refreshReportLiveData()
+  }, delay)
+}
+
+function ensureReportLiveSync() {
+  if (unsubscribeReportLiveSync) return
+  unsubscribeReportLiveSync = subscribeCheckinLiveEvents((event = {}) => {
+    if (event?.type === 'stream_error') return
+    scheduleReportLiveRefresh(event?.type === 'connected' ? 0 : 200)
+  })
+}
+
+function teardownReportLiveSync() {
+  clearReportLiveSyncTimer()
+  if (!unsubscribeReportLiveSync) return
+  unsubscribeReportLiveSync()
+  unsubscribeReportLiveSync = null
 }
 
 async function loadConfigData() {
@@ -267,6 +311,7 @@ const activeGroupMeta = computed(() =>
 // 初始化
 onMounted(async () => {
   // 加载群组列表
+  ensureReportLiveSync()
   allGroups.value = await ops.loadGroups()
   groups.value = allGroups.value
 
@@ -288,6 +333,10 @@ onActivated(async () => {
   if (store.pinnedGroupIds.length > 0) {
     await ops.loadOverview(store.pinnedGroupIds)
   }
+})
+
+onUnmounted(() => {
+  teardownReportLiveSync()
 })
 
 // 固定群组变更

@@ -14,6 +14,10 @@ import {
   recomputeUserStateFromRecordChange,
   resolveOperationalDayWindow,
 } from '../backend/domain/checkin/recompute-service.js';
+import {
+  publishCheckinLiveSync,
+  subscribeCheckinLiveSync,
+} from '../backend/domain/checkin/live-sync-service.js';
 import { normalizeTimestamp } from '../backend/utils/normalize-timestamp.js';
 import {
   extractCheckinEvents,
@@ -217,6 +221,33 @@ async function recomputeLedgerRows({
   }
 
   return results;
+}
+
+function publishAutoCheckinStreamEvent({
+  type = 'checkin_sync',
+  reason = 'module_updated',
+  groupId = null,
+  groupIds = [],
+  businessDate = null,
+  userId = null,
+  source = null,
+} = {}) {
+  publishCheckinLiveSync({
+    type,
+    scope: 'devotional_checkin',
+    reason,
+    groupId,
+    groupIds,
+    businessDate,
+    userId,
+    source,
+  });
+}
+
+function writeStreamFrame(res, eventName, payload) {
+  if (!res || res.writableEnded) return;
+  res.write(`event: ${eventName}\n`);
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
 
 // 检查WhatsApp连接状态（增强服务）
@@ -1012,6 +1043,42 @@ router.delete('/link-contact', requireAdminAuth, async (req, res) => {
 
 // ===== 自动打卡功能 =====
 
+router.get('/auto-checkin/stream', requireAuthBearer, async (req, res) => {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  req.socket?.setTimeout?.(0);
+
+  writeStreamFrame(res, 'checkin-sync', {
+    type: 'connected',
+    scope: 'devotional_checkin',
+    reason: 'stream_connected',
+    role: req.admin?.role || null,
+    timestamp: Date.now(),
+  });
+
+  const unsubscribe = subscribeCheckinLiveSync((event) => {
+    writeStreamFrame(res, 'checkin-sync', event);
+  });
+
+  const heartbeatTimer = setInterval(() => {
+    if (res.writableEnded) return;
+    res.write(': keepalive\n\n');
+  }, 15000);
+
+  const cleanup = () => {
+    clearInterval(heartbeatTimer);
+    unsubscribe();
+  };
+
+  req.on('close', cleanup);
+  req.on('aborted', cleanup);
+  res.on('close', cleanup);
+});
+
 // 获取自动打卡配置
 router.get('/auto-checkin/config', requireAssistantAuth, async (req, res) => {
   try {
@@ -1138,6 +1205,15 @@ router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) =>
             : errorMessage,
       });
     }
+
+    publishAutoCheckinStreamEvent({
+      type: 'group_refresh_completed',
+      reason: 'manual_refresh_group',
+      groupId,
+      groupIds: [groupId],
+      businessDate: result.businessDate || null,
+      source: 'auto-checkin/refresh-group',
+    });
 
     return res.json({
       success: true,
@@ -1267,6 +1343,16 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
           totalSkipped += result.skipped || 0;
         }
       }
+    }
+
+    if (totalDetected > 0 || totalSkipped > 0) {
+      publishAutoCheckinStreamEvent({
+        type: 'checkin_detect_completed',
+        reason: 'manual_detect',
+        groupIds: targetGroups,
+        businessDate: targetDate,
+        source: 'auto-checkin/detect',
+      });
     }
 
     res.json({
@@ -1795,6 +1881,14 @@ router.post('/auto-checkin/overview/pass', requireAdminAuth, validateBodyCollect
       },
     });
 
+    publishAutoCheckinStreamEvent({
+      type: 'ledger_passed',
+      reason: 'overview_pass',
+      groupIds: req.body?.groupIds || [],
+      businessDate: passDate,
+      source: 'auto-checkin/overview/pass',
+    });
+
     res.json({
       success: true,
       passed: normalizedIds.length,
@@ -1853,6 +1947,12 @@ router.post('/auto-checkin/no-keyword-inbox/keyword', requireAdminAuth, validate
       return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
     }
 
+    publishAutoCheckinStreamEvent({
+      type: 'pending_queue_updated',
+      reason: 'keyword_added_from_pending',
+      source: 'auto-checkin/no-keyword-inbox/keyword',
+    });
+
     res.json({
       success: true,
       message: `已加入关键词：${trimmedKeyword}`,
@@ -1893,6 +1993,12 @@ router.post('/auto-checkin/no-keyword-inbox/normalization', requireAdminAuth, va
     if (!markResult?.success) {
       return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
     }
+
+    publishAutoCheckinStreamEvent({
+      type: 'pending_queue_updated',
+      reason: 'normalization_added_from_pending',
+      source: 'auto-checkin/no-keyword-inbox/normalization',
+    });
 
     res.json({
       success: true,
@@ -1977,6 +2083,13 @@ router.post('/auto-checkin/no-keyword-inbox/force-checkin', requireAdminAuth, va
       if (!markResult?.success) {
         return res.status(400).json({ success: false, error: markResult?.error || '更新语料状态失败' });
       }
+
+      publishAutoCheckinStreamEvent({
+        type: 'pending_items_confirmed',
+        reason: 'force_checkin',
+        groupIds: selectedItems.map(item => item?.groupId).filter(Boolean),
+        source: 'auto-checkin/no-keyword-inbox/force-checkin',
+      });
     }
 
     res.json({
@@ -2144,6 +2257,11 @@ router.post('/auto-checkin/no-keyword-inbox/dismiss', requireAdminAuth, validate
     if (!result?.success) {
       return res.status(400).json({ success: false, error: result?.error || '忽略失败' });
     }
+    publishAutoCheckinStreamEvent({
+      type: 'pending_queue_updated',
+      reason: 'pending_items_dismissed',
+      source: 'auto-checkin/no-keyword-inbox/dismiss',
+    });
     res.json({ success: true, dismissed: result.updated || 0 });
   } catch (error) {
     logger.error('忽略未命中语料失败:', { error: error.message });
@@ -2279,6 +2397,16 @@ router.post('/auto-checkin/toggle-lock', requireAdminAuth, async (req, res) => {
       });
     }
 
+    publishAutoCheckinStreamEvent({
+      type: 'record_lock_changed',
+      reason: locked ? 'record_locked' : 'record_unlocked',
+      groupId: groupId || targetRecord.chatId || null,
+      groupIds: [groupId || targetRecord.chatId].filter(Boolean),
+      businessDate: targetRecord.date || null,
+      userId: affectedUserId || null,
+      source: 'auto-checkin/toggle-lock',
+    });
+
     res.json({
       success: true,
       recordId: targetRecord.id,
@@ -2367,6 +2495,17 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
         whatsappId: normalizedWhatsappId,
         saved: Boolean(ingestResult?.saved),
         reason: ingestResult?.reason || null,
+      });
+    }
+
+    if (savedCount > 0 || skippedCount > 0) {
+      publishAutoCheckinStreamEvent({
+        type: 'records_updated',
+        reason: 'manual_update_records',
+        groupId,
+        groupIds: [groupId],
+        businessDate: toDate || null,
+        source: 'auto-checkin/update-records',
       });
     }
 

@@ -2,6 +2,7 @@ import {
   expandRecordCoverageDates,
   deriveUserStateFromRecordChange,
 } from './recompute-service.js';
+import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 function resolveCheckinSource(event) {
@@ -42,6 +43,29 @@ function resolveRecomputedUserUpdates({
   }
 
   return recomputed.updates;
+}
+
+function publishCheckinMutationEvent({
+  type,
+  reason,
+  userId,
+  userName,
+  record,
+  businessDate = null,
+  source = null,
+}) {
+  publishCheckinLiveSync({
+    type,
+    scope: 'devotional_checkin',
+    reason,
+    userId,
+    userName,
+    recordId: record?.id || null,
+    groupId: record?.chatId || null,
+    groupIds: record?.chatId ? [record.chatId] : [],
+    businessDate,
+    source: source || record?.source || null,
+  });
 }
 
 async function syncReadingStatusFiles({ db, userId, savedRecord }) {
@@ -118,6 +142,15 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
 
           if (compensationApplied) {
             await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord: duplicateRecord });
+            publishCheckinMutationEvent({
+              type: 'user_state_compensated',
+              reason: 'duplicate_record_compensated',
+              userId: event.user.id,
+              userName: event.user?.name || null,
+              record: duplicateRecord,
+              businessDate: event.date || duplicateRecord?.date || null,
+              source: event.source || duplicateRecord?.source || null,
+            });
             return {
               success: true,
               saved: false,
@@ -180,6 +213,15 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   }
 
   await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord });
+  publishCheckinMutationEvent({
+    type: 'checkin_record_saved',
+    reason: 'auto_checkin_saved',
+    userId: event.user.id,
+    userName: event.user?.name || null,
+    record: savedRecord,
+    businessDate: event.date || savedRecord?.date || null,
+    source: event.source || savedRecord?.source || null,
+  });
 
   return {
     success: true,
@@ -251,6 +293,15 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
   }
 
   await syncReadingStatusFiles({ db, userId: user.id, savedRecord });
+  publishCheckinMutationEvent({
+    type: 'checkin_record_saved',
+    reason: 'manual_checkin_saved',
+    userId: user.id,
+    userName: user?.name || null,
+    record: savedRecord,
+    businessDate: checkinDate || savedRecord?.date || null,
+    source: event?.source || savedRecord?.source || null,
+  });
 
   return {
     success: true,

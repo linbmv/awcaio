@@ -241,11 +241,12 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReportOpsStore } from '../../stores/report-ops-store'
 import { useReportOperations } from '../../composables/use-report-operations'
 import { useUserStore } from '../../stores/user-store'
 import { getAuthHeaders } from '../../services/api'
+import { subscribeCheckinLiveEvents } from '../../services/checkin-live-sync'
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api'
 
@@ -273,6 +274,8 @@ const selectedIds = ref([])
 const showLinkModal = ref(false)
 const linkTarget = ref(null)
 const selectedUserId = ref('')
+let ledgerLiveSyncTimer = null
+let unsubscribeLedgerLiveSync = null
 
 const hasGroups = computed(() => Array.isArray(store.pinnedGroupIds) && store.pinnedGroupIds.length > 0)
 
@@ -412,6 +415,37 @@ function buildPassRows(items = []) {
 
 async function refreshUsers() {
   await userStore.fetchUsers()
+}
+
+function clearLedgerLiveSyncTimer() {
+  if (!ledgerLiveSyncTimer) return
+  clearTimeout(ledgerLiveSyncTimer)
+  ledgerLiveSyncTimer = null
+}
+
+function scheduleLedgerLiveRefresh(delay = 200) {
+  clearLedgerLiveSyncTimer()
+  ledgerLiveSyncTimer = setTimeout(() => {
+    ledgerLiveSyncTimer = null
+    void loadLedger().catch(error => {
+      console.error('实时同步台账失败:', error)
+    })
+  }, delay)
+}
+
+function ensureLedgerLiveSync() {
+  if (unsubscribeLedgerLiveSync) return
+  unsubscribeLedgerLiveSync = subscribeCheckinLiveEvents((event = {}) => {
+    if (event?.type === 'stream_error') return
+    scheduleLedgerLiveRefresh(event?.type === 'connected' ? 0 : 200)
+  })
+}
+
+function teardownLedgerLiveSync() {
+  clearLedgerLiveSyncTimer()
+  if (!unsubscribeLedgerLiveSync) return
+  unsubscribeLedgerLiveSync()
+  unsubscribeLedgerLiveSync = null
 }
 
 async function requestOverview(targetMode = mode.value) {
@@ -697,6 +731,7 @@ watch(
 )
 
 onMounted(async () => {
+  ensureLedgerLiveSync()
   try {
     await userStore.fetchUsers()
   } catch {
@@ -707,6 +742,10 @@ onMounted(async () => {
 
 onActivated(async () => {
   await loadLedger()
+})
+
+onUnmounted(() => {
+  teardownLedgerLiveSync()
 })
 </script>
 

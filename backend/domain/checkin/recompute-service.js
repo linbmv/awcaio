@@ -1,4 +1,5 @@
 import { applyCheckinEvent } from './state-reducer.js';
+import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
@@ -417,6 +418,16 @@ export async function recomputeUserStateFromRecordChange({
 
   await db.updateUser(userId, result.updates);
   await syncReadingStatusFiles({ db, userId, records: afterRecords, affectedRecords });
+  publishCheckinLiveSync({
+    type: 'user_state_recomputed',
+    scope: 'devotional_checkin',
+    reason: 'record_recomputed',
+    userId,
+    recordId: affectedRecords[0]?.id || null,
+    source: affectedRecords[0]?.source || null,
+    businessDate: resolveOperationalDayWindow(referenceTime, config).businessDate,
+    groupIds: affectedRecords.map(record => record?.chatId).filter(Boolean),
+  });
 
   return {
     success: true,
