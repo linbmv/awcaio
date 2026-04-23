@@ -5,7 +5,6 @@ import { useReportOpsStore } from '../stores/report-ops-store'
 
 const { apiServiceMock } = vi.hoisted(() => ({
   apiServiceMock: {
-    auditCheckins: vi.fn(),
     getStatisticsPreview: vi.fn()
   }
 }))
@@ -44,7 +43,6 @@ describe('useReportOperations', () => {
     setActivePinia(createPinia())
     localStorage.clear()
     vi.restoreAllMocks()
-    apiServiceMock.auditCheckins.mockReset()
     apiServiceMock.getStatisticsPreview.mockReset()
   })
 
@@ -105,8 +103,7 @@ describe('useReportOperations', () => {
       records: [{ id: 'r-1', date: today, locked: true }],
       autoRecords: [{ id: 'auto-1', date: '2026-03-14', locked: false }],
       statisticsPreview: preview,
-      statisticsPreviewError: '',
-      auditResult: null
+      statisticsPreviewError: ''
     })
     expect(store.errorByGroupId[groupId]).toBeUndefined()
     expect(store.loadingByGroupId[groupId]?.detail).toBe(false)
@@ -152,8 +149,7 @@ describe('useReportOperations', () => {
       records: [{ id: 'r-2', date: today, locked: false }],
       autoRecords: [],
       statisticsPreview: null,
-      statisticsPreviewError: '统计预览加载失败',
-      auditResult: null
+      statisticsPreviewError: '统计预览加载失败'
     })
     expect(store.errorByGroupId[groupId]).toBeUndefined()
     expect(store.loadingByGroupId[groupId]?.detail).toBe(false)

@@ -29,9 +29,6 @@
             <button class="btn-op btn-norm" @click.stop="$emit('apply-normalization', item)" title="纠正错别字（如 '读経完成' → '读经完成'）">纠正写法</button>
             <button class="btn-op btn-ignore" @click.stop="$emit('dismiss', item)" title="这条消息不是打卡，不再提示">忽略</button>
           </template>
-          <template v-else-if="item.type === 'missing_checkin'">
-            <button class="btn-op btn-fix" @click.stop="$emit('fix-missing', item)">补录打卡</button>
-          </template>
           <template v-else-if="item.type === 'unlinked_sender'">
             <button class="btn-op btn-link" @click.stop="$emit('associate-sender', item)">关联成员</button>
           </template>
@@ -47,11 +44,10 @@ defineProps({
   loading: { type: Boolean, default: false }
 })
 
-defineEmits(['force-checkin', 'apply-keyword', 'apply-normalization', 'fix-missing', 'associate-sender', 'dismiss'])
+defineEmits(['force-checkin', 'apply-keyword', 'apply-normalization', 'associate-sender', 'dismiss'])
 
 function typeLabel(type) {
   const map = {
-    missing_checkin: '缺打卡',
     unlinked_sender: '未关联',
     no_keyword: '未识别'
   }
@@ -60,7 +56,6 @@ function typeLabel(type) {
 
 function typeClass(type) {
   return {
-    'type--missing': type === 'missing_checkin',
     'type--unlinked': type === 'unlinked_sender',
     'type--nokeyword': type === 'no_keyword'
   }
@@ -149,11 +144,6 @@ function typeClass(type) {
   flex-shrink: 0;
 }
 
-.type--missing {
-  background: #fef2f2;
-  color: #dc2626;
-}
-
 .type--unlinked {
   background: #fef9c3;
   color: #a16207;
@@ -235,15 +225,6 @@ function typeClass(type) {
 
 .btn-ignore:hover {
   background: #f1f5f9;
-}
-
-.btn-fix {
-  color: #dc2626;
-  border-color: #fecaca;
-}
-
-.btn-fix:hover {
-  background: #fef2f2;
 }
 
 .btn-link {

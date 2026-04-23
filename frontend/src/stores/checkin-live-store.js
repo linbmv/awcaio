@@ -28,7 +28,7 @@ function mapEventToVersionBumps(event = {}) {
     return next
   }
 
-  if (type === 'ledger_passed' || type === 'pending_queue_updated') {
+  if (type === 'pending_queue_updated') {
     next.ledger += 1
     next.overview += 1
     next.timeline += 1

@@ -13,7 +13,6 @@ const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() 
     loadGroupDetail: vi.fn(),
     refreshGroup: vi.fn(),
     rerunStatistics: vi.fn(),
-    auditGroup: vi.fn(),
     toggleRecordLock: vi.fn(),
     loadKeywords: vi.fn(),
     saveKeywords: vi.fn(),
@@ -54,10 +53,6 @@ vi.mock('../stores/checkin-live-store', () => ({
 
 vi.mock('../services/api', () => ({
   default: apiServiceMock,
-}))
-
-vi.mock('./report/ReportLedgerMiniPanel.vue', () => ({
-  default: { name: 'ReportLedgerMiniPanel', template: '<div class="ledger-stub" />' }
 }))
 
 vi.mock('./report/ReportGroupOverviewGrid.vue', () => ({
@@ -109,7 +104,6 @@ describe('ReportSummaryPanel', () => {
     opsMock.loadGroupDetail.mockReset().mockResolvedValue(undefined)
     opsMock.refreshGroup.mockReset().mockResolvedValue({ message: '刷新完成' })
     opsMock.rerunStatistics.mockReset().mockResolvedValue(undefined)
-    opsMock.auditGroup.mockReset().mockResolvedValue({ stats: {}, issues: [] })
     opsMock.toggleRecordLock.mockReset().mockResolvedValue(undefined)
     opsMock.loadKeywords.mockReset().mockResolvedValue({
       monitoredGroups: ['group@g.us'],

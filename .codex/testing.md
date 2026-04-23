@@ -53,3 +53,23 @@
 - Notes:
   - 已将 `deriveOutstandingUnreadDaysFromHistory(...)` 调整为“无历史时优先回退当前快照 unreadDays”。
   - 已把 detector 测试更新为当前策略：高风险“全部已读”补读写入锁定记录，待审核后再生效。
+
+- Date: 2026-04-23
+- Task: 打卡流程简化（卡片终裁 + 去后台审查流）
+- Tests:
+  - PASS (escalated): npm --prefix frontend run test -- src/components/UserCard.test.js src/components/ReportSummaryPanel.test.js src/composables/use-report-operations.test.js src/stores/user-store.test.js src/services/checkin-live-sync.test.js src/stores/checkin-live-store.test.js
+  - PASS: npm run lint:frontend
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/api/reading-state-routes.int.test.js tests/backend/api/whatsapp-overview-simplified.int.test.js tests/backend/db/checkin-live-sync.test.js
+  - PASS: node scripts/run-eslint.cjs "api/whatsapp-api.js" "backend/domain/checkin/reading-state-command-service.js" "backend/domain/checkin/reading-state-presentation-service.js" "backend/routes/reading-state.js" "tests/backend/api/reading-state-routes.int.test.js" "tests/backend/api/whatsapp-overview-simplified.int.test.js" "tests/backend/db/checkin-live-sync.test.js"
+  - PASS: npm run build (workdir=`frontend`)
+- Notes:
+  - `npm run test:ci` 仍会被仓库内既有的 `backend/routes/content.js` 历史损坏内容拦截；本轮只做了最小语法修复以便导入，不继续扩散到禁改模块。
+  - 前端 Vitest 仍需提权执行，因为 Vite/esbuild 在沙箱内会触发 `spawn EPERM`。
+
+- Date: 2026-04-23
+- Task: 打卡流程简化后全量 CI 回归
+- Tests:
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - 全量结果：23 个后端 suite / 183 个后端测试通过；12 个前端文件 / 49 个前端测试通过；前端 build 通过。
+  - `lint` 仍存在仓库历史 warning，但没有 error，不阻断 CI。

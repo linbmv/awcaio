@@ -19,8 +19,8 @@ import { inspectCriticalDevotionalFiles } from './backend/domain/checkin/data-he
 import { messageBus } from './backend/messaging/message-bus.js';
 import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
 import { getRuntimeDb } from './backend/runtime-db.js';
-import { buildUserLookupMap } from './api/_lib/user-mapping.js';
 import { warmupDailyContent } from './backend/daily-content-warmup.js';
+import { buildUserLookupMap } from './api/_lib/user-mapping.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);

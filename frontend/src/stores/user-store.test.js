@@ -12,7 +12,6 @@ const { apiServiceMock, authStoreMock } = vi.hoisted(() => ({
     updateUser: vi.fn(),
     executeReadingStateCommand: vi.fn(),
     executeReadingStateBatch: vi.fn(),
-    acceptCurrentReadingState: vi.fn(),
     deleteUser: vi.fn(),
     sendStatistics: vi.fn()
   },
@@ -29,21 +28,25 @@ vi.mock('./auth-store', () => ({
   useAuthStore: () => authStoreMock
 }))
 
+function mockGroupApis({
+  groups = [],
+  userGroupMap = {},
+  groupColors = {},
+  monitoredGroups = []
+} = {}) {
+  apiServiceMock.getGroupTabs.mockResolvedValue({
+    data: { groups, userGroupMap, groupColors, ungroupedUserIds: [] }
+  })
+  apiServiceMock.getAutoCheckinConfig.mockResolvedValue({
+    data: { config: { monitoredGroups } }
+  })
+}
+
 describe('useUserStore', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     authStoreMock.role = 'admin'
-    apiServiceMock.getUsers.mockReset()
-    apiServiceMock.getUser.mockReset()
-    apiServiceMock.getGroupTabs.mockReset()
-    apiServiceMock.getAutoCheckinConfig.mockReset()
-    apiServiceMock.addUsers.mockReset()
-    apiServiceMock.updateUser.mockReset()
-    apiServiceMock.executeReadingStateCommand.mockReset()
-    apiServiceMock.executeReadingStateBatch.mockReset()
-    apiServiceMock.acceptCurrentReadingState.mockReset()
-    apiServiceMock.deleteUser.mockReset()
-    apiServiceMock.sendStatistics.mockReset()
+    Object.values(apiServiceMock).forEach(fn => fn.mockReset())
   })
 
   test('fetchGroupTabs 在 monitoredGroups 为空时清空旧群组状态', async () => {
@@ -53,19 +56,11 @@ describe('useUserStore', () => {
     store.groupColors = { 'legacy@g.us': '#94a3b8' }
     store.setActiveGroup('legacy@g.us')
 
-    apiServiceMock.getGroupTabs.mockResolvedValue({
-      data: {
-        groups: [{ groupId: 'g1@g.us', groupName: '群组一' }],
-        userGroupMap: { 'user-1': ['g1@g.us'] },
-        groupColors: { 'g1@g.us': '#2563eb' }
-      }
-    })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({
-      data: {
-        config: {
-          monitoredGroups: []
-        }
-      }
+    mockGroupApis({
+      groups: [{ groupId: 'g1@g.us', groupName: '群组一' }],
+      userGroupMap: { 'user-1': ['g1@g.us'] },
+      groupColors: { 'g1@g.us': '#2563eb' },
+      monitoredGroups: []
     })
 
     await store.fetchGroupTabs()
@@ -76,35 +71,27 @@ describe('useUserStore', () => {
     expect(store.activeGroupId).toBe('')
   })
 
-  test('fetchGroupTabs 只保留 monitoredGroups 白名单内的群组映射与颜色，并默认切到首个监控群组', async () => {
+  test('fetchGroupTabs 仅保留 monitoredGroups 内的群组映射与颜色', async () => {
     const store = useUserStore()
     store.setActiveGroup('g4@g.us')
 
-    apiServiceMock.getGroupTabs.mockResolvedValue({
-      data: {
-        groups: [
-          { groupId: 'g1@g.us', groupName: '群组一' },
-          { groupId: 'g2@g.us', groupName: '群组二' },
-          { groupId: 'g4@g.us', groupName: '群组四' }
-        ],
-        userGroupMap: {
-          'user-1': ['g1@g.us', 'g4@g.us'],
-          'user-2': ['g2@g.us'],
-          'user-3': []
-        },
-        groupColors: {
-          'g1@g.us': '#a855f7',
-          'g2@g.us': '#2563eb',
-          'g4@g.us': '#94a3b8'
-        }
-      }
-    })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({
-      data: {
-        config: {
-          monitoredGroups: [' g1@g.us ', 'g2@g.us']
-        }
-      }
+    mockGroupApis({
+      groups: [
+        { groupId: 'g1@g.us', groupName: '群组一' },
+        { groupId: 'g2@g.us', groupName: '群组二' },
+        { groupId: 'g4@g.us', groupName: '群组四' }
+      ],
+      userGroupMap: {
+        'user-1': ['g1@g.us', 'g4@g.us'],
+        'user-2': ['g2@g.us'],
+        'user-3': []
+      },
+      groupColors: {
+        'g1@g.us': '#a855f7',
+        'g2@g.us': '#2563eb',
+        'g4@g.us': '#94a3b8'
+      },
+      monitoredGroups: [' g1@g.us ', 'g2@g.us']
     })
 
     await store.fetchGroupTabs()
@@ -125,48 +112,36 @@ describe('useUserStore', () => {
     expect(store.activeGroupId).toBe('g1@g.us')
   })
 
-  test('fetchGroupTabs 超过 3 个 monitoredGroups 时只保留前 3 个', async () => {
+  test('fetchGroupTabs 最多只保留前 3 个 monitoredGroups', async () => {
     const store = useUserStore()
 
-    apiServiceMock.getGroupTabs.mockResolvedValue({
-      data: {
-        groups: [
-          { groupId: 'g1@g.us', groupName: '群组一' },
-          { groupId: 'g2@g.us', groupName: '群组二' },
-          { groupId: 'g3@g.us', groupName: '群组三' },
-          { groupId: 'g4@g.us', groupName: '群组四' },
-          { groupId: 'g5@g.us', groupName: '群组五' }
-        ],
-        userGroupMap: {
-          'user-1': ['g1@g.us', 'g4@g.us', 'g5@g.us'],
-          'user-2': ['g2@g.us', 'g3@g.us']
-        },
-        groupColors: {
-          'g1@g.us': '#a855f7',
-          'g2@g.us': '#2563eb',
-          'g3@g.us': '#16a34a',
-          'g4@g.us': '#94a3b8',
-          'g5@g.us': '#dc2626'
-        }
-      }
-    })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({
-      data: {
-        config: {
-          monitoredGroups: ['g1@g.us', 'g2@g.us', 'g3@g.us', 'g4@g.us', 'g5@g.us']
-        }
-      }
+    mockGroupApis({
+      groups: [
+        { groupId: 'g1@g.us', groupName: '群组一' },
+        { groupId: 'g2@g.us', groupName: '群组二' },
+        { groupId: 'g3@g.us', groupName: '群组三' },
+        { groupId: 'g4@g.us', groupName: '群组四' }
+      ],
+      userGroupMap: {
+        'user-1': ['g1@g.us', 'g4@g.us'],
+        'user-2': ['g2@g.us', 'g3@g.us']
+      },
+      groupColors: {
+        'g1@g.us': '#a855f7',
+        'g2@g.us': '#2563eb',
+        'g3@g.us': '#16a34a',
+        'g4@g.us': '#94a3b8'
+      },
+      monitoredGroups: ['g1@g.us', 'g2@g.us', 'g3@g.us', 'g4@g.us']
     })
 
     await store.fetchGroupTabs()
 
-    // 只保留前 3 个
     expect(store.groupTabs).toEqual([
       { groupId: 'g1@g.us', groupName: '群组一' },
       { groupId: 'g2@g.us', groupName: '群组二' },
       { groupId: 'g3@g.us', groupName: '群组三' }
     ])
-    // userGroupMap 也只保留前 3 个群组的映射
     expect(store.userGroupMap).toEqual({
       'user-1': ['g1@g.us'],
       'user-2': ['g2@g.us', 'g3@g.us']
@@ -182,15 +157,14 @@ describe('useUserStore', () => {
     const store = useUserStore()
     apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
     apiServiceMock.getUsers.mockResolvedValue({ data: [] })
-    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
+    mockGroupApis()
 
     await store.markUserAsReadToday('u-1')
 
     expect(apiServiceMock.executeReadingStateCommand).toHaveBeenCalledWith({
       userId: 'u-1',
       action: 'mark_read',
-      source: 'admin_card',
+      source: 'admin_card'
     })
   })
 
@@ -198,8 +172,7 @@ describe('useUserStore', () => {
     const store = useUserStore()
     apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
     apiServiceMock.getUsers.mockResolvedValue({ data: [] })
-    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
+    mockGroupApis()
 
     await store.setUserUnreadDays('u-2', 3)
 
@@ -207,7 +180,7 @@ describe('useUserStore', () => {
       userId: 'u-2',
       action: 'set_unread_days',
       payload: { unreadDays: 3 },
-      source: 'admin_card',
+      source: 'admin_card'
     })
   })
 
@@ -215,26 +188,14 @@ describe('useUserStore', () => {
     const store = useUserStore()
     store.users = [{ id: 'u-1', name: '旧状态', isRead: false, unreadDays: 1, frozen: false }]
     apiServiceMock.getUser.mockResolvedValue({
-      data: { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false },
+      data: { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false }
     })
 
     await store.fetchUserById('u-1')
 
     expect(apiServiceMock.getUser).toHaveBeenCalledWith('u-1')
     expect(store.users).toEqual([
-      { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false },
+      { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false }
     ])
-  })
-
-  test('acceptCurrentState 走接受当前状态接口', async () => {
-    const store = useUserStore()
-    apiServiceMock.acceptCurrentReadingState.mockResolvedValue({ data: { success: true } })
-    apiServiceMock.getUsers.mockResolvedValue({ data: [] })
-    apiServiceMock.getGroupTabs.mockResolvedValue({ data: { groups: [] } })
-    apiServiceMock.getAutoCheckinConfig.mockResolvedValue({ data: { config: { monitoredGroups: [] } } })
-
-    await store.acceptCurrentState('u-3', '2026-04-23')
-
-    expect(apiServiceMock.acceptCurrentReadingState).toHaveBeenCalledWith('u-3', '2026-04-23')
   })
 })

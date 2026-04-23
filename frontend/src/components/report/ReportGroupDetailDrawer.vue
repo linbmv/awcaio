@@ -12,9 +12,6 @@
               <button class="btn-drawer btn-drawer--secondary" @click="$emit('rerun-statistics')">
                 补跑统计
               </button>
-              <button class="btn-drawer btn-drawer--secondary" @click="$emit('audit')">
-                审核打卡
-              </button>
               <button class="btn-close" @click="$emit('close')" title="关闭">×</button>
             </div>
           </header>
@@ -198,7 +195,7 @@ const props = defineProps({
   detailLoading: { type: Boolean, default: false }
 })
 
-defineEmits(['close', 'refresh', 'rerun-statistics', 'audit', 'toggle-lock', 'associate-sender'])
+defineEmits(['close', 'refresh', 'rerun-statistics', 'toggle-lock', 'associate-sender'])
 
 const statisticsPreview = computed(() => props.detailState?.statisticsPreview || null)
 const statisticsPreviewError = computed(() => props.detailState?.statisticsPreviewError || '')

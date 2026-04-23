@@ -27,8 +27,8 @@ const ACTION_SEMANTICS = Object.freeze({
   },
   legacy_snapshot: {
     key: 'snapshot_accepted',
-    label: '接受当前状态',
-    description: '管理员将当前快照接受为最终裁定',
+    label: '历史快照裁定',
+    description: '历史快照被保留为最终裁定',
   },
   reconcile_snapshot: {
     key: 'daily_reconcile',
@@ -75,8 +75,8 @@ export function getReadingStateSemantic(action = '', source = '') {
     || ACTION_SEMANTICS[String(source || '').trim()]
     || {
       key: 'unknown',
-      label: '状态更新',
-      description: '状态已更新',
+      label: '状态变更',
+      description: '用户状态发生变更',
     };
 
   return {
@@ -109,7 +109,7 @@ export function inferConflictSource({ latestStateEvent, basisRecord, currentUser
     return '历史旧状态';
   }
   if (latestStateEvent?.action === 'legacy_snapshot') {
-    return '接受当前状态';
+    return '历史快照裁定';
   }
   if (!currentUserState || !expectedUserState) {
     return '未知';

@@ -89,10 +89,10 @@ describe('reading state routes integrations', () => {
     app.use('/api/reading-state', buildReadingStateRouter({ db }));
   });
 
-  it('助理可通过正式裁定接口将用户设为已读并落正式事件', async () => {
+  it('管理员可通过正式裁定接口将用户设为已读并落正式事件', async () => {
     const res = await request(app)
       .post('/api/reading-state/commands')
-      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .set('Authorization', `Bearer ${createToken('admin')}`)
       .send({
         userId: 'u1',
         action: 'mark_read',
@@ -111,6 +111,19 @@ describe('reading state routes integrations', () => {
       action: 'mark_read',
       source: 'admin_card',
     }));
+  });
+
+  it('助理不能通过正式裁定接口直接改用户状态', async () => {
+    const res = await request(app)
+      .post('/api/reading-state/commands')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({
+        userId: 'u1',
+        action: 'mark_read',
+        source: 'admin_card',
+      });
+
+    expect(res.status).toBe(403);
   });
 
   it('用户直改接口拒绝读经状态字段直写', async () => {
@@ -214,23 +227,6 @@ describe('reading state routes integrations', () => {
     expect(res.body.user.readingStateMeta.semanticLabel).toBeTruthy();
     expect(Array.isArray(res.body.timeline)).toBe(true);
     expect(res.body.timeline.length).toBeGreaterThan(0);
-  });
-
-  it('管理员可接受当前状态为最终裁定', async () => {
-    const res = await request(app)
-      .post('/api/reading-state/commands/accept-current')
-      .set('Authorization', `Bearer ${createToken('admin')}`)
-      .send({
-        userId: 'u1',
-        source: 'ledger_accept_current_state',
-      });
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(db.stateEvents.at(-1)).toEqual(expect.objectContaining({
-      action: 'legacy_snapshot',
-      source: 'ledger_accept_current_state',
-    }));
   });
 
   it('可查询关键数据文件健康检查', async () => {

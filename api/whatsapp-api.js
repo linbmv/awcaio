@@ -1,4 +1,3 @@
-/* eslint-disable no-undef */
 // WhatsApp API 路由处理
 import express from 'express';
 
@@ -9,7 +8,6 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 import { sendText } from './_lib/message-sender.js';
 import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
 import { ingestWhatsAppCheckinEvent } from '../backend/domain/checkin/event-service.js';
-import { applyReadingStateFromRecord } from '../backend/domain/checkin/reading-state-command-service.js';
 import {
   deriveUserStateFromRecordChange,
   recomputeUserStateFromRecordChange,
@@ -17,8 +15,6 @@ import {
 } from '../backend/domain/checkin/recompute-service.js';
 import {
   buildRootCauseSummary,
-  buildStateMismatchDetails,
-  formatReadingStateSummary,
   getReadingStateSemantic,
 } from '../backend/domain/checkin/reading-state-presentation-service.js';
 import {
@@ -126,23 +122,6 @@ function hasSameReadingState(currentUser = {}, nextState = {}) {
     && Number(currentUser?.unreadDays) === Number(nextState?.unreadDays);
 }
 
-function buildStateMismatchReason(currentUser = {}, expectedUserState = {}, latestStateEvent = null) {
-  const reasons = [];
-  if (Boolean(currentUser?.isRead) !== Boolean(expectedUserState?.isRead)) {
-    reasons.push(`isRead:${Boolean(currentUser?.isRead)}→${Boolean(expectedUserState?.isRead)}`);
-  }
-  if (Boolean(currentUser?.frozen) !== Boolean(expectedUserState?.frozen)) {
-    reasons.push(`frozen:${Boolean(currentUser?.frozen)}→${Boolean(expectedUserState?.frozen)}`);
-  }
-  if (Number(currentUser?.unreadDays) !== Number(expectedUserState?.unreadDays)) {
-    reasons.push(`unreadDays:${Number(currentUser?.unreadDays || 0)}→${Number(expectedUserState?.unreadDays || 0)}`);
-  }
-  if (latestStateEvent?.action) {
-    reasons.push(`latestFinalDecision:${latestStateEvent.action}`);
-  }
-  return reasons.join(', ');
-}
-
 function buildRowQuality({
   type,
   parsed = null,
@@ -160,123 +139,6 @@ function buildRowQuality({
     days: event?.days || parsed?.days || 1,
     needsAdminReview: Boolean(event?.needsAdminReview || parsed?.needsAdminReview),
   });
-}
-
-function buildStateMismatchPayload({
-  currentUserState = null,
-  expectedUserState = null,
-  latestStateEvent = null,
-  effectiveRecord = null,
-}) {
-  return buildStateMismatchDetails({
-    currentUserState,
-    expectedUserState,
-    latestStateEvent,
-    basisRecord: effectiveRecord,
-  });
-}
-
-function normalizeLedgerRowForRecompute(row = {}) {
-  const id = String(row?.id || '').trim();
-  if (!id) return null;
-
-  return {
-    id,
-    userId: row?.userId != null ? String(row.userId) : null,
-    recordId: row?.recordId != null ? String(row.recordId) : null,
-    groupId: row?.groupId != null ? String(row.groupId) : null,
-    date: row?.parsedDate || row?.date || null,
-    messageId: row?.messageId != null ? String(row.messageId) : null,
-    rawText: row?.rawText != null ? String(row.rawText) : null,
-    days: Number.isFinite(Number(row?.days)) ? Number(row.days) : 1,
-    locked: Boolean(row?.locked),
-  };
-}
-
-async function resolveLedgerRecordForRow({ db, row, recordCache, userRecordsCache }) {
-  if (row?.recordId && typeof db?.getCheckinRecordById === 'function') {
-    if (!recordCache.has(row.recordId)) {
-      recordCache.set(row.recordId, await db.getCheckinRecordById(row.recordId));
-    }
-    const cachedRecord = recordCache.get(row.recordId);
-    if (cachedRecord) return cachedRecord;
-  }
-
-  const userId = row?.userId ? String(row.userId) : '';
-  if (!userId) return null;
-
-  if (!userRecordsCache.has(userId)) {
-    userRecordsCache.set(userId, await db.getCheckinRecords({ userId }));
-  }
-  const relatedRecords = userRecordsCache.get(userId) || [];
-
-  return relatedRecords.find(record => {
-    if (!record) return false;
-    if (row?.messageId && String(record.messageId || '') === String(row.messageId)) return true;
-    if (row?.date && String(record.date || '') !== String(row.date)) return false;
-    if (row?.groupId && String(record.chatId || '') !== String(row.groupId)) return false;
-    if (row?.rawText && String(record.content || '').trim() !== String(row.rawText).trim()) return false;
-    return true;
-  }) || null;
-}
-
-async function recomputeLedgerRows({
-  db,
-  rows = [],
-  config = {},
-  referenceTime = Date.now(),
-}) {
-  const normalizedRows = rows
-    .map(normalizeLedgerRowForRecompute)
-    .filter(Boolean);
-  const recordCache = new Map();
-  const userRecordsCache = new Map();
-  const results = [];
-
-  for (const row of normalizedRows) {
-    const record = await resolveLedgerRecordForRow({ db, row, recordCache, userRecordsCache });
-    const userId = String(row.userId || record?.userId || '');
-    if (!userId) {
-      results.push({ id: row.id, success: false, reason: 'user_not_found_for_row' });
-      continue;
-    }
-
-    const currentUser = await db.getUserById?.(userId);
-    if (!currentUser) {
-      results.push({ id: row.id, userId, success: false, reason: 'user_not_found' });
-      continue;
-    }
-
-    const affectedRecord = record || {
-      userId,
-      date: row.date,
-      days: row.days,
-      messageId: row.messageId,
-      chatId: row.groupId,
-      content: row.rawText,
-      locked: row.locked,
-      timestamp: referenceTime,
-    };
-
-    const recompute = await applyReadingStateFromRecord({
-      db,
-      userId,
-      record: affectedRecord,
-      businessDate: row.date || affectedRecord.date || null,
-      source: 'audit_panel',
-      referenceTime,
-    });
-
-    results.push({
-      id: row.id,
-      userId,
-      success: Boolean(recompute?.success),
-      reason: recompute?.reason || null,
-      updates: recompute?.updates || null,
-    });
-  }
-
-  return results;
 }
 
 function publishAutoCheckinStreamEvent({
@@ -627,7 +489,7 @@ router.get('/statistics', requireAssistantAuth, async (req, res) => {
     // 处理@用户排行榜
     const mentionRankings = Object.entries(report.mentionStats)
       .map(([key, stats]) => {
-        const [groupId, username] = key.split('_');
+        const [, username] = key.split('_');
         return {
           key,
           name: username,
@@ -914,7 +776,7 @@ router.get('/message-history', async (req, res) => {
       } else {
         history = [];
       }
-    } catch (fileError) {
+    } catch {
       // 文件不存在时回退到内存
       const memoryHistory = enhancedWhatsAppService.messageHistory || [];
       history = Array.isArray(memoryHistory) ? memoryHistory : [];
@@ -1465,14 +1327,8 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 
     const config = await db.getAutoCheckinConfig();
     const ledger = [];
-    const passKey = `${businessDate || 'unknown'}::passed`;
-    const passedIds = Array.isArray(config?.passedLedgerIds?.[passKey])
-      ? config.passedLedgerIds[passKey].map(id => String(id || '').trim()).filter(Boolean)
-      : [];
-    const passedSet = new Set(passedIds);
     const pushLedger = (row) => {
       if (!row || !row.id) return;
-      if (passedSet.has(row.id)) return;
       ledger.push(row);
     };
     const trimLedger = () => {
@@ -1542,7 +1398,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
       for (const g of cachedGroups) {
         if (g.id && g.name) groupNameMap.set(g.id, g.name);
       }
-    } catch (_) { /* 获取群组名称失败时降级为空映射 */ }
+    } catch { /* 获取群组名称失败时降级为空映射 */ }
 
     const groups = [];
     const pendingQueue = [];
@@ -1669,7 +1525,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
             });
             const row = {
               id: `candidate-${gid}-${msg.id}-${line}`.slice(0, 512),
-              type: 'candidate_pending',
+              type: 'no_keyword',
               issueType: 'candidate_pending',
               status: 'pending',
               reviewState: 'exception',
@@ -1686,10 +1542,11 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
               days: parsed?.days || 1,
               parsedUserName: parsed?.userName || null,
               needsAdminReview: Boolean(parsed?.needsAdminReview),
-              summary: `疑似打卡消息待人工审核：${line}`,
-              suggestedAction: 'review',
+              summary: `疑似打卡未自动识别：${line}`,
+              suggestedAction: 'add_normalization',
               timestamp: normalizeTimestamp(msg.timestamp) ?? Date.now(),
               quality,
+              ruleSuggestion: buildRuleSuggestion({ rawText: line, normalizedText }),
             };
             pendingCount++;
             pendingQueue.push(row);
@@ -1750,44 +1607,10 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
           const hasCheckin = checkinIndex.has(`${event.user.id}_${event.date}`);
 
           if (event.needsAdminReview && hasLockedRecord) {
-            const row = {
-              ...baseRow,
-              id: `review-locked-${gid}-${event.user.id}-${event.date}-${line}`.slice(0, 512),
-              type: 'needs_review_locked',
-              issueType: 'needs_review_locked',
-              status: 'pending',
-              reviewState: 'exception',
-              userId: event.user.id,
-              userName: event.user.name,
-              recordId: lockedRecord.id,
-              locked: true,
-              summary: `${event.user.name} 打卡已入库但处于待复核锁定，未自动更新状态`,
-              suggestedAction: 'unlock_and_apply',
-              quality: buildRowQuality({ type: 'needs_review_locked', event, userId: event.user.id, locked: true }),
-            };
-            pendingCount++;
-            pendingQueue.push(row);
-            pushLedger(row);
             continue;
           }
 
           if (!hasCheckin) {
-            const row = {
-              ...baseRow,
-              id: `missing-${gid}-${event.user.id}-${event.date}-${line}`.slice(0, 512),
-              type: 'missing_checkin',
-              issueType: 'missing_checkin',
-              status: 'pending',
-              reviewState: 'exception',
-              userId: event.user.id,
-              userName: event.user.name,
-              summary: `${event.user.name} 有关键词消息但无打卡记录（${event.days || 1}天）`,
-              suggestedAction: 'auto_fix',
-              quality: buildRowQuality({ type: 'missing_checkin', event, userId: event.user.id }),
-            };
-            pendingCount++;
-            pendingQueue.push(row);
-            pushLedger(row);
             continue;
           }
 
@@ -1824,32 +1647,6 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
           }
 
           if (userStateLooksInconsistent) {
-            const row = {
-              ...baseRow,
-              id: `state-mismatch-${gid}-${event.user.id}-${event.date}-${line}`.slice(0, 512),
-              type: 'state_mismatch',
-              issueType: 'state_mismatch',
-              status: 'pending',
-              reviewState: 'exception',
-              userId: event.user.id,
-              userName: event.user.name,
-              recordId: effectiveRecord?.id || null,
-              locked: Boolean(effectiveRecord?.locked),
-              summary: `${event.user.name} 消息已识别，但用户状态未按正式记录同步`,
-              suggestedAction: 'review',
-              expectedUserState,
-              mismatchReason: buildStateMismatchReason(baseRow.currentUserState, expectedUserState, baseRow.latestFinalDecision),
-              mismatchDetails: buildStateMismatchPayload({
-                currentUserState: baseRow.currentUserState,
-                expectedUserState,
-                latestStateEvent: baseRow.latestFinalDecision,
-                effectiveRecord,
-              }),
-              quality: buildRowQuality({ type: 'state_mismatch', event, userId: event.user.id, locked: Boolean(effectiveRecord?.locked) }),
-            };
-            pendingCount++;
-            pendingQueue.push(row);
-            pushLedger(row);
             continue;
           }
 
@@ -1915,90 +1712,6 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     });
   } catch (error) {
     logger.error('overview 聚合失败:', { error: error.message });
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-router.post('/auto-checkin/overview/pass', requireAdminAuth, validateBodyCollect({
-  groupIds: [v.required, v.array],
-  ids: [v.required, v.array],
-  businessDate: [v.optional, v.string],
-  rows: [v.optional(v.array)],
-}), async (req, res) => {
-  try {
-    const { ids, businessDate, rows: rawRows } = req.body || {};
-    const normalizedIds = Array.isArray(ids)
-      ? ids.map(id => String(id || '').trim()).filter(Boolean)
-      : [];
-
-    if (!normalizedIds.length) {
-      return res.status(400).json({ success: false, error: 'ids 不能为空' });
-    }
-
-    const passDate = /^\d{4}-\d{2}-\d{2}$/.test(String(businessDate || '').trim())
-      ? String(businessDate).trim()
-      : resolveOperationalDayWindow(Date.now(), await db.getConfig?.()).businessDate;
-    const configData = await db.getConfig?.();
-    const normalizedRows = Array.isArray(rawRows)
-      ? rawRows
-        .map(normalizeLedgerRowForRecompute)
-        .filter(Boolean)
-        .filter(row => normalizedIds.includes(row.id))
-      : [];
-
-    let repairResults = [];
-    if (normalizedRows.length > 0) {
-      repairResults = await recomputeLedgerRows({
-        db,
-        rows: normalizedRows,
-        config: configData || {},
-        referenceTime: normalizeTimestamp(`${passDate}T12:00:00+08:00`) ?? Date.now(),
-      });
-
-      const repairFailures = repairResults.filter(result => !result?.success);
-      if (repairFailures.length > 0) {
-        return res.status(409).json({
-          success: false,
-          error: 'pass_recompute_failed',
-          message: '通过前回算用户状态失败，未隐藏台账项',
-          repairFailures,
-        });
-      }
-    }
-
-    const existing = await db.getAutoCheckinConfig();
-    const current = existing?.passedLedgerIds && typeof existing.passedLedgerIds === 'object'
-      ? existing.passedLedgerIds
-      : {};
-    const passKey = `${passDate || 'unknown'}::passed`;
-    const merged = [...new Set([...(Array.isArray(current[passKey]) ? current[passKey] : []), ...normalizedIds])];
-
-    await db.saveAutoCheckinConfig({
-      ...(existing || {}),
-      passedLedgerIds: {
-        ...current,
-        [passKey]: merged,
-      },
-    });
-
-    publishAutoCheckinStreamEvent({
-      type: 'ledger_passed',
-      reason: 'overview_pass',
-      groupIds: req.body?.groupIds || [],
-      businessDate: passDate,
-      source: 'auto-checkin/overview/pass',
-    });
-
-    res.json({
-      success: true,
-      passed: normalizedIds.length,
-      businessDate: passDate,
-      ids: normalizedIds,
-      repairedUsers: repairResults.filter(result => result?.success).length,
-      repairResults,
-    });
-  } catch (error) {
-    logger.error('批量通过台账失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });
   }
 });

@@ -20,7 +20,7 @@ export const useReportOpsStore = defineStore('reportOps', () => {
   // 按群组分桶的总览数据 { [groupId]: { groupName, latestMessageAt, messageCount, recordCount, autoRecordCount, pendingCount, lastRefreshAt } }
   const overviewByGroupId = ref({})
 
-  // 按群组分桶的详情数据 { [groupId]: { messages, records, autoRecords, auditResult, lastLoadedAt } }
+  // 按群组分桶的详情数据 { [groupId]: { messages, records, autoRecords, lastLoadedAt } }
   const detailByGroupId = ref({})
 
   // 全群待处理队列

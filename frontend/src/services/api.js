@@ -161,14 +161,6 @@ export const apiService = {
     return await api.post('/reading-state/commands/batch', { commands })
   },
 
-  async acceptCurrentReadingState(userId, businessDate = null, source = 'admin_accept_current_state') {
-    return await api.post('/reading-state/commands/accept-current', {
-      userId,
-      ...(businessDate ? { businessDate } : {}),
-      source,
-    })
-  },
-
   async getReadingStateTimeline(userId) {
     return await api.get(`/reading-state/timeline/${userId}`)
   },
@@ -224,15 +216,6 @@ export const apiService = {
     return await api.post('/whatsapp/auto-checkin/refresh-group', {
       groupId,
       ...(limit ? { limit } : {})
-    });
-  },
-
-  // 审核打卡记录（强制 groupId，可选自动修复）
-  async auditCheckins({ groupId, autoFix = false, days = 7 } = {}) {
-    return await api.post('/audit-checkins', {
-      groupId,
-      days,
-      ...(autoFix ? { autoFix: true } : {})
     });
   },
 

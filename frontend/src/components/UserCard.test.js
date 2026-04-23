@@ -20,7 +20,7 @@ function createUser(overrides = {}) {
 }
 
 describe('UserCard', () => {
-  test('渲染用户名、未读角标与状态语义徽标', () => {
+  test('仅展示用户名与未读角标，不显示状态语义徽标', () => {
     const wrapper = mount(UserCard, {
       props: {
         user: createUser(),
@@ -29,10 +29,10 @@ describe('UserCard', () => {
 
     expect(wrapper.text()).toContain('完整用户')
     expect(wrapper.find('.unread-badge').exists()).toBe(true)
-    expect(wrapper.find('.state-semantic-badge').text()).toContain('人工裁定')
+    expect(wrapper.find('.state-semantic-badge').exists()).toBe(false)
   })
 
-  test('冻结用户仍显示状态语义但不显示未读角标', () => {
+  test('冻结用户不显示未读角标，卡片保持干净', () => {
     const wrapper = mount(UserCard, {
       props: {
         user: createUser({
@@ -50,6 +50,6 @@ describe('UserCard', () => {
 
     expect(wrapper.classes()).toContain('frozen')
     expect(wrapper.find('.unread-badge').exists()).toBe(false)
-    expect(wrapper.find('.state-semantic-badge').text()).toContain('人工冻结')
+    expect(wrapper.find('.state-semantic-badge').exists()).toBe(false)
   })
 })

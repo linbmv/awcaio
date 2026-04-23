@@ -568,22 +568,6 @@ describe('checkin routes integrations', () => {
     ]));
   });
 
-  it('audit autoFix 通过手动摄取入口补录缺失记录', async () => {
-    db.checkins.length = 0;
-
-    const res = await request(app)
-      .post('/api/audit-checkins')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ autoFix: true, days: 7, groupId: 'group@g.us' });
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.groupId).toBe('group@g.us');
-    expect(res.body.fixed).toBe(1);
-    expect(db.checkins.some(record => record.source === 'audit-fix')).toBe(true);
-  });
-
-
   it('refresh-group 在未完成连接时返回明确错误信息', async () => {
     const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
       success: false,
@@ -891,7 +875,7 @@ describe('checkin routes integrations', () => {
     ]));
   });
 
-  it('overview 在异常模式下返回 pendingQueue 与 needs_review_locked/state_mismatch', async () => {
+  it('overview 在异常模式下仅返回管理员可直接处理的待办项', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.users.push({
         id: 'u2',
@@ -987,13 +971,13 @@ describe('checkin routes integrations', () => {
       expect(Array.isArray(res.body.pendingQueue)).toBe(true);
       expect(res.body.pendingQueue.some(item => item.type === 'no_keyword')).toBe(true);
       expect(res.body.pendingQueue.some(item => item.type === 'unlinked_sender')).toBe(true);
-      expect(res.body.pendingQueue.some(item => item.type === 'needs_review_locked')).toBe(true);
-      expect(res.body.ledger.every(item => item.reviewState === 'exception')).toBe(true);
-      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+      expect(res.body.pendingQueue.every(item => ['no_keyword', 'unlinked_sender'].includes(item.type))).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'needs_review_locked')).toBe(false);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(false);
     });
   });
 
-  it('overview 在异常模式下返回 state_mismatch 条目', async () => {
+  it('overview 不再把状态异常暴露为管理员审查项', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
       db.autoCheckinConfig.adminReviewMinDays = 99;
@@ -1037,11 +1021,11 @@ describe('checkin routes integrations', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(false);
     });
   });
 
-  it('前端卡片人工裁定后的最终状态不会再次被 overview 判成 state_mismatch', async () => {
+  it('前端卡片人工裁定后的最终状态仍不会出现在待处理队列', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
       db.autoCheckinConfig.adminReviewMinDays = 99;
@@ -1104,7 +1088,7 @@ describe('checkin routes integrations', () => {
     });
   });
 
-  it('overview 在异常模式下识别冻结用户的一日状态异常', async () => {
+  it('overview 不再把冻结用户状态差异暴露为审查项', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];
       db.autoCheckinConfig.adminReviewMinDays = 99;
@@ -1148,7 +1132,7 @@ describe('checkin routes integrations', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(true);
+      expect(res.body.pendingQueue.some(item => item.type === 'state_mismatch')).toBe(false);
     });
   });
 
@@ -1197,125 +1181,6 @@ describe('checkin routes integrations', () => {
       expect(Array.isArray(res.body.ledger)).toBe(true);
       expect(res.body.ledger.some(item => item.type === 'auto_success')).toBe(true);
     });
-  });
-
-  it('overview/pass 可按业务日记录 passedLedgerIds', async () => {
-    const res = await request(app)
-      .post('/api/whatsapp/auto-checkin/overview/pass')
-      .set(createAdminAuthHeaders())
-      .send({
-        groupIds: ['group@g.us'],
-        businessDate: '2026-03-30',
-        ids: ['success-group@g.us-u2-2026-03-30-读经完成'],
-      });
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.businessDate).toBe('2026-03-30');
-    expect(db.autoCheckinConfig.passedLedgerIds['2026-03-30::passed']).toContain('success-group@g.us-u2-2026-03-30-读经完成');
-  });
-
-  it('overview 会过滤已 pass 的 ledger 条目', async () => {
-    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
-      db.autoCheckinConfig.passedLedgerIds['2026-03-30::passed'] = ['success-group@g.us-u2-2026-03-30-读经完成'];
-      db.users.push({
-        id: 'u2',
-        name: '文文',
-        isRead: true,
-        unreadDays: 0,
-        frozen: false,
-        whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-      });
-      db.getWhatsAppMessages = jest.fn(async () => [
-        {
-          id: 'msg-success',
-          chatId: 'group@g.us',
-          from: { id: '8613900000000@s.whatsapp.net', name: '文文' },
-          message: '读经完成',
-          timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-        },
-      ]);
-      db.checkins.push({
-        id: 'rec-success',
-        userId: 'u2',
-        userName: '文文',
-        whatsappId: '8613900000000@s.whatsapp.net',
-        chatId: 'group@g.us',
-        date: '2026-03-30',
-        messageId: 'msg-success',
-        content: '读经完成',
-        days: 1,
-        timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-        autoDetected: true,
-        source: 'whatsapp-auto',
-        locked: false,
-      });
-
-      const res = await request(app)
-        .get('/api/whatsapp/auto-checkin/overview')
-        .query({ groupIds: 'group@g.us', mode: 'all', businessDate: '2026-03-30' })
-        .set(createAdminAuthHeaders());
-
-      expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.ledger.some(item => item.id === 'success-group@g.us-u2-2026-03-30-读经完成')).toBe(false);
-    });
-  });
-
-  it('overview/pass 会按记录回算冻结用户并解冻', async () => {
-    db.users.push({
-      id: 'u2',
-      name: '冻结成员',
-      isRead: false,
-      unreadDays: 7,
-      frozen: true,
-      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-    });
-    db.checkins.push({
-      id: 'rec-frozen-pass',
-      userId: 'u2',
-      userName: '冻结成员',
-      whatsappId: '8613900000000@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-30',
-      messageId: 'msg-frozen-pass',
-      content: '读经完成',
-      days: 1,
-      timestamp: Date.parse('2026-03-30T04:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
-    });
-
-    const res = await request(app)
-      .post('/api/whatsapp/auto-checkin/overview/pass')
-      .set(createAdminAuthHeaders())
-      .send({
-        groupIds: ['group@g.us'],
-        businessDate: '2026-03-30',
-        ids: ['state-mismatch-group@g.us-u2-2026-03-30-读经完成'],
-        rows: [{
-          id: 'state-mismatch-group@g.us-u2-2026-03-30-读经完成',
-          groupId: 'group@g.us',
-          userId: 'u2',
-          recordId: 'rec-frozen-pass',
-          parsedDate: '2026-03-30',
-          date: '2026-03-30',
-          messageId: 'msg-frozen-pass',
-          rawText: '读经完成',
-          days: 1,
-          locked: false,
-        }],
-      });
-
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.repairedUsers).toBe(1);
-    expect(db.users.find(user => user.id === 'u2')).toEqual(expect.objectContaining({
-      isRead: true,
-      unreadDays: 0,
-      frozen: false,
-    }));
   });
 
   it('groups/:groupId/sync-members 在线时返回实时同步结果', async () => {

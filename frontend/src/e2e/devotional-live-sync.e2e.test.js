@@ -92,7 +92,8 @@ describe('devotional live sync e2e', () => {
     await flushPromises()
 
     expect(wrapper.find('.user-card').classes()).toContain('read')
-    expect(wrapper.text()).toContain('记录回算')
+    expect(wrapper.find('.unread-badge').exists()).toBe(false)
+    expect(wrapper.text()).toContain('已读 1')
   })
 
   test('冻结用户恢复打卡后会实时解冻并转为已读', async () => {
@@ -119,7 +120,7 @@ describe('devotional live sync e2e', () => {
     expect(wrapper.find('.user-card').classes()).not.toContain('frozen')
   })
 
-  test('后台审核通过后卡片与统计会一起实时更新', async () => {
+  test('管理员在卡片区域终裁后卡片与统计会一起实时更新', async () => {
     let listener = null
     subscribeMock.mockImplementation(fn => {
       listener = fn
@@ -140,7 +141,7 @@ describe('devotional live sync e2e', () => {
     await flushPromises()
 
     expect(wrapper.find('.user-card').classes()).toContain('read')
-    expect(wrapper.text()).toContain('人工审核入账')
+    expect(wrapper.find('.unread-badge').exists()).toBe(false)
     expect(wrapper.text()).toContain('已读 1')
   })
 })

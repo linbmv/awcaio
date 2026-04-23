@@ -107,8 +107,7 @@ export function useReportOperations() {
         records,
         autoRecords,
         statisticsPreview: previewResult.statisticsPreview,
-        statisticsPreviewError: previewResult.statisticsPreviewError,
-        auditResult: null
+        statisticsPreviewError: previewResult.statisticsPreviewError
       }
       const accepted = store.setGroupDetail(groupId, detail, version)
       if (!accepted) {
@@ -222,16 +221,6 @@ export function useReportOperations() {
     } finally {
       store.setLoading(groupId, 'statistics', false)
     }
-  }
-
-  // 审核打卡（带 groupId 维度）
-  async function auditGroup(groupId, { autoFix = false } = {}) {
-    const response = await apiService.auditCheckins({ groupId, autoFix, days: 7 })
-    const data = response?.data || {}
-    if (data?.success === false || !data?.stats) {
-      throw new Error(data?.message || data?.error || (autoFix ? '修复失败' : '审核请求失败'))
-    }
-    return data
   }
 
   // 切换记录锁定
@@ -385,7 +374,6 @@ export function useReportOperations() {
     loadOverview,
     refreshGroup,
     rerunStatistics,
-    auditGroup,
     toggleRecordLock,
     loadKeywords,
     saveKeywords,

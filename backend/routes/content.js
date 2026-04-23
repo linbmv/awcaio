@@ -1,4 +1,4 @@
-import { Router } from 'express';
+﻿import { Router } from 'express';
 import path from 'path';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 
@@ -151,7 +151,8 @@ function normalizeImportedCalendarItems(input, options = {}) {
         const year = Number(yearText);
         const month = Number(monthText);
         const day = Number(dayText);
-        const weekday = String(rawItem.weekday || '').trim() || ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][new Date(year, month - 1, day).getDay()];
+        const weekday = String(rawItem.weekday || '').trim()
+            || ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][new Date(year, month - 1, day).getDay()];
 
         const normalized = {
             id: date,
@@ -205,114 +206,6 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         }
     });
 
-    router.post('/audit-checkins', requireAdminAuth, async (req, res) => {
-        try {
-            const { days = 7, autoFix = false, groupId } = req.body;
-
-            // 强制要求 groupId，防止跨群审核
-            if (!groupId) {
-                return res.status(400).json({ success: false, error: '缺少 groupId 参数' });
-            }
-
-            const { extractCheckinEvents } = await import('../../backend/checkin-detector.js');
-            const whatsappMessages = await db.getWhatsAppMessages({ chatId: groupId });
-            const users = await db.getUsers();
-            const userMap = buildUserLookupMap(users);
-            const config = await db.getAutoCheckinConfig();
-
-            const endDate = new Date();
-            const startDate = new Date();
-            startDate.setDate(startDate.getDate() - days);
-            const allCheckins = await db.getCheckinRecords({
-                fromDate: startDate.toISOString().split('T')[0],
-                toDate: endDate.toISOString().split('T')[0]
-            });
-
-            const checkinIndex = new Map();
-            allCheckins.forEach(c => checkinIndex.set(`${c.userId}_${c.date}`, c));
-
-            const issues = [];
-            const stats = { totalMessages: 0, messagesWithKeyword: 0, userNotFound: 0, missingCheckin: 0, hasCheckin: 0 };
-
-            for (const msg of whatsappMessages) {
-                stats.totalMessages++;
-                const messageObj = {
-                    id: msg.id, chatId: msg.chatId,
-                    from: { id: msg.from?.id, name: msg.from?.name },
-                    message: msg.message, timestamp: msg.timestamp
-                };
-                const events = await extractCheckinEvents(messageObj, config, db, userMap);
-                if (events.length > 0) stats.messagesWithKeyword++;
-
-                for (const event of events) {
-                    if (!event.user) {
-                        issues.push({ type: 'user_not_found', message: '发送者未关联到任何用户', details: {
-                            sender: event.senderName || event.senderJid, senderId: event.senderJid,
-                            extractedUserName: event.parsedUserName, date: event.date,
-                            content: event.line, timestamp: event.timestamp
-                        }});
-                        stats.userNotFound++;
-                        continue;
-                    }
-                    const hasCheckin = checkinIndex.has(`${event.user.id}_${event.date}`);
-                    if (!hasCheckin) {
-                        issues.push({ type: 'missing_checkin', message: '用户发送了"读经完成"但没有打卡记录', details: {
-                            userName: event.user.name, userId: event.user.id,
-                            sender: event.senderName || event.senderJid, senderId: event.senderJid,
-                            chatId: event.chatId, messageId: event.messageId,
-                            date: event.date, days: event.days || 1, content: event.line, timestamp: event.timestamp
-                        }});
-                        stats.missingCheckin++;
-                    } else {
-                        stats.hasCheckin++;
-                    }
-                }
-            }
-
-            let fixedCount = 0;
-            if (autoFix) {
-                const configData = await db.getConfig();
-                for (const issue of issues.filter(i => i.type === 'missing_checkin')) {
-                    try {
-                        const user = await db.getUserById(issue.details.userId);
-                        if (!user) {
-                            continue;
-                        }
-
-                        const ingestResult = await ingestManualCheckinEvent({
-                            db,
-                            user,
-                            event: {
-                                days: issue.details.days || 1,
-                                date: issue.details.date,
-                                source: 'audit-fix',
-                                timestamp: issue.details.timestamp,
-                                chatId: issue.details.chatId,
-                                senderJid: issue.details.senderId,
-                                messageId: issue.details.messageId,
-                                line: issue.details.content,
-                            },
-                            config: configData,
-                        });
-
-                        if (ingestResult?.success && ingestResult.saved) {
-                            fixedCount++;
-                        }
-                    } catch (error) {
-                        console.error('创建打卡记录失败:', error);
-                    }
-                }
-            }
-
-            res.json({ success: true, groupId, stats, issues, fixed: autoFix ? fixedCount : undefined, period: {
-                start: startDate.toISOString().split('T')[0],
-                end: endDate.toISOString().split('T')[0], days
-            }});
-        } catch (error) {
-            res.status(500).json({ error: '审核失败', message: error.message });
-        }
-    });
-
     router.get('/daily-plan', requireAssistantAuth, async (req, res) => {
         try {
             const { date: queryDate, type, bookKey: rawBookKey } = req.query;
@@ -332,7 +225,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 ]);
                 result = { readingPlan, saintCalendar };
             }
-            if (!result) return res.status(404).json({ error: '未找到指定日期的内容' });
+            if (!result) return res.status(404).json({ error: '未找到指定日期内容' });
             res.status(200).json(result);
         } catch {
             res.status(500).json({ error: '服务器错误' });
@@ -366,13 +259,13 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
             const bookKey = normalizeBookKey(rawBookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 无效' });
+                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
             }
 
             const source = data ?? text;
             const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
             if (!normalizedItems.length) {
-                return res.status(400).json({ error: '未解析出有效的日历内容' });
+                return res.status(400).json({ error: '未解析出有效日历内容' });
             }
 
             const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
@@ -391,7 +284,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 ...result,
             });
         } catch (error) {
-            return res.status(500).json({ error: '导入失败', message: error.message });
+            return res.status(500).json({ error: '瀵煎叆澶辫触', message: error.message });
         }
     });
 
@@ -399,7 +292,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 无效' });
+                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
             }
             const book = await db.getDevotionalBook(bookKey);
             if (!book) {
@@ -416,12 +309,12 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const { bookKey: rawBookKey, ...bookInfo } = req.body || {};
             const bookKey = normalizeBookKey(rawBookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 无效' });
+                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
             }
             const saved = await db.saveDevotionalBook(bookKey, bookInfo);
             return res.status(200).json(saved);
         } catch (error) {
-            return res.status(500).json({ error: '保存失败', message: error.message });
+            return res.status(500).json({ error: '淇濆瓨澶辫触', message: error.message });
         }
     });
 
@@ -430,14 +323,14 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const bookKey = normalizeBookKey(req.params.bookKey);
             const date = String(req.query.date || '').trim();
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 无效' });
+                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
             }
             if (!date) {
                 return res.status(400).json({ error: '缺少 date 参数' });
             }
             const result = await db.getDevotionalCalendarByBook(date, bookKey);
             if (!result) {
-                return res.status(404).json({ error: '未找到指定日期的内容' });
+                return res.status(404).json({ error: '未找到指定日期内容' });
             }
             return res.status(200).json(result);
         } catch (error) {
@@ -449,7 +342,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 无效' });
+                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
             }
 
             const {
@@ -468,7 +361,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const source = data ?? text;
             const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
             if (!normalizedItems.length) {
-                return res.status(400).json({ error: '未解析出有效的日历内容' });
+                return res.status(400).json({ error: '未解析出有效日历内容' });
             }
 
             const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
@@ -487,7 +380,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 ...result,
             });
         } catch (error) {
-            return res.status(500).json({ error: '导入失败', message: error.message });
+            return res.status(500).json({ error: '瀵煎叆澶辫触', message: error.message });
         }
     });
 
@@ -554,7 +447,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (type === 'devotional-book') {
                 const bookKey = normalizeBookKey(rawBookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 无效' });
+                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
                 }
                 const result = await db.saveDevotionalBook(bookKey, {
                     name,
@@ -569,12 +462,12 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (type === 'devotional-calendar' || type === 'devotional-book-import') {
                 const bookKey = normalizeBookKey(rawBookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 无效' });
+                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
                 }
                 const source = data ?? text;
                 const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
                 if (!normalizedItems.length) {
-                    return res.status(400).json({ error: '未解析出有效的日历内容' });
+                    return res.status(400).json({ error: '未解析出有效日历内容' });
                 }
                 const result = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
                     overwrite: overwrite === true,
@@ -659,7 +552,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (req.query.type === 'devotional-book' && req.query.bookKey) {
                 const bookKey = normalizeBookKey(req.query.bookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 无效' });
+                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
                 }
                 const book = await db.getDevotionalBook(bookKey);
                 if (!book) {
@@ -675,3 +568,4 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
     return router;
 }
+

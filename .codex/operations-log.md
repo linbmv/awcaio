@@ -20,3 +20,6 @@
 - 2026-04-23 Codex: Split the report ledger panel into focused subcomponents (`ReportLedgerOverviewBar`, `ReportLedgerTable`, `ReportLedgerLinkModal`, `ReportLedgerRowDetail`, batch toolbar) to reduce module complexity without touching daily reading plan / saint calendar / message sending.
 - 2026-04-23 Codex: Added e2e-style devotional sync coverage for realtime green-card update, frozen-user unfreeze recovery, and audit-pass sync; also extended backend overview coverage to verify admin-card final decisions no longer reappear as `state_mismatch`.
 - 2026-04-23 Codex: During full `test:ci` validation, found a detector regression against historical tests: “全部已读” now follows high-risk pending-review policy. Fixed the supporting unread-days fallback logic and updated the detector regression test to assert the current locked-review behavior; full CI then passed.
+- 2026-04-23 Codex: 按用户新要求简化读经打卡运营流：去掉用户卡片语义徽标/“状态更新”兜底文案，删除后台审查与台账修正入口，仅保留卡片终裁、未识别/未关联队列、关键词/归一规则修正。
+- 2026-04-23 Codex: 为避免越权触碰禁改模块，未扩散到每日读经计划 / 圣徒日历 / 消息发送功能；仅对 `backend/routes/content.js` 做最小语法修复（原文件已有损坏 regex/string，阻塞测试导入）。
+- 2026-04-23 Codex: 已将简化后的卡片终裁流与待处理队列改造跑通全量 `npm run test:ci`；同时把实时 e2e 断言从旧的语义徽标文案更新为“卡片干净 + 统计同步”的新行为。

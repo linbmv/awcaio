@@ -121,37 +121,6 @@ export async function executeReadingStateCommand({
   };
 }
 
-export async function acceptCurrentUserStateAsFinal({
-  db,
-  userId,
-  source = 'admin_card_accept_snapshot',
-  businessDate = null,
-  referenceTime = Date.now(),
-  operator = {},
-}) {
-  const user = await db.getUserById?.(userId);
-  if (!user) {
-    return { success: false, reason: 'user_not_found' };
-  }
-
-  return executeReadingStateCommand({
-    db,
-    userId,
-    action: READING_STATE_ACTIONS.LEGACY_SNAPSHOT,
-    payload: {
-      state: {
-        isRead: Boolean(user.isRead),
-        unreadDays: Number(user.unreadDays || 0),
-        frozen: Boolean(user.frozen),
-      },
-    },
-    source,
-    businessDate,
-    referenceTime,
-    operator,
-  });
-}
-
 export async function applyReadingStateFromRecord({
   db,
   userId,
@@ -203,7 +172,6 @@ export async function applyReadingStateFromRecord({
 }
 
 export default {
-  acceptCurrentUserStateAsFinal,
   executeReadingStateCommand,
   applyReadingStateFromRecord,
   READING_STATE_ACTIONS,

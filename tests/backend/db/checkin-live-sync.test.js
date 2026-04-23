@@ -46,21 +46,25 @@ describe('checkin live sync service', () => {
     });
 
     publishCheckinLiveSync({
-      type: 'ledger_passed',
-      reason: 'overview_pass',
+      type: 'reading_state_command_applied',
+      reason: 'mark_read',
       groupIds: ['group@g.us'],
+      userId: 'u1',
+      userName: '文文',
       businessDate: '2026-04-23',
-      source: 'auto-checkin/overview/pass',
+      source: 'admin_card',
     });
 
     expect(events).toHaveLength(1);
     expect(events[0]).toEqual(expect.objectContaining({
-      type: 'ledger_passed',
-      reason: 'overview_pass',
+      type: 'reading_state_command_applied',
+      reason: 'mark_read',
       groupId: 'group@g.us',
       groupIds: ['group@g.us'],
+      userId: 'u1',
+      userName: '文文',
       businessDate: '2026-04-23',
-      source: 'auto-checkin/overview/pass',
+      source: 'admin_card',
     }));
 
     unsubscribe();

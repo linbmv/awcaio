@@ -395,7 +395,11 @@ async function assignUserGroup(user, event) {
 
 // 用户状态变更处理
 async function handleUserStateChange(user) {
-  if (!isAuthenticated.value || user.frozen) return
+  if (!isAuthenticated.value) return
+  if (!canManageUsers.value) {
+    showError('只有管理员可以在用户卡片上裁定状态')
+    return
+  }
 
   if (user.isRead) {
     // 已读状态：设置未读天数
