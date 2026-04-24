@@ -1,12 +1,48 @@
 import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { validateBodyCollect, validators as v } from '../middleware/validation.js';
+import { ValidationError } from '../observability/errors/error-types.js';
 import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
 import {
   buildReadingStateTimeline,
   decorateUserReadingStateMeta,
 } from '../domain/checkin/reading-state-presentation-service.js';
 import { inspectCriticalDevotionalFiles } from '../domain/checkin/data-health-service.js';
+
+function validateReadingStateUserId(value, name) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return;
+  }
+  throw new ValidationError('\u7528\u6237\u7f16\u53f7\u65e0\u6548\uff0c\u8bf7\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5', name);
+}
+
+function normalizeReadingStateUserId(value) {
+  return String(value ?? '').trim();
+}
+
+function validateReadingStateCommandRequest(req, res, next) {
+  try {
+    const body = req.body || {};
+    v.required(body.userId, 'userId');
+    validateReadingStateUserId(body.userId, 'userId');
+    v.required(body.action, 'action');
+    v.string(body.action, 'action');
+    v.optional(v.string)(body.businessDate, 'businessDate');
+    return next();
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({
+        success: false,
+        error: error.message,
+        details: [error.message],
+      });
+    }
+    return next(error);
+  }
+}
 
 function resolveOperator(req) {
   return {
@@ -58,16 +94,12 @@ export function buildReadingStateRouter({ db }) {
     }
   });
 
-  router.post('/commands', requireAdminAuth, validateBodyCollect({
-    userId: [v.required, v.string],
-    action: [v.required, v.string],
-    businessDate: [v.optional(v.string)],
-  }), async (req, res) => {
+  router.post('/commands', requireAdminAuth, validateReadingStateCommandRequest, async (req, res) => {
     try {
       const { userId, action, payload = {}, businessDate } = req.body || {};
       const result = await executeReadingStateCommand({
         db,
-        userId,
+        userId: normalizeReadingStateUserId(userId),
         action,
         payload,
         source: String(req.body?.source || 'admin_card').trim() || 'admin_card',
@@ -95,7 +127,7 @@ export function buildReadingStateRouter({ db }) {
       for (const command of commands) {
         const result = await executeReadingStateCommand({
           db,
-          userId: command?.userId,
+          userId: normalizeReadingStateUserId(command?.userId),
           action: command?.action,
           payload: command?.payload || {},
           source: String(command?.source || 'batch_command').trim() || 'batch_command',
@@ -126,3 +158,5 @@ export function buildReadingStateRouter({ db }) {
 export default {
   buildReadingStateRouter,
 };
+
+

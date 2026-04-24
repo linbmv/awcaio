@@ -46,11 +46,12 @@ export async function executeReadingStateCommand({
   referenceTime = Date.now(),
   operator = {},
 }) {
-  if (!db || !userId || !action) {
+  const normalizedUserId = String(userId ?? '').trim();
+  if (!db || !normalizedUserId || !action) {
     return { success: false, reason: 'invalid_input' };
   }
 
-  const user = await db.getUserById?.(userId);
+  const user = await db.getUserById?.(normalizedUserId);
   if (!user) {
     return { success: false, reason: 'user_not_found' };
   }
@@ -63,7 +64,7 @@ export async function executeReadingStateCommand({
   };
   const state = buildReadingStateSnapshot({ action, payload, config });
   const event = await db.appendReadingStateEvent({
-    userId,
+    userId: normalizedUserId,
     action,
     state,
     payload,
@@ -76,11 +77,11 @@ export async function executeReadingStateCommand({
   }, config);
 
   const updatedUser = typeof db.applyDerivedReadingState === 'function'
-    ? await db.applyDerivedReadingState(userId, state)
-    : await db.updateUser(userId, state);
+    ? await db.applyDerivedReadingState(normalizedUserId, state)
+    : await db.updateUser(normalizedUserId, state);
 
   await appendAuditEntry(db, {
-    userId,
+    userId: normalizedUserId,
     action,
     source,
     businessDate: event.businessDate,
@@ -94,7 +95,7 @@ export async function executeReadingStateCommand({
 
   await syncReadingStateStatusFile({
     db,
-    userId,
+    userId: normalizedUserId,
     businessDate: event.businessDate,
     state,
     source,
@@ -105,7 +106,7 @@ export async function executeReadingStateCommand({
     type: 'reading_state_command_applied',
     scope: 'devotional_checkin',
     reason: action,
-    userId,
+    userId: normalizedUserId,
     userName: user.name || null,
     businessDate: event.businessDate,
     source,
@@ -130,24 +131,25 @@ export async function applyReadingStateFromRecord({
   referenceTime = Date.now(),
   operator = {},
 }) {
-  if (!db || !userId || !record) {
+  const normalizedUserId = String(userId ?? '').trim();
+  if (!db || !normalizedUserId || !record) {
     return { success: false, reason: 'invalid_input' };
   }
 
-  const user = await db.getUserById?.(userId);
+  const user = await db.getUserById?.(normalizedUserId);
   if (!user) {
     return { success: false, reason: 'user_not_found' };
   }
 
   const config = await db.getConfig?.() || {};
-  const records = await db.getCheckinRecords({ userId });
+  const records = await db.getCheckinRecords({ userId: normalizedUserId });
   const stateEvents = typeof db.listReadingStateEvents === 'function'
-    ? await db.listReadingStateEvents({ userId, final: true })
+    ? await db.listReadingStateEvents({ userId: normalizedUserId, final: true })
     : [];
 
   const derived = deriveUserStateFromRecordChange({
     currentUser: user,
-    userId,
+    userId: normalizedUserId,
     beforeRecords: records,
     afterRecords: records,
     affectedRecords: [record],
@@ -158,7 +160,7 @@ export async function applyReadingStateFromRecord({
 
   return executeReadingStateCommand({
     db,
-    userId,
+    userId: normalizedUserId,
     action: READING_STATE_ACTIONS.APPLY_RECORD_STATE,
     payload: {
       state: derived.updates,

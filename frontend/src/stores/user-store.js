@@ -8,6 +8,14 @@ function normalizeMonitoredGroups(config = {}) {
   return groups.map(groupId => String(groupId || '').trim()).filter(Boolean).slice(0, 3)
 }
 
+function normalizeUserId(userId) {
+  const normalized = String(userId ?? '').trim()
+  if (!normalized) {
+    throw new Error('\u7528\u6237\u7f16\u53f7\u65e0\u6548\uff0c\u8bf7\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5')
+  }
+  return normalized
+}
+
 export const useUserStore = defineStore('user', () => {
   const users = ref([])
   const groupTabs = ref([])
@@ -102,7 +110,7 @@ export const useUserStore = defineStore('user', () => {
       return null
     }
     if (newNames.length < names.length) {
-      alert(`已过滤 ${names.length - newNames.length} 个重复用户名，仅添加新用户`)
+      alert(`已过�?${names.length - newNames.length} 个重复用户名，仅添加新用户`)
     }
     const response = await apiService.addUsers(newNames)
     await fetchUsers()
@@ -116,13 +124,21 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function executeReadingStateCommand(command = {}) {
-    const response = await apiService.executeReadingStateCommand(command)
+    const response = await apiService.executeReadingStateCommand({
+      ...command,
+      userId: normalizeUserId(command?.userId)
+    })
     await fetchUsers()
     return response.data
   }
 
   async function executeReadingStateBatch(commands = []) {
-    const response = await apiService.executeReadingStateBatch(commands)
+    const response = await apiService.executeReadingStateBatch(
+      commands.map(command => ({
+        ...command,
+        userId: normalizeUserId(command?.userId)
+      }))
+    )
     await fetchUsers()
     return response.data
   }
@@ -140,18 +156,16 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function markUserAsReadToday(userId) {
-    if (!userId) throw new Error('缺少用户ID')
     return executeReadingStateCommand({
-      userId,
+      userId: normalizeUserId(userId),
       action: 'mark_read',
       source: 'admin_card'
     })
   }
 
   async function setUserUnreadDays(userId, unreadDays) {
-    if (!userId) throw new Error('缺少用户ID')
     return executeReadingStateCommand({
-      userId,
+      userId: normalizeUserId(userId),
       action: 'set_unread_days',
       payload: { unreadDays },
       source: 'admin_card'
@@ -159,18 +173,16 @@ export const useUserStore = defineStore('user', () => {
   }
 
   async function freezeUser(userId) {
-    if (!userId) throw new Error('缺少用户ID')
     return executeReadingStateCommand({
-      userId,
+      userId: normalizeUserId(userId),
       action: 'freeze_user',
       source: 'admin_card'
     })
   }
 
   async function unfreezeUser(userId) {
-    if (!userId) throw new Error('缺少用户ID')
     return executeReadingStateCommand({
-      userId,
+      userId: normalizeUserId(userId),
       action: 'unfreeze_user',
       source: 'admin_card'
     })
@@ -199,3 +211,6 @@ export const useUserStore = defineStore('user', () => {
     unfreezeUser
   }
 })
+
+
+

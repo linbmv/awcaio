@@ -113,6 +113,32 @@ describe('reading state routes integrations', () => {
     }));
   });
 
+  it('正式状态命令接口兼容 number 类型 userId，并统一按字符串处理', async () => {
+    db.users.unshift({ id: 1777000977985, name: '数字ID用户', isRead: false, unreadDays: 1, frozen: false });
+
+    const res = await request(app)
+      .post('/api/reading-state/commands')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({
+        userId: 1777000977985,
+        action: 'mark_read',
+        source: 'admin_card',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(db.users[0]).toEqual(expect.objectContaining({
+      id: 1777000977985,
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+    }));
+    expect(db.stateEvents[0]).toEqual(expect.objectContaining({
+      userId: '1777000977985',
+      action: 'mark_read',
+    }));
+  });
+
   it('助理不能通过正式裁定接口直接改用户状态', async () => {
     const res = await request(app)
       .post('/api/reading-state/commands')
@@ -124,6 +150,21 @@ describe('reading state routes integrations', () => {
       });
 
     expect(res.status).toBe(403);
+  });
+
+  it('非法 userId 会返回可读业务错误，而不是笼统校验失败', async () => {
+    const res = await request(app)
+      .post('/api/reading-state/commands')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({
+        userId: {},
+        action: 'mark_read',
+        source: 'admin_card',
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('用户编号无效，请刷新页面后重试');
+    expect(res.body.details).toContain('用户编号无效，请刷新页面后重试');
   });
 
   it('用户直改接口拒绝读经状态字段直写', async () => {

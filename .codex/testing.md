@@ -108,3 +108,12 @@
 - Notes:
   - 前端增加 desktop `dblclick` 显式事件，并将管理员卡片状态命令失败改为可见 `alert`，避免“点了没反应”的静默失败。
   - 后端 `resolveUser(...)` 在 proxy/name 分支未命中时，现会优先回退到发送者已绑定的 JID 用户，避免已绑定联系人仍落入 `unlinked_sender`。
+- Date: 2026-04-24
+- Task: 去掉卡片状态命令的 userId 类型限制，并返回可读业务错误
+- Tests:
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/api/reading-state-routes.int.test.js
+  - PASS (escalated): npm --prefix frontend run test -- src/stores/user-store.test.js
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - `backend/routes/reading-state.js` 现在接受 `number|string` 的 `userId`，并在非法卡片命令时返回 `用户编号无效，请刷新页面后重试`，不再只有笼统的“输入校验失败”。
+  - `frontend/src/stores/user-store.js` 与 `backend/domain/checkin/reading-state-command-service.js` 会统一把 `userId` 规范成字符串，兼容历史数字 ID 用户卡片操作。

@@ -184,6 +184,21 @@ describe('useUserStore', () => {
     })
   })
 
+  test('卡片状态命令会统一把 number 类型 userId 转成字符串', async () => {
+    const store = useUserStore()
+    apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
+    apiServiceMock.getUsers.mockResolvedValue({ data: [] })
+    mockGroupApis()
+
+    await store.markUserAsReadToday(1777000977985)
+
+    expect(apiServiceMock.executeReadingStateCommand).toHaveBeenCalledWith({
+      userId: '1777000977985',
+      action: 'mark_read',
+      source: 'admin_card'
+    })
+  })
+
   test('fetchUserById 会增量更新单个用户快照', async () => {
     const store = useUserStore()
     store.users = [{ id: 'u-1', name: '旧状态', isRead: false, unreadDays: 1, frozen: false }]
