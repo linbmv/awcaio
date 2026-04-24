@@ -20,6 +20,7 @@ function createApp(dbOverrides = {}, routerOverrides = {}) {
     getContacts: jest.fn(async () => ({ contacts: [], total: 0 })),
     getContactTags: jest.fn(async () => []),
     getUsers: jest.fn(async () => []),
+    getUserById: jest.fn(async () => null),
     readContacts: jest.fn(async () => ({ contacts: [] })),
     getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [] })),
     listGroupMemberSnapshots: jest.fn(async () => []),
@@ -215,5 +216,89 @@ describe('POST /api/contacts/sync', () => {
     }));
     expect(addContact).not.toHaveBeenCalled();
     expect(res.body).toMatchObject({ success: true, created: 0, updated: 1, skipped: 0, total: 1 });
+  });
+});
+
+describe('POST /api/contacts/:id/link-user', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('统一按字符串处理 userId，并将旧绑定替换为新绑定', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-1',
+      displayName: '联系人甲',
+      pushName: '联系人甲',
+      whatsappJids: [{ jid: '8613800000000@s.whatsapp.net' }],
+      linkedUserIds: [101]
+    }));
+    const getUserById = jest.fn(async (userId) => ({
+      id: String(userId),
+      name: `用户${userId}`,
+      whatsapp_contact_id: userId === '101' ? '8613800000000@s.whatsapp.net' : null
+    }));
+    const updateContact = jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      getUserById,
+      updateContact,
+      updateUser
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: '202' });
+
+    expect(res.status).toBe(200);
+    expect(updateContact).toHaveBeenCalledWith('c-1', { linkedUserIds: ['202'] });
+    expect(updateUser).toHaveBeenCalledWith('202', expect.objectContaining({
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      name: '联系人甲'
+    }));
+    expect(updateUser).toHaveBeenCalledWith('101', {
+      whatsapp_contact_id: null,
+      whatsapp_phone: null
+    });
+    expect(res.body.replacedUserIds).toEqual(['101']);
+  });
+});
+
+describe('DELETE /api/contacts/:id/link-user', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('统一按字符串处理 mixed userId 并成功解绑', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-1',
+      linkedUserIds: [101, '202']
+    }));
+    const updateContact = jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      updateContact,
+      updateUser
+    });
+
+    const res = await request(app)
+      .delete('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: '101' });
+
+    expect(res.status).toBe(200);
+    expect(updateContact).toHaveBeenCalledWith('c-1', { linkedUserIds: ['202'] });
+    expect(updateUser).toHaveBeenCalledWith('101', {
+      whatsapp_contact_id: null,
+      whatsapp_phone: null
+    });
   });
 });

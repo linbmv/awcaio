@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <!-- Route-only pages (e.g., Message Sender, Admin) -->
   <router-view v-if="isStandaloneRoute" />
 
@@ -10,15 +10,15 @@
 
   <!-- Main app - always shown for non-standalone routes -->
   <div v-if="!isStandaloneRoute && isAuthenticated" class="container">
-    <!-- 头部 -->
+    <!-- 澶撮儴 -->
     <header>
-      <h1>泛亚中文读经</h1>
+      <h1>娉涗簹涓枃璇荤粡</h1>
     </header>
 
-    <!-- 每日读经计划 -->
+    <!-- 姣忔棩璇荤粡璁″垝 -->
     <DailyBiblePlan />
 
-    <!-- 运营群组标签栏 -->
+    <!-- 杩愯惀缇ょ粍鏍囩鏍?-->
     <div v-if="groupTabs.length > 0" class="group-tabs">
       <button
         v-for="tab in groupTabs"
@@ -44,15 +44,10 @@
       </button>
     </div>
 
-    <div v-if="hasHiddenUsersByFilter" class="group-filter-hint">
-      <span class="group-filter-hint__text">{{ groupFilterNoticeText }}</span>
-      <button type="button" class="group-filter-reset" @click="selectGroupTab(ALL_GROUPS_TAB_ID)">{{ ALL_GROUP_LABEL }}</button>
-    </div>
-
-    <!-- 添加用户按钮 -->
+    <!-- 娣诲姞鐢ㄦ埛鎸夐挳 -->
     <button v-if="canManageUsers" class="add-user-btn" @click="showAddUserModal = true">+</button>
 
-    <!-- 用户卡片区域 -->
+    <!-- 鐢ㄦ埛鍗＄墖鍖哄煙 -->
     <div class="user-cards" id="userCards">
       <UserCard
         v-for="user in sortedUsers"
@@ -64,14 +59,14 @@
       />
     </div>
 
-    <!-- 未分组用户（无 WhatsApp 的代报用户） -->
+    <!-- 鏈垎缁勭敤鎴凤紙鏃?WhatsApp 鐨勪唬鎶ョ敤鎴凤級 -->
     <div v-if="canManageUsers && ungroupedUsers.length > 0" class="ungrouped-section">
-      <div class="ungrouped-label">未分组用户（请指定群组）</div>
+      <div class="ungrouped-label">鏈垎缁勭敤鎴凤紙璇锋寚瀹氱兢缁勶級</div>
       <div class="ungrouped-list">
         <div v-for="user in ungroupedUsers" :key="user.id" class="ungrouped-item">
           <span class="ungrouped-name">{{ user.name }}</span>
           <select class="ungrouped-select" @change="assignUserGroup(user, $event)">
-            <option value="">指定群组...</option>
+            <option value="">鎸囧畾缇ょ粍...</option>
             <option
               v-for="tab in availableGroupTabsForAssign"
               :key="tab.groupId"
@@ -82,28 +77,28 @@
       </div>
     </div>
 
-    <!-- 管理和统计信息区域 -->
+    <!-- 绠＄悊鍜岀粺璁′俊鎭尯鍩?-->
     <div class="admin-stats-section">
       <div class="stats-header">
-        <!-- 更新按钮：持续在线后暂时隐藏，刷新浏览器即可获取最新状态 -->
+        <!-- 鏇存柊鎸夐挳锛氭寔缁湪绾垮悗鏆傛椂闅愯棌锛屽埛鏂版祻瑙堝櫒鍗冲彲鑾峰彇鏈€鏂扮姸鎬?-->
         <!--
         <button
           class="send-stats-btn"
           :disabled="!canRunUpdate || updateLoading"
           @click="runUpdateWorkflow"
-          title="更新"
+          title="鏇存柊"
         >
-          <span class="btn-text">{{ updateLoading ? '更新中...' : '更新' }}</span>
+          <span class="btn-text">{{ updateLoading ? '鏇存柊涓?..' : '鏇存柊' }}</span>
         </button>
         -->
         <button
           class="send-stats-btn"
           :disabled="!canSendStatistics || updateLoading"
           @click="sendStatistics"
-          title="统计"
+          title="缁熻"
         >
           <i class="fab fa-whatsapp whatsapp-btn-icon"></i>
-          <span class="btn-text">统计</span>
+          <span class="btn-text">缁熻</span>
         </button>
       </div>
       <div class="live-statistics" id="liveStatistics">
@@ -112,7 +107,7 @@
     </div>
 
 
-    <!-- 添加用户模态框 -->
+    <!-- 娣诲姞鐢ㄦ埛妯℃€佹 -->
     <AddUserModal
       v-if="canManageUsers"
       :show="showAddUserModal"
@@ -120,7 +115,7 @@
       @add-users="addUsers"
     />
 
-    <!-- 未读天数模态框 -->
+    <!-- 鏈澶╂暟妯℃€佹 -->
     <UnreadDaysModal
       :show="showUnreadDaysModal"
       :current-days="currentUnreadDays"
@@ -128,7 +123,7 @@
       @confirm="confirmUnreadDays"
     />
 
-    <!-- 统计面板 -->
+    <!-- 缁熻闈㈡澘 -->
     <StatisticsPanel
       :users="users"
       :active-group-id="effectiveActiveGroupId"
@@ -166,7 +161,7 @@ const canRunUpdate = computed(() => ['admin', 'assistant'].includes(authStore.ro
 const route = useRoute()
 const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
 
-// 状态
+// 鐘舵€?
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
@@ -197,7 +192,7 @@ async function refreshMainPageLiveData(event = null) {
 
     await userStore.fetchUsers()
   } catch (error) {
-    console.error('实时同步用户列表失败:', error)
+    console.error('瀹炴椂鍚屾鐢ㄦ埛鍒楄〃澶辫触:', error)
   }
 }
 
@@ -250,7 +245,7 @@ watch(canManageUsers, (allowed) => {
   }
 })
 
-// 加载用户数据
+// 鍔犺浇鐢ㄦ埛鏁版嵁
 onMounted(async () => {
   const restored = await authStore.restoreSession()
   if (restored) {
@@ -268,12 +263,12 @@ const handleLogin = async (inputPassword) => {
     await authStore.login(inputPassword)
     await userStore.fetchUsers()
   } catch (error) {
-    showError(error?.response?.data?.error || '登录失败，请稍后再试')
+    showError(error?.response?.data?.error || '鐧诲綍澶辫触锛岃绋嶅悗鍐嶈瘯')
     throw error
   }
 }
 
-// 用户列表
+// 鐢ㄦ埛鍒楄〃
 const users = computed(() => userStore.users)
 
 const ALL_GROUPS_TAB_ID = '__all__'
@@ -313,23 +308,6 @@ const effectiveActiveGroupId = computed(() => {
   return activeGroupId.value === UNGROUPED_TAB_ID ? '' : activeGroupId.value
 })
 
-const hiddenUsersCount = computed(() => {
-  if (!activeGroupId.value) return 0
-  return Math.max(0, users.value.length - filteredUsers.value.length)
-})
-
-const hasHiddenUsersByFilter = computed(() => hiddenUsersCount.value > 0)
-
-const activeFilterGroupName = computed(() => {
-  const activeTab = groupTabs.value.find(tab => tab.groupId === activeGroupTabId.value)
-  return activeTab?.groupName || ALL_GROUP_LABEL
-})
-
-const groupFilterNoticeText = computed(() => {
-  if (!hasHiddenUsersByFilter.value) return ''
-  return `\u5f53\u524d\u4ec5\u663e\u793a${activeFilterGroupName.value}\uff0c\u53e6\u6709${hiddenUsersCount.value}\u5f20\u5361\u7247\u672a\u663e\u793a`
-})
-
 function selectGroupTab(groupId) {
   userStore.setActiveGroup(groupId === ALL_GROUPS_TAB_ID ? '' : groupId)
 }
@@ -346,7 +324,7 @@ watch(
   }
 )
 
-// 计算群组标签的已读/未读计数
+// 璁＄畻缇ょ粍鏍囩鐨勫凡璇?鏈璁℃暟
 function groupTabCounts(tab) {
   const allUsers = users.value
   const ids = tab.userIds || []
@@ -361,21 +339,21 @@ function groupTabCounts(tab) {
   return { read, unread, total }
 }
 
-// 根据用户所属群组解析卡片底色（未读状态用）
+// 鏍规嵁鐢ㄦ埛鎵€灞炵兢缁勮В鏋愬崱鐗囧簳鑹诧紙鏈鐘舵€佺敤锛?
 function resolveUserGroupColor(userId) {
   const colors = userStore.groupColors
   if (!colors || Object.keys(colors).length === 0) return ''
-  // 选中具体群组时优先使用当前群组颜色
+  // 閫変腑鍏蜂綋缇ょ粍鏃朵紭鍏堜娇鐢ㄥ綋鍓嶇兢缁勯鑹?
   if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID && colors[activeGroupId.value]) {
     return colors[activeGroupId.value]
   }
-  // 无明确选中群组时回退到用户所属的第一个运营群组颜色
+  // 鏃犳槑纭€変腑缇ょ粍鏃跺洖閫€鍒扮敤鎴锋墍灞炵殑绗竴涓繍钀ョ兢缁勯鑹?
   const userGroups = userStore.userGroupMap[String(userId)] || userStore.userGroupMap[userId]
   if (!Array.isArray(userGroups) || userGroups.length === 0) return ''
   return colors[userGroups[0]] || ''
 }
 
-// 按当前群组过滤用户
+// 鎸夊綋鍓嶇兢缁勮繃婊ょ敤鎴?
 const filteredUsers = computed(() => {
   if (!activeGroupId.value) return users.value
 
@@ -399,26 +377,26 @@ const sortedUsers = computed(() => {
   })
 })
 
-// 未分组用户（无 WhatsApp 的代报用户）
+// 鏈垎缁勭敤鎴凤紙鏃?WhatsApp 鐨勪唬鎶ョ敤鎴凤級
 const ungroupedUsers = computed(() => {
   const ids = new Set(userStore.ungroupedUserIds.map(String))
   return users.value.filter(u => ids.has(String(u.id)))
 })
 
-// 为未分组用户指定群组
+// 涓烘湭鍒嗙粍鐢ㄦ埛鎸囧畾缇ょ粍
 async function assignUserGroup(user, event) {
   const groupId = event.target.value
   if (!groupId) return
   try {
     await userStore.updateUser(user.id, { primaryGroupId: groupId })
   } catch (error) {
-    console.error('指定群组失败:', error)
-    alert('指定群组失败')
+    console.error('鎸囧畾缇ょ粍澶辫触:', error)
+    alert('鎸囧畾缇ょ粍澶辫触')
     event.target.value = ''
   }
 }
 
-// 用户状态变更处理
+// 鐢ㄦ埛鐘舵€佸彉鏇村鐞?
 async function handleUserStateChange(user) {
   if (!isAuthenticated.value) return
   if (!canManageUsers.value) {
@@ -427,12 +405,12 @@ async function handleUserStateChange(user) {
   }
   try {
     if (user.isRead) {
-      // 已读状态：设置未读天数
+      // 宸茶鐘舵€侊細璁剧疆鏈澶╂暟
       currentUser.value = user
       currentUnreadDays.value = user.unreadDays || 1
       showUnreadDaysModal.value = true
     } else {
-      // 未读状态：切换为已读
+      // 鏈鐘舵€侊細鍒囨崲涓哄凡璇?
       await userStore.markUserAsReadToday(user.id)
     }
   } catch (error) {
@@ -440,27 +418,27 @@ async function handleUserStateChange(user) {
   }
 }
 
-// 确认未读天数
+// 纭鏈澶╂暟
 async function confirmUnreadDays(days) {
   try {
     if (currentUser.value && days !== null) {
       await userStore.setUserUnreadDays(currentUser.value.id, days)
     }
   } catch (error) {
-    showError(error?.response?.data?.error || error?.message || '未读天数更新失败')
+    showError(error?.response?.data?.error || error?.message || '鏈澶╂暟鏇存柊澶辫触')
     return
   }
   showUnreadDaysModal.value = false
   currentUser.value = null
 }
 
-// 显示上下文菜单
+// 鏄剧ず涓婁笅鏂囪彍鍗?
 function showContextMenu(event, user) {
   if (!canManageUsers.value) {
     showError('只有管理员可以管理用户')
     return
   }
-  // 创建移动端操作菜单
+  // 鍒涘缓绉诲姩绔搷浣滆彍鍗?
   const dialogContainer = document.createElement('div')
   dialogContainer.style.cssText = `
     position: fixed;
@@ -495,7 +473,7 @@ function showContextMenu(event, user) {
   `
 
   const deleteBtn = document.createElement('button')
-  deleteBtn.textContent = '删除用户'
+  deleteBtn.textContent = '鍒犻櫎鐢ㄦ埛'
   deleteBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -510,7 +488,7 @@ function showContextMenu(event, user) {
   `
 
   const freezeBtn = document.createElement('button')
-  freezeBtn.textContent = user.frozen ? '解冻用户' : '冻结用户'
+  freezeBtn.textContent = user.frozen ? '瑙ｅ喕鐢ㄦ埛' : '鍐荤粨鐢ㄦ埛'
   freezeBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -542,8 +520,12 @@ function showContextMenu(event, user) {
 
   deleteBtn.onclick = async () => {
     closeContextMenu()
-    if (confirm(`确定要删除用户 "${user.name}" 吗？`)) {
-      await userStore.deleteUser(user.id)
+    if (confirm(`纭畾瑕佸垹闄ょ敤鎴?"${user.name}" 鍚楋紵`)) {
+      try {
+        await userStore.deleteUser(user.id)
+      } catch (error) {
+        showError(error?.response?.data?.error || error?.message || '鍒犻櫎鐢ㄦ埛澶辫触')
+      }
     }
   }
 
@@ -575,12 +557,19 @@ async function addUsers(names) {
     showError('只有管理员可以添加用户')
     return
   }
-  await userStore.addUsers(names)
-  showAddUserModal.value = false
+
+  try {
+    const result = await userStore.addUsers(names)
+    if ((result?.createdUsers || []).length > 0) {
+      showAddUserModal.value = false
+    }
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '添加用户失败')
+  }
 }
 
 async function resolveUpdateGroupId() {
-  // 优先使用当前选中的群组（排除“未分组”虚拟标签）
+  // 浼樺厛浣跨敤褰撳墠閫変腑鐨勭兢缁勶紙鎺掗櫎鈥滄湭鍒嗙粍鈥濊櫄鎷熸爣绛撅級
   if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID) {
     return activeGroupId.value
   }
@@ -598,13 +587,13 @@ async function resolveUpdateGroupId() {
     )
 
     if (!resolvedGroupId) {
-      throw new Error('未配置读经统计群组，请先在自动打卡配置中选择监控群组')
+      throw new Error('鏈厤缃缁忕粺璁＄兢缁勶紝璇峰厛鍦ㄨ嚜鍔ㄦ墦鍗￠厤缃腑閫夋嫨鐩戞帶缇ょ粍')
     }
 
     currentUpdateGroupId.value = resolvedGroupId
     return resolvedGroupId
   } catch (error) {
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error?.message || '读取自动打卡配置失败')
+    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error?.message || '璇诲彇鑷姩鎵撳崱閰嶇疆澶辫触')
   }
 }
 
@@ -621,12 +610,12 @@ async function runUpdateWorkflow() {
     const refreshData = refreshResponse?.data || {}
 
     if (refreshData?.success === false) {
-      throw new Error(refreshData?.message || refreshData?.error || '更新失败')
+      throw new Error(refreshData?.message || refreshData?.error || '鏇存柊澶辫触')
     }
 
     await userStore.fetchUsers()
 
-    // 按当前群组获取统计
+    // 鎸夊綋鍓嶇兢缁勮幏鍙栫粺璁?
     let payload
     if (effectiveActiveGroupId.value) {
       const response = await apiService.getStatisticsPreview(effectiveActiveGroupId.value)
@@ -637,12 +626,8 @@ async function runUpdateWorkflow() {
     }
     liveStatistics.value = payload.displayText || payload.text || payload.statistics || ''
     sendableStatistics.value = payload.text || payload.statistics || ''
-
-    const fetched = Number(refreshData?.fetched || 0)
-    const detected = Number(refreshData?.detected || 0)
-    showSuccess(`更新完成：拉取 ${fetched} 条消息，识别 ${detected} 条打卡记录`)
   } catch (error) {
-    showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
+    showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '鏇存柊澶辫触锛岃绋嶅悗鍐嶈瘯')
   } finally {
     updateLoading.value = false
   }
@@ -655,21 +640,18 @@ async function sendStatistics() {
     return
   }
 
-  // 剪贴板优先使用展示文案（@姓名），便于人工复核与手动发送
-  const clipboardStats = liveStatistics.value || sendableStatistics.value
-  if (!clipboardStats.trim()) {
+  const statisticsText = (sendableStatistics.value || liveStatistics.value || '').trim()
+  if (!statisticsText) {
     showError('没有需要发送的统计信息')
     return
   }
 
   try {
-    // 复制到剪贴板
     if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(clipboardStats)
-      showSuccess('统计信息已复制到剪贴板')
+      await navigator.clipboard.writeText(statisticsText)
     } else {
       const textArea = document.createElement('textarea')
-      textArea.value = clipboardStats
+      textArea.value = statisticsText
       textArea.style.position = 'fixed'
       textArea.style.opacity = '0'
       document.body.appendChild(textArea)
@@ -677,26 +659,16 @@ async function sendStatistics() {
       textArea.select()
       document.execCommand('copy')
       document.body.removeChild(textArea)
-      showSuccess('统计信息已复制到剪贴板')
     }
 
-    // 发送时不传 customStats，改为后端实时生成（generateAndSendStatistic）
-    // 这样会走后端 mention 解析与 LID -> @s.whatsapp.net 转换
-    try {
-      const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys';
-      await apiService.sendStatisticsToChannel('', channel, effectiveActiveGroupId.value || undefined);
-      showSuccess(`统计信息已发送到 ${channel}`);
-    } catch (sendError) {
-      console.error('发送统计失败:', sendError);
-      // 如果发送失败，至少用户已将信息复制到剪贴板
-      showSuccess('统计信息已复制到剪贴板（发送通知失败）');
-    }
+    const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys'
+    await apiService.sendStatisticsToChannel(statisticsText, channel, effectiveActiveGroupId.value || undefined)
   } catch (error) {
-    showError(error.message)
+    showError(error?.response?.data?.error || error?.message || '发送统计失败')
   }
 }
 
-// 错误提示
+// 閿欒鎻愮ず
 function showError(message) {
   console.error(message)
   if (typeof window !== 'undefined' && typeof window.alert === 'function') {
@@ -704,17 +676,17 @@ function showError(message) {
   }
 }
 
-// 成功提示
+// 鎴愬姛鎻愮ず
 function showSuccess(message) {
-  // 这里可以实现成功提示逻辑
+  // 杩欓噷鍙互瀹炵幇鎴愬姛鎻愮ず閫昏緫
   console.log(message)
 }
 </script>
 
 <style>
-/* 样式将从main.css导入 */
+/* 鏍峰紡灏嗕粠main.css瀵煎叆 */
 
-/* 管理面板模态框样式 */
+/* 绠＄悊闈㈡澘妯℃€佹鏍峰紡 */
 .modal-overlay {
   position: fixed;
   top: 0;
@@ -848,42 +820,5 @@ function showSuccess(message) {
   color: #bbf7d0;
 }
 
-.group-filter-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 8px 0 16px;
-  padding: 10px 14px;
-  border: 1px solid #dbeafe;
-  border-radius: 12px;
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-
-.group-filter-hint__text {
-  font-size: 14px;
-}
-
-.group-filter-reset {
-  border: none;
-  border-radius: 999px;
-  background: #2563eb;
-  color: #fff;
-  padding: 6px 14px;
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.group-filter-reset:hover {
-  background: #1d4ed8;
-}
-
-@media (max-width: 768px) {
-  .group-filter-hint {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
-
 </style>
+

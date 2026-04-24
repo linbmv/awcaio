@@ -190,7 +190,7 @@ describe('ReportSummaryPanel', () => {
 
     expect(opsMock.saveKeywords).toHaveBeenCalledTimes(1)
     expect(opsMock.saveKeywords).toHaveBeenCalledWith(payload)
-    expect(globalThis.alert).toHaveBeenCalledWith('打卡识别配置已保存')
+    expect(globalThis.alert).not.toHaveBeenCalled()
 
     const modalAfterSave = wrapper.findComponent({ name: 'ReportAutoCheckinConfigModal' })
     expect(modalAfterSave.props('modelValue')).toBe(false)

@@ -61,8 +61,11 @@ async function applyDerivedReadingState(userId, updates) {
 async function deleteUser(userId) {
   return withDataLock(async () => {
     const data = await readData();
+    const beforeCount = Array.isArray(data.users) ? data.users.length : 0;
     data.users = data.users.filter(u => String(u.id) !== String(userId));
+    const deleted = beforeCount !== data.users.length;
     await writeData(data.users, data.config);
+    return deleted;
   });
 }
 

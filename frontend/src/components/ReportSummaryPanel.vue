@@ -338,12 +338,10 @@ function handleOpenGroup(groupId) {
 
 async function handleRefreshGroup(groupId) {
   const result = await ops.refreshGroup(groupId)
-  alert(result?.message || '刷新完成')
 }
 
 async function handleRerunStatistics(groupId) {
   await ops.rerunStatistics(groupId)
-  alert('统计已发送')
 }
 
 async function handleRefreshActiveGroup() {
@@ -365,7 +363,6 @@ async function handleSaveConfig(updatedConfig) {
   applyMonitoredGroups(savedConfig)
   await loadUsers()
   await reloadOverviewIfNeeded()
-  alert('打卡识别配置已保存')
   showConfigModal.value = false
 }
 
@@ -373,9 +370,8 @@ async function handleForceCheckinFromQueue(item) {
   const text = String(item?.rawText || item?.normalizedText || '').trim()
   if (!text) return
   if (!confirm(`确认将这条消息直接记为打卡？\n\n${text}`)) return
-  const result = await ops.forceCheckinNoKeywordItems([item.id])
+  await ops.forceCheckinNoKeywordItems([item.id])
   await reloadOverviewIfNeeded()
-  alert(result?.message || '已确认打卡')
 }
 
 async function handleAddKeywordFromQueue(item) {
@@ -384,7 +380,6 @@ async function handleAddKeywordFromQueue(item) {
   if (!keyword || !keyword.trim()) return
   await ops.addNoKeywordAsKeyword({ ids: [item.id], keyword: keyword.trim() })
   await reloadConfigAndOverview()
-  alert('已加入关键词并从待处理移除')
 }
 
 async function handleAddNormalizationFromQueue(item) {
@@ -396,7 +391,6 @@ async function handleAddNormalizationFromQueue(item) {
   if (!to || !to.trim()) return
   await ops.addNoKeywordAsNormalization({ ids: [item.id], from: from.trim(), to: to.trim() })
   await reloadConfigAndOverview()
-  alert('已加入归一规则并从待处理移除')
 }
 
 async function handleDismissFromQueue(item) {
@@ -437,7 +431,6 @@ async function handleLinkUser({ userId, whatsappId }) {
   await loadUsers()
   await reloadOverviewIfNeeded()
   showMappingModal.value = false
-  alert('关联成功')
 }
 
 async function handleOpenTimeline(user) {

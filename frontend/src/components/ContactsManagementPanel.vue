@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <section class="contacts-panel" aria-label="联系人管理面板">
     <header class="contacts-panel__header">
       <div>
@@ -14,6 +14,8 @@
         {{ syncing ? '同步中...' : '从 WhatsApp 同步' }}
       </button>
     </header>
+
+    <p class="contacts-panel__hint">修改联系人名称会同步覆盖已关联读经用户姓名；如果只是换绑定对象，请使用“改绑 / 解绑”。</p>
 
     <div class="contacts-panel__toolbar">
       <input
@@ -52,7 +54,6 @@
     </section>
 
     <p v-if="errorMessage" class="feedback feedback--error">{{ errorMessage }}</p>
-    <p v-else-if="successMessage" class="feedback feedback--success">{{ successMessage }}</p>
 
     <div class="contacts-panel__table-wrap">
       <table class="contacts-table">
@@ -111,6 +112,27 @@
                     :title="`${linkedUser.name} | 群组：${resolveGroupName(linkedUser.primaryGroupId)}`"
                   >{{ linkedUser.name }}</span>
                 </div>
+                <div class="linked-actions">
+                  <button type="button" class="btn-small" @click="toggleRelink(contact)">
+                    {{ relinkingContactId === contact.id ? '取消改绑' : '改绑' }}
+                  </button>
+                  <button type="button" class="btn-small btn-danger" @click="unlinkUser(contact)">解绑</button>
+                </div>
+                <select
+                  v-if="relinkingContactId === contact.id"
+                  class="link-select"
+                  @change="linkUser(contact, $event)"
+                >
+                  <option value="">重新关联...</option>
+                  <option
+                    v-for="u in sortedLinkableUsers(contact)"
+                    :key="u.id"
+                    :value="u.id"
+                    :disabled="isLinkedToAnotherContact(contact, u)"
+                  >
+                    {{ u.name }}{{ u.linkedContactName ? `（已关联：${u.linkedContactName}）` : '' }}{{ u._matchHint ? ` ★` : '' }}
+                  </option>
+                </select>
               </template>
               <template v-else>
                 <select
@@ -122,7 +144,7 @@
                     v-for="u in sortedLinkableUsers(contact)"
                     :key="u.id"
                     :value="u.id"
-                    :disabled="!!u.linkedJid"
+                    :disabled="isLinkedToAnotherContact(contact, u)"
                   >
                     {{ u.name }}{{ u.linkedContactName ? `（已关联：${u.linkedContactName}）` : '' }}{{ u._matchHint ? ` ★` : '' }}
                   </option>
@@ -190,6 +212,7 @@ const syncing = ref(false)
 const errorMessage = ref('')
 const successMessage = ref('')
 const filterGroupId = ref('')
+const relinkingContactId = ref(null)
 let searchTimer = null
 
 // 内联编辑状态
@@ -230,6 +253,10 @@ function clearFeedback() {
   successMessage.value = ''
 }
 
+function normalizeId(value) {
+  return String(value ?? '').trim()
+}
+
 function setError(message) {
   errorMessage.value = message || '操作失败'
   successMessage.value = ''
@@ -259,7 +286,7 @@ function bestName(contact) {
 function resolveLinkedUsers(linkedIds) {
   if (!Array.isArray(linkedIds) || linkedIds.length === 0) return []
   return linkedIds.map(id => {
-    const user = linkableUsers.value.find(item => item.id === id)
+    const user = linkableUsers.value.find(item => normalizeId(item.id) === normalizeId(id))
     return user || { id, name: id, linkedJid: null, primaryGroupId: null }
   })
 }
@@ -267,8 +294,8 @@ function resolveLinkedUsers(linkedIds) {
 // 按联系人姓名智能排序可关联用户：过滤已关联用户，同名/部分匹配的排在前面
 function sortedLinkableUsers(contact) {
   const contactName = (bestName(contact) || '').trim().toLowerCase()
-  // 过滤掉已关联其他联系人的用户（保留未关联的）
-  const available = linkableUsers.value.filter(u => !u.linkedJid)
+  const currentLinkedIds = new Set((contact.linkedUserIds || []).map(normalizeId).filter(Boolean))
+  const available = linkableUsers.value.filter(u => !u.linkedJid || currentLinkedIds.has(normalizeId(u.id)))
   if (!contactName) return available
 
   return [...available].sort((a, b) => {
@@ -288,6 +315,10 @@ function sortedLinkableUsers(contact) {
   })
 }
 
+function isLinkedToAnotherContact(contact, user) {
+  return Boolean(user?.linkedJid) && !new Set((contact.linkedUserIds || []).map(normalizeId)).has(normalizeId(user?.id))
+}
+
 function resolveGroupName(groupId) {
   if (!groupId) return '未指定'
   return monitoredGroupNameMap.value.get(groupId) || groupId
@@ -295,8 +326,12 @@ function resolveGroupName(groupId) {
 
 function resolveLinkedUserPrimaryGroupId(linkedIds) {
   if (!Array.isArray(linkedIds) || linkedIds.length === 0) return ''
-  const user = linkableUsers.value.find(u => u.id === linkedIds[0])
+  const user = linkableUsers.value.find(u => normalizeId(u.id) === normalizeId(linkedIds[0]))
   return user?.primaryGroupId || ''
+}
+
+function toggleRelink(contact) {
+  relinkingContactId.value = relinkingContactId.value === contact.id ? null : contact.id
 }
 
 async function refreshUserMappings({ reloadContacts = false, preserveFeedback = true } = {}) {
@@ -330,7 +365,7 @@ async function loadBindingAudit() {
 
 async function setPrimaryGroup(contact, event) {
   const groupId = event.target.value
-  const userId = (contact.linkedUserIds || [])[0]
+  const userId = normalizeId((contact.linkedUserIds || [])[0])
   if (!userId) return
   clearFeedback()
   try {
@@ -344,7 +379,6 @@ async function setPrimaryGroup(contact, event) {
       throw new Error(payload?.error || '设置群组失败')
     }
     await refreshUserMappings()
-    setSuccess('统计群组已更新')
   } catch (error) {
     setError(error.message)
   }
@@ -430,7 +464,6 @@ async function syncContacts() {
       loadContacts({ preserveFeedback: true }),
       loadLinkableUsers()
     ])
-    setSuccess(`同步完成：新增 ${payload.created || 0}，更新 ${payload.updated || 0}，跳过 ${payload.skipped || 0}`)
   } catch (error) {
     setError(error.message || '同步失败')
   } finally {
@@ -480,7 +513,6 @@ async function saveEdit(contact) {
 
     cancelEdit()
     await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
-    setSuccess('联系人已更新，主页用户卡与群组映射已同步刷新')
   } catch (error) {
     setError(error.message)
   }
@@ -499,7 +531,6 @@ async function deleteContact(contact) {
       throw new Error(payload?.error || '删除失败')
     }
     await loadContacts({ preserveFeedback: true })
-    setSuccess('联系人已删除')
   } catch (error) {
     setError(error.message)
   }
@@ -522,15 +553,16 @@ async function linkUser(contact, event) {
       throw new Error(payload?.error || '关联失败')
     }
     await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
-    setSuccess('已关联，主页用户卡与群组映射已同步刷新')
+    relinkingContactId.value = null
   } catch (error) {
     setError(error.message)
   }
 }
 
 async function unlinkUser(contact) {
-  const userId = (contact.linkedUserIds || [])[0]
+  const userId = normalizeId((contact.linkedUserIds || [])[0])
   if (!userId) return
+  if (!confirm(`确认解绑联系人「${bestName(contact)}」与当前读经用户？`)) return
   clearFeedback()
   try {
     const res = await fetch(`${baseURL}/contacts/${contact.id}/link-user`, {
@@ -543,7 +575,7 @@ async function unlinkUser(contact) {
       throw new Error(payload?.error || '取消关联失败')
     }
     await refreshUserMappings({ reloadContacts: true, preserveFeedback: true })
-    setSuccess('已取消关联，主页用户卡与群组映射已同步刷新')
+    relinkingContactId.value = null
   } catch (error) {
     setError(error.message)
   }
@@ -590,6 +622,12 @@ onMounted(async () => {
   margin: 0.25rem 0 0;
   color: #64748b;
   font-size: 0.9rem;
+}
+
+.contacts-panel__hint {
+  margin: -0.25rem 0 0;
+  color: #92400e;
+  font-size: 0.85rem;
 }
 
 .sync-btn,
@@ -701,6 +739,12 @@ onMounted(async () => {
 
 .feedback--success {
   color: #16a34a;
+}
+
+.linked-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 .contacts-panel__table-wrap {

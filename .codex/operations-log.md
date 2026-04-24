@@ -34,3 +34,10 @@
 - 2026-04-24 Codex: Normalized devotional card state commands to stringify `userId` in `frontend/src/stores/user-store.js` and in `backend/domain/checkin/reading-state-command-service.js`, so numeric IDs from older/newly created users no longer fail card actions.
 - 2026-04-24 Codex: Relaxed the frontend devotional group restrictions. `frontend/src/stores/user-store.js` no longer truncates monitored groups to the first three entries, and invalid/removed active group filters now fall back to “all groups” instead of forcing the first tab.
 - 2026-04-24 Codex: Optimized the user-card visibility UX in `frontend/src/App.vue` by adding an explicit “全部” tab plus a filter notice when a specific group hides other cards, so admins can recover hidden users with one click instead of assuming cards disappeared.
+- 2026-04-24: 移除用户卡片区域的群组过滤提示条，保留“全部”标签与过滤逻辑，避免主界面额外提示干扰。
+- 2026-04-24: 用户卡片桌面端改为仅单击触发状态修改；移动端继续双击/双击手势触发，避免 PC click/dblclick 双重触发。
+- 2026-04-24: 新增 AGENTS.md 与 scripts/guard-frozen-modules.mjs，冻结每日读经计划、圣徒日历/属灵书籍、消息发送相关路径，并接入 test:ci。
+- 2026-04-24: 统计/用户管理前端成功操作改为静默处理：报告汇总不再弹成功 alert，联系人管理不再显示成功提示条，仅保留失败反馈。
+- 2026-04-24: 计划书补充“统计 / 用户管理整改补充计划”，明确联系人关联、删除用户、卡片交互、冻结模块保护的实施顺序。
+- 2026-04-24: 联系人管理收口为单联系人单用户绑定：前后端统一按字符串 userId 比较，补齐“改绑 / 解绑”闭环，并在后端改为新绑定替换旧绑定。
+- 2026-04-24: 删除用户前新增引用检查；若仍被联系人、打卡记录、状态事件或审计记录引用，则阻止删除并返回明确摘要。

@@ -1,0 +1,188 @@
+﻿import { jest } from '@jest/globals';
+import request from 'supertest';
+import express from 'express';
+import cors from 'cors';
+
+import { buildUsersRouter } from '../../../backend/routes/users.js';
+import { signTokens } from '../../../backend/auth/jwt.js';
+
+function createToken(role = 'admin') {
+  const { accessToken } = signTokens({ role, method: 'test', issuedAt: Date.now() });
+  return accessToken;
+}
+
+function createApp({ dbOverrides = {}, validateUser = jest.fn(() => true) } = {}) {
+  const app = express();
+  app.use(cors());
+  app.use(express.json());
+
+  const db = {
+    getUsers: jest.fn(async () => []),
+    getUserById: jest.fn(async () => null),
+    addUser: jest.fn(async payload => ({ id: `u-${payload.name}`, ...payload })),
+    deleteUser: jest.fn(async () => true),
+    readContacts: jest.fn(async () => ({ contacts: [] })),
+    getCheckinRecords: jest.fn(async () => []),
+    listReadingStateEvents: jest.fn(async () => []),
+    listReadingStateAuditEntries: jest.fn(async () => []),
+    ...dbOverrides,
+  };
+
+  app.use('/api/users', buildUsersRouter({
+    db,
+    validateUser,
+  }));
+
+  app.use((error, req, res, next) => {
+    res.status(error?.statusCode || 500).json({
+      error: error?.message || '内部错误',
+      code: error?.code,
+    });
+  });
+
+  return { app, db };
+}
+
+describe('GET /api/users', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('批量读取状态事件与审计，避免逐个用户串行 enrich', async () => {
+    const { app, db } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [
+          { id: 'u-1', name: '张三', isRead: false, unreadDays: 2, frozen: false },
+          { id: 'u-2', name: '李四', isRead: true, unreadDays: 0, frozen: false },
+        ]),
+        listReadingStateEvents: jest.fn(async () => [
+          { id: 'evt-1', userId: 'u-1', action: 'set_unread_days', source: 'admin_card', state: { isRead: false, unreadDays: 2, frozen: false } },
+          { id: 'evt-2', userId: 'u-2', action: 'mark_read', source: 'admin_card', state: { isRead: true, unreadDays: 0, frozen: false } },
+        ]),
+        listReadingStateAuditEntries: jest.fn(async () => [
+          { id: 'audit-1', userId: 'u-2', action: 'mark_read', source: 'admin_card' },
+          { id: 'audit-2', userId: 'u-1', action: 'set_unread_days', source: 'admin_card' },
+        ]),
+      },
+    });
+
+    const res = await request(app)
+      .get('/api/users')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(db.listReadingStateEvents).toHaveBeenCalledTimes(1);
+    expect(db.listReadingStateEvents).toHaveBeenCalledWith({ final: true });
+    expect(db.listReadingStateAuditEntries).toHaveBeenCalledTimes(1);
+    expect(db.listReadingStateAuditEntries).toHaveBeenCalledWith();
+    expect(res.body).toHaveLength(2);
+    expect(res.body[0].readingStateMeta).toBeTruthy();
+    expect(res.body[1].readingStateMeta).toBeTruthy();
+  });
+});
+
+describe('POST /api/users', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('后端负责去重，并返回新增与跳过名单', async () => {
+    const addUser = jest.fn(async payload => ({ id: `created-${payload.name}`, ...payload }));
+    const { app } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [{ id: 'u-1', name: '李四' }]),
+        addUser,
+      },
+    });
+
+    const res = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ names: [' 张三 ', '李四', '张三', '王五'] });
+
+    expect(res.status).toBe(201);
+    expect(addUser).toHaveBeenCalledTimes(2);
+    expect(addUser.mock.calls.map(call => call[0].name)).toEqual(['张三', '王五']);
+    expect(res.body.createdUsers).toHaveLength(2);
+    expect(res.body.skippedNames).toEqual(['李四', '张三']);
+  });
+
+  it('全部重复时返回 409，前端可直接提示', async () => {
+    const { app, db } = createApp({
+      dbOverrides: {
+        getUsers: jest.fn(async () => [{ id: 'u-1', name: '李四' }]),
+      },
+    });
+
+    const res = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ names: ['李四', ' 李四 '] });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('提交的用户均已存在，无需新增');
+    expect(res.body.skippedNames).toEqual(['李四']);
+    expect(db.addUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('DELETE /api/users/:id', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('存在关联数据时阻止删除并返回引用摘要', async () => {
+    const { app, db } = createApp({
+      dbOverrides: {
+        getUserById: jest.fn(async () => ({ id: 'u-1', name: '待删用户' })),
+        readContacts: jest.fn(async () => ({
+          contacts: [
+            { id: 'c-1', displayName: '联系人甲', linkedUserIds: [1, 'u-1'] },
+          ],
+        })),
+        getCheckinRecords: jest.fn(async () => [{ id: 'r-1' }, { id: 'r-2' }]),
+        listReadingStateEvents: jest.fn(async () => [{ id: 'e-1' }]),
+        listReadingStateAuditEntries: jest.fn(async () => [{ id: 'a-1' }, { id: 'a-2' }]),
+        deleteUser: jest.fn(async () => true),
+      },
+    });
+
+    const res = await request(app)
+      .delete('/api/users/u-1')
+      .set('Authorization', `Bearer ${createToken('admin')}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toContain('用户仍有关联数据');
+    expect(res.body.references).toEqual({
+      contacts: 1,
+      checkinRecords: 2,
+      stateEvents: 1,
+      auditEntries: 2,
+    });
+    expect(db.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it('无引用时允许删除', async () => {
+    const deleteUser = jest.fn(async () => true);
+    const { app } = createApp({
+      dbOverrides: {
+        getUserById: jest.fn(async () => ({ id: 'u-2', name: '可删用户' })),
+        deleteUser,
+      },
+    });
+
+    const res = await request(app)
+      .delete('/api/users/u-2')
+      .set('Authorization', `Bearer ${createToken('admin')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: '用户删除成功' });
+    expect(deleteUser).toHaveBeenCalledWith('u-2');
+  });
+});

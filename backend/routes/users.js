@@ -5,6 +5,50 @@ import { decorateUserReadingStateMeta } from '../domain/checkin/reading-state-pr
 
 const ASSISTANT_ALLOWED_USER_FIELDS = ['primaryGroupId'];
 
+function normalizeUserId(userId) {
+  return String(userId ?? '').trim();
+}
+
+function normalizeUserName(name) {
+  return String(name ?? '').trim();
+}
+
+function normalizeUserNameKey(name) {
+  return normalizeUserName(name).toLocaleLowerCase('zh-CN');
+}
+
+function buildLatestStateEventMap(events = []) {
+  const map = new Map();
+  for (const event of Array.isArray(events) ? events : []) {
+    const key = normalizeUserId(event?.userId);
+    if (!key) continue;
+    map.set(key, event);
+  }
+  return map;
+}
+
+function buildLatestAuditEntryMap(entries = []) {
+  const map = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = normalizeUserId(entry?.userId);
+    if (!key || map.has(key)) continue;
+    map.set(key, entry);
+  }
+  return map;
+}
+
+function decorateUserWithReadingStateMeta(user, latestStateEventMap, latestAuditEntryMap) {
+  const userId = normalizeUserId(user?.id);
+  return {
+    ...user,
+    readingStateMeta: decorateUserReadingStateMeta({
+      user,
+      latestStateEvent: latestStateEventMap.get(userId) || null,
+      latestAuditEntry: latestAuditEntryMap.get(userId) || null,
+    }),
+  };
+}
+
 async function enrichUserWithReadingStateMeta(db, user) {
   const [events, audits] = await Promise.all([
     typeof db.listReadingStateEvents === 'function'
@@ -15,14 +59,84 @@ async function enrichUserWithReadingStateMeta(db, user) {
       : [],
   ]);
 
-  return {
-    ...user,
-    readingStateMeta: decorateUserReadingStateMeta({
-      user,
-      latestStateEvent: events.at(-1) || null,
-      latestAuditEntry: audits[0] || null,
-    }),
+  return decorateUserWithReadingStateMeta(
+    user,
+    buildLatestStateEventMap(events),
+    buildLatestAuditEntryMap(audits),
+  );
+}
+
+async function enrichUsersWithReadingStateMeta(db, users = []) {
+  const [events, audits] = await Promise.all([
+    typeof db.listReadingStateEvents === 'function'
+      ? db.listReadingStateEvents({ final: true })
+      : [],
+    typeof db.listReadingStateAuditEntries === 'function'
+      ? db.listReadingStateAuditEntries()
+      : [],
+  ]);
+
+  const latestStateEventMap = buildLatestStateEventMap(events);
+  const latestAuditEntryMap = buildLatestAuditEntryMap(audits);
+
+  return users.map(user => decorateUserWithReadingStateMeta(user, latestStateEventMap, latestAuditEntryMap));
+}
+
+function buildDeletionReferenceSummary({
+  contacts = [],
+  checkinRecords = [],
+  stateEvents = [],
+  auditEntries = [],
+} = {}) {
+  const references = {
+    contacts: Array.isArray(contacts) ? contacts : [],
+    checkinRecords: Array.isArray(checkinRecords) ? checkinRecords : [],
+    stateEvents: Array.isArray(stateEvents) ? stateEvents : [],
+    auditEntries: Array.isArray(auditEntries) ? auditEntries : [],
   };
+
+  const counts = {
+    contacts: references.contacts.length,
+    checkinRecords: references.checkinRecords.length,
+    stateEvents: references.stateEvents.length,
+    auditEntries: references.auditEntries.length,
+  };
+
+  const labels = [];
+  if (counts.contacts > 0) labels.push(`联系人绑定 ${counts.contacts} 项`);
+  if (counts.checkinRecords > 0) labels.push(`打卡记录 ${counts.checkinRecords} 条`);
+  if (counts.stateEvents > 0) labels.push(`状态事件 ${counts.stateEvents} 条`);
+  if (counts.auditEntries > 0) labels.push(`状态审计 ${counts.auditEntries} 条`);
+
+  return {
+    references,
+    counts,
+    hasReferences: labels.length > 0,
+    message: labels.length > 0
+      ? `用户仍有关联数据，无法删除：${labels.join('、')}`
+      : '',
+  };
+}
+
+async function inspectUserDeletionReferences(db, userId) {
+  const [contactsData, checkinRecords, stateEvents, auditEntries] = await Promise.all([
+    typeof db.readContacts === 'function' ? db.readContacts() : { contacts: [] },
+    typeof db.getCheckinRecords === 'function' ? db.getCheckinRecords({ userId }) : [],
+    typeof db.listReadingStateEvents === 'function' ? db.listReadingStateEvents({ userId }) : [],
+    typeof db.listReadingStateAuditEntries === 'function' ? db.listReadingStateAuditEntries({ userId }) : [],
+  ]);
+
+  const contacts = (contactsData?.contacts || []).filter(contact =>
+    Array.isArray(contact?.linkedUserIds)
+      && contact.linkedUserIds.some(linkedUserId => normalizeUserId(linkedUserId) === normalizeUserId(userId)),
+  );
+
+  return buildDeletionReferenceSummary({
+    contacts,
+    checkinRecords,
+    stateEvents,
+    auditEntries,
+  });
 }
 
 export function buildUsersRouter({ db, validateUser }) {
@@ -31,11 +145,7 @@ export function buildUsersRouter({ db, validateUser }) {
   router.get('/', requireAssistantAuth, async (_req, res) => {
     try {
       const users = await db.getUsers();
-      const enrichedUsers = [];
-      for (const user of users) {
-        enrichedUsers.push(await enrichUserWithReadingStateMeta(db, user));
-      }
-      res.json(enrichedUsers);
+      res.json(await enrichUsersWithReadingStateMeta(db, users));
     } catch {
       res.status(500).json({ error: '获取用户列表失败' });
     }
@@ -53,12 +163,35 @@ export function buildUsersRouter({ db, validateUser }) {
 
   router.post('/', requireAdminAuth, validateBodyCollect({ names: [v.required, v.array] }), async (req, res) => {
     try {
-      const { names } = req.body;
-      if (names.length === 0) return res.status(400).json({ error: '用户名列表不能为空' });
+      const requestedNames = Array.isArray(req.body?.names)
+        ? req.body.names.map(normalizeUserName).filter(Boolean)
+        : [];
+      if (requestedNames.length === 0) {
+        return res.status(400).json({ error: '用户名列表不能为空' });
+      }
 
+      const existingUsers = await db.getUsers();
+      const existingNameKeys = new Set(existingUsers.map(user => normalizeUserNameKey(user?.name)).filter(Boolean));
+      const pendingNameKeys = new Set();
+      const skippedNames = [];
+      const seenSkippedKeys = new Set();
       const createdUsers = [];
-      for (const name of names) {
-        if (!validateUser({ name })) return res.status(400).json({ error: `用户名"${name}"无效` });
+
+      for (const name of requestedNames) {
+        if (!validateUser({ name })) {
+          return res.status(400).json({ error: `用户名“${name}”无效` });
+        }
+
+        const nameKey = normalizeUserNameKey(name);
+        if (existingNameKeys.has(nameKey) || pendingNameKeys.has(nameKey)) {
+          if (!seenSkippedKeys.has(nameKey)) {
+            skippedNames.push(name);
+            seenSkippedKeys.add(nameKey);
+          }
+          continue;
+        }
+
+        pendingNameKeys.add(nameKey);
         const user = await db.addUser({
           name,
           isRead: false,
@@ -68,7 +201,15 @@ export function buildUsersRouter({ db, validateUser }) {
         });
         createdUsers.push(user);
       }
-      res.status(201).json(createdUsers);
+
+      if (createdUsers.length === 0) {
+        return res.status(409).json({
+          error: '提交的用户均已存在，无需新增',
+          skippedNames,
+        });
+      }
+
+      res.status(201).json({ createdUsers, skippedNames });
     } catch {
       res.status(500).json({ error: '添加用户失败' });
     }
@@ -113,6 +254,17 @@ export function buildUsersRouter({ db, validateUser }) {
 
   router.delete('/:id', requireAdminAuth, async (req, res) => {
     try {
+      const user = await db.getUserById(req.params.id);
+      if (!user) return res.status(404).json({ error: '用户不存在' });
+
+      const deletionCheck = await inspectUserDeletionReferences(db, req.params.id);
+      if (deletionCheck.hasReferences) {
+        return res.status(409).json({
+          error: deletionCheck.message,
+          references: deletionCheck.counts,
+        });
+      }
+
       const result = await db.deleteUser(req.params.id);
       if (!result) return res.status(404).json({ error: '用户不存在' });
       res.json({ message: '用户删除成功' });

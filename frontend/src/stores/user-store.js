@@ -1,4 +1,4 @@
-import { defineStore } from 'pinia'
+﻿import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import apiService from '../services/api'
 import { useAuthStore } from './auth-store'
@@ -11,9 +11,18 @@ function normalizeMonitoredGroups(config = {}) {
 function normalizeUserId(userId) {
   const normalized = String(userId ?? '').trim()
   if (!normalized) {
-    throw new Error('\u7528\u6237\u7f16\u53f7\u65e0\u6548\uff0c\u8bf7\u5237\u65b0\u9875\u9762\u540e\u91cd\u8bd5')
+    throw new Error('用户编号无效，请刷新页面后重试')
   }
   return normalized
+}
+
+function normalizeUserName(name) {
+  return String(name ?? '').trim()
+}
+
+function extractCreatedUsers(payload) {
+  if (Array.isArray(payload)) return payload
+  return Array.isArray(payload?.createdUsers) ? payload.createdUsers : []
 }
 
 export const useUserStore = defineStore('user', () => {
@@ -103,18 +112,17 @@ export const useUserStore = defineStore('user', () => {
 
   async function addUsers(names) {
     ensureAdmin()
-    const existingNames = users.value.map(user => String(user.name || '').toLowerCase())
-    const newNames = names.filter(name => !existingNames.includes(String(name || '').toLowerCase()))
-    if (newNames.length === 0) {
-      alert('没有新用户需要添加（所有用户名已存在）')
-      return null
+    const normalizedNames = names.map(normalizeUserName).filter(Boolean)
+    if (normalizedNames.length === 0) {
+      throw new Error('请输入至少一个有效用户名')
     }
-    if (newNames.length < names.length) {
-      alert(`已过�?${names.length - newNames.length} 个重复用户名，仅添加新用户`)
-    }
-    const response = await apiService.addUsers(newNames)
+
+    const response = await apiService.addUsers(normalizedNames)
     await fetchUsers()
-    return response.data
+    return {
+      createdUsers: extractCreatedUsers(response.data),
+      skippedNames: Array.isArray(response.data?.skippedNames) ? response.data.skippedNames : []
+    }
   }
 
   async function updateUser(userId, data) {
@@ -211,6 +219,3 @@ export const useUserStore = defineStore('user', () => {
     unfreezeUser
   }
 })
-
-
-

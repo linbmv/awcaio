@@ -258,6 +258,96 @@ Status: Draft v1（计划落地，尚未开始按阶段实施）
 新增：
 - `scripts/migrate-user-state-overrides.js`
 
+---
+
+## 6. 统计 / 用户管理整改补充计划（2026-04-24）
+
+> 范围限定：只涉及统计、用户管理、用户卡片与报告汇总交互。  
+> 明确排除：每日读经计划、圣徒日历 / 属灵书籍、消息发送。
+
+### 6.1 当前确认问题
+
+1. 联系人关联仍存在 `number/string userId` 混型比较
+2. 联系人管理缺少“解绑 / 重绑”闭环
+3. 删除用户缺少引用检查，可能留下孤儿联系人/记录/状态事件
+4. 卡片桌面端曾存在 `click + dblclick` 双触发风险
+5. 成功反馈过多，失败反馈和成功反馈不对称
+
+### 6.2 已确认产品约束
+
+- PC 卡片：单击改状态
+- 移动端卡片：双击手势改状态
+- 成功操作默认静默，不主动弹成功提示
+- 未读用户排序保持当前逻辑，不调整
+- 以下冻结模块默认禁止触碰：
+  - 每日读经计划
+  - 圣徒日历 / 属灵书籍
+  - 消息发送
+
+### 6.3 实施顺序
+
+#### 阶段 E：卡片交互与冻结保护
+
+目标：
+- 收口卡片交互语义
+- 建立冻结模块保护，避免误改禁区
+
+实施项：
+- `frontend/src/components/UserCard.vue`
+- `frontend/src/components/UserCard.test.js`
+- `AGENTS.md`
+- `scripts/guard-frozen-modules.mjs`
+- `package.json`
+
+验收：
+- PC 单击触发状态修改
+- 移动端继续双击手势触发
+- `npm run guard:frozen-modules` 能阻止禁改路径变更进入 CI
+
+#### 阶段 F：联系人关联闭环
+
+目标：
+- 统一联系人关联 userId 口径
+- 补齐解绑 / 重绑交互
+
+实施项：
+- `frontend/src/components/ContactsManagementPanel.vue`
+- `backend/routes/contacts.js`
+- `tests/backend/api/contacts.int.test.js`
+
+验收：
+- 已关联联系人可直接解绑
+- 已关联联系人可直接改绑到其他用户
+- 前后端比较 userId 时统一兼容 `number/string`
+
+#### 阶段 G：删除用户引用检查
+
+目标：
+- 删除用户前阻止留下孤儿引用
+
+实施项：
+- `frontend/src/App.vue`
+- `backend/routes/users.js`
+- `tests/backend/api/users.int.test.js`（新增）
+
+验收：
+- 若用户仍被联系人 / 打卡记录 / 状态事件 / 审计记录引用，则删除被阻止
+- 前端能明确看到阻止原因
+
+#### 阶段 H：成功反馈静默化
+
+目标：
+- 成功操作不打断管理员
+
+实施项：
+- `frontend/src/components/ReportSummaryPanel.vue`
+- `frontend/src/components/ContactsManagementPanel.vue`
+- 对应前端测试
+
+验收：
+- 成功操作默认静默
+- 失败仍保留明确提示
+
 职责：
 - 扫描当前 `user` 快照与正式记录推导结果的差异
 - 为历史人工改动补写 `legacy_manual_override` 事件
@@ -395,4 +485,3 @@ Status: Draft v1（计划落地，尚未开始按阶段实施）
 - 不改圣徒日历
 - 不改消息发送
 - 每完成一个阶段，先验证再进入下一阶段
-

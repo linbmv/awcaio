@@ -53,14 +53,14 @@ describe('UserCard', () => {
     expect(wrapper.find('.state-semantic-badge').exists()).toBe(false)
   })
 
-  test('桌面端双击卡片也会触发状态修改事件', async () => {
+  test('桌面端单击卡片触发状态修改事件', async () => {
     const wrapper = mount(UserCard, {
       props: {
         user: createUser(),
       },
     })
 
-    await wrapper.trigger('dblclick')
+    await wrapper.trigger('click')
 
     expect(wrapper.emitted('state-change')).toBeTruthy()
     expect(wrapper.emitted('state-change')[0][0]).toEqual(expect.objectContaining({ id: 'u-1' }))

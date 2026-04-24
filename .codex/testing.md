@@ -125,3 +125,8 @@
 - Notes:
   - `frontend/src/stores/user-store.js` 已移除 monitored groups 的 `slice(0, 3)` 限制，并把失效的群组筛选重置为“全部”，避免默认只显示第一组。
   - `frontend/src/App.vue` 新增“全部”标签和筛选提示条；当管理员切到某个群导致其他用户卡片被隐藏时，界面会明确提示并提供一键回到全部视图。
+- 2026-04-24：移除用户卡片区域群组过滤提示条后，执行 `npm run test:ci` 做回归验证。
+- 2026-04-24：卡片交互与冻结模块保护调整后，执行 `npm --prefix frontend run test -- src/components/UserCard.test.js`、`npm run guard:frozen-modules`、`npm run test:ci` 验证。
+- 2026-04-24：统计/用户管理成功反馈静默化后，继续执行 `npm run test:ci` 做回归验证。
+- 2026-04-24：联系人关联与删除用户整改后，执行 `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/api/contacts.int.test.js tests/backend/api/users.int.test.js` 验证后端行为。
+- 2026-04-24：再次执行 `npm run test:ci`，结果为 backend 25 suites / 194 tests 通过，frontend 13 files / 53 tests 通过，build 通过。

@@ -216,4 +216,25 @@ describe('useUserStore', () => {
       { id: 'u-1', name: '???', isRead: true, unreadDays: 0, frozen: false }
     ])
   })
+
+  test('addUsers 透传后端去重结果并刷新用户列表', async () => {
+    const store = useUserStore()
+    apiServiceMock.addUsers.mockResolvedValue({
+      data: {
+        createdUsers: [{ id: 'u-3', name: '王五' }],
+        skippedNames: ['李四']
+      }
+    })
+    apiServiceMock.getUsers.mockResolvedValue({ data: [{ id: 'u-3', name: '王五' }] })
+    mockGroupApis()
+
+    const result = await store.addUsers(['王五', '李四'])
+
+    expect(apiServiceMock.addUsers).toHaveBeenCalledWith(['王五', '李四'])
+    expect(result).toEqual({
+      createdUsers: [{ id: 'u-3', name: '王五' }],
+      skippedNames: ['李四']
+    })
+    expect(store.users).toEqual([{ id: 'u-3', name: '王五' }])
+  })
 })
