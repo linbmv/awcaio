@@ -359,6 +359,25 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
         console.warn('模糊匹配用户失败:', error.message);
       }
     }
+
+    if (!found) {
+      const senderBoundUser = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+      if (senderBoundUser) {
+        found = senderBoundUser;
+        mode = 'self';
+        console.log(`[resolveUser] 姓名未命中，回退到发送者已绑定用户: ${senderBoundUser.name} (${normalizedSender})`);
+      } else if (db && normalizedSender) {
+        try {
+          found = await db.getUserByWhatsappContactId(normalizedSender) || null;
+          if (found) {
+            mode = 'self';
+            console.log(`[resolveUser] 姓名未命中，DB 回退命中发送者绑定用户: ${found.name} (${normalizedSender})`);
+          }
+        } catch (err) {
+          console.warn('[resolveUser] proxy 分支 DB fallback 查询失败:', err.message);
+        }
+      }
+    }
   } else {
     // 自己打卡模式：按JID查找
     found = userMap.get(normalizedSender) || userMap.get(senderJid) || null;

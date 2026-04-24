@@ -387,22 +387,30 @@ async function handleUserStateChange(user) {
     showError('只有管理员可以在用户卡片上裁定状态')
     return
   }
-
-  if (user.isRead) {
-    // 已读状态：设置未读天数
-    currentUser.value = user
-    currentUnreadDays.value = user.unreadDays || 1
-    showUnreadDaysModal.value = true
-  } else {
-    // 未读状态：切换为已读
-    await userStore.markUserAsReadToday(user.id);
+  try {
+    if (user.isRead) {
+      // 已读状态：设置未读天数
+      currentUser.value = user
+      currentUnreadDays.value = user.unreadDays || 1
+      showUnreadDaysModal.value = true
+    } else {
+      // 未读状态：切换为已读
+      await userStore.markUserAsReadToday(user.id)
+    }
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '用户状态更新失败')
   }
 }
 
 // 确认未读天数
 async function confirmUnreadDays(days) {
-  if (currentUser.value && days !== null) {
-    await userStore.setUserUnreadDays(currentUser.value.id, days)
+  try {
+    if (currentUser.value && days !== null) {
+      await userStore.setUserUnreadDays(currentUser.value.id, days)
+    }
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '未读天数更新失败')
+    return
   }
   showUnreadDaysModal.value = false
   currentUser.value = null
@@ -652,8 +660,10 @@ async function sendStatistics() {
 
 // 错误提示
 function showError(message) {
-  // 这里可以实现错误提示逻辑
   console.error(message)
+  if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(message)
+  }
 }
 
 // 成功提示

@@ -98,3 +98,13 @@
 - Notes:
   - 新增 `tests/backend/server-cron.test.js`，验证 04:05 只重置用户状态，不再调用 `getBibleReadingPlan / cleanupOldMessages / clearCheckinRecordLocks`。
   - 新增“管理员手动设为未读后，新消息仍按完成天数继续增量修正”的回归断言，匹配“4 日未读 + 2 日读经完成 => 2 日未读”的业务规则。
+- Date: 2026-04-24
+- Task: 用户卡片双击状态修改回归 + 已绑定发送者误判未关联修复
+- Tests:
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/db/checkin-detector.test.js
+  - PASS (escalated earlier for sandbox `spawn EPERM`): npm --prefix frontend run test -- src/components/UserCard.test.js
+  - PASS: npm run build (workdir=`frontend`)
+  - PASS: npm run test:ci
+- Notes:
+  - 前端增加 desktop `dblclick` 显式事件，并将管理员卡片状态命令失败改为可见 `alert`，避免“点了没反应”的静默失败。
+  - 后端 `resolveUser(...)` 在 proxy/name 分支未命中时，现会优先回退到发送者已绑定的 JID 用户，避免已绑定联系人仍落入 `unlinked_sender`。

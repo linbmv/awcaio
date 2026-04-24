@@ -6,6 +6,7 @@
     :title="cardTitle"
     :data-user-id="user.id"
     @click="handleClick"
+    @dblclick="handleDesktopDoubleClick"
     @contextmenu="handleContextMenu"
     @touchstart="handleTouchStart"
     @touchmove="handleTouchMove"
@@ -146,6 +147,13 @@ function handleTouchCancel() {
 
 function handleClick(event) {
   if (isMobile) return
+  event.stopPropagation()
+  emitStateChange()
+}
+
+function handleDesktopDoubleClick(event) {
+  if (isMobile) return
+  event.preventDefault()
   event.stopPropagation()
   emitStateChange()
 }

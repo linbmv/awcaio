@@ -28,3 +28,5 @@
 - 2026-04-24 Codex: 按用户要求恢复并加固“新用户本人首报自动建卡”链路；在 `backend/checkin-detector.js` 增加自报别名识别（`我/本人/自己` 与“发送者显示名 = 报告名”场景），让未知用户在本人首报时自动升级为读经用户，而明确代报仍保持不自动建卡。
 - 2026-04-24 Codex: 用户重新定义状态规则：自动统计只辅助实时更新卡片，发送报告后直到下次 04:05 仍允许新消息继续增量修正状态；因此收掉凌晨 04:15 自动对账与 04:05 附带的锁记录解锁/消息清理/读经计划触发副作用。
 - 2026-04-24 Codex: 为新规则补充回归：新增 `tests/backend/server-cron.test.js`，明确 04:05 只做状态重置；并在 `tests/backend/db/checkin-recompute.test.js` 增加“管理员手动设为未读 4 天后，收到 2 日读经完成应变为未读 2 天”的增量修正断言。
+- 2026-04-24 Codex: Investigated the devotional user-card regression reported by the user. Added explicit desktop dblclick handling in `frontend/src/components/UserCard.vue` and made admin-card command failures visible in `frontend/src/App.vue` instead of failing silently.
+- 2026-04-24 Codex: Removed the false `unlinked_sender` restriction in `backend/checkin-detector.js` by falling back to the sender's already-bound JID user when parsed-name lookup misses. Added regression coverage for the `Muying Wei` -> `魏木英` fallback path.

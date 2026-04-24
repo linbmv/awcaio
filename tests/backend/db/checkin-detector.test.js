@@ -555,6 +555,54 @@ describe('checkin-detector parse rules', () => {
     expect(createOrPromoteDevotionalUser).toHaveBeenCalledTimes(1);
     expect(second.user).toEqual(expect.objectContaining({ id: 'u-followup' }));
   });
+
+  test('发送者已绑定用户时，带名字但未命中姓名的报告仍回退到已绑定用户', async () => {
+    const existingUser = {
+      id: 'u-bound-fallback',
+      name: '魏木英',
+      whatsapp_lid: '87909625499810@lid',
+      whatsapp_contact_id: '6588888888@s.whatsapp.net',
+      whatsapp_phone: '6588888888',
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+    };
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c-bound-fallback' });
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue({
+        jid: '87909625499810@lid',
+        displayName: 'Muying Wei',
+        lastSeenAt: Date.now(),
+      }),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      saveCheckinRecord,
+      modifyUser: jest.fn().mockImplementation((id, fn) => ({ ...existingUser, ...fn(existingUser) })),
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUserByWhatsappContactId: jest.fn().mockResolvedValue(existingUser),
+      getUsers: jest.fn().mockResolvedValue([existingUser]),
+    };
+
+    const { buildUserLookupMap } = await import('../../../api/_lib/user-mapping.js');
+    const userMap = buildUserLookupMap([existingUser]);
+
+    const result = await detectAndSave({
+      id: 'm-bound-fallback',
+      chatId: 'group@g.us',
+      from: { id: '87909625499810@lid', name: 'Muying Wei' },
+      message: 'Muying Wei读经完成',
+      timestamp: Date.now(),
+    }, { monitoredGroups: ['group@g.us'] }, db, userMap);
+
+    expect(result.success).toBe(true);
+    expect(result.saved).toBe(1);
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u-bound-fallback',
+      userName: '魏木英',
+      whatsappId: '87909625499810@lid',
+    }));
+  });
 });
 
 describe('LID + 手机号 JID 双索引集成测试', () => {
