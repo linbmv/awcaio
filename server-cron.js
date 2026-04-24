@@ -37,21 +37,8 @@ export async function runCronJob() {
             });
             processedUsers++;
         }
-
-        try {
-            const todayStr = new Date().toISOString().split('T')[0];
-            await dbModule.getBibleReadingPlan(todayStr);
-        } catch (e) {
-            console.error('获取今日读经计划失败:', e);
-        }
-
-        try {
-            await dbModule.cleanupOldMessages();
-        } catch (e) {
-            console.error('清理旧消息失败:', e);
-        }
-
-        await dbModule.clearCheckinRecordLocks();
+        // 04:05 只负责推进新业务日的用户状态，不再附带执行其它副作用任务，
+        // 以免自动统计/历史锁定记录在凌晨反向改写管理员当日最终裁定。
         await dbModule.updateLastResetTime();
         console.log(`定时任务完成。处理了 ${processedUsers} 个用户，总共 ${users.length} 个用户。`);
         businessUserGauge.set(users.length);

@@ -89,3 +89,12 @@
   - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/whatsapp/auto-checkin-service.test.js
 - Notes:
   - 新增回归覆盖：`我读经完成` 首报自动建卡、`林小芳读经完成`（发送者显示名同名）自动建卡，同时保留“代报不自动建卡”的旧断言。
+
+- Date: 2026-04-24
+- Task: 读经状态规则收紧为“仅 04:05 重置 + 新消息实时增量修正”，移除凌晨自动改判副作用
+- Tests:
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/server-cron.test.js tests/backend/db/checkin-recompute.test.js
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - 新增 `tests/backend/server-cron.test.js`，验证 04:05 只重置用户状态，不再调用 `getBibleReadingPlan / cleanupOldMessages / clearCheckinRecordLocks`。
+  - 新增“管理员手动设为未读后，新消息仍按完成天数继续增量修正”的回归断言，匹配“4 日未读 + 2 日读经完成 => 2 日未读”的业务规则。

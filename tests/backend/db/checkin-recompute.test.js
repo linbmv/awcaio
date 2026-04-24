@@ -340,4 +340,59 @@ describe('checkin recompute service', () => {
       frozen: false,
     }));
   });
+
+  test('管理员手动设为未读后，新消息仍按完成天数继续增量修正', async () => {
+    const user = await db.addUser({
+      name: '夜间继续统计用户',
+      isRead: false,
+      unreadDays: 4,
+      frozen: false,
+      whatsapp_contact_id: '8613833333333@s.whatsapp.net',
+    });
+
+    const commandResult = await executeReadingStateCommand({
+      db,
+      userId: user.id,
+      action: 'set_unread_days',
+      payload: { unreadDays: 4 },
+      source: 'admin_card',
+      businessDate: '2026-03-08',
+      referenceTime: Date.parse('2026-03-08T10:00:00.000Z'),
+      operator: { operatorId: 'admin-1', operatorRole: 'admin' },
+    });
+    expect(commandResult.success).toBe(true);
+
+    const ingestResult = await ingestWhatsAppCheckinEvent({
+      db,
+      config: { maxUnreadDays: 7, resetHour: 4 },
+      event: {
+        user: await db.getUserById(user.id),
+        mode: 'self',
+        line: '2日读经完成',
+        date: '2026-03-08',
+        days: 2,
+        parsedUserName: user.name,
+        needsAdminReview: false,
+        senderJid: '8613833333333@s.whatsapp.net',
+        senderName: user.name,
+        messageId: 'night-followup-1',
+        chatId: 'group@g.us',
+        timestamp: Date.parse('2026-03-08T12:00:00.000Z'),
+        source: 'whatsapp-auto',
+      },
+    });
+
+    expect(ingestResult).toEqual(expect.objectContaining({
+      success: true,
+      saved: true,
+      userUpdated: true,
+    }));
+
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 2,
+      frozen: false,
+    }));
+  });
 });
