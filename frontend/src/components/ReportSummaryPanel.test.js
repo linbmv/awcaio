@@ -6,6 +6,7 @@ import ReportSummaryPanel from './ReportSummaryPanel.vue'
 const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() => ({
   apiServiceMock: {
     getReadingStateHealth: vi.fn(),
+    getReadingStateTimeline: vi.fn(),
   },
   opsMock: {
     loadGroups: vi.fn(),
@@ -64,7 +65,11 @@ vi.mock('./report/ReportPendingQueue.vue', () => ({
 }))
 
 vi.mock('./report/ReportGroupDetailDrawer.vue', () => ({
-  default: { name: 'ReportGroupDetailDrawer', template: '<div class="drawer-stub" />' }
+  default: {
+    name: 'ReportGroupDetailDrawer',
+    emits: ['open-timeline'],
+    template: '<button class="drawer-stub" @click="$emit(\'open-timeline\', { id: \'user-1\', name: \'林小芳\' })">打开时间线</button>'
+  }
 }))
 
 vi.mock('./report/ReportContactMappingModal.vue', () => ({
@@ -95,6 +100,19 @@ describe('ReportSummaryPanel', () => {
     liveStoreMock.connectionText = '实时同步已连接'
     apiServiceMock.getReadingStateHealth.mockReset().mockResolvedValue({
       data: { success: true, healthy: true, files: [] }
+    })
+    apiServiceMock.getReadingStateTimeline.mockReset().mockResolvedValue({
+      data: {
+        success: true,
+        timeline: [
+          {
+            id: 'timeline-1',
+            label: '人工裁定',
+            createdAt: '2026-04-24T10:00:00.000Z',
+            description: '管理员在报告汇总中查看历史',
+          }
+        ]
+      }
     })
 
     opsMock.loadGroups.mockReset().mockResolvedValue([
@@ -195,5 +213,19 @@ describe('ReportSummaryPanel', () => {
 
     expect(wrapper.text()).toContain('关键数据文件异常 1 项')
     expect(wrapper.text()).toContain('checkin-records.json')
+  })
+
+  test('状态时间线入口已迁移到报告汇总区域', async () => {
+    const wrapper = mount(ReportSummaryPanel)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('打开时间线')
+    await wrapper.find('.drawer-stub').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.getReadingStateTimeline).toHaveBeenCalledWith('user-1')
+    expect(wrapper.text()).toContain('状态时间线')
+    expect(wrapper.text()).toContain('林小芳')
+    expect(wrapper.text()).toContain('人工裁定')
   })
 })

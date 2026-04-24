@@ -73,3 +73,19 @@
 - Notes:
   - 全量结果：23 个后端 suite / 183 个后端测试通过；12 个前端文件 / 49 个前端测试通过；前端 build 通过。
   - `lint` 仍存在仓库历史 warning，但没有 error，不阻断 CI。
+
+- Date: 2026-04-24
+- Task: “状态时间线”入口迁移到报告汇总
+- Tests:
+  - PASS (escalated): npm --prefix frontend run test -- src/components/ReportSummaryPanel.test.js src/components/report/ReportGroupDetailDrawer.test.js src/components/UserCard.test.js
+  - PASS: npm run build (workdir=`frontend`)
+- Notes:
+  - 前端 Vitest 仍需提权执行，因为 Vite/esbuild 在沙箱内会触发 `spawn EPERM`。
+
+- Date: 2026-04-24
+- Task: 恢复并加固“新用户本人首报自动建卡，管理员后绑定”
+- Tests:
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/db/checkin-detector.test.js
+  - PASS: $env:NODE_ENV='test'; node --experimental-vm-modules .\node_modules\jest\bin\jest.js --config jest.config.js --runInBand tests/backend/whatsapp/auto-checkin-service.test.js
+- Notes:
+  - 新增回归覆盖：`我读经完成` 首报自动建卡、`林小芳读经完成`（发送者显示名同名）自动建卡，同时保留“代报不自动建卡”的旧断言。

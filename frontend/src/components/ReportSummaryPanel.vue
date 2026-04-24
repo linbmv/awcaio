@@ -54,6 +54,7 @@
       @rerun-statistics="handleRerunStatisticsActive"
       @toggle-lock="handleToggleLock"
       @associate-sender="handleAssociateSender"
+      @open-timeline="handleOpenTimeline"
     />
 
     <ReportAutoCheckinConfigModal
@@ -72,6 +73,14 @@
       :contacts-loading="contactsLoading"
       @link="handleLinkUser"
       @load-contacts="handleLoadContacts"
+    />
+
+    <ReadingStateTimelineModal
+      :show="showTimelineModal"
+      :user="timelineUser"
+      :timeline="timelineEntries"
+      :loading="timelineLoading"
+      @close="closeTimelineModal"
     />
 
     <div v-if="showDevicesModal" class="modal-overlay" @click="showDevicesModal = false">
@@ -94,6 +103,7 @@ import { useCheckinLiveStore } from '../stores/checkin-live-store'
 import { useReportOpsStore } from '../stores/report-ops-store'
 import { useUserStore } from '../stores/user-store'
 import DeviceManager from './DeviceManager.vue'
+import ReadingStateTimelineModal from './ReadingStateTimelineModal.vue'
 import ReportAutoCheckinConfigModal from './report/ReportAutoCheckinConfigModal.vue'
 import ReportContactMappingModal from './report/ReportContactMappingModal.vue'
 import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
@@ -121,6 +131,10 @@ const mappingPendingJid = ref('')
 const mappingPendingSender = ref(null)
 const contacts = ref([])
 const contactsLoading = ref(false)
+const showTimelineModal = ref(false)
+const timelineUser = ref(null)
+const timelineEntries = ref([])
+const timelineLoading = ref(false)
 let reportLiveSyncTimer = null
 
 const healthSummary = computed(() => {
@@ -424,6 +438,31 @@ async function handleLinkUser({ userId, whatsappId }) {
   await reloadOverviewIfNeeded()
   showMappingModal.value = false
   alert('关联成功')
+}
+
+async function handleOpenTimeline(user) {
+  const userId = String(user?.id || '').trim()
+  if (!userId) return
+  timelineUser.value = user
+  timelineEntries.value = []
+  showTimelineModal.value = true
+  timelineLoading.value = true
+  try {
+    const response = await apiService.getReadingStateTimeline(userId)
+    timelineEntries.value = Array.isArray(response?.data?.timeline) ? response.data.timeline : []
+  } catch (error) {
+    console.error('加载状态时间线失败:', error)
+    alert('加载状态时间线失败')
+  } finally {
+    timelineLoading.value = false
+  }
+}
+
+function closeTimelineModal() {
+  showTimelineModal.value = false
+  timelineUser.value = null
+  timelineEntries.value = []
+  timelineLoading.value = false
 }
 </script>
 

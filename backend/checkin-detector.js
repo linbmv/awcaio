@@ -186,6 +186,27 @@ function splitProxyNames(input) {
     .filter(Boolean);
 }
 
+const SELF_ALIAS_TOKENS = new Set(['我', '本人', '自己']);
+
+function normalizeSelfAliasName(input) {
+  return String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[（）()【】\[\]{}<>《》"'“”‘’·•・,，。!！?？:：;；\s_-]/g, '')
+    .replace(/(姐妹|姊妹|弟兄|老师|老師|牧师|牧師|传道|傳道)$/u, '');
+}
+
+function isSenderSelfAlias(targetName, aliasCandidates = []) {
+  const normalizedTarget = normalizeSelfAliasName(targetName);
+  if (!normalizedTarget) return false;
+  if (SELF_ALIAS_TOKENS.has(normalizedTarget)) return true;
+
+  return aliasCandidates
+    .map(alias => normalizeSelfAliasName(alias))
+    .filter(Boolean)
+    .some(alias => alias === normalizedTarget);
+}
+
 /**
  * 解析消息，提取用户名、天数、日期
  * @param {string} message - 消息内容
@@ -616,8 +637,9 @@ async function resolveSelfCheckinPromotionContext(db, messageObj = {}, senderJid
   };
 }
 
-function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, context = {}) {
+function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, context = {}, options = {}) {
   const { groupMember = null, observedSender = null } = context;
+  const { parsedUserName = null, matchedBySelfAlias = false } = options;
 
   return {
     type: 'self-checkin-auto',
@@ -628,7 +650,9 @@ function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, conte
     senderName: messageObj.from?.name || null,
     memberName: groupMember?.displayName || groupMember?.notify || groupMember?.pushName || null,
     observedDisplayName: observedSender?.displayName || null,
+    reportedName: parsedUserName,
     matchedBy: {
+      selfAlias: Boolean(matchedBySelfAlias),
       groupSnapshot: Boolean(groupMember),
       observedJid: Boolean(observedSender),
     },
@@ -637,7 +661,7 @@ function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, conte
 }
 
 async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, observedSender = null }) {
-  if (event?.user?.id || event?.mode !== 'self' || typeof db?.createOrPromoteDevotionalUser !== 'function') {
+  if (event?.user?.id || typeof db?.createOrPromoteDevotionalUser !== 'function') {
     return { autoPromoted: false, user: event?.user || null };
   }
 
@@ -647,6 +671,23 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
   }
 
   const context = await resolveSelfCheckinPromotionContext(db, messageObj, senderJid, observedSender);
+  const aliasCandidates = [
+    messageObj?.from?.name,
+    context.groupMember?.displayName,
+    context.groupMember?.notify,
+    context.groupMember?.pushName,
+    context.observedSender?.displayName,
+  ].filter(Boolean);
+  const matchedBySelfAlias = event?.mode === 'proxy' && isSenderSelfAlias(event?.parsedUserName, aliasCandidates);
+
+  if (event?.mode !== 'self' && !matchedBySelfAlias) {
+    return { autoPromoted: false, user: event?.user || null };
+  }
+
+  if (matchedBySelfAlias) {
+    event.mode = 'self';
+  }
+
   const displayName = String(
     messageObj?.from?.name
     || context.groupMember?.displayName
@@ -666,7 +707,10 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
     phone: context.groupMember?.phone || null,
     primaryGroupId,
     source: 'self-checkin-auto',
-    evidence: buildSelfCheckinAutoPromotionEvidence(messageObj, senderJid, context),
+    evidence: buildSelfCheckinAutoPromotionEvidence(messageObj, senderJid, context, {
+      parsedUserName: event?.parsedUserName || null,
+      matchedBySelfAlias,
+    }),
     markedBy: 'auto-checkin',
   });
 

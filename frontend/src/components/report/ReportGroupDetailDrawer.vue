@@ -101,7 +101,14 @@
                             <span class="recipient-name">{{ user.name }}</span>
                             <span class="recipient-meta">{{ user.textLabel }}</span>
                           </div>
-                          <span class="recipient-jid">{{ user.mentionJid }}</span>
+                          <div class="recipient-side">
+                            <button
+                              v-if="resolveTimelineUser(user)"
+                              class="btn-inline"
+                              @click="$emit('open-timeline', resolveTimelineUser(user))"
+                            >时间线</button>
+                            <span class="recipient-jid">{{ user.mentionJid }}</span>
+                          </div>
                         </li>
                       </ul>
                     </div>
@@ -119,7 +126,14 @@
                             <span class="recipient-name">{{ user.name }}</span>
                             <span class="recipient-meta">{{ user.textLabel }}</span>
                           </div>
-                          <span class="recipient-jid recipient-jid--muted">当前群内无可用 JID</span>
+                          <div class="recipient-side">
+                            <button
+                              v-if="resolveTimelineUser(user)"
+                              class="btn-inline"
+                              @click="$emit('open-timeline', resolveTimelineUser(user))"
+                            >时间线</button>
+                            <span class="recipient-jid recipient-jid--muted">当前群内无可用 JID</span>
+                          </div>
                         </li>
                       </ul>
                     </div>
@@ -168,6 +182,13 @@
                       {{ r.locked ? '已锁' : '未锁' }}
                     </span>
                     <button
+                      v-if="resolveTimelineUser(r)"
+                      class="btn-lock btn-lock--secondary"
+                      @click="$emit('open-timeline', resolveTimelineUser(r))"
+                    >
+                      时间线
+                    </button>
+                    <button
                       class="btn-lock"
                       @click="$emit('toggle-lock', r)"
                     >
@@ -192,10 +213,11 @@ const props = defineProps({
   groupId: { type: String, default: '' },
   groupMeta: { type: Object, default: null },
   detailState: { type: Object, default: null },
-  detailLoading: { type: Boolean, default: false }
+  detailLoading: { type: Boolean, default: false },
+  users: { type: Array, default: () => [] }
 })
 
-defineEmits(['close', 'refresh', 'rerun-statistics', 'toggle-lock', 'associate-sender'])
+defineEmits(['close', 'refresh', 'rerun-statistics', 'toggle-lock', 'associate-sender', 'open-timeline'])
 
 const statisticsPreview = computed(() => props.detailState?.statisticsPreview || null)
 const statisticsPreviewError = computed(() => props.detailState?.statisticsPreviewError || '')
@@ -225,6 +247,16 @@ function resolvePreviewSource(source) {
   if (source === 'live-or-cache') return '实时或缓存成员'
   if (source === 'snapshot') return '本地快照'
   return '未获取到成员名单'
+}
+
+function resolveTimelineUser(candidate = {}) {
+  const candidateId = String(candidate?.userId || candidate?.id || '').trim()
+  if (!candidateId) return null
+  return props.users.find(user => String(user?.id || '').trim() === candidateId)
+    || {
+      id: candidateId,
+      name: candidate?.userName || candidate?.name || candidateId,
+    }
 }
 </script>
 
@@ -515,6 +547,12 @@ function resolvePreviewSource(source) {
   gap: 0.5rem;
 }
 
+.recipient-side {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .recipient-name {
   font-size: 0.8125rem;
   font-weight: 600;
@@ -656,6 +694,27 @@ function resolvePreviewSource(source) {
 }
 
 .btn-lock:hover {
+  background: #f8fafc;
+}
+
+.btn-lock--secondary,
+.btn-inline {
+  border-color: #cbd5e1;
+  color: #475569;
+}
+
+.btn-inline {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: white;
+  font-size: 0.6875rem;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-inline:hover,
+.btn-lock--secondary:hover {
   background: #f8fafc;
 }
 
