@@ -130,3 +130,8 @@
 - 2026-04-24：统计/用户管理成功反馈静默化后，继续执行 `npm run test:ci` 做回归验证。
 - 2026-04-24：联系人关联与删除用户整改后，执行 `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/api/contacts.int.test.js tests/backend/api/users.int.test.js` 验证后端行为。
 - 2026-04-24：再次执行 `npm run test:ci`，结果为 backend 25 suites / 194 tests 通过，frontend 13 files / 53 tests 通过，build 通过。
+- 2026-04-24: 
+ode --experimental-vm-modules .\\node_modules\\jest\\bin\\jest.js --config jest.config.js --runInBand tests/backend/db/checkin-detector.test.js tests/backend/whatsapp/auto-checkin-service.test.js tests/backend/api/checkin-routes.int.test.js -> PASS
+- 2026-04-24: 
+pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 25 suites / 200 tests, frontend 13 files / 54 tests, build PASS)
+- 2026-04-24: `npm run test:ci` after App.vue visible-text cleanup -> PASS (guard:frozen-modules, lint warnings only, backend 25 suites / 200 tests, frontend 13 files / 54 tests, build PASS)

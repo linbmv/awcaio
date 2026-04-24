@@ -36,7 +36,6 @@ export function evaluateCheckinQuality(context = {}) {
   const normalizedScore = Math.max(0, Math.min(100, Math.round(score)));
   const requireManualReview = riskTags.some(tag => [
     'multi_person_report',
-    'high_volume_catch_up',
     'ambiguous_proxy',
   ].includes(tag));
   return {

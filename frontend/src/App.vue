@@ -10,9 +10,9 @@
 
   <!-- Main app - always shown for non-standalone routes -->
   <div v-if="!isStandaloneRoute && isAuthenticated" class="container">
-    <!-- 澶撮儴 -->
+    <!-- 头部 -->
     <header>
-      <h1>娉涗簹涓枃璇荤粡</h1>
+      <h1>泛亚中文读经</h1>
     </header>
 
     <!-- 姣忔棩璇荤粡璁″垝 -->
@@ -59,14 +59,14 @@
       />
     </div>
 
-    <!-- 鏈垎缁勭敤鎴凤紙鏃?WhatsApp 鐨勪唬鎶ョ敤鎴凤級 -->
+    <!-- 未分组用户（无 WhatsApp 的代报用户） -->
     <div v-if="canManageUsers && ungroupedUsers.length > 0" class="ungrouped-section">
-      <div class="ungrouped-label">鏈垎缁勭敤鎴凤紙璇锋寚瀹氱兢缁勶級</div>
+      <div class="ungrouped-label">未分组用户（请指定群组）</div>
       <div class="ungrouped-list">
         <div v-for="user in ungroupedUsers" :key="user.id" class="ungrouped-item">
           <span class="ungrouped-name">{{ user.name }}</span>
           <select class="ungrouped-select" @change="assignUserGroup(user, $event)">
-            <option value="">鎸囧畾缇ょ粍...</option>
+            <option value="">指定群组...</option>
             <option
               v-for="tab in availableGroupTabsForAssign"
               :key="tab.groupId"
@@ -95,10 +95,10 @@
           class="send-stats-btn"
           :disabled="!canSendStatistics || updateLoading"
           @click="sendStatistics"
-          title="缁熻"
+          title="统计"
         >
           <i class="fab fa-whatsapp whatsapp-btn-icon"></i>
-          <span class="btn-text">缁熻</span>
+          <span class="btn-text">统计</span>
         </button>
       </div>
       <div class="live-statistics" id="liveStatistics">
@@ -192,7 +192,7 @@ async function refreshMainPageLiveData(event = null) {
 
     await userStore.fetchUsers()
   } catch (error) {
-    console.error('瀹炴椂鍚屾鐢ㄦ埛鍒楄〃澶辫触:', error)
+    console.error('实时同步用户列表失败:', error)
   }
 }
 
@@ -263,7 +263,7 @@ const handleLogin = async (inputPassword) => {
     await authStore.login(inputPassword)
     await userStore.fetchUsers()
   } catch (error) {
-    showError(error?.response?.data?.error || '鐧诲綍澶辫触锛岃绋嶅悗鍐嶈瘯')
+    showError(error?.response?.data?.error || '登录失败，请稍后再试')
     throw error
   }
 }
@@ -390,8 +390,8 @@ async function assignUserGroup(user, event) {
   try {
     await userStore.updateUser(user.id, { primaryGroupId: groupId })
   } catch (error) {
-    console.error('鎸囧畾缇ょ粍澶辫触:', error)
-    alert('鎸囧畾缇ょ粍澶辫触')
+    console.error('指定群组失败:', error)
+    alert('指定群组失败')
     event.target.value = ''
   }
 }
@@ -425,7 +425,7 @@ async function confirmUnreadDays(days) {
       await userStore.setUserUnreadDays(currentUser.value.id, days)
     }
   } catch (error) {
-    showError(error?.response?.data?.error || error?.message || '鏈澶╂暟鏇存柊澶辫触')
+    showError(error?.response?.data?.error || error?.message || '未读天数更新失败')
     return
   }
   showUnreadDaysModal.value = false
@@ -473,7 +473,7 @@ function showContextMenu(event, user) {
   `
 
   const deleteBtn = document.createElement('button')
-  deleteBtn.textContent = '鍒犻櫎鐢ㄦ埛'
+  deleteBtn.textContent = '删除用户'
   deleteBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -488,7 +488,7 @@ function showContextMenu(event, user) {
   `
 
   const freezeBtn = document.createElement('button')
-  freezeBtn.textContent = user.frozen ? '瑙ｅ喕鐢ㄦ埛' : '鍐荤粨鐢ㄦ埛'
+  freezeBtn.textContent = user.frozen ? '解冻用户' : '冻结用户'
   freezeBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -520,11 +520,11 @@ function showContextMenu(event, user) {
 
   deleteBtn.onclick = async () => {
     closeContextMenu()
-    if (confirm(`纭畾瑕佸垹闄ょ敤鎴?"${user.name}" 鍚楋紵`)) {
+    if (confirm(`确定要删除用户“${user.name}”吗？`)) {
       try {
         await userStore.deleteUser(user.id)
       } catch (error) {
-        showError(error?.response?.data?.error || error?.message || '鍒犻櫎鐢ㄦ埛澶辫触')
+        showError(error?.response?.data?.error || error?.message || '删除用户失败')
       }
     }
   }
@@ -587,13 +587,13 @@ async function resolveUpdateGroupId() {
     )
 
     if (!resolvedGroupId) {
-      throw new Error('鏈厤缃缁忕粺璁＄兢缁勶紝璇峰厛鍦ㄨ嚜鍔ㄦ墦鍗￠厤缃腑閫夋嫨鐩戞帶缇ょ粍')
+      throw new Error('未配置读经统计群组，请先在自动打卡配置中选择监控群组')
     }
 
     currentUpdateGroupId.value = resolvedGroupId
     return resolvedGroupId
   } catch (error) {
-    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error?.message || '璇诲彇鑷姩鎵撳崱閰嶇疆澶辫触')
+    throw new Error(error?.response?.data?.message || error?.response?.data?.error || error?.message || '读取自动打卡配置失败')
   }
 }
 
@@ -610,7 +610,7 @@ async function runUpdateWorkflow() {
     const refreshData = refreshResponse?.data || {}
 
     if (refreshData?.success === false) {
-      throw new Error(refreshData?.message || refreshData?.error || '鏇存柊澶辫触')
+      throw new Error(refreshData?.message || refreshData?.error || '更新失败')
     }
 
     await userStore.fetchUsers()
@@ -627,7 +627,7 @@ async function runUpdateWorkflow() {
     liveStatistics.value = payload.displayText || payload.text || payload.statistics || ''
     sendableStatistics.value = payload.text || payload.statistics || ''
   } catch (error) {
-    showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '鏇存柊澶辫触锛岃绋嶅悗鍐嶈瘯')
+    showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
   } finally {
     updateLoading.value = false
   }

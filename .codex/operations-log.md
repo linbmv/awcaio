@@ -41,3 +41,7 @@
 - 2026-04-24: 计划书补充“统计 / 用户管理整改补充计划”，明确联系人关联、删除用户、卡片交互、冻结模块保护的实施顺序。
 - 2026-04-24: 联系人管理收口为单联系人单用户绑定：前后端统一按字符串 userId 比较，补齐“改绑 / 解绑”闭环，并在后端改为新绑定替换旧绑定。
 - 2026-04-24: 删除用户前新增引用检查；若仍被联系人、打卡记录、状态事件或审计记录引用，则阻止删除并返回明确摘要。
+- 2026-04-24: 清理 `frontend/src/App.vue` 的可见乱码文案，修复首页标题、未分组用户提示、统计按钮文案、删除/冻结上下文菜单文案，以及首页可见错误提示，不改业务逻辑。
+- 2026-04-24: Relaxed devotional auto-checkin day-count review gating so multi-day catch-up and all-catch-up messages no longer become needsAdminReview.
+- 2026-04-24: Updated checkin quality rules so high_volume_catch_up remains a risk tag but no longer forces manual review; only multi-person and ambiguous proxy still auto-block.
+- 2026-04-24: Added detector regression coverage for three-day catch-up, four-day reading completion, and all-catch-up direct application.

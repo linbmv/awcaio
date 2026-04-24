@@ -105,30 +105,10 @@ function hasKeyword(text, config) {
   return false;
 }
 
-function resolveAdminReviewKeywords(config = {}) {
-  const configured = Array.isArray(config?.adminReviewKeywords)
-    ? config.adminReviewKeywords.map(k => String(k).trim()).filter(Boolean)
-    : [];
-
-  if (configured.length > 0) {
-    return [...new Set(configured)];
-  }
-
-  return ['补读完成'];
-}
-
-function shouldRequireAdminReview({ text, action, days, config = {} }) {
-  const parsedMinDays = Number(config?.adminReviewMinDays);
-  const minDays = Number.isFinite(parsedMinDays) && parsedMinDays > 0 ? parsedMinDays : 2;
-
-  if ((days || 1) < minDays) {
-    return false;
-  }
-
-  const content = String(text || action || '').toLowerCase();
-  const reviewKeywords = resolveAdminReviewKeywords(config);
-
-  return reviewKeywords.some(keyword => content.includes(String(keyword).toLowerCase()));
+function shouldRequireAdminReview() {
+  // ??????????? / ????????????????
+  // ???????????????????????????
+  return false;
 }
 
 function normalizeCheckinTypos(input, config = {}) {

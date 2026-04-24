@@ -10,20 +10,20 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
-  test('uses default admin review keywords for "3日补读完成"', () => {
+  test('does not block "3日补读完成" by default', () => {
     const result = parseMessage('3日补读完成', {});
     expect(result).not.toBeNull();
     expect(result.days).toBe(3);
-    expect(result.needsAdminReview).toBe(true);
+    expect(result.needsAdminReview).toBe(false);
   });
 
-  test('supports custom admin review keywords', () => {
+  test('does not block "3天读经完成" even if custom admin review keywords exist', () => {
     const result = parseMessage('3天读经完成', {
       adminReviewKeywords: ['读经完成']
     });
     expect(result).not.toBeNull();
     expect(result.days).toBe(3);
-    expect(result.needsAdminReview).toBe(true);
+    expect(result.needsAdminReview).toBe(false);
   });
 
   test('respects adminReviewMinDays threshold', () => {
@@ -91,7 +91,7 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
-  test('propagates admin review flag into extracted events', async () => {
+  test('keeps multi-day catch-up events auto-applicable', async () => {
     const messageObj = {
       id: 'm1',
       chatId: 'group@g.us',
@@ -103,7 +103,22 @@ describe('checkin-detector parse rules', () => {
     const events = await extractCheckinEvents(messageObj, {}, null, new Map(), { skipKeywordCheck: true });
     expect(events).toHaveLength(1);
     expect(events[0].days).toBe(3);
-    expect(events[0].needsAdminReview).toBe(true);
+    expect(events[0].needsAdminReview).toBe(false);
+  });
+
+  test('does not block "4日读经完成" during event extraction', async () => {
+    const messageObj = {
+      id: 'm1b',
+      chatId: 'group@g.us',
+      from: { id: '8613800000000@s.whatsapp.net', name: '测试用户' },
+      message: '4日读经完成',
+      timestamp: Date.now()
+    };
+
+    const events = await extractCheckinEvents(messageObj, {}, null, new Map(), { skipKeywordCheck: true });
+    expect(events).toHaveLength(1);
+    expect(events[0].days).toBe(4);
+    expect(events[0].needsAdminReview).toBe(false);
   });
 
   test('resolveCheckinDate 在 resetHour 前回退到上一业务日', () => {
@@ -182,7 +197,7 @@ describe('checkin-detector parse rules', () => {
     expect(events[0].days).toBe(4);
   });
 
-  test('detectAndSave 将高风险“全部已读”补读落为待审锁定记录', async () => {
+  test('detectAndSave 会将“全部已读”补读直接落到当前用户状态', async () => {
     const db = {
       upsertUserJid: jest.fn().mockResolvedValue({
         jid: '8613800000000@s.whatsapp.net',
@@ -216,13 +231,13 @@ describe('checkin-detector parse rules', () => {
     }, db, userMap);
 
     expect(result.success).toBe(true);
-    expect(db.modifyUser).not.toHaveBeenCalled();
+    expect(db.modifyUser).toHaveBeenCalled();
     expect(db.saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'u-frozen',
-      locked: true,
+      locked: false,
       days: 7,
     }));
-    expect(result.results[0].userUpdated).toBe(false);
+    expect(result.results[0].userUpdated).toBe(true);
   });
 
   test('parses "3月11日 完成" date-style message', () => {
