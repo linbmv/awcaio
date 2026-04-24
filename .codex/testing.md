@@ -117,3 +117,11 @@
 - Notes:
   - `backend/routes/reading-state.js` 现在接受 `number|string` 的 `userId`，并在非法卡片命令时返回 `用户编号无效，请刷新页面后重试`，不再只有笼统的“输入校验失败”。
   - `frontend/src/stores/user-store.js` 与 `backend/domain/checkin/reading-state-command-service.js` 会统一把 `userId` 规范成字符串，兼容历史数字 ID 用户卡片操作。
+- Date: 2026-04-24
+- Task: 放宽监控群数量限制并优化卡片过滤可见性
+- Tests:
+  - PASS: npm --prefix frontend run test -- src/stores/user-store.test.js
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - `frontend/src/stores/user-store.js` 已移除 monitored groups 的 `slice(0, 3)` 限制，并把失效的群组筛选重置为“全部”，避免默认只显示第一组。
+  - `frontend/src/App.vue` 新增“全部”标签和筛选提示条；当管理员切到某个群导致其他用户卡片被隐藏时，界面会明确提示并提供一键回到全部视图。

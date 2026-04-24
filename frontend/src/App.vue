@@ -24,21 +24,29 @@
         v-for="tab in groupTabs"
         :key="tab.groupId"
         class="group-tab"
-        :class="{ active: activeGroupId === tab.groupId }"
-        :style="activeGroupId === tab.groupId && userStore.groupColors[tab.groupId]
+        :class="{ active: activeGroupTabId === tab.groupId }"
+        :style="activeGroupTabId === tab.groupId && userStore.groupColors[tab.groupId]
           ? { background: userStore.groupColors[tab.groupId], borderColor: userStore.groupColors[tab.groupId], color: 'white' }
           : userStore.groupColors[tab.groupId]
             ? { borderColor: userStore.groupColors[tab.groupId], color: userStore.groupColors[tab.groupId] }
             : {}"
-        @click="userStore.setActiveGroup(tab.groupId)"
+        @click="selectGroupTab(tab.groupId)"
       >
-        <template v-if="tab.groupId === UNGROUPED_TAB_ID">
+        <template v-if="tab.groupId === ALL_GROUPS_TAB_ID">
+          {{ tab.groupName || tab.groupId }}(<span class="tab-unread">{{ groupTabCounts(tab).unread }}</span>/<span class="tab-read">{{ groupTabCounts(tab).read }}</span>/{{ groupTabCounts(tab).total }})
+        </template>
+        <template v-else-if="tab.groupId === UNGROUPED_TAB_ID">
           {{ tab.groupName || tab.groupId }}({{ tab.userIds?.length || 0 }})
         </template>
         <template v-else>
           {{ tab.groupName || tab.groupId }}(<span class="tab-unread">{{ groupTabCounts(tab).unread }}</span>/<span class="tab-read">{{ groupTabCounts(tab).read }}</span>/{{ groupTabCounts(tab).total }})
         </template>
       </button>
+    </div>
+
+    <div v-if="hasHiddenUsersByFilter" class="group-filter-hint">
+      <span class="group-filter-hint__text">{{ groupFilterNoticeText }}</span>
+      <button type="button" class="group-filter-reset" @click="selectGroupTab(ALL_GROUPS_TAB_ID)">{{ ALL_GROUP_LABEL }}</button>
     </div>
 
     <!-- 添加用户按钮 -->
@@ -268,42 +276,72 @@ const handleLogin = async (inputPassword) => {
 // 用户列表
 const users = computed(() => userStore.users)
 
+const ALL_GROUPS_TAB_ID = '__all__'
 const UNGROUPED_TAB_ID = '__ungrouped__'
+const ALL_GROUP_LABEL = '\u5168\u90e8'
 
 const groupTabs = computed(() => {
   const baseTabs = userStore.groupTabs
   const ungroupedCount = Array.isArray(userStore.ungroupedUserIds) ? userStore.ungroupedUserIds.length : 0
-  if (ungroupedCount <= 0) return baseTabs
+  const allTab = {
+    groupId: ALL_GROUPS_TAB_ID,
+    groupName: ALL_GROUP_LABEL,
+    userIds: users.value.map(user => user.id)
+  }
+
+  if (ungroupedCount <= 0) return [allTab, ...baseTabs]
 
   return [
+    allTab,
     ...baseTabs,
     {
       groupId: UNGROUPED_TAB_ID,
-      groupName: `未分组`,
+      groupName: `\u672a\u5206\u7ec4`,
       userIds: userStore.ungroupedUserIds
     }
   ]
 })
 
 const activeGroupId = computed(() => userStore.activeGroupId)
+const activeGroupTabId = computed(() => activeGroupId.value || ALL_GROUPS_TAB_ID)
 
 const availableGroupTabsForAssign = computed(() => {
-  return groupTabs.value.filter(tab => tab.groupId !== UNGROUPED_TAB_ID)
+  return groupTabs.value.filter(tab => tab.groupId !== UNGROUPED_TAB_ID && tab.groupId !== ALL_GROUPS_TAB_ID)
 })
 
 const effectiveActiveGroupId = computed(() => {
   return activeGroupId.value === UNGROUPED_TAB_ID ? '' : activeGroupId.value
 })
 
+const hiddenUsersCount = computed(() => {
+  if (!activeGroupId.value) return 0
+  return Math.max(0, users.value.length - filteredUsers.value.length)
+})
+
+const hasHiddenUsersByFilter = computed(() => hiddenUsersCount.value > 0)
+
+const activeFilterGroupName = computed(() => {
+  const activeTab = groupTabs.value.find(tab => tab.groupId === activeGroupTabId.value)
+  return activeTab?.groupName || ALL_GROUP_LABEL
+})
+
+const groupFilterNoticeText = computed(() => {
+  if (!hasHiddenUsersByFilter.value) return ''
+  return `\u5f53\u524d\u4ec5\u663e\u793a${activeFilterGroupName.value}\uff0c\u53e6\u6709${hiddenUsersCount.value}\u5f20\u5361\u7247\u672a\u663e\u793a`
+})
+
+function selectGroupTab(groupId) {
+  userStore.setActiveGroup(groupId === ALL_GROUPS_TAB_ID ? '' : groupId)
+}
+
 watch(
   () => ({
     active: activeGroupId.value,
     ungroupedCount: ungroupedUsers.value.length,
-    firstGroupId: userStore.groupTabs[0]?.groupId || ''
   }),
-  ({ active, ungroupedCount, firstGroupId }) => {
+  ({ active, ungroupedCount }) => {
     if (active === UNGROUPED_TAB_ID && ungroupedCount === 0) {
-      userStore.setActiveGroup(firstGroupId)
+      userStore.setActiveGroup('')
     }
   }
 )
@@ -316,7 +354,7 @@ function groupTabCounts(tab) {
   let read = 0
   let unread = 0
   for (const id of ids) {
-    const user = allUsers.find(u => u.id === id)
+    const user = allUsers.find(u => String(u.id) === String(id))
     if (!user || user.frozen) continue
     if (user.isRead) { read++ } else { unread++ }
   }
@@ -332,7 +370,7 @@ function resolveUserGroupColor(userId) {
     return colors[activeGroupId.value]
   }
   // 无明确选中群组时回退到用户所属的第一个运营群组颜色
-  const userGroups = userStore.userGroupMap[userId]
+  const userGroups = userStore.userGroupMap[String(userId)] || userStore.userGroupMap[userId]
   if (!Array.isArray(userGroups) || userGroups.length === 0) return ''
   return colors[userGroups[0]] || ''
 }
@@ -347,7 +385,7 @@ const filteredUsers = computed(() => {
 
   const map = userStore.userGroupMap
   return users.value.filter(u => {
-    const groups = map[u.id]
+    const groups = map[String(u.id)] || map[u.id]
     return Array.isArray(groups) && groups.includes(activeGroupId.value)
   })
 })
@@ -808,6 +846,44 @@ function showSuccess(message) {
 
 .group-tab.active .tab-read {
   color: #bbf7d0;
+}
+
+.group-filter-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0 16px;
+  padding: 10px 14px;
+  border: 1px solid #dbeafe;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.group-filter-hint__text {
+  font-size: 14px;
+}
+
+.group-filter-reset {
+  border: none;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #fff;
+  padding: 6px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.group-filter-reset:hover {
+  background: #1d4ed8;
+}
+
+@media (max-width: 768px) {
+  .group-filter-hint {
+    flex-direction: column;
+    align-items: flex-start;
+  }
 }
 
 </style>

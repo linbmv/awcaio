@@ -49,15 +49,15 @@ describe('useUserStore', () => {
     Object.values(apiServiceMock).forEach(fn => fn.mockReset())
   })
 
-  test('fetchGroupTabs 在 monitoredGroups 为空时清空旧群组状态', async () => {
+  test('fetchGroupTabs ? monitoredGroups ??????????', async () => {
     const store = useUserStore()
-    store.groupTabs = [{ groupId: 'legacy@g.us', groupName: '旧群组' }]
+    store.groupTabs = [{ groupId: 'legacy@g.us', groupName: '???' }]
     store.userGroupMap = { 'user-1': ['legacy@g.us'] }
     store.groupColors = { 'legacy@g.us': '#94a3b8' }
     store.setActiveGroup('legacy@g.us')
 
     mockGroupApis({
-      groups: [{ groupId: 'g1@g.us', groupName: '群组一' }],
+      groups: [{ groupId: 'g1@g.us', groupName: '???' }],
       userGroupMap: { 'user-1': ['g1@g.us'] },
       groupColors: { 'g1@g.us': '#2563eb' },
       monitoredGroups: []
@@ -71,15 +71,15 @@ describe('useUserStore', () => {
     expect(store.activeGroupId).toBe('')
   })
 
-  test('fetchGroupTabs 仅保留 monitoredGroups 内的群组映射与颜色', async () => {
+  test('fetchGroupTabs ??? monitoredGroups ?????????', async () => {
     const store = useUserStore()
     store.setActiveGroup('g4@g.us')
 
     mockGroupApis({
       groups: [
-        { groupId: 'g1@g.us', groupName: '群组一' },
-        { groupId: 'g2@g.us', groupName: '群组二' },
-        { groupId: 'g4@g.us', groupName: '群组四' }
+        { groupId: 'g1@g.us', groupName: '???' },
+        { groupId: 'g2@g.us', groupName: '???' },
+        { groupId: 'g4@g.us', groupName: '???' }
       ],
       userGroupMap: {
         'user-1': ['g1@g.us', 'g4@g.us'],
@@ -97,8 +97,8 @@ describe('useUserStore', () => {
     await store.fetchGroupTabs()
 
     expect(store.groupTabs).toEqual([
-      { groupId: 'g1@g.us', groupName: '群组一' },
-      { groupId: 'g2@g.us', groupName: '群组二' }
+      { groupId: 'g1@g.us', groupName: '???' },
+      { groupId: 'g2@g.us', groupName: '???' }
     ])
     expect(store.userGroupMap).toEqual({
       'user-1': ['g1@g.us'],
@@ -109,18 +109,18 @@ describe('useUserStore', () => {
       'g1@g.us': '#a855f7',
       'g2@g.us': '#2563eb'
     })
-    expect(store.activeGroupId).toBe('g1@g.us')
+    expect(store.activeGroupId).toBe('')
   })
 
-  test('fetchGroupTabs 最多只保留前 3 个 monitoredGroups', async () => {
+  test('fetchGroupTabs keeps all monitored groups', async () => {
     const store = useUserStore()
 
     mockGroupApis({
       groups: [
-        { groupId: 'g1@g.us', groupName: '群组一' },
-        { groupId: 'g2@g.us', groupName: '群组二' },
-        { groupId: 'g3@g.us', groupName: '群组三' },
-        { groupId: 'g4@g.us', groupName: '群组四' }
+        { groupId: 'g1@g.us', groupName: '???' },
+        { groupId: 'g2@g.us', groupName: '???' },
+        { groupId: 'g3@g.us', groupName: '???' },
+        { groupId: 'g4@g.us', groupName: '???' }
       ],
       userGroupMap: {
         'user-1': ['g1@g.us', 'g4@g.us'],
@@ -138,22 +138,25 @@ describe('useUserStore', () => {
     await store.fetchGroupTabs()
 
     expect(store.groupTabs).toEqual([
-      { groupId: 'g1@g.us', groupName: '群组一' },
-      { groupId: 'g2@g.us', groupName: '群组二' },
-      { groupId: 'g3@g.us', groupName: '群组三' }
+      { groupId: 'g1@g.us', groupName: '???' },
+      { groupId: 'g2@g.us', groupName: '???' },
+      { groupId: 'g3@g.us', groupName: '???' },
+      { groupId: 'g4@g.us', groupName: '???' }
     ])
     expect(store.userGroupMap).toEqual({
-      'user-1': ['g1@g.us'],
+      'user-1': ['g1@g.us', 'g4@g.us'],
       'user-2': ['g2@g.us', 'g3@g.us']
     })
     expect(store.groupColors).toEqual({
       'g1@g.us': '#a855f7',
       'g2@g.us': '#2563eb',
-      'g3@g.us': '#16a34a'
+      'g3@g.us': '#16a34a',
+      'g4@g.us': '#94a3b8'
     })
+    expect(store.activeGroupId).toBe('')
   })
 
-  test('markUserAsReadToday 走正式状态裁定接口', async () => {
+  test('markUserAsReadToday ?????????', async () => {
     const store = useUserStore()
     apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
     apiServiceMock.getUsers.mockResolvedValue({ data: [] })
@@ -168,7 +171,7 @@ describe('useUserStore', () => {
     })
   })
 
-  test('setUserUnreadDays 走正式状态裁定接口', async () => {
+  test('setUserUnreadDays ?????????', async () => {
     const store = useUserStore()
     apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
     apiServiceMock.getUsers.mockResolvedValue({ data: [] })
@@ -184,7 +187,7 @@ describe('useUserStore', () => {
     })
   })
 
-  test('卡片状态命令会统一把 number 类型 userId 转成字符串', async () => {
+  test('?????????? number ?? userId ?????', async () => {
     const store = useUserStore()
     apiServiceMock.executeReadingStateCommand.mockResolvedValue({ data: { success: true } })
     apiServiceMock.getUsers.mockResolvedValue({ data: [] })
@@ -199,18 +202,18 @@ describe('useUserStore', () => {
     })
   })
 
-  test('fetchUserById 会增量更新单个用户快照', async () => {
+  test('fetchUserById ???????????', async () => {
     const store = useUserStore()
-    store.users = [{ id: 'u-1', name: '旧状态', isRead: false, unreadDays: 1, frozen: false }]
+    store.users = [{ id: 'u-1', name: '???', isRead: false, unreadDays: 1, frozen: false }]
     apiServiceMock.getUser.mockResolvedValue({
-      data: { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false }
+      data: { id: 'u-1', name: '???', isRead: true, unreadDays: 0, frozen: false }
     })
 
     await store.fetchUserById('u-1')
 
     expect(apiServiceMock.getUser).toHaveBeenCalledWith('u-1')
     expect(store.users).toEqual([
-      { id: 'u-1', name: '新状态', isRead: true, unreadDays: 0, frozen: false }
+      { id: 'u-1', name: '???', isRead: true, unreadDays: 0, frozen: false }
     ])
   })
 })

@@ -5,7 +5,7 @@ import { useAuthStore } from './auth-store'
 
 function normalizeMonitoredGroups(config = {}) {
   const groups = Array.isArray(config?.monitoredGroups) ? config.monitoredGroups : []
-  return groups.map(groupId => String(groupId || '').trim()).filter(Boolean).slice(0, 3)
+  return groups.map(groupId => String(groupId || '').trim()).filter(Boolean)
 }
 
 function normalizeUserId(userId) {
@@ -85,7 +85,7 @@ export const useUserStore = defineStore('user', () => {
       ungroupedUserIds.value = data.ungroupedUserIds || []
 
       if (!groupTabs.value.some(group => group.groupId === activeGroupId.value)) {
-        activeGroupId.value = groupTabs.value[0]?.groupId || ''
+        activeGroupId.value = ''
       }
     } catch (error) {
       console.error('获取群组标签失败:', error)
