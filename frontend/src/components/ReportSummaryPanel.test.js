@@ -64,6 +64,10 @@ vi.mock('./report/ReportPendingQueue.vue', () => ({
   default: { name: 'ReportPendingQueue', template: '<div class="queue-stub" />' }
 }))
 
+vi.mock('./report/ReportAutoCheckinDiagnosticsPanel.vue', () => ({
+  default: { name: 'ReportAutoCheckinDiagnosticsPanel', template: '<div class="diagnostics-stub" />' }
+}))
+
 vi.mock('./report/ReportGroupDetailDrawer.vue', () => ({
   default: {
     name: 'ReportGroupDetailDrawer',

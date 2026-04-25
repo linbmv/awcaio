@@ -216,6 +216,14 @@ export const apiService = {
     return await api.get('/whatsapp/auto-checkin/config');
   },
 
+  async getAutoCheckinDiagnosticsLogs(params = {}) {
+    return await api.get('/whatsapp/auto-checkin/diagnostics/logs', { params })
+  },
+
+  async exportAutoCheckinDiagnostics(params = {}) {
+    return await api.get('/whatsapp/auto-checkin/diagnostics/export', { params })
+  },
+
   // 手动刷新单群：自动连接 + 增量拉消息 + 自动识别
   async refreshAutoCheckinGroup({ groupId, limit } = {}) {
     return await api.post('/whatsapp/auto-checkin/refresh-group', {

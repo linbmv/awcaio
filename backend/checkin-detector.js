@@ -840,6 +840,9 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       allResults.push({
         date: event.date,
         line: event.line,
+        userId: event.user?.id || null,
+        userName: event.user?.name || event.parsedUserName || event.senderName || null,
+        locked: Boolean(event.needsAdminReview),
         saved: Boolean(ingestResult.saved),
         skipped: Boolean(ingestResult.success && ingestResult.saved === false),
         reason: ingestResult.reason || null,
@@ -858,6 +861,8 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       saved: totalSaved,
       skipped: totalSkipped,
       results: allResults,
+      reason: events.length > 0 ? null : 'parsed_no_event',
+      userUpdated: allResults.some(result => result.userUpdated),
       user: events[0]?.user || autoPromotedUser || null,
       userName: events[0]?.user?.name || autoPromotedUser?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
       mode: events[0]?.mode || 'self',

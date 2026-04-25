@@ -1,0 +1,194 @@
+import { randomUUID } from 'crypto';
+import { promises as fs } from 'fs';
+import { DATA_DIR, fsSync, path, readJSONIfMissing, writeJSON } from '../../repositories/_shared.js';
+
+const RETENTION_DAYS = 3;
+const MAX_ENTRIES_PER_FILE = 5000;
+const FILE_PREFIX = 'auto-checkin-audit-';
+
+function dayKeyFromTime(input = Date.now()) {
+  const date = input instanceof Date ? input : new Date(input);
+  return date.toISOString().slice(0, 10);
+}
+
+function auditFilePath(dayKey) {
+  return path.join(DATA_DIR, `${FILE_PREFIX}${dayKey}.json`);
+}
+
+function listRetainedDayKeys(now = Date.now()) {
+  return Array.from({ length: RETENTION_DAYS }, (_, index) => {
+    const date = new Date(now);
+    date.setUTCDate(date.getUTCDate() - index);
+    return dayKeyFromTime(date);
+  });
+}
+
+async function cleanupOldAuditFiles(now = Date.now()) {
+  const retained = new Set(listRetainedDayKeys(now));
+  if (!fsSync.existsSync(DATA_DIR)) return;
+  const files = await fs.readdir(DATA_DIR);
+  await Promise.all(files
+    .filter(file => file.startsWith(FILE_PREFIX) && file.endsWith('.json'))
+    .filter(file => !retained.has(file.slice(FILE_PREFIX.length, -'.json'.length)))
+    .map(file => fs.unlink(path.join(DATA_DIR, file)).catch(() => null)));
+}
+
+function normalizeAuditEntry(entry = {}) {
+  return {
+    id: entry.id || randomUUID(),
+    createdAt: entry.createdAt || new Date().toISOString(),
+    type: entry.type || 'auto_checkin',
+    phase: entry.phase || 'processed',
+    groupId: entry.groupId || null,
+    messageId: entry.messageId || null,
+    senderId: entry.senderId || null,
+    senderName: entry.senderName || null,
+    rawText: entry.rawText ? String(entry.rawText).slice(0, 1000) : null,
+    userId: entry.userId || null,
+    userName: entry.userName || null,
+    result: entry.result || null,
+    reason: entry.reason || null,
+    details: entry.details || {},
+  };
+}
+
+export async function appendAutoCheckinAuditLog(entry = {}) {
+  const now = Date.now();
+  await cleanupOldAuditFiles(now);
+  const filePath = auditFilePath(dayKeyFromTime(now));
+  const current = await readJSONIfMissing(filePath, []);
+  const entries = Array.isArray(current) ? current : [];
+  entries.push(normalizeAuditEntry(entry));
+  await writeJSON(filePath, entries.slice(-MAX_ENTRIES_PER_FILE));
+}
+
+async function readAuditDay(dayKey) {
+  const entries = await readJSONIfMissing(auditFilePath(dayKey), []);
+  return Array.isArray(entries) ? entries : [];
+}
+
+function matchesAuditFilters(entry = {}, filters = {}) {
+  if (filters.groupId && entry.groupId !== filters.groupId) return false;
+  if (filters.messageId && entry.messageId !== filters.messageId) return false;
+  if (filters.userId && String(entry.userId || '') !== String(filters.userId)) return false;
+  if (filters.userName && !String(entry.userName || '').includes(filters.userName)) return false;
+  return true;
+}
+
+export async function listAutoCheckinAuditLogs(filters = {}) {
+  const dayKeys = filters.date ? [filters.date] : listRetainedDayKeys();
+  const entries = (await Promise.all(dayKeys.map(readAuditDay))).flat();
+  const limit = Math.max(1, Math.min(Number(filters.limit) || 300, 1000));
+  return entries
+    .filter(entry => matchesAuditFilters(entry, filters))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, limit);
+}
+
+function normalizeRecords(rawRecords) {
+  if (Array.isArray(rawRecords)) return rawRecords;
+  return Array.isArray(rawRecords?.records) ? rawRecords.records : [];
+}
+
+function findMatchingUsers(users = [], query = '') {
+  const q = String(query || '').trim();
+  if (!q) return users;
+  return users.filter(user =>
+    String(user.id || '').includes(q)
+    || String(user.name || '').includes(q)
+    || String(user.whatsapp_contact_id || '').includes(q)
+    || String(user.whatsapp_lid || '').includes(q));
+}
+
+async function readReadingStatusFile(userId, date) {
+  if (!userId || !date) return null;
+  const safeDate = String(date).replace(/[^0-9-]/g, '');
+  const filePath = path.join(DATA_DIR, `reading-status_${userId}_${safeDate}.json`);
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function listStateEventsForUsers(db, users = []) {
+  if (typeof db.listReadingStateEvents !== 'function') return [];
+  const batches = await Promise.all(users
+    .map(user => db.listReadingStateEvents({ userId: user.id }).catch(() => [])));
+  return batches.flat();
+}
+
+async function listStateAuditsForUsers(db, users = []) {
+  if (typeof db.listReadingStateAuditEntries !== 'function') return [];
+  const batches = await Promise.all(users
+    .map(user => db.listReadingStateAuditEntries({ userId: user.id }).catch(() => [])));
+  return batches.flat();
+}
+
+function buildDayHealth({ users = [], records = [], date }) {
+  const unlockedUserIds = new Set(records
+    .filter(record => record.date === date && !record.locked && record.userId)
+    .map(record => String(record.userId)));
+  const mismatches = users.filter(user =>
+    unlockedUserIds.has(String(user.id))
+    && (!user.isRead || Number(user.unreadDays || 0) > 0 || user.frozen));
+  return {
+    totalRecords: records.filter(record => record.date === date).length,
+    autoRecords: records.filter(record => record.date === date
+      && (record.autoDetected || String(record.source || '').includes('whatsapp-auto'))).length,
+    lockedRecords: records.filter(record => record.date === date && record.locked).length,
+    recordStateMismatches: mismatches.map(user => ({
+      id: user.id,
+      name: user.name,
+      isRead: user.isRead,
+      unreadDays: user.unreadDays,
+      frozen: user.frozen,
+    })),
+  };
+}
+
+export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupId = '' } = {}) {
+  const [users, rawRecords, config, auditLogs] = await Promise.all([
+    db.getUsers(),
+    db.getCheckinRecords(groupId ? { chatId: groupId } : {}),
+    db.getAutoCheckinConfig(),
+    listAutoCheckinAuditLogs({ date, groupId, userName: query, limit: 500 }),
+  ]);
+  const records = normalizeRecords(rawRecords);
+  const matchedUsers = findMatchingUsers(users, query);
+  const ids = new Set(matchedUsers.map(user => String(user.id)));
+  const userRecords = records.filter(record => record.date === date
+    && (ids.has(String(record.userId)) || String(record.userName || '').includes(query)));
+  const statusFiles = await Promise.all(matchedUsers
+    .map(async user => ({ userId: user.id, name: user.name, data: await readReadingStatusFile(user.id, date) })));
+  const [readingStateEvents, readingStateAudits] = await Promise.all([
+    listStateEventsForUsers(db, matchedUsers),
+    listStateAuditsForUsers(db, matchedUsers),
+  ]);
+  return {
+    generatedAt: new Date().toISOString(),
+    date,
+    query,
+    groupId: groupId || null,
+    configSummary: {
+      enabled: config?.enabled,
+      monitoredGroups: config?.monitoredGroups || [],
+      keywordsCount: config?.keywords?.length || 0,
+      hasNakedCompleteKeyword: Boolean(config?.keywords?.includes('完成')),
+      normalizationRules: config?.normalizationRules || [],
+    },
+    matchedUsers,
+    userRecords,
+    statusFiles,
+    readingStateEvents,
+    readingStateAudits,
+    auditLogs,
+    dayHealth: buildDayHealth({ users, records, date }),
+  };
+}
+
+export default {
+  appendAutoCheckinAuditLog,
+  listAutoCheckinAuditLogs,
+  buildAutoCheckinDiagnostics,
+};

@@ -26,6 +26,10 @@ import {
   publishCheckinLiveSync,
   subscribeCheckinLiveSync,
 } from '../backend/domain/checkin/live-sync-service.js';
+import {
+  buildAutoCheckinDiagnostics,
+  listAutoCheckinAuditLogs,
+} from '../backend/domain/checkin/auto-checkin-audit-log-service.js';
 import { normalizeTimestamp } from '../backend/utils/normalize-timestamp.js';
 import {
   extractCheckinEvents,
@@ -1717,6 +1721,37 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
 });
 
 // 获取打卡记录
+router.get('/auto-checkin/diagnostics/logs', requireAssistantAuth, async (req, res) => {
+  try {
+    const { date, groupId, messageId, userId, userName, limit } = req.query || {};
+    const items = await listAutoCheckinAuditLogs({
+      date,
+      groupId,
+      messageId,
+      userId,
+      userName,
+      limit: Math.min(parseInt(limit, 10) || 300, 1000),
+    });
+    res.json({ success: true, items, total: items.length, retentionDays: 3 });
+  } catch (error) {
+    logger.error('获取自动统计诊断日志失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.get('/auto-checkin/diagnostics/export', requireAssistantAuth, async (req, res) => {
+  try {
+    const date = String(req.query?.date || new Date().toISOString().slice(0, 10));
+    const query = String(req.query?.user || req.query?.query || '').trim();
+    const groupId = String(req.query?.groupId || '').trim();
+    const diagnostics = await buildAutoCheckinDiagnostics({ db, date, query, groupId });
+    res.json({ success: true, diagnostics });
+  } catch (error) {
+    logger.error('导出自动统计诊断包失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 router.get('/auto-checkin/no-keyword-inbox', requireAssistantAuth, async (req, res) => {
   try {
     const { groupId, date, fromDate, toDate, status = 'pending', limit = '200' } = req.query || {};

@@ -2,6 +2,7 @@
 import { setTimeout as sleep } from 'timers/promises';
 import checkinDetector from './checkin-detector.js';
 import { resolveOperationalDayWindow } from './domain/checkin/recompute-service.js';
+import { appendAutoCheckinAuditLog } from './domain/checkin/auto-checkin-audit-log-service.js';
 import { buildUserLookupMap } from '../api/_lib/user-mapping.js';
 import { ensureConnected, releaseConnection } from './services/whatsapp/connection-enhanced.js';
 import { schedulerRegistry } from './scheduler/registry.js';
@@ -236,7 +237,8 @@ class AutoCheckinService {
         detected += result.saved || 0;
         skipped += result.skipped || 0;
         const daysText = Number.isFinite(Number(result.days)) ? `${result.days} 天` : '未标注天数';
-        console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 条, 覆盖 ${daysText}`);
+        const reasonText = result.reason || result.results?.[0]?.reason || (result.saved === 0 ? 'duplicate_or_no_change' : 'saved');
+        console.log(`  ✅ 检测到打卡: ${result.userName} (${result.mode === 'proxy' ? '代打卡' : '自己打卡'}), 保存 ${result.saved} 条, 覆盖 ${daysText}, 原因 ${reasonText}`);
       } else if (result.reason === 'user_not_found') {
         console.log(`  ⚠️  未找到用户: ${result.extractedName || result.senderJid}`);
       } else if (result.reason === 'no_keyword') {
@@ -245,6 +247,26 @@ class AutoCheckinService {
           await this.db.appendNoKeywordInbox(candidates);
         }
       }
+
+      appendAutoCheckinAuditLog({
+        type: 'auto_checkin_message',
+        phase: 'batch_incremental',
+        groupId: groupId,
+        messageId: message.id || null,
+        senderId: message.from?.id || null,
+        senderName: message.from?.name || null,
+        rawText: message.message || null,
+        userId: result?.user?.id || result?.results?.[0]?.userId || null,
+        userName: result?.userName || result?.results?.[0]?.userName || null,
+        result: result?.success ? 'processed' : 'ignored',
+        reason: result?.reason || result?.results?.[0]?.reason || null,
+        details: {
+          saved: result?.saved || 0,
+          skipped: result?.skipped || 0,
+          userUpdated: Boolean(result?.userUpdated),
+          results: result?.results || [],
+        },
+      }).catch(err => console.warn('写入自动统计诊断日志失败:', err.message));
 
     }
 

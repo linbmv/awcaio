@@ -51,12 +51,17 @@ function buildGroupMemberJidSet(groupMembers = []) {
   return jids;
 }
 
-function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
+function hasEffectiveReadRecord(user = {}, effectiveReadUserIds = new Set()) {
+  return effectiveReadUserIds.has(String(user?.id));
+}
+
+function buildReminderRecipients(users = [], { groupMembers = [], effectiveReadUserIds = new Set() } = {}) {
   const groupMemberJids = buildGroupMemberJidSet(groupMembers);
   const recipients = [];
 
   for (const user of users) {
-    if (!isDevotionalUser(user) || user?.frozen || user?.isRead) {
+    // 统计提醒以“当天有效打卡记录”为最终保护线，避免状态缓存滞后误提醒。
+    if (!isDevotionalUser(user) || user?.frozen || user?.isRead || hasEffectiveReadRecord(user, effectiveReadUserIds)) {
       continue;
     }
 
@@ -170,7 +175,7 @@ export function buildStatistics(users = [], options = {}) {
       continue;
     }
 
-    if (user?.isRead) {
+    if (user?.isRead || hasEffectiveReadRecord(user, options.effectiveReadUserIds)) {
       summary.readUsers += 1;
     } else {
       summary.unreadUsers += 1;

@@ -42,6 +42,8 @@
       @dismiss="handleDismissFromQueue"
     />
 
+    <ReportAutoCheckinDiagnosticsPanel :groups="groups" />
+
     <ReportGroupDetailDrawer
       :model-value="store.drawerOpen"
       :group-id="store.activeGroupId"
@@ -105,6 +107,7 @@ import { useUserStore } from '../stores/user-store'
 import DeviceManager from './DeviceManager.vue'
 import ReadingStateTimelineModal from './ReadingStateTimelineModal.vue'
 import ReportAutoCheckinConfigModal from './report/ReportAutoCheckinConfigModal.vue'
+import ReportAutoCheckinDiagnosticsPanel from './report/ReportAutoCheckinDiagnosticsPanel.vue'
 import ReportContactMappingModal from './report/ReportContactMappingModal.vue'
 import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'

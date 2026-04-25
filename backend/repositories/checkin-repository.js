@@ -203,6 +203,7 @@ async function saveCheckinRecord(record) {
     let checkins = await readCheckinRecords();
 
     const checkinId = record.id || randomUUID();
+    const nowIso = new Date().toISOString();
     checkins.push({
       id: checkinId,
       userId: record.userId,
@@ -214,6 +215,8 @@ async function saveCheckinRecord(record) {
       days: record.days ?? null,
       chatId: record.chatId || null,
       timestamp: record.timestamp || Date.now(),
+      createdAt: record.createdAt || nowIso,
+      processedAt: record.processedAt || nowIso,
       autoDetected: record.autoDetected || false,
       source: record.source || (record.autoDetected ? 'whatsapp-auto' : 'manual'),
       locked: record.locked || false

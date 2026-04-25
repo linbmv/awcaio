@@ -16,6 +16,18 @@ function hasSameUserState(user = {}, updates = {}) {
     && Number(user?.unreadDays) === Number(updates?.unreadDays);
 }
 
+function isValidIsoDate(dateText) {
+  const match = String(dateText || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+}
+
 function resolveRecomputedUserUpdates({
   currentUser,
   userId,
@@ -99,6 +111,9 @@ async function syncReadingStatusFiles({ db, userId, savedRecord }) {
 export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   if (!db || !event) {
     return { success: false, reason: 'invalid_input' };
+  }
+  if (!isValidIsoDate(event.date)) {
+    return { success: false, saved: false, reason: 'invalid_date', date: event.date };
   }
 
   // 事件级幂等：避免同一消息同一事件重复入库与重复聚合更新
@@ -247,6 +262,9 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
   }
 
   const checkinDate = event?.date;
+  if (checkinDate && !isValidIsoDate(checkinDate)) {
+    return { success: false, saved: false, reason: 'invalid_date', date: checkinDate };
+  }
   if (checkinDate) {
     const existingManualRecords = await db.getCheckinRecords({
       userId: user.id,

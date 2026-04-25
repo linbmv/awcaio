@@ -51,3 +51,5 @@
 - 2026-04-25 Codex: 追加“完全断绝此类问题”的覆盖面：`两日/二日/2日/两天读经完成` 都锁定本人自报；`李四两日读经完成` 保持真实姓名代报；`昨天的读经已完成` 按发送者本人且业务日回退一天。
 - 2026-04-25 Codex: 收敛统计发送链路：前端首页“统计/发送报告”不再传 customStats/预览文本，只传 groupId；后端 `/statistics-to-channel` 拒绝非空 customStats；`backend/services/whatsapp/messaging.js` 的 `sendStatistics` 永远走增强 WhatsApp 服务的 `generateAndSendStatistic`，与报告汇总“补跑统计”保持同一发送链路。
 - 2026-04-25 Codex: 新增统计发送回归：前端 API payload 不包含 customStats、StatisticsPanel 只暴露 displayText 不暴露机器 mention 文本、后端拒绝 `@数字` customStats、messaging helper 忽略 customStats 并调用后端统计生成。
+- 2026-04-26 Codex: 落地“回归简单”的自动统计 P0：新增 3 天诊断日志、诊断导出接口、统计发送前记录-状态一致性修复；多人归一报告不再默认锁定；非法日期禁止入正式记录；批量日志显示保存/跳过原因；未触碰冻结模块。
+- 2026-04-26 Codex: 继续收口管理员排查成本：在 `ReportSummaryPanel` 中新增“自动统计诊断”面板，直接消费 `/api/whatsapp/auto-checkin/diagnostics/logs` 与 `/api/whatsapp/auto-checkin/diagnostics/export`，让管理在后台就能按日期/用户/群组查看自动统计摘要、错位状态、用户记录与最近日志。

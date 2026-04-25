@@ -34,10 +34,9 @@ export function evaluateCheckinQuality(context = {}) {
   }
 
   const normalizedScore = Math.max(0, Math.min(100, Math.round(score)));
-  const requireManualReview = riskTags.some(tag => [
-    'multi_person_report',
-    'ambiguous_proxy',
-  ].includes(tag));
+  // 回归简单：多人报告只是风险标签，不再默认锁定。
+  // 只有“代报但没有匹配到明确用户”才必须交给管理员。
+  const requireManualReview = riskTags.includes('ambiguous_proxy');
   return {
     score: normalizedScore,
     level: normalizeLevel(normalizedScore),

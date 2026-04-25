@@ -1,5 +1,6 @@
 import { BusEvents } from '../../messaging/message-bus.js'
 import { buildUserLookupMap } from '../../../api/_lib/user-mapping.js'
+import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js'
 
 const { detectAndSave } = await import('../../checkin-detector.js')
 
@@ -64,6 +65,26 @@ export class CheckinOrchestrator {
         await this.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null)
       }
     })
+
+    appendAutoCheckinAuditLog({
+      type: 'auto_checkin_message',
+      phase: 'event_driven',
+      groupId: messageInfo.chatId,
+      messageId: messageInfo.id || null,
+      senderId: messageInfo.from?.id || null,
+      senderName: messageInfo.from?.name || null,
+      rawText: messageInfo.message || null,
+      userId: result?.user?.id || result?.results?.[0]?.userId || null,
+      userName: result?.userName || result?.results?.[0]?.userName || null,
+      result: result?.success ? 'processed' : 'ignored',
+      reason: result?.reason || result?.results?.[0]?.reason || null,
+      details: {
+        saved: result?.saved || 0,
+        skipped: result?.skipped || 0,
+        userUpdated: Boolean(result?.userUpdated),
+        results: result?.results || [],
+      },
+    }).catch(err => console.warn('写入自动统计诊断日志失败:', err.message))
 
     if (result?.success) {
       this.messageBus.emit(BusEvents.CHECKIN_DETECTED, {

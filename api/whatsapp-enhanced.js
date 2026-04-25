@@ -54,6 +54,11 @@ if (isVercel) {
 const { detectAndSave } = await import('../backend/checkin-detector.js');
 const { default: AutoCheckinService } = await import('../backend/auto-checkin-service.js');
 const { buildStatistics } = await import('../backend/domain/reporting/statistics-service.js');
+const {
+  reconcileGroupReadingState,
+  collectEffectiveReadUserIds
+} = await import('../backend/domain/checkin/state-reconciliation-service.js');
+const { appendAutoCheckinAuditLog } = await import('../backend/domain/checkin/auto-checkin-audit-log-service.js');
 
 // 解构导入的函数
 const {
@@ -977,7 +982,17 @@ class EnhancedWhatsAppService {
         console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败，继续使用现有统计数据: ${batchResult.error}`);
       }
 
-      // 2. 基于读经用户口径生成提醒文本与 mentions
+      // 2. 统计前先按当天正式记录修复状态，避免“已打卡仍被提醒”。
+      const reconcileConfig = await db.getConfig?.() || {};
+      const reconcileResult = await reconcileGroupReadingState({
+        db,
+        groupId,
+        referenceTime: Date.now(),
+        businessDate: batchResult?.businessDate || null,
+        source: 'statistics_before_send',
+      });
+
+      // 3. 基于读经用户口径生成提醒文本与 mentions
       const allUsers = await db.getUsers();
       const { groupMembers } = await resolvePreferredGroupMemberSnapshot({
         groupId,
@@ -997,7 +1012,26 @@ class EnhancedWhatsAppService {
         return jid && memberJids.has(jid);
       });
 
-      const statistics = buildStatistics(users, { groupMembers });
+      const effectiveReadUserIds = collectEffectiveReadUserIds(
+        reconcileResult.records || [],
+        reconcileResult.businessDate,
+        { groupId }
+      );
+      const statistics = buildStatistics(users, { groupMembers, effectiveReadUserIds });
+      appendAutoCheckinAuditLog({
+        type: 'statistics',
+        phase: 'before_send',
+        groupId,
+        result: 'generated',
+        reason: 'statistics_reconciled',
+        details: {
+          businessDate: reconcileResult.businessDate,
+          fixedUsers: reconcileResult.fixedUsers,
+          remindableUsers: statistics.summary?.remindableUsers || 0,
+          requester: requester || null,
+          resetHour: reconcileConfig.resetHour,
+        },
+      }).catch(err => console.warn('写入统计诊断日志失败:', err.message));
 
       // 将 LID 格式的 mentionJid 转换为 @s.whatsapp.net 格式
       // Baileys 只能识别 @s.whatsapp.net 格式的 mention
