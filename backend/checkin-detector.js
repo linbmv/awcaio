@@ -4,6 +4,7 @@ import { ingestWhatsAppCheckinEvent } from './domain/checkin/event-service.js';
 import {
   deriveOutstandingUnreadDaysFromHistory,
   resolveOperationalDate,
+  shiftOperationalDate,
 } from './domain/checkin/recompute-service.js';
 import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 import { buildRuleSuggestion, evaluateCheckinQuality } from './domain/checkin/checkin-quality-service.js';
@@ -168,6 +169,68 @@ function splitProxyNames(input) {
 
 const SELF_ALIAS_TOKENS = new Set(['我', '本人', '自己']);
 
+const RELATIVE_DATE_OFFSETS = new Map([
+  ['今天', 0], ['今日', 0], ['当天', 0], ['本日', 0],
+  ['昨天', -1], ['昨日', -1], ['前天', -2],
+]);
+
+function consumeSelfReportPrefix(input) {
+  let prefix = String(input || '').trim();
+  let relativeDateOffset = null;
+
+  for (let guard = 0; guard < 3; guard += 1) {
+    const match = prefix.match(/^(今天|今日|当天|本日|昨天|昨日|前天)的?/u);
+    if (!match) break;
+    relativeDateOffset = RELATIVE_DATE_OFFSETS.get(match[1]);
+    prefix = prefix.slice(match[0].length).trim();
+  }
+
+  prefix = prefix.replace(/^的+/u, '').trim();
+  return { prefix, relativeDateOffset };
+}
+
+function applySelfReportPrefix(result, prefix) {
+  const consumed = consumeSelfReportPrefix(prefix);
+  if (Number.isInteger(consumed.relativeDateOffset)) {
+    result.relativeDateOffset = consumed.relativeDateOffset;
+  }
+  return consumed.prefix;
+}
+
+
+const CN_DIGIT_TOKEN = '[\u96f6\u3007\u25cb\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
+const CN_TENS_HEAD = '[\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
+const DAY_COUNT_PREFIX_PATTERN = new RegExp(
+  `([0-9]+|\u5341${CN_DIGIT_TOKEN}?|${CN_TENS_HEAD}\u5341${CN_DIGIT_TOKEN}?|${CN_DIGIT_TOKEN})\s*(\u65e5|\u5929)$`,
+  'u'
+);
+
+function extractDayCountPrefix(prefix, action, result, context = {}) {
+  if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
+    result.days = 1;
+    return '';
+  }
+
+  const daysMatch = prefix.match(DAY_COUNT_PREFIX_PATTERN);
+  if (!daysMatch) return prefix;
+
+  const days = chineseToNumber(daysMatch[1]);
+  if (days && days > 0) {
+    result.days = daysMatch[2] === '日' && days >= 7 ? 1 : days;
+  }
+
+  if (shouldRequireAdminReview({
+    text: context.text,
+    action,
+    days: result.days,
+    config: context.config,
+  })) {
+    result.needsAdminReview = true;
+  }
+
+  return prefix.slice(0, daysMatch.index).trim();
+}
+
 function normalizeSelfAliasName(input) {
   return String(input || '')
     .trim()
@@ -204,7 +267,8 @@ function parseMessage(message, config = {}) {
     days: 1,
     date: null,
     isProxy: false,
-    needsAdminReview: false
+    needsAdminReview: false,
+    relativeDateOffset: null
   };
 
   // 提取日期（YYYY-MM-DD / YYYY/MM/DD / MM-DD / MM/DD）
@@ -228,7 +292,7 @@ function parseMessage(message, config = {}) {
   }
 
   const action = match[2];
-  let prefix = match[1].trim();
+  let prefix = applySelfReportPrefix(result, match[1].trim());
 
   // 如果 prefix 本身含打卡关键词，说明正则跳过了开头的关键词匹配到了后面的
   // 例如 “读经完成。昨天读经完成...” → prefix=”读经完成。昨天”，应视为自己打卡
@@ -242,34 +306,13 @@ function parseMessage(message, config = {}) {
   }
 
   // 提取天数（支持：今日、X日、X天）
-  if (prefix.includes('今日') || prefix.includes('今天')) {
-    result.days = 1;
-    prefix = prefix.replace(/今日|今天/g, '').trim();
-  } else {
-    if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
-      result.days = 1;
-      prefix = '';
-    } else {
-      const daysMatch = prefix.match(/([0-9零一二三四五六七八九十两〇○]+)\s*(日|天)/);
-      if (daysMatch) {
-        const token = daysMatch[1];
-        const unit = daysMatch[2];
-        const days = chineseToNumber(token);
-        if (days && days > 0) {
-          result.days = unit === '日' && days >= 7 ? 1 : days;
-        }
+  // 纯 X日/X天 前缀是本人补读天数，不能被误当作用户名。
+  prefix = extractDayCountPrefix(prefix, action, result, { text, config });
 
-        if (shouldRequireAdminReview({ text, action, days: result.days, config })) {
-          result.needsAdminReview = true;
-        }
+  prefix = applySelfReportPrefix(result, prefix);
 
-        prefix = prefix.replace(daysMatch[0], '').trim();
-      }
-    }
-  }
-
-  // "我和XX都完成" 归一后会包含 "我和XX都"
   prefix = prefix.replace(/都$/u, '').trim();
+  prefix = applySelfReportPrefix(result, prefix);
 
   // 识别全量补读标记："全部"/"全都"等前缀表示把所有未读天数一次补完
   if (/^全部?$/.test(prefix)) {
@@ -502,7 +545,10 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
     const parsed = parseMessage(line, config, options);
     if (!parsed) continue;
 
-    const baseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
+    const resolvedBaseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
+    const baseDate = Number.isInteger(parsed.relativeDateOffset) && resolvedBaseDate
+      ? shiftOperationalDate(resolvedBaseDate, parsed.relativeDateOffset)
+      : resolvedBaseDate;
     let days = Math.max(1, parsed.days || 1);
 
     const nameCandidates = parsed.userName ? splitProxyNames(parsed.userName) : [];

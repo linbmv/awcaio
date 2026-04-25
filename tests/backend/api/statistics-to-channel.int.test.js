@@ -446,32 +446,29 @@ describe('POST /api/statistics-to-channel', () => {
     expect(res.body.error).toBe('必须提供 groupId');
   });
 
-  it('allows assistant JWT tokens and delegates custom stats', async () => {
+  it('rejects custom stats so frontend cannot send machine mention text', async () => {
     const { app, metrics } = createApp();
     const res = await request(app)
       .post('/api/statistics-to-channel')
       .set('Authorization', `Bearer ${createToken('assistant')}`)
-      .send({ groupId: 'g@g.us', customStats: 'test custom stats' });
+      .send({ groupId: 'g@g.us', customStats: '@8613800000000\nToday unread' });
 
-    expect(res.status).toBe(200);
-    expect(mockSendStatistics).toHaveBeenCalledWith({
-      groupId: 'g@g.us',
-      customStats: 'test custom stats'
-    });
-    expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'success' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('\u7edf\u8ba1\u53d1\u9001\u5df2\u7edf\u4e00\u7531\u540e\u7aef\u751f\u6210\uff0c\u4e0d\u5141\u8bb8\u524d\u7aef\u4f20\u5165\u81ea\u5b9a\u4e49\u7edf\u8ba1\u6587\u672c');
+    expect(mockSendStatistics).not.toHaveBeenCalled();
+    expect(metrics.whatsappMessagesSent.inc).not.toHaveBeenCalled();
   });
 
-  it('delegates default stats sending to messaging helper when customStats is missing', async () => {
+  it('allows assistant tokens and delegates official stats generation by groupId only', async () => {
     const { app, db, buildStatistics, metrics } = createApp();
     const res = await request(app)
       .post('/api/statistics-to-channel')
-      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
       .send({ groupId: 'g@g.us' });
 
     expect(res.status).toBe(200);
     expect(mockSendStatistics).toHaveBeenCalledWith({
-      groupId: 'g@g.us',
-      customStats: ''
+      groupId: 'g@g.us'
     });
     expect(db.getUsers).not.toHaveBeenCalled();
     expect(buildStatistics).not.toHaveBeenCalled();
@@ -488,7 +485,7 @@ describe('POST /api/statistics-to-channel', () => {
     const res = await request(app)
       .post('/api/statistics-to-channel')
       .set('Authorization', `Bearer ${createToken('admin')}`)
-      .send({ groupId: 'g@g.us', customStats: 'test' });
+      .send({ groupId: 'g@g.us' });
 
     expect(res.status).toBe(503);
     expect(res.body.error).toBe('发送前连接不可用');

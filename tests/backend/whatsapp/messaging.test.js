@@ -40,16 +40,10 @@ describe('WhatsApp messaging helper', () => {
     expect(releaseConnectionMock).toHaveBeenCalledWith('messaging:broadcast');
   });
 
-  it('sends custom stats via sendText', async () => {
-    const sendTextMock = jest.fn();
-    jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
-      default: () => {},
-      sendText: sendTextMock
-    }));
-
+  it('ignores custom stats and uses the backend statistic generator', async () => {
     await messaging.sendStatistics({ groupId: 'g1@g.us', customStats: 'Custom' });
     expect(ensureConnectedMock).toHaveBeenCalledWith(false, { reason: 'messaging:statistics' });
-    expect(sendTextMock).toHaveBeenCalledWith('g1@g.us', 'Custom');
+    expect(mockService.generateAndSendStatistic).toHaveBeenCalledWith('g1@g.us', 'api-request');
     expect(releaseConnectionMock).toHaveBeenCalledWith('messaging:statistics');
   });
 

@@ -10,17 +10,11 @@ function replaceYearPlaceholders(content) {
     .replace(/\{Year\}/g, currentYear);
 }
 
-export async function sendStatistics({ groupId, customStats }) {
+export async function sendStatistics({ groupId }) {
   const leaseReason = 'messaging:statistics';
   const service = await ensureConnected(false, { reason: leaseReason });
 
   try {
-    if (customStats && customStats.trim()) {
-      const { sendText } = await import('../../../api/_lib/message-sender.js');
-      await sendText(groupId, customStats);
-      return;
-    }
-
     await service.generateAndSendStatistic(groupId, 'api-request');
   } finally {
     releaseConnection(leaseReason);

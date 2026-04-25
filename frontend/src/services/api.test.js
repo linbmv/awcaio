@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import {
   buildDevotionalImportPayload,
+  buildStatisticsChannelPayload,
   normalizeDevotionalBookKey,
   resolvePreferredGroupId
 } from './api'
@@ -18,6 +19,16 @@ describe('resolvePreferredGroupId', () => {
 
   test('无可用群组时返回空字符串', () => {
     expect(resolvePreferredGroupId({}, '')).toBe('')
+  })
+})
+
+
+describe('buildStatisticsChannelPayload', () => {
+  test('builds official statistics payload without customStats', () => {
+    const payload = buildStatisticsChannelPayload(' g@g.us ')
+
+    expect(payload).toEqual({ groupId: 'g@g.us' })
+    expect(payload).not.toHaveProperty('customStats')
   })
 })
 

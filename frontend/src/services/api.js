@@ -34,6 +34,11 @@ function normalizeOptionalText(value) {
   return normalized || undefined
 }
 
+export function buildStatisticsChannelPayload(groupId = '') {
+  const normalizedGroupId = String(groupId || '').trim()
+  return { groupId: normalizedGroupId }
+}
+
 export function buildDevotionalImportPayload(payload = {}) {
   const {
     bookKey,
@@ -179,10 +184,10 @@ export const apiService = {
     return await api.post('/send-statistics', { stats, channel });
   },
 
-  // 通过特定渠道发送统计
-  async sendStatisticsToChannel(stats, channel, groupId = null) {
+  // 发送 WhatsApp 统计：前端只触发群组，统计正文由后端统一生成。
+  async sendStatisticsToChannel(groupId = null) {
     const finalGroupId = groupId || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';
-    return await api.post('/statistics-to-channel', { customStats: stats, groupId: finalGroupId });
+    return await api.post('/statistics-to-channel', buildStatisticsChannelPayload(finalGroupId));
   },
 
   // 获取群组维度统计预览

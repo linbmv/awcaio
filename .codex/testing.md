@@ -135,3 +135,31 @@ ode --experimental-vm-modules .\\node_modules\\jest\\bin\\jest.js --config jest.
 - 2026-04-24: 
 pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 25 suites / 200 tests, frontend 13 files / 54 tests, build PASS)
 - 2026-04-24: `npm run test:ci` after App.vue visible-text cleanup -> PASS (guard:frozen-modules, lint warnings only, backend 25 suites / 200 tests, frontend 13 files / 54 tests, build PASS)
+- Date: 2026-04-25
+- Task: “两日读经完成”必须按用户本人两日打卡自动统计
+- Tests:
+  - PASS: npm run test:backend -- tests/backend/db/checkin-detector.test.js (47 tests)
+  - PASS: npm run guard:frozen-modules
+  - PASS: npm run lint:backend (0 errors, 41 existing warnings)
+  - PASS: npm run test:backend (25 suites / 207 tests / 3 snapshots)
+- Notes:
+  - 回归覆盖 `两日/二日/2日/两天读经完成`：parseMessage 输出 userName=null、isProxy=false，并按天数自动统计给发送者本人。
+  - 回归覆盖 `李四两日读经完成`：保留真实姓名代报，避免修复误伤代报场景。
+  - 回归覆盖 `昨天的读经已完成`：不把“的”当用户名，事件业务日回退到 2026-04-24。
+  - 回归覆盖未知发送者本人首报自动升级：`两日读经完成` 会保存 days=2/source=whatsapp-auto。
+
+- Date: 2026-04-25
+- Task: 前端“统计/发送报告”和后端“补跑统计”统一为同一后端统计发送链路
+- Tests:
+  - PASS (escalated after sandbox spawn EPERM): npm run test:backend -- tests/backend/api/statistics-to-channel.int.test.js tests/backend/whatsapp/messaging.test.js (2 suites / 24 tests)
+  - PASS (escalated after sandbox spawn EPERM): npm --prefix frontend run test -- src/services/api.test.js src/components/StatisticsPanel.test.js (2 files / 11 tests)
+  - PASS: npm run guard:frozen-modules
+  - PASS: npm run lint:backend (0 errors, 41 existing warnings)
+  - PASS: npm run lint:frontend (0 errors, 2 existing warnings)
+  - PASS (escalated after sandbox spawn EPERM): npm --prefix frontend run build
+  - PASS: npm run test:backend (25 suites / 207 tests / 3 snapshots)
+  - PASS (escalated): npm --prefix frontend run test (14 files / 56 tests)
+  - PASS (escalated): npm run test:ci
+- Notes:
+  - 回归锁定：`/statistics-to-channel` 不再接受非空 customStats，避免前端把 `@数字` 机器 mention 文本直发到 WhatsApp。
+  - 回归锁定：首页统计按钮只传 groupId；报告汇总“补跑统计”和首页“统计/发送报告”都走后端 generateAndSendStatistic。

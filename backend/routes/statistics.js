@@ -211,8 +211,17 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
       const { groupId, customStats } = req.body;
       if (!groupId) return res.status(400).json({ error: '必须提供 groupId' });
 
+      const hasCustomStats = typeof customStats === 'string'
+        ? customStats.trim().length > 0
+        : customStats !== undefined && customStats !== null;
+      if (hasCustomStats) {
+        return res.status(400).json({
+          error: '统计发送已统一由后端生成，不允许前端传入自定义统计文本'
+        });
+      }
+
       const { sendStatistics } = await import('../services/whatsapp/messaging.js');
-      await sendStatistics({ groupId, customStats: typeof customStats === 'string' ? customStats : '' });
+      await sendStatistics({ groupId });
       whatsappMessagesSent.inc({ result: 'success' });
       res.json({ success: true, message: `统计报告已成功发送到群组 ${groupId}。请在 WhatsApp 中查看。` });
     } catch (error) {

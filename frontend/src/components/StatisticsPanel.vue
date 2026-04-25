@@ -17,7 +17,7 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update-statistics', 'update-send-text'])
+const emit = defineEmits(['update-statistics'])
 
 let refreshTimer = null
 let requestVersion = 0
@@ -46,14 +46,11 @@ async function refreshStatistics() {
     // 仅接受最新版本的响应
     if (version !== requestVersion) return
     const displayText = payload.displayText || payload.text || payload.statistics || ''
-    const sendText = payload.text || payload.statistics || ''
     emit('update-statistics', displayText)
-    emit('update-send-text', sendText)
   } catch (error) {
     if (version !== requestVersion) return
     console.error('获取后端统计失败:', error)
     emit('update-statistics', '')
-    emit('update-send-text', '')
   }
 }
 

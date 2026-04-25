@@ -128,7 +128,6 @@
       :users="users"
       :active-group-id="effectiveActiveGroupId"
       @update-statistics="liveStatistics = $event"
-      @update-send-text="sendableStatistics = $event"
     />
   </div>
 </template>
@@ -167,7 +166,6 @@ const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
 const liveStatistics = ref('')
-const sendableStatistics = ref('')
 const updateLoading = ref(false)
 const currentUpdateGroupId = ref('')
 let appLiveSyncTimer = null
@@ -625,7 +623,6 @@ async function runUpdateWorkflow() {
       payload = response?.data || {}
     }
     liveStatistics.value = payload.displayText || payload.text || payload.statistics || ''
-    sendableStatistics.value = payload.text || payload.statistics || ''
   } catch (error) {
     showError(error?.response?.data?.message || error?.response?.data?.error || error?.message || '更新失败，请稍后再试')
   } finally {
@@ -640,29 +637,9 @@ async function sendStatistics() {
     return
   }
 
-  const statisticsText = (sendableStatistics.value || liveStatistics.value || '').trim()
-  if (!statisticsText) {
-    showError('没有需要发送的统计信息')
-    return
-  }
-
   try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(statisticsText)
-    } else {
-      const textArea = document.createElement('textarea')
-      textArea.value = statisticsText
-      textArea.style.position = 'fixed'
-      textArea.style.opacity = '0'
-      document.body.appendChild(textArea)
-      textArea.focus()
-      textArea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textArea)
-    }
-
-    const channel = import.meta.env.VITE_NOTIFICATION_CHANNEL || 'whatsapp_baileys'
-    await apiService.sendStatisticsToChannel(statisticsText, channel, effectiveActiveGroupId.value || undefined)
+    // 统计发送必须由后端统一生成，前端只传群组，避免把预览用机器 mention 文本发到群里。
+    await apiService.sendStatisticsToChannel(effectiveActiveGroupId.value || undefined)
   } catch (error) {
     showError(error?.response?.data?.error || error?.message || '发送统计失败')
   }

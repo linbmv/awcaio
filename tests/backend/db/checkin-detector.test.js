@@ -70,6 +70,93 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
+
+  test('treats "\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210" as sender self checkin', async () => {
+    const parsed = parseMessage('\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210', {});
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: null,
+      days: 2,
+      isProxy: false,
+      needsAdminReview: false,
+    }));
+
+    const user = { id: 'u-two-day-self', name: '\u4e24\u65e5\u7528\u6237' };
+    const events = await extractCheckinEvents({
+      id: 'm-two-day-self',
+      chatId: 'group@g.us',
+      from: { id: '8613800000200@s.whatsapp.net', name: user.name },
+      message: '\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210',
+      timestamp: Date.parse('2026-04-25T10:00:00+08:00'),
+    }, { resetHour: 4 }, null, new Map([
+      ['8613800000200@s.whatsapp.net', user],
+    ]));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(expect.objectContaining({
+      user,
+      mode: 'self',
+      parsedUserName: null,
+      days: 2,
+      date: '2026-04-25',
+      needsAdminReview: false,
+    }));
+  });
+
+  test.each([
+    ['两日读经完成', 2],
+    ['二日读经完成', 2],
+    ['2日读经完成', 2],
+    ['两天读经完成', 2],
+  ])('treats "%s" as sender self day-count checkin', (message, days) => {
+    const parsed = parseMessage(message, {});
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: null,
+      days,
+      isProxy: false,
+      needsAdminReview: false,
+    }));
+  });
+
+  test('keeps explicit name before day count as proxy checkin', () => {
+    const parsed = parseMessage('李四两日读经完成', {});
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: '李四',
+      days: 2,
+      isProxy: true,
+      needsAdminReview: false,
+    }));
+  });
+
+  test('treats relative-date prefix as sender self checkin date', async () => {
+    const parsed = parseMessage('昨天的读经已完成', {});
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: null,
+      days: 1,
+      isProxy: false,
+      relativeDateOffset: -1,
+    }));
+
+    const user = { id: 'u-relative-date-self', name: '相对日期用户' };
+    const events = await extractCheckinEvents({
+      id: 'm-relative-date-self',
+      chatId: 'group@g.us',
+      from: { id: '8613800000201@s.whatsapp.net', name: user.name },
+      message: '昨天的读经已完成',
+      timestamp: Date.parse('2026-04-25T10:00:00+08:00'),
+    }, { resetHour: 4 }, null, new Map([
+      ['8613800000201@s.whatsapp.net', user],
+    ]));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(expect.objectContaining({
+      mode: 'self',
+      parsedUserName: null,
+      days: 1,
+      date: '2026-04-24',
+      needsAdminReview: false,
+    }));
+  });
+
   test('treats "7日读经完成" as 1 day (date-like)', () => {
     const result = parseMessage('7日读经完成', {});
     expect(result).not.toBeNull();
@@ -320,7 +407,7 @@ describe('checkin-detector parse rules', () => {
       id: 'm-auto-1',
       chatId: 'group@g.us',
       from: { id: '8613900000000@s.whatsapp.net', name: '新成员' },
-      message: '读经完成',
+      message: '\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210',
       timestamp: Date.now(),
     }, {
       monitoredGroups: ['group@g.us'],
@@ -344,6 +431,7 @@ describe('checkin-detector parse rules', () => {
       userId: 'u-new',
       userName: '新成员',
       whatsappId: '8613900000000@s.whatsapp.net',
+      days: 2,
       source: 'whatsapp-auto',
     }));
     expect(onAutoPromote).toHaveBeenCalledWith(createdUser, expect.objectContaining({ id: 'm-auto-1' }));

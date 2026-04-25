@@ -45,3 +45,9 @@
 - 2026-04-24: Relaxed devotional auto-checkin day-count review gating so multi-day catch-up and all-catch-up messages no longer become needsAdminReview.
 - 2026-04-24: Updated checkin quality rules so high_volume_catch_up remains a risk tag but no longer forces manual review; only multi-person and ambiguous proxy still auto-block.
 - 2026-04-24: Added detector regression coverage for three-day catch-up, four-day reading completion, and all-catch-up direct application.
+- 2026-04-25 Codex: 修复“两日读经完成”误判问题：将纯 `X日/X天 + 读经完成` 前缀强制解析为发送者本人补读天数，不再把“两日/二日/2日/两天”等数字前缀当作代报用户名；同时保留 `李四两日读经完成` 等带真实姓名前缀的代报能力。
+- 2026-04-25 Codex: 加固相对日期自报解析：`今天/今日/当天/昨天/昨日/前天` 可作为本人自报日期前缀，`今天的读经已完成` 不再残留“的”作为用户名，并在事件提取阶段按业务日偏移落库。
+- 2026-04-25 Codex: 未触碰冻结模块；本轮改动仅限 `backend/checkin-detector.js`、`tests/backend/db/checkin-detector.test.js`，另追加 `.codex` 留痕。
+- 2026-04-25 Codex: 追加“完全断绝此类问题”的覆盖面：`两日/二日/2日/两天读经完成` 都锁定本人自报；`李四两日读经完成` 保持真实姓名代报；`昨天的读经已完成` 按发送者本人且业务日回退一天。
+- 2026-04-25 Codex: 收敛统计发送链路：前端首页“统计/发送报告”不再传 customStats/预览文本，只传 groupId；后端 `/statistics-to-channel` 拒绝非空 customStats；`backend/services/whatsapp/messaging.js` 的 `sendStatistics` 永远走增强 WhatsApp 服务的 `generateAndSendStatistic`，与报告汇总“补跑统计”保持同一发送链路。
+- 2026-04-25 Codex: 新增统计发送回归：前端 API payload 不包含 customStats、StatisticsPanel 只暴露 displayText 不暴露机器 mention 文本、后端拒绝 `@数字` customStats、messaging helper 忽略 customStats 并调用后端统计生成。
