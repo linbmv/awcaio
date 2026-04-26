@@ -65,3 +65,11 @@
   - `backend/domain/checkin/state-reconciliation-service.js`：统计前校准记录非法日期诊断日志，audit 写入失败也不阻断主流程。
   - `tests/backend/db/checkin-recompute.test.js`：新增非法历史日期不阻断覆盖展开、有效已读统计、统计前校准的回归用例。
 - 冻结模块：已运行 `npm run guard:frozen-modules`，通过。
+
+## 2026-04-26 管理员卡片最终裁定规则收口
+- 用户授权：已明确“改代码”。
+- 原则：前端用户卡片区域是管理员最终裁定区；自动统计只辅助诊断，不得自动发送报告、自动清理记录、自动补偿消息或自动覆盖用户状态。
+- 变更：
+  - `api/whatsapp-enhanced.js`：WhatsApp 群消息中的 `@统计/@读经/@admin/@管理/@状态` 不再触发自动发送统计，只写入诊断日志；发送统计阶段跳过自动清理、批量补偿和状态修复。
+  - `backend/domain/checkin/state-reconciliation-service.js`：统计前校准改为只读诊断，记录状态不一致与非法日期，不调用 `applyDerivedReadingState` / `updateUserReadingStatus`。
+  - `tests/backend/db/checkin-recompute.test.js`：调整回归测试，确认发送统计前诊断不会覆盖管理员卡片最终状态。

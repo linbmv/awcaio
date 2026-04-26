@@ -6,6 +6,11 @@ import {
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js';
 
 const INVALID_RECORD_LOG_LIMIT = 20;
+const EXPECTED_READ_STATE = Object.freeze({
+  isRead: true,
+  unreadDays: 0,
+  frozen: false,
+});
 
 function sameGroup(record = {}, groupId = '') {
   return !groupId || !record.chatId || record.chatId === groupId;
@@ -79,6 +84,25 @@ function userNeedsReadRepair(user = {}, readUserIds = new Set()) {
     && (!user.isRead || Number(user.unreadDays || 0) > 0 || user.frozen);
 }
 
+function buildStateMismatch(user = {}) {
+  return {
+    id: user.id,
+    name: user.name || null,
+    current: {
+      isRead: Boolean(user.isRead),
+      unreadDays: Number(user.unreadDays || 0),
+      frozen: Boolean(user.frozen),
+    },
+    expected: { ...EXPECTED_READ_STATE },
+  };
+}
+
+function collectStateMismatches(users = [], readUserIds = new Set()) {
+  return users
+    .filter(user => userNeedsReadRepair(user, readUserIds))
+    .map(buildStateMismatch);
+}
+
 async function resolveCandidateUsers(db, users = []) {
   if (Array.isArray(users) && users.length > 0) {
     return users;
@@ -86,22 +110,16 @@ async function resolveCandidateUsers(db, users = []) {
   return typeof db.getUsers === 'function' ? await db.getUsers() : [];
 }
 
-async function markUserReadForStatistics({ db, user, businessDate, source }) {
-  const state = { isRead: true, unreadDays: 0, frozen: false };
-  const updatedUser = typeof db.applyDerivedReadingState === 'function'
-    ? await db.applyDerivedReadingState(user.id, state)
-    : await db.updateUser(user.id, state);
-  if (typeof db.updateUserReadingStatus === 'function') {
-    await db.updateUserReadingStatus(user.id, businessDate, {
-      is_read: true,
-      completed: true,
-      timestamp: Date.now(),
-      read_time: new Date().toISOString(),
-      source,
-      messageId: null,
-    });
-  }
-  return updatedUser;
+async function logStateMismatches({ mismatches = [], groupId = '', businessDate = null } = {}) {
+  if (mismatches.length === 0) return;
+  console.warn(`[statistics_reconcile] 发现 ${mismatches.length} 个记录/卡片状态不一致，仅记录诊断，不覆盖管理员裁定`);
+  await appendReconcileAuditLog({
+    type: 'state_reconciliation',
+    phase: 'statistics_before_send',
+    groupId,
+    reason: 'record_state_mismatch_detected',
+    details: { businessDate, mismatches },
+  });
 }
 
 export async function reconcileGroupReadingState({
@@ -118,29 +136,18 @@ export async function reconcileGroupReadingState({
   await logInvalidCoverageRecords({ records: invalidCoverageRecords, groupId, businessDate: day });
   const readUserIds = collectEffectiveReadUserIds(records, day, { groupId });
   const candidateUsers = await resolveCandidateUsers(db, users);
-  const fixedUsers = [];
+  const stateMismatches = collectStateMismatches(candidateUsers, readUserIds);
+  await logStateMismatches({ mismatches: stateMismatches, groupId, businessDate: day });
 
-  for (const user of candidateUsers) {
-    if (!userNeedsReadRepair(user, readUserIds)) continue;
-    const updatedUser = await markUserReadForStatistics({ db, user, businessDate: day, source });
-    fixedUsers.push({ id: user.id, name: user.name, previous: {
-      isRead: user.isRead,
-      unreadDays: user.unreadDays,
-      frozen: user.frozen,
-    }, next: updatedUser });
-  }
-
-  if (fixedUsers.length > 0) {
-    await appendReconcileAuditLog({
-      type: 'state_reconciliation',
-      phase: 'statistics_before_send',
-      groupId,
-      reason: 'record_state_mismatch_repaired',
-      details: { businessDate: day, fixedUsers },
-    });
-  }
-
-  return { businessDate: day, readUserIds, fixedUsers, records, invalidCoverageRecords };
+  return {
+    businessDate: day,
+    readUserIds,
+    fixedUsers: [],
+    stateMismatches,
+    records,
+    invalidCoverageRecords,
+    source,
+  };
 }
 
 export default {

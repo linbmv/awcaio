@@ -54,10 +54,7 @@ if (isVercel) {
 const { detectAndSave } = await import('../backend/checkin-detector.js');
 const { default: AutoCheckinService } = await import('../backend/auto-checkin-service.js');
 const { buildStatistics } = await import('../backend/domain/reporting/statistics-service.js');
-const {
-  reconcileGroupReadingState,
-  collectEffectiveReadUserIds
-} = await import('../backend/domain/checkin/state-reconciliation-service.js');
+const { reconcileGroupReadingState } = await import('../backend/domain/checkin/state-reconciliation-service.js');
 const { appendAutoCheckinAuditLog } = await import('../backend/domain/checkin/auto-checkin-audit-log-service.js');
 
 // 解构导入的函数
@@ -705,7 +702,7 @@ class EnhancedWhatsAppService {
 
   // 处理读经报告
   async processGroupMessage(messageInfo) {
-    const { chatId, mentionedUsers, from, message } = messageInfo;
+    const { chatId, mentionedUsers, from } = messageInfo;
 
     // 更新群组活跃度统计
     this.updateGroupActivity(chatId);
@@ -715,10 +712,29 @@ class EnhancedWhatsAppService {
       this.updateMentionStats(from, mention, chatId);
     }
 
-    // 检查是否包含统计触发关键词
+    // 管理员卡片页才是统计发送入口；群消息触发只留诊断，不自动发报告。
     if (this.isStatisticTrigger(messageInfo.message)) {
-      await this.generateAndSendStatistic(chatId, messageInfo.from);
+      this.recordIgnoredStatisticTrigger(messageInfo);
     }
+  }
+
+  recordIgnoredStatisticTrigger(messageInfo = {}) {
+    const sender = messageInfo.from || {};
+    console.warn(`[统计触发] 已忽略群消息统计触发，需由管理员卡片页点击发送: ${messageInfo.chatId}`);
+    appendAutoCheckinAuditLog({
+      type: 'statistics',
+      phase: 'message_trigger',
+      groupId: messageInfo.chatId || null,
+      messageId: messageInfo.id || null,
+      senderId: sender.id || null,
+      senderName: sender.name || null,
+      rawText: messageInfo.message || null,
+      result: 'ignored',
+      reason: 'admin_card_required_for_statistics',
+      details: {
+        policy: 'admin_card_is_authoritative',
+      },
+    }).catch(err => console.warn('写入统计触发诊断日志失败:', err.message));
   }
 
   // 核心打卡分析与创建函数（可重用）
@@ -837,7 +853,8 @@ class EnhancedWhatsAppService {
   // 检查是否为统计触发消息
   isStatisticTrigger(message) {
     const triggers = ['@统计', '@读经', '@admin', '@管理', '@状态'];
-    return triggers.some(trigger => message.includes(trigger));
+    const text = String(message || '');
+    return triggers.some(trigger => text.includes(trigger));
   }
 
   // 批量补录打卡记录
@@ -971,28 +988,18 @@ class EnhancedWhatsAppService {
 
   // 生成并发送统计
   async generateAndSendStatistic(groupId, requester) {
-    console.log('📊 调用 generateAndSendStatistic 方法（增量补偿并发送统计）');
+    console.log('📊 调用 generateAndSendStatistic 方法（按管理员卡片最终状态发送统计）');
     try {
-      // 0. 验证并清理打卡记录（在批量补录之前）
-      await this.validateAndCleanupCheckins(groupId);
-
-      // 1. 核心流程: 执行业务日增量补偿
-      const batchResult = await this.processBatchCheckins(groupId, Date.now());
-      if (batchResult && batchResult.success === false) {
-        console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败，继续使用现有统计数据: ${batchResult.error}`);
-      }
-
-      // 2. 统计前先按当天正式记录修复状态，避免“已打卡仍被提醒”。
+      // 发送阶段只读诊断，不做自动补偿、清理或状态修复；管理员卡片状态是最终定论。
       const reconcileConfig = await db.getConfig?.() || {};
       const reconcileResult = await reconcileGroupReadingState({
         db,
         groupId,
         referenceTime: Date.now(),
-        businessDate: batchResult?.businessDate || null,
-        source: 'statistics_before_send',
+        source: 'statistics_before_send_diagnostic',
       });
 
-      // 3. 基于读经用户口径生成提醒文本与 mentions
+      // 基于当前用户卡片状态生成提醒文本与 mentions。
       const allUsers = await db.getUsers();
       const { groupMembers } = await resolvePreferredGroupMemberSnapshot({
         groupId,
@@ -1012,24 +1019,21 @@ class EnhancedWhatsAppService {
         return jid && memberJids.has(jid);
       });
 
-      const effectiveReadUserIds = collectEffectiveReadUserIds(
-        reconcileResult.records || [],
-        reconcileResult.businessDate,
-        { groupId }
-      );
-      const statistics = buildStatistics(users, { groupMembers, effectiveReadUserIds });
+      const statistics = buildStatistics(users, { groupMembers });
       appendAutoCheckinAuditLog({
         type: 'statistics',
         phase: 'before_send',
         groupId,
         result: 'generated',
-        reason: 'statistics_reconciled',
+        reason: 'admin_card_authoritative',
         details: {
           businessDate: reconcileResult.businessDate,
-          fixedUsers: reconcileResult.fixedUsers,
+          stateMismatches: reconcileResult.stateMismatches || [],
+          invalidCoverageRecords: reconcileResult.invalidCoverageRecords || [],
           remindableUsers: statistics.summary?.remindableUsers || 0,
           requester: requester || null,
           resetHour: reconcileConfig.resetHour,
+          automaticMutationSkipped: true,
         },
       }).catch(err => console.warn('写入统计诊断日志失败:', err.message));
 

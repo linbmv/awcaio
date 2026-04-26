@@ -204,3 +204,8 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - `npm run guard:frozen-modules`：通过。
 - `npm run lint:backend`：通过，存在仓库既有 warning；本次变更无 lint error。
 - 追加验证：`node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/db/checkin-recompute.test.js`：通过，11 tests passed。
+
+## 2026-04-26 管理员卡片最终裁定规则验证
+- `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/db/checkin-recompute.test.js`：通过，11 tests passed。
+- `npm run lint:backend`：通过，无 error；存在 40 个仓库既有 warning。
+- `npm run guard:frozen-modules`：通过。

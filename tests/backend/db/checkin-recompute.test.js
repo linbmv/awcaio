@@ -310,7 +310,7 @@ describe('checkin recompute service', () => {
     expect(readUserIds.has('other-group')).toBe(false);
   });
 
-  test('发送统计前校准遇到非法日期只诊断，不阻断管理员最终状态', async () => {
+  test('发送统计前校准只诊断，不覆盖管理员卡片最终状态', async () => {
     const user = await db.addUser({
       name: '管理员已确认用户',
       isRead: false,
@@ -355,9 +355,22 @@ describe('checkin recompute service', () => {
 
     expect(result.readUserIds.has(String(user.id))).toBe(true);
     expect(result.invalidCoverageRecords).toHaveLength(1);
-    expect(result.fixedUsers).toEqual([
-      expect.objectContaining({ id: user.id, name: user.name }),
+    expect(result.fixedUsers).toEqual([]);
+    expect(result.stateMismatches).toEqual([
+      expect.objectContaining({
+        id: user.id,
+        name: user.name,
+        current: { isRead: false, unreadDays: 1, frozen: false },
+        expected: { isRead: true, unreadDays: 0, frozen: false },
+      }),
     ]);
+
+    const unchangedUser = await db.getUserById(user.id);
+    expect(unchangedUser).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+    }));
   });
 
   test('正式人工裁定事件会覆盖记录推导并持久化为最终结果', async () => {
