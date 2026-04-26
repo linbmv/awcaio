@@ -3,108 +3,121 @@
     <div class="panel-header">
       <div>
         <h3>自动统计诊断</h3>
-        <p>只看例外。正常消息应自动入账，异常消息在这里定位原因。</p>
+        <p>发现状态不正常时使用；正常审核无误时不需要打开。</p>
       </div>
       <div class="panel-actions">
-        <button class="btn-secondary" type="button" :disabled="loading" @click="loadDiagnostics">
-          {{ loading ? '查询中...' : '查询诊断' }}
-        </button>
-        <button class="btn-secondary" type="button" :disabled="logsLoading" @click="loadLogs">
-          {{ logsLoading ? '加载中...' : '最近日志' }}
-        </button>
-        <button class="btn-secondary" type="button" :disabled="!diagnostics" @click="copyBundle">
-          {{ copyLabel }}
+        <button class="btn-secondary diagnostics-toggle" type="button" @click="toggleOpen">
+          {{ isOpen ? '收起排错' : '打开排错' }}
         </button>
       </div>
     </div>
 
-    <div class="filters">
-      <label>
-        日期
-        <input v-model="date" type="date">
-      </label>
-      <label>
-        用户/手机号/JID
-        <input v-model.trim="query" type="text" placeholder="如：杨起圣 / 257651497795700">
-      </label>
-      <label>
-        群组
-        <select v-model="groupId">
-          <option value="">全部监控群</option>
-          <option
-            v-for="group in normalizedGroups"
-            :key="group.id"
-            :value="group.id"
-          >
-            {{ group.name }}
-          </option>
-        </select>
-      </label>
-    </div>
+    <p class="usage-text">
+      用途：查原因、看证据、导出数据。它不发送统计，也不修改用户状态。
+    </p>
 
-    <p v-if="error" class="error-text">{{ error }}</p>
+    <div v-if="isOpen" class="diagnostics-body">
+      <div class="panel-actions">
+        <button class="btn-secondary query-diagnostics" type="button" :disabled="loading" @click="loadDiagnostics">
+          {{ loading ? '查询中...' : '查询原因' }}
+        </button>
+        <button class="btn-secondary load-logs" type="button" :disabled="logsLoading" @click="loadLogs">
+          {{ logsLoading ? '加载中...' : '最近日志' }}
+        </button>
+        <button class="btn-primary download-json" type="button" :disabled="!diagnostics" @click="downloadBundle">
+          导出诊断 JSON
+        </button>
+      </div>
 
-    <div v-if="diagnostics" class="summary-grid">
-      <article class="summary-card">
-        <span class="summary-label">正式记录</span>
-        <strong>{{ diagnostics.dayHealth?.totalRecords || 0 }}</strong>
-      </article>
-      <article class="summary-card">
-        <span class="summary-label">自动记录</span>
-        <strong>{{ diagnostics.dayHealth?.autoRecords || 0 }}</strong>
-      </article>
-      <article class="summary-card">
-        <span class="summary-label">锁定记录</span>
-        <strong>{{ diagnostics.dayHealth?.lockedRecords || 0 }}</strong>
-      </article>
-      <article class="summary-card danger">
-        <span class="summary-label">状态不一致</span>
-        <strong>{{ mismatchCount }}</strong>
-      </article>
-    </div>
+      <div class="filters">
+        <label>
+          日期
+          <input v-model="date" type="date">
+        </label>
+        <label>
+          用户/手机号/JID
+          <input v-model.trim="query" type="text" placeholder="如：杨起圣 / 257651497795700">
+        </label>
+        <label>
+          群组
+          <select v-model="groupId">
+            <option value="">全部监控群</option>
+            <option
+              v-for="group in normalizedGroups"
+              :key="group.id"
+              :value="group.id"
+            >
+              {{ group.name }}
+            </option>
+          </select>
+        </label>
+      </div>
 
-    <div v-if="diagnostics" class="detail-grid">
-      <section class="detail-card">
-        <h4>命中用户</h4>
-        <p v-if="matchedUserNames.length === 0" class="empty-text">当前查询未限定用户，已返回当天全局诊断。</p>
-        <p v-else>{{ matchedUserNames.join('、') }}</p>
-      </section>
+      <p v-if="error" class="error-text">{{ error }}</p>
+      <p v-if="diagnostics" class="reason-text">{{ reasonHint }}</p>
 
-      <section class="detail-card">
-        <h4>需要管理介入</h4>
-        <p v-if="mismatchCount === 0" class="ok-text">当前没有“有记录但仍未读”的状态错位。</p>
-        <ul v-else class="compact-list">
-          <li v-for="user in diagnostics.dayHealth.recordStateMismatches" :key="user.id">
-            {{ user.name }} / unreadDays={{ user.unreadDays }} / frozen={{ user.frozen }}
-          </li>
-        </ul>
-      </section>
+      <div v-if="diagnostics" class="summary-grid">
+        <article class="summary-card">
+          <span class="summary-label">正式记录</span>
+          <strong>{{ diagnostics.dayHealth?.totalRecords || 0 }}</strong>
+        </article>
+        <article class="summary-card">
+          <span class="summary-label">自动记录</span>
+          <strong>{{ diagnostics.dayHealth?.autoRecords || 0 }}</strong>
+        </article>
+        <article class="summary-card">
+          <span class="summary-label">锁定记录</span>
+          <strong>{{ diagnostics.dayHealth?.lockedRecords || 0 }}</strong>
+        </article>
+        <article class="summary-card danger">
+          <span class="summary-label">状态不一致</span>
+          <strong>{{ mismatchCount }}</strong>
+        </article>
+      </div>
 
-      <section class="detail-card">
-        <h4>用户记录</h4>
-        <ul v-if="recordRows.length" class="compact-list mono-list">
-          <li v-for="row in recordRows" :key="row.key">
-            {{ row.date }} | {{ row.userName }} | {{ row.content }} | {{ row.source }} | locked={{ row.locked }}
-          </li>
-        </ul>
-        <p v-else class="empty-text">当天没有匹配到相关打卡记录。</p>
-      </section>
+      <div v-if="diagnostics" class="detail-grid">
+        <section class="detail-card">
+          <h4>命中用户</h4>
+          <p v-if="matchedUserNames.length === 0" class="empty-text">当前查询未限定用户，已返回当天全局诊断。</p>
+          <p v-else>{{ matchedUserNames.join('、') }}</p>
+        </section>
 
-      <section class="detail-card">
-        <h4>诊断日志</h4>
-        <ul v-if="logRows.length" class="compact-list mono-list">
-          <li v-for="row in logRows" :key="row.key">
-            {{ row.createdAt }} | {{ row.phase }} | {{ row.reason || row.result || 'n/a' }} | {{ row.userName || row.senderName || 'system' }}
-          </li>
-        </ul>
-        <p v-else class="empty-text">最近 3 天暂无匹配日志。</p>
-      </section>
+        <section class="detail-card">
+          <h4>状态不一致线索</h4>
+          <p v-if="mismatchCount === 0" class="ok-text">当前没有“有记录但仍未读”的状态错位。</p>
+          <ul v-else class="compact-list">
+            <li v-for="user in diagnostics.dayHealth.recordStateMismatches" :key="user.id">
+              {{ user.name }} / unreadDays={{ user.unreadDays }} / frozen={{ user.frozen }}
+            </li>
+          </ul>
+        </section>
+
+        <section class="detail-card">
+          <h4>用户记录</h4>
+          <ul v-if="recordRows.length" class="compact-list mono-list">
+            <li v-for="row in recordRows" :key="row.key">
+              {{ row.date }} | {{ row.userName }} | {{ row.content }} | {{ row.source }} | locked={{ row.locked }}
+            </li>
+          </ul>
+          <p v-else class="empty-text">当天没有匹配到相关打卡记录。</p>
+        </section>
+
+        <section class="detail-card">
+          <h4>诊断日志</h4>
+          <ul v-if="logRows.length" class="compact-list mono-list">
+            <li v-for="row in logRows" :key="row.key">
+              {{ row.createdAt }} | {{ row.phase }} | {{ row.reason || row.result || 'n/a' }} | {{ row.userName || row.senderName || 'system' }}
+            </li>
+          </ul>
+          <p v-else class="empty-text">最近 3 天暂无匹配日志。</p>
+        </section>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import apiService from '../../services/api'
 
 const props = defineProps({
@@ -119,10 +132,10 @@ const query = ref('')
 const groupId = ref('')
 const diagnostics = ref(null)
 const logs = ref([])
+const isOpen = ref(false)
 const loading = ref(false)
 const logsLoading = ref(false)
 const error = ref('')
-const copyLabel = ref('复制诊断 JSON')
 
 const normalizedGroups = computed(() => (Array.isArray(props.groups) ? props.groups : [])
   .map(group => ({
@@ -158,12 +171,30 @@ const logRows = computed(() => (logs.value || []).slice(0, 40).map(item => ({
   senderName: item.senderName || ''
 })))
 
+const reasonHint = computed(() => {
+  if (!diagnostics.value) return ''
+  if (mismatchCount.value > 0) {
+    return '发现状态不一致：请核对用户记录和诊断日志；需要进一步判断时导出 JSON。'
+  }
+  if (recordRows.value.length === 0) {
+    return '未看到匹配记录：优先检查是否未命中关键词、归一规则、群组监控或发送者绑定。'
+  }
+  if ((diagnostics.value?.dayHealth?.lockedRecords || 0) > 0) {
+    return '存在锁定记录：请核对是否属于真正歧义代报或需要最终裁定。'
+  }
+  return '当前诊断未发现记录状态错位。'
+})
+
 function buildParams() {
   return {
     date: date.value,
     ...(query.value ? { user: query.value, userName: query.value } : {}),
     ...(groupId.value ? { groupId: groupId.value } : {})
   }
+}
+
+function toggleOpen() {
+  isOpen.value = !isOpen.value
 }
 
 async function loadDiagnostics() {
@@ -197,27 +228,20 @@ async function loadLogs() {
   }
 }
 
-async function copyBundle() {
+function downloadBundle() {
   if (!diagnostics.value) return
   const text = JSON.stringify({
     diagnostics: diagnostics.value,
     logs: logs.value,
   }, null, 2)
-  try {
-    await navigator.clipboard.writeText(text)
-    copyLabel.value = '已复制'
-    setTimeout(() => {
-      copyLabel.value = '复制诊断 JSON'
-    }, 1500)
-  } catch (err) {
-    error.value = err?.message || '复制失败'
-  }
+  const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `auto-checkin-diagnostics-${date.value || 'unknown'}.json`
+  anchor.click()
+  URL.revokeObjectURL(url)
 }
-
-onMounted(() => {
-  void loadDiagnostics()
-  void loadLogs()
-})
 </script>
 
 <style scoped>
@@ -228,6 +252,11 @@ onMounted(() => {
   border: 1px solid #dbe4f0;
   border-radius: 0.75rem;
   background: #f8fbff;
+}
+
+.diagnostics-body {
+  display: grid;
+  gap: 1rem;
 }
 
 .panel-header,
@@ -250,10 +279,15 @@ onMounted(() => {
 }
 
 .panel-header p,
+.usage-text,
 .empty-text,
 .ok-text {
   margin: 0.25rem 0 0;
   color: #475569;
+}
+
+.usage-text {
+  max-width: 56rem;
 }
 
 .panel-actions,
@@ -273,16 +307,32 @@ onMounted(() => {
 
 .filters input,
 .filters select,
-.btn-secondary {
+.btn-secondary,
+.btn-primary {
   border: 1px solid #cbd5e1;
   border-radius: 0.5rem;
   padding: 0.55rem 0.75rem;
   background: white;
 }
 
-.btn-secondary {
+.btn-secondary,
+.btn-primary {
   cursor: pointer;
   color: #1e293b;
+}
+
+.btn-primary {
+  background: #1f6feb;
+  border-color: #1f6feb;
+  color: white;
+}
+
+.reason-text {
+  margin: 0;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: #fff7ed;
+  color: #9a3412;
 }
 
 .summary-grid,

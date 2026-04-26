@@ -177,3 +177,12 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
   - 首次在沙箱内执行 Jest 命中 `spawn EPERM`，原因是当前环境禁止测试进程再派生子进程，不代表业务代码失败。
   - 提权后同一组后端测试全部通过，说明本轮“自动统计简化 + 诊断接口 + 状态对账修复”改动可运行。
   - 新增后台“自动统计诊断”面板，前端直接查询 `/api/whatsapp/auto-checkin/diagnostics/*`，无需再进容器手工跑排查脚本。
+
+## 2026-04-26 诊断入口收敛为发送前审核排错工具
+- PASS: `npm run guard:frozen-modules`
+- PASS: `npm run lint:frontend`（0 errors，2 existing warnings）
+- PASS: `npm --prefix frontend run test -- src/components/ReportSummaryPanel.test.js src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`（2 files / 5 tests）
+- PASS: `npm --prefix frontend run build`
+- Notes:
+  - 未修改“发送统计报告”按钮和发送流程。
+  - 自动统计诊断面板默认不展开、不自动查询；管理发现状态不正常时手动打开查询原因，并可导出 JSON 数据。

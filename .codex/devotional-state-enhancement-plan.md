@@ -1,487 +1,236 @@
-# 读经自动打卡 / 审核 / 未读状态 / 用户冻结解冻
-## 修改增强计划书（严格排除禁改模块）
+# 读经自动统计 v2 计划书
+## 自动优先、例外才管理、诊断只为排错
 
-Date: 2026-04-23
+Date: 2026-04-26
 Owner: Codex
-Status: Draft v1（计划落地，尚未开始按阶段实施）
+Status: v2 completed（P0/P1/P2 已落地，等待线上部署验证）
 
 ---
 
-## 1. 计划目标
+## 1. 目标
 
-本计划只针对以下闭环做改造与增强：
+本计划只处理读经自动统计闭环：
 
-1. 读经自动打卡
-2. 异常台账 / 审核入账
-3. 用户未读状态
-4. 用户冻结 / 解冻
-5. 前端卡片修改状态与后台审核入账统一为“最终结果”
-6. 上述链路的前后端实时同步
+1. WhatsApp 接收报告
+2. 自动识别读经报告
+3. 自动匹配读经用户
+4. 自动写正式打卡记录
+5. 自动更新用户读经状态
+6. 管理发送统计前自行审核用户状态
+7. 仅把例外交给管理
+8. 诊断只用于故障排查，不成为日常管理工作
 
-最终目标：
+最终标准：
 
-> 后端接收 WhatsApp 消息 -> 正确分析 -> 自动处理 -> 前端实时更新  
-> 且前端卡片修改状态与后台审核入账具有同等效力、同样落库、同样作为最终结果
+> 正常报告不需要管理介入；管理只处理未命中、未绑定、归一规则和真正歧义代报。
 
 ---
 
-## 2. 硬边界（严禁改动）
+## 2. 不做事项
 
-以下模块禁止改动：
+以下事项已从 v2 执行范围移除：
+
+1. 不做“一键历史清理 / 历史修复”。
+2. 不把旧账迁移作为 P0。
+3. 不新增每日自动对账作为日常改判层。
+4. 不扩大审核台账。
+5. 不让管理员每天查看诊断日志。
+
+历史旧账由最终审核处理。系统改造目标是减少新问题，不把旧数据修复变成新的管理负担。
+
+---
+
+## 3. 硬边界
+
+默认冻结模块仍然禁止触碰：
 
 1. 每日读经计划
-2. 圣徒日历
+2. 圣徒日历 / 属灵书籍
 3. 消息发送
 
-### 2.1 禁改模块的典型文件范围
+执行保护：
 
-后端：
-- `backend/repositories/reading-plan-repository.js`
-- `backend/daily-content-warmup.js`
-- `backend/scheduler.js`
-- `api/scheduled-messages-routes.js`
-- `api/instant-message.js`
-- `api/trigger-message.js`
-- `api/reading-report-config.js` 中与每日内容发送相关部分
-
-前端：
-- `frontend/src/components/MessageSenderPanel.vue`
-- `frontend/src/components/ScheduledMessagesPanel.vue`
-- `frontend/src/components/DevotionalBookImportPanel.vue`
-- 与读经计划 / 圣徒日历 / 消息发送直接相关的页面与交互
-
-### 2.2 允许改动范围
-
-- `api/whatsapp-api.js`
-- `api/whatsapp-enhanced.js` 中与自动打卡消息入库/事件发射直接相关部分
-- `backend/domain/checkin/*`
-- `backend/routes/users.js`
-- `backend/routes/content.js` 中用户读经状态相关接口
-- `backend/repositories/users-repository.js`
-- `backend/repositories/checkin-repository.js`
-- `backend/repositories/_shared.js`
-- `backend/data-store.js`
-- `frontend/src/App.vue`
-- `frontend/src/stores/user-store.js`
-- `frontend/src/components/UserCard.vue`
-- `frontend/src/components/UnreadDaysModal.vue`
-- `frontend/src/components/ReportSummaryPanel.vue`
-- `frontend/src/components/report/ReportLedgerMiniPanel.vue`
-- `frontend/src/services/api.js`
-- `frontend/src/services/checkin-live-sync.js`
-- 对应测试文件
+- `AGENTS.md` 定义冻结路径。
+- `npm run guard:frozen-modules` 做路径级守卫。
+- 本计划只允许修改自动打卡、状态、报告汇总、诊断和对应测试。
 
 ---
 
-## 3. 当前核心问题
+## 4. v2 架构
 
-### 3.1 状态真相源分裂
+### 4.1 正常自动路径
 
-当前同时存在三类状态来源：
+正常路径必须闭环：
 
-1. 正式打卡记录
-2. 用户快照 `user.isRead / unreadDays / frozen`
-3. 异常台账修正动作
+1. 收到 WhatsApp 消息。
+2. 检查是否在监控群。
+3. 应用归一规则。
+4. 命中关键词。
+5. 解析为本人报告或明确代报。
+6. 匹配用户。
+7. 写入正式记录。
+8. 更新用户状态。
+9. 生成统计数据时以后端正式记录为准。
 
-导致结果：
-- 台账“修正状态”后，主页面再手改状态，会再次制造 `state_mismatch`
-- 前端卡片状态与后台审核语义不统一
+### 4.2 管理只处理例外
 
-### 3.2 前端卡片修改尚未被系统视为正式裁定
+管理入口只保留四类：
 
-现状：
-- 卡片点击会直接改 `user` 快照
-- 但 overview 异常判断按正式记录推导“应有状态”
+1. 未命中关键词：加入关键词。
+2. 常见别名 / 话术：加入归一规则。
+3. 发送者未绑定：绑定一次。
+4. 真正歧义代报：人工最终裁定。
 
-结果：
-- “在页面改过状态”并不被系统承认为正式最终结果
-- 下一次 overview 仍可能报 `state_mismatch`
+### 4.3 诊断只排错
 
-### 3.3 全量补读依赖 `user.unreadDays`
+诊断不作为日常工作流。
 
-现状：
-- `backend/checkin-detector.js` 的 `allCatchUp` 直接使用 `user.unreadDays`
+诊断用途：
 
-风险：
-- 当用户快照是脏的时，补读天数也跟着脏
-
-### 3.4 文件读取存在静默回空风险
-
-现状：
-- 某些 JSON 读取失败会直接回默认值/空数组/空结构
-
-风险：
-- 文件损坏时不 fail fast
-- 可能在错误数据基础上继续覆盖写回
+1. 查询某天、某用户、某群为什么没有自动统计。
+2. 导出最近 3 天自动统计日志。
+3. 暴露“有正式记录但状态仍未读”的系统问题。
+4. 帮助继续修程序，而不是要求管理补程序的漏。
 
 ---
 
-## 4. 目标架构（P0 定版）
+## 5. 分级实施与完成状态
 
-### 4.1 最终真相模型
+### P0：正常报告自动统计
 
-最终状态由两类“正式结果”共同决定：
+Status: completed
 
-1. 正式打卡结果  
-   - 自动识别入账
-   - 后台审核通过入账
-   - 手工补录入账
+完成项：
 
-2. 正式人工裁定结果  
-   - 卡片设为已读
-   - 卡片设为未读 N 天
-   - 卡片冻结
-   - 卡片解冻
-
-### 4.2 最终计算规则
-
-> 最终用户状态 = 正式打卡记录推导结果 + 最新正式人工裁定覆盖
-
-### 4.3 统一命令入口
-
-以后所有“最终状态变更”都必须走命令层：
-
-- 卡片操作 -> 写正式人工裁定 -> 回算 -> 推送前端
-- 台账审核 -> 写正式审核结果 -> 回算 -> 推送前端
-
----
-
-## 5. 分阶段实施计划
-
-## 阶段 A：先收口状态模型（P0-A）
-
-### A1. 新增正式人工裁定事件存储
-
-新增：
-- `data/reading-state-events.json`
-- `backend/repositories/reading-state-event-repository.js`
-
-职责：
-- 保存人工最终裁定事件
-- 支持按用户 / 业务日读取
-
-### A2. 新增统一命令服务
-
-新增：
-- `backend/domain/checkin/reading-state-command-service.js`
-
-职责：
-- 执行以下命令：
-  - `mark_read`
-  - `set_unread_days`
-  - `freeze_user`
-  - `unfreeze_user`
-  - `confirm_checkin_record`
-  - `unlock_and_apply`
-- 写正式裁定事件
-- 调用统一回算
-- 产出最终用户快照
-
-### A3. 改造回算服务
-
-修改：
-- `backend/domain/checkin/recompute-service.js`
-
-新增能力：
-- `deriveFinalUserState(...)`
-- `getLatestFinalDecisionForUser(...)`
-- `deriveOutstandingUnreadDaysFromRecords(...)`
-
-要求：
-- 支持“正式打卡记录 + 正式人工裁定”联合计算
-
----
-
-## 阶段 B：收口前后端写入口（P0-B）
-
-### B1. 禁止卡片直接写 user 快照
-
-修改：
-- `frontend/src/App.vue`
-- `frontend/src/stores/user-store.js`
-- `frontend/src/components/UserCard.vue`
-- `frontend/src/components/UnreadDaysModal.vue`
-
-改造要求：
-- 删除/废弃直接写 `isRead/unreadDays/frozen` 的逻辑
-- 改为调用命令接口
-
-### B2. 禁止 `/api/users/:id` 直接改读经状态
-
-修改：
-- `backend/routes/users.js`
-- `backend/repositories/users-repository.js`
-
-改造要求：
-- 从允许字段中移除：
-  - `isRead`
-  - `unreadDays`
-  - `frozen`
-- 用户状态只允许经命令服务和回算服务更新
-
-### B3. 后台审核入口统一走命令层
-
-修改：
-- `api/whatsapp-api.js`
-- `backend/routes/content.js`
-
-改造要求：
-- `overview/pass`
-- `repairState`
-- `unlock_and_apply`
-- 手工补录入口
-
-全部改为：
-- 写正式审核/裁定结果
-- 统一回算
-- 返回最终用户状态
-
----
-
-## 阶段 C：修复 overview 异常判定（P0-C）
-
-修改：
-- `api/whatsapp-api.js`
-
-改造要求：
-- `state_mismatch` 判定不能只认正式记录
-- 必须按“最终正式结果”判断
-
-结果要求：
-- 卡片人工裁定为最终结果后
-- overview 不再把该状态重新判成异常
-
----
-
-## 阶段 D：处理历史脏数据（P0-D）
-
-新增：
-- `scripts/migrate-user-state-overrides.js`
-
----
-
-## 6. 统计 / 用户管理整改补充计划（2026-04-24）
-
-> 范围限定：只涉及统计、用户管理、用户卡片与报告汇总交互。  
-> 明确排除：每日读经计划、圣徒日历 / 属灵书籍、消息发送。
-
-### 6.1 当前确认问题
-
-1. 联系人关联仍存在 `number/string userId` 混型比较
-2. 联系人管理缺少“解绑 / 重绑”闭环
-3. 删除用户缺少引用检查，可能留下孤儿联系人/记录/状态事件
-4. 卡片桌面端曾存在 `click + dblclick` 双触发风险
-5. 成功反馈过多，失败反馈和成功反馈不对称
-
-### 6.2 已确认产品约束
-
-- PC 卡片：单击改状态
-- 移动端卡片：双击手势改状态
-- 成功操作默认静默，不主动弹成功提示
-- 未读用户排序保持当前逻辑，不调整
-- 以下冻结模块默认禁止触碰：
-  - 每日读经计划
-  - 圣徒日历 / 属灵书籍
-  - 消息发送
-
-### 6.3 实施顺序
-
-#### 阶段 E：卡片交互与冻结保护
-
-目标：
-- 收口卡片交互语义
-- 建立冻结模块保护，避免误改禁区
-
-实施项：
-- `frontend/src/components/UserCard.vue`
-- `frontend/src/components/UserCard.test.js`
-- `AGENTS.md`
-- `scripts/guard-frozen-modules.mjs`
-- `package.json`
+1. 本人补读报告不再误判为代报。
+2. `两日 / 二日 / 2日 / 两天读经完成` 按发送者本人统计。
+3. `昨天的读经已完成` 等相对日期本人报告按业务日入账。
+4. 未知发送者本人首报可自动建卡。
+5. 正常多人归一报告不再默认锁定。
+6. 非法日期正式记录被拦截。
+7. 正式打卡记录增加 `createdAt / processedAt`。
 
 验收：
-- PC 单击触发状态修改
-- 移动端继续双击手势触发
-- `npm run guard:frozen-modules` 能阻止禁改路径变更进入 CI
 
-#### 阶段 F：联系人关联闭环
+- 正常读经报告进入正式记录。
+- 正常读经报告更新用户状态。
+- 正常读经报告不进入管理审核。
 
-目标：
-- 统一联系人关联 userId 口径
-- 补齐解绑 / 重绑交互
+### P0：状态复核
 
-实施项：
-- `frontend/src/components/ContactsManagementPanel.vue`
-- `backend/routes/contacts.js`
-- `tests/backend/api/contacts.int.test.js`
+Status: completed
 
-验收：
-- 已关联联系人可直接解绑
-- 已关联联系人可直接改绑到其他用户
-- 前后端比较 userId 时统一兼容 `number/string`
+完成项：
 
-#### 阶段 G：删除用户引用检查
-
-目标：
-- 删除用户前阻止留下孤儿引用
-
-实施项：
-- `frontend/src/App.vue`
-- `backend/routes/users.js`
-- `tests/backend/api/users.int.test.js`（新增）
+1. 新增 `state-reconciliation-service.js`。
+2. 后端按当天正式记录修复用户快照，避免记录与状态长期分裂。
+3. `buildStatistics` 使用当天有效记录作为最终保护线。
+4. 修复“有自动记录但统计仍未读”的场景。
 
 验收：
-- 若用户仍被联系人 / 打卡记录 / 状态事件 / 审计记录引用，则删除被阻止
-- 前端能明确看到阻止原因
 
-#### 阶段 H：成功反馈静默化
+- 例如“杨起圣 2026-04-25 有自动记录”，统计前不再被列为未读。
+- 如果状态缓存滞后，统计仍以正式记录为准。
 
-目标：
-- 成功操作不打断管理员
+### P0：例外队列
 
-实施项：
-- `frontend/src/components/ReportSummaryPanel.vue`
-- `frontend/src/components/ContactsManagementPanel.vue`
-- 对应前端测试
+Status: completed
+
+完成项：
+
+1. 未命中关键词进入待处理队列。
+2. 待处理队列支持加入关键词。
+3. 待处理队列支持加入归一规则。
+4. 待处理队列支持绑定发送者。
+5. 待处理队列支持人工确认打卡。
 
 验收：
-- 成功操作默认静默
-- 失败仍保留明确提示
 
-职责：
-- 扫描当前 `user` 快照与正式记录推导结果的差异
-- 为历史人工改动补写 `legacy_manual_override` 事件
-- 将历史手工状态补正为正式裁定
+- 例外进入队列。
+- 正常报告不进入队列。
+- 管理处理例外后，同类消息后续自动统计。
 
----
+### P1：诊断能力
 
-## 阶段 E：增强可观测性与运营可解释性（P1）
+Status: completed
 
-### E1. 台账异常原因明细
+完成项：
 
-修改：
-- `api/whatsapp-api.js`
-- `frontend/src/components/report/ReportLedgerMiniPanel.vue`
+1. 新增 3 天自动统计诊断日志。
+2. 新增诊断日志接口。
+3. 新增诊断导出接口。
+4. 诊断包包含配置摘要、匹配用户、正式记录、状态文件、状态事件、审计记录、当天健康摘要。
+5. 诊断日志记录事件驱动、批量补偿、统计前复核等关键阶段。
 
-增强：
-- 展示当前状态
-- 展示系统推导状态
-- 展示最终裁定来源
-- 展示冲突原因
+验收：
 
-### E2. 操作审计
+- 可通过接口按日期 / 用户 / 群组排查。
+- 可定位未自动统计原因。
+- 可定位管理介入时间。
 
-新增：
-- `data/reading-state-audit-log.json`
-- `backend/repositories/reading-state-audit-repository.js`
+### P2：管理界面减负
 
-记录：
-- 谁改了哪个用户状态
-- 来源是卡片还是后台审核
+Status: completed
 
-### E3. 每日自动对账
+完成项：
 
-新增：
-- `backend/domain/checkin/reconciliation-service.js`
-- 定时触发入口（只针对自动打卡/状态闭环，不能碰每日内容/消息发送）
+1. 报告汇总中加入自动统计诊断入口。
+2. 诊断入口只作为排错工具，不作为日常审核任务。
+3. 诊断入口默认不查询、不展开；管理发现异常时才打开。
+4. 诊断支持导出 JSON 数据，供进一步分析判断。
+5. 成功操作默认静默。
+6. 失败和异常保留明确提示。
+7. 冻结模块守卫持续生效。
 
-职责：
-- 检查正式记录、正式裁定、用户快照是否一致
-- 自动修复或输出报告
+验收：
 
----
-
-## 6. 实施顺序（严格执行）
-
-1. 先建计划书（本文件）  
-2. 建正式人工裁定事件层  
-3. 改回算服务支持最终裁定  
-4. 改卡片入口为正式命令  
-5. 改后台审核入口为正式命令  
-6. 改 overview 异常判定  
-7. 跑历史迁移脚本  
-8. 再做原因明细 / 审计 / 对账增强  
+- 管理日常只看报告汇总、待处理队列和用户卡片。
+- 管理发送统计前自行审核；发现不正常时，再打开诊断入口。
+- 不需要进入 VPS / Docker 手工跑脚本排查。
 
 ---
 
-## 7. 每阶段交付物
+## 6. 最终验收命令
 
-### 阶段 A 交付物
-- 新 repository
-- 新 command service
-- 回算能力升级
-- 单元测试
+已执行并通过：
 
-### 阶段 B 交付物
-- 卡片入口不再直改 user
-- 后台审核统一走命令服务
-- `/api/users/:id` 收口
-- 前后端测试
+1. `npm run guard:frozen-modules`
+2. `npm run lint:backend`
+3. `npm run lint:frontend`
+4. `npm run test:backend -- tests/backend/db/checkin-detector.test.js tests/backend/db/checkin-recompute.test.js tests/backend/whatsapp/auto-checkin-service.test.js tests/backend/api/checkin-routes.int.test.js`
+5. `npm --prefix frontend run test -- src/components/ReportSummaryPanel.test.js src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`
+6. `npm --prefix frontend run build`
 
-### 阶段 C 交付物
-- overview 只按最终正式结果判定
-- `state_mismatch` 数量显著下降
+说明：
 
-### 阶段 D 交付物
-- 历史手工改状态被补正为正式裁定
-- 老数据迁移报告
-
-### 阶段 E 交付物
-- 更可解释的异常台账
-- 操作审计
-- 每日自动对账
+- Jest / Vitest / Vite 在本地沙箱中曾遇到 `spawn EPERM`，提权后同一命令通过。
+- 该错误属于测试环境派生子进程限制，不是业务失败。
 
 ---
 
-## 8. 验收标准
+## 7. 线上验收步骤
 
-### 8.1 卡片修改必须成为最终结果
+部署后检查：
 
-验证标准：
-- 卡片修改状态后，数据库中存在正式裁定事件
-- 用户快照同步更新
-- 前端实时同步更新
-- overview 不再把这次卡片裁定判成 `state_mismatch`
-
-### 8.2 后台审核与卡片裁定同级
-
-验证标准：
-- 后台审核写正式结果
-- 卡片裁定写正式结果
-- 两者都走同一回算链路
-
-### 8.3 历史异常可收敛
-
-验证标准：
-- 跑迁移后，历史 `state_mismatch` 明显下降
-- 新操作不再持续制造新的 `state_mismatch`
-
-### 8.4 禁改边界不被突破
-
-验证标准：
-- 每日读经计划、圣徒日历、消息发送模块零改动
+1. 后台“报告汇总”正常加载。
+2. WhatsApp 状态正常连接。
+3. 正常发送 `读经完成` 后用户状态变已读。
+4. 正常发送 `两日读经完成` 后按本人补读两日。
+5. 正常发送 `文文爸妈读经完成` 后按归一规则统计到对应用户。
+6. 审核统计内容时不再出现“已有正式记录仍被提醒未读”。
+7. 异常时再打开自动统计诊断入口，按日期 / 用户 / 群组查询。
 
 ---
 
-## 9. 重点风险
+## 8. 后续原则
 
-1. 老数据迁移可能把“用户当前状态”固化为正式裁定，需要审慎回放策略
-2. 新命令层落地后，旧入口必须同步封死，否则仍会产生双写冲突
-3. overview 判定切换后，需要同步更新测试口径
-4. 前端卡片和后台台账必须共享同一语义，不能再各自解释
+继续开发必须遵守：
 
----
+1. 自动优先。
+2. 例外才管理。
+3. 诊断只排错。
+4. 不新增日常审核层。
+5. 不把旧账清理变成管理负担。
+6. 不触碰冻结模块。
 
-## 10. 当前执行策略
-
-当前只完成：
-- 计划落地
-
-当前尚未开始：
-- P0-A ~ P1 的代码实施
-
-下一步按本计划执行时，必须遵守：
-- 不改每日读经计划
-- 不改圣徒日历
-- 不改消息发送
-- 每完成一个阶段，先验证再进入下一阶段
+若未来再出现“正常报告需要管理手动补状态”，应按程序缺陷处理，而不是把它定义成管理职责。

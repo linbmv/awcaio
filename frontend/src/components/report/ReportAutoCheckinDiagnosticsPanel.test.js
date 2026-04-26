@@ -64,25 +64,28 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
         ]
       }
     })
-
-    vi.stubGlobal('navigator', {
-      clipboard: {
-        writeText: vi.fn().mockResolvedValue(undefined)
-      }
-    })
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
   })
 
-  test('挂载后会自动加载当天诊断摘要和最近日志', async () => {
+  test('默认不加载诊断，管理打开排错后才查询原因和日志', async () => {
     const wrapper = mount(ReportAutoCheckinDiagnosticsPanel, {
       props: {
         groups: [{ id: 'group-1@g.us', name: '测试群' }]
       }
     })
 
+    await flushPromises()
+
+    expect(apiServiceMock.exportAutoCheckinDiagnostics).not.toHaveBeenCalled()
+    expect(apiServiceMock.getAutoCheckinDiagnosticsLogs).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('发现状态不正常时使用')
+
+    await wrapper.find('.diagnostics-toggle').trigger('click')
+    await wrapper.find('.query-diagnostics').trigger('click')
+    await wrapper.find('.load-logs').trigger('click')
     await flushPromises()
     await flushPromises()
 
@@ -99,5 +102,6 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
     expect(wrapper.text()).toContain('51')
     expect(wrapper.text()).toContain('杨起圣')
     expect(wrapper.text()).toContain('statistics_reconciled')
+    expect(wrapper.text()).toContain('发现状态不一致')
   })
 })
