@@ -54,3 +54,4 @@
 - 2026-04-26 Codex: 落地“回归简单”的自动统计 P0：新增 3 天诊断日志、诊断导出接口、统计发送前记录-状态一致性修复；多人归一报告不再默认锁定；非法日期禁止入正式记录；批量日志显示保存/跳过原因；未触碰冻结模块。
 - 2026-04-26 Codex: 继续收口管理员排查成本：在 `ReportSummaryPanel` 中新增“自动统计诊断”面板，直接消费 `/api/whatsapp/auto-checkin/diagnostics/logs` 与 `/api/whatsapp/auto-checkin/diagnostics/export`，让管理在后台就能按日期/用户/群组查看自动统计摘要、错位状态、用户记录与最近日志。
 - 2026-04-26 Codex: 按用户要求不触碰“发送统计报告”流程；将自动统计诊断收敛为发送前审核发现异常时才打开的排错工具，默认不展开、不自动查询，并提供 JSON 导出用于分析判断。
+- 2026-04-26 Codex: 修复前端生产运行时 `Cannot access ... before initialization`：`App.vue` 的 `watch` 会在初始化时读取 `ungroupedUsers`，现将 `ungroupedUsers` 提前声明；未改统计发送逻辑。

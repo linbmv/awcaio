@@ -186,3 +186,12 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - Notes:
   - 未修改“发送统计报告”按钮和发送流程。
   - 自动统计诊断面板默认不展开、不自动查询；管理发现状态不正常时手动打开查询原因，并可导出 JSON 数据。
+
+## 2026-04-26 前端初始化顺序修复
+- PASS: `npm run guard:frozen-modules`
+- PASS: `npm run lint:frontend`（0 errors，2 existing warnings）
+- PASS (escalated after sandbox spawn EPERM): `npm --prefix frontend run test -- src/components/ReportSummaryPanel.test.js src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js src/components/UserCard.test.js`（3 files / 8 tests）
+- PASS: `npm --prefix frontend run build`
+- Notes:
+  - 修复 `App.vue` 中 `watch` 在 `ungroupedUsers` 声明前读取导致的生产构建运行时 `Cannot access ... before initialization`。
+  - 未修改“发送统计报告”按钮和发送流程。

@@ -273,6 +273,12 @@ const ALL_GROUPS_TAB_ID = '__all__'
 const UNGROUPED_TAB_ID = '__ungrouped__'
 const ALL_GROUP_LABEL = '\u5168\u90e8'
 
+// 未分组用户需先声明，后面的 watch 初始化时会读取它。
+const ungroupedUsers = computed(() => {
+  const ids = new Set(userStore.ungroupedUserIds.map(String))
+  return users.value.filter(u => ids.has(String(u.id)))
+})
+
 const groupTabs = computed(() => {
   const baseTabs = userStore.groupTabs
   const ungroupedCount = Array.isArray(userStore.ungroupedUserIds) ? userStore.ungroupedUserIds.length : 0
@@ -373,12 +379,6 @@ const sortedUsers = computed(() => {
     if (a.isRead !== b.isRead) return a.isRead ? 1 : -1
     return a.name.localeCompare(b.name)
   })
-})
-
-// 鏈垎缁勭敤鎴凤紙鏃?WhatsApp 鐨勪唬鎶ョ敤鎴凤級
-const ungroupedUsers = computed(() => {
-  const ids = new Set(userStore.ungroupedUserIds.map(String))
-  return users.value.filter(u => ids.has(String(u.id)))
 })
 
 // 涓烘湭鍒嗙粍鐢ㄦ埛鎸囧畾缇ょ粍
