@@ -55,3 +55,13 @@
 - 2026-04-26 Codex: 继续收口管理员排查成本：在 `ReportSummaryPanel` 中新增“自动统计诊断”面板，直接消费 `/api/whatsapp/auto-checkin/diagnostics/logs` 与 `/api/whatsapp/auto-checkin/diagnostics/export`，让管理在后台就能按日期/用户/群组查看自动统计摘要、错位状态、用户记录与最近日志。
 - 2026-04-26 Codex: 按用户要求不触碰“发送统计报告”流程；将自动统计诊断收敛为发送前审核发现异常时才打开的排错工具，默认不展开、不自动查询，并提供 JSON 导出用于分析判断。
 - 2026-04-26 Codex: 修复前端生产运行时 `Cannot access ... before initialization`：`App.vue` 的 `watch` 会在初始化时读取 `ungroupedUsers`，现将 `ungroupedUsers` 提前声明；未改统计发送逻辑。
+
+## 2026-04-26 发送统计非法日期阻断修复
+- 用户授权：已明确“改代码”。
+- 问题：发送统计前 `reconcileGroupReadingState` 扫描历史打卡记录时，`expandRecordCoverageDates` 对非法 `record.date` 调用 `Date.toISOString()`，触发 `RangeError: Invalid time value`，阻断管理员发送统计。
+- 决策：管理员卡片页审核/操作为最终定论；历史脏记录只能诊断并跳过，不得阻断发送统计。
+- 变更：
+  - `backend/domain/checkin/recompute-service.js`：新增严格业务日期规范化；非法日期覆盖展开返回空数组，不再抛异常。
+  - `backend/domain/checkin/state-reconciliation-service.js`：统计前校准记录非法日期诊断日志，audit 写入失败也不阻断主流程。
+  - `tests/backend/db/checkin-recompute.test.js`：新增非法历史日期不阻断覆盖展开、有效已读统计、统计前校准的回归用例。
+- 冻结模块：已运行 `npm run guard:frozen-modules`，通过。

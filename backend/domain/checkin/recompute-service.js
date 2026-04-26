@@ -14,6 +14,23 @@ const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   hour12: false,
 });
 const SHANGHAI_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+export function normalizeOperationalDateString(value) {
+  const text = String(value || '').trim();
+  const candidate = text.length > 10 ? text.slice(0, 10) : text;
+  const match = candidate.match(ISO_DATE_PATTERN);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  const valid = date.getUTCFullYear() === year
+    && date.getUTCMonth() === month - 1
+    && date.getUTCDate() === day;
+  return valid ? candidate : null;
+}
 
 function normalizeMaxUnreadDays(config = {}) {
   const value = Number(config?.maxUnreadDays);
@@ -28,7 +45,9 @@ function normalizeResetHour(config = {}) {
 }
 
 function shiftDate(dateStr, deltaDays) {
-  const date = new Date(`${dateStr}T00:00:00.000Z`);
+  const normalizedDate = normalizeOperationalDateString(dateStr);
+  if (!normalizedDate) return null;
+  const date = new Date(`${normalizedDate}T00:00:00.000Z`);
   date.setUTCDate(date.getUTCDate() + deltaDays);
   return date.toISOString().split('T')[0];
 }
@@ -38,7 +57,9 @@ export function shiftOperationalDate(dateStr, deltaDays) {
 }
 
 function buildShanghaiTimestamp(dateStr, hour = 0, minute = 0, second = 0, millisecond = 0) {
-  const [year, month, day] = String(dateStr || '').split('-').map(Number);
+  const normalizedDate = normalizeOperationalDateString(dateStr);
+  if (!normalizedDate) return null;
+  const [year, month, day] = normalizedDate.split('-').map(Number);
   if (![year, month, day].every(Number.isInteger)) return null;
   return Date.UTC(year, month - 1, day, hour, minute, second, millisecond) - SHANGHAI_UTC_OFFSET_MS;
 }
@@ -64,8 +85,8 @@ function getShanghaiParts(input = Date.now()) {
 export function resolveOperationalDate(input, config = {}) {
   if (input === null || input === undefined || input === '') return null;
 
-  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
-    return input.trim();
+  if (typeof input === 'string' && ISO_DATE_PATTERN.test(input.trim())) {
+    return normalizeOperationalDateString(input);
   }
 
   const timestamp = normalizeTimestamp(input);
@@ -74,7 +95,7 @@ export function resolveOperationalDate(input, config = {}) {
   const parts = getShanghaiParts(timestamp);
   let dateStr = `${parts.year}-${parts.month}-${parts.day}`;
   if (parts.hour < normalizeResetHour(config)) {
-    dateStr = shiftDate(dateStr, -1);
+    dateStr = shiftDate(dateStr, -1) || dateStr;
   }
   return dateStr;
 }
@@ -108,7 +129,7 @@ export function resolveOperationalDayWindow(input = Date.now(), config = {}) {
 function resolveOperationalDateForRecord(record, config = {}) {
   if (!record) return null;
   return resolveOperationalDate(record.timestamp, config)
-    || (record.date ? String(record.date).slice(0, 10) : null);
+    || normalizeOperationalDateString(record.date);
 }
 
 function listDateRange(startDate, endDate) {
@@ -117,6 +138,7 @@ function listDateRange(startDate, endDate) {
   while (compareDateStrings(current, endDate) <= 0) {
     days.push(current);
     current = shiftDate(current, 1);
+    if (!current) break;
   }
   return days;
 }
@@ -374,11 +396,17 @@ function normalizeRecordDays(record = {}) {
 }
 
 export function expandRecordCoverageDates(record = {}) {
-  const endDate = record?.date ? String(record.date).slice(0, 10) : null;
+  const endDate = normalizeOperationalDateString(record?.date);
   if (!endDate) return [];
 
   const days = normalizeRecordDays(record);
-  return Array.from({ length: days }, (_, index) => shiftDate(endDate, -index));
+  const dates = [];
+  for (let index = 0; index < days; index += 1) {
+    const coveredDate = shiftDate(endDate, -index);
+    if (!coveredDate) break;
+    dates.push(coveredDate);
+  }
+  return dates;
 }
 
 function buildReadingStatusPayload(record = {}) {
@@ -569,6 +597,7 @@ export async function recomputeUserStateFromRecordChange({
 
 export default {
   resolveOperationalDate,
+  normalizeOperationalDateString,
   resolveOperationalDayWindow,
   shiftOperationalDate,
   expandRecordCoverageDates,

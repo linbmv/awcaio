@@ -195,3 +195,12 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - Notes:
   - 修复 `App.vue` 中 `watch` 在 `ungroupedUsers` 声明前读取导致的生产构建运行时 `Cannot access ... before initialization`。
   - 未修改“发送统计报告”按钮和发送流程。
+
+## 2026-04-26 发送统计非法日期阻断修复验证
+- `npm run test:backend -- tests/backend/db/checkin-recompute.test.js --runInBand`
+  - 第一次：失败，原因是新增测试断言用数字 `user.id` 查询字符串 Set。
+  - 修复后：通过，11 tests passed。
+  - 备注：命令在 sandbox 内首次因 Jest worker `spawn EPERM` 被阻止，已按授权在 sandbox 外重跑。
+- `npm run guard:frozen-modules`：通过。
+- `npm run lint:backend`：通过，存在仓库既有 warning；本次变更无 lint error。
+- 追加验证：`node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/db/checkin-recompute.test.js`：通过，11 tests passed。
