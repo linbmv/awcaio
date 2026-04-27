@@ -327,7 +327,7 @@ function simulateUserState({
       }
 
       state = normalizeStateCandidate(
-        normalizeReadingStateSnapshot(entry.payload?.state, config),
+        normalizeReadingStateSnapshot(entry.payload?.state || entry.payload?.updates || entry.state, config),
         config,
       );
     }

@@ -1,7 +1,10 @@
 import {
-  expandRecordCoverageDates,
   deriveUserStateFromRecordChange,
 } from './recompute-service.js';
+import {
+  applyCheckinRecordToUserState,
+  ensureCheckinStateConsistency,
+} from './checkin-consistency-service.js';
 import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
@@ -14,6 +17,14 @@ function hasSameUserState(user = {}, updates = {}) {
   return Boolean(user?.isRead) === Boolean(updates?.isRead)
     && Boolean(user?.frozen) === Boolean(updates?.frozen)
     && Number(user?.unreadDays) === Number(updates?.unreadDays);
+}
+
+function pickUserState(user = {}) {
+  return {
+    isRead: Boolean(user?.isRead) && !Boolean(user?.frozen),
+    unreadDays: Number.isFinite(Number(user?.unreadDays)) ? Number(user.unreadDays) : 0,
+    frozen: Boolean(user?.frozen),
+  };
 }
 
 function isValidIsoDate(dateText) {
@@ -82,32 +93,6 @@ function publishCheckinMutationEvent({
   });
 }
 
-async function syncReadingStatusFiles({ db, userId, savedRecord }) {
-  if (!db || !userId || !savedRecord || typeof db.updateUserReadingStatus !== 'function') {
-    return;
-  }
-
-  const coveredDates = expandRecordCoverageDates(savedRecord);
-  if (coveredDates.length === 0) {
-    return;
-  }
-
-  const timestamp = Number.isFinite(Number(savedRecord.timestamp))
-    ? Number(savedRecord.timestamp)
-    : Date.now();
-
-  for (const date of coveredDates) {
-    await db.updateUserReadingStatus(userId, date, {
-      is_read: true,
-      completed: true,
-      timestamp,
-      read_time: new Date(timestamp).toISOString(),
-      source: savedRecord.source || null,
-      messageId: savedRecord.messageId || null,
-    });
-  }
-}
-
 export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   if (!db || !event) {
     return { success: false, reason: 'invalid_input' };
@@ -138,14 +123,17 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
       if (duplicateRecord) {
         // 重复消息补偿：只要正式记录已存在，就尝试按记录统一回算，
         // 用于修复“记录已在，但用户缓存状态仍未回退/未解冻”的历史脏数据。
+        let compensationApplied = false;
+        let updatedUser = null;
+        let consistency = null;
+        let stateEvents = [];
         if (event.user?.id && !event.needsAdminReview && typeof db.modifyUser === 'function') {
           const userRecords = await db.getCheckinRecords({ userId: event.user.id });
-          const stateEvents = typeof db.listReadingStateEvents === 'function'
+          stateEvents = typeof db.listReadingStateEvents === 'function'
             ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
             : [];
-          let compensationApplied = false;
 
-          const updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
+          updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
             const updates = resolveRecomputedUserUpdates({
               currentUser: freshUser,
               userId: event.user.id,
@@ -161,28 +149,45 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
             return updates;
           });
 
-          if (compensationApplied) {
-            await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord: duplicateRecord });
-            publishCheckinMutationEvent({
-              type: 'user_state_compensated',
-              reason: 'duplicate_record_compensated',
-              userId: event.user.id,
-              userName: event.user?.name || null,
-              record: duplicateRecord,
-              businessDate: event.date || duplicateRecord?.date || null,
-              source: event.source || duplicateRecord?.source || null,
-            });
-            return {
-              success: true,
-              saved: false,
-              userUpdated: true,
-              compensated: true,
-              updates: updatedUser,
-              reason: 'duplicate_compensated',
-            };
-          }
+          consistency = await ensureCheckinStateConsistency({
+            db,
+            userId: event.user.id,
+            record: duplicateRecord,
+            stateEvents,
+            expectedState: compensationApplied ? pickUserState(updatedUser) : null,
+            config,
+            referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
+          });
         }
-        return { success: true, saved: false, userUpdated: false, compensated: false, reason: 'duplicate_message_event' };
+
+        if (compensationApplied || consistency?.repaired) {
+          publishCheckinMutationEvent({
+            type: consistency?.repaired ? 'user_state_consistency_repaired' : 'user_state_compensated',
+            reason: consistency?.reason || 'duplicate_record_compensated',
+            userId: event.user.id,
+            userName: event.user?.name || null,
+            record: duplicateRecord,
+            businessDate: event.date || duplicateRecord?.date || null,
+            source: event.source || duplicateRecord?.source || null,
+          });
+          return {
+            success: true,
+            saved: false,
+            userUpdated: Boolean(compensationApplied || consistency?.repaired),
+            compensated: Boolean(compensationApplied),
+            consistency,
+            updates: consistency?.user || updatedUser,
+            reason: consistency?.repaired ? 'duplicate_consistency_repaired' : 'duplicate_compensated',
+          };
+        }
+        return {
+          success: true,
+          saved: false,
+          userUpdated: false,
+          compensated: false,
+          consistency,
+          reason: 'duplicate_message_event',
+        };
       }
     }
   } catch (error) {
@@ -213,31 +218,29 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     return { success: true, saved: true, userUpdated: false };
   }
 
-  const relatedRecords = typeof db.getCheckinRecords === 'function'
-    ? await db.getCheckinRecords({ userId: event.user.id })
-    : [];
   const stateEvents = typeof db.listReadingStateEvents === 'function'
     ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
     : [];
 
-  // 正式入账后始终按正式记录统一回算，避免“打卡记录已存在但缓存状态未回退/未解冻”。
-  const updatedUser = typeof db.modifyUser === 'function'
-    ? await db.modifyUser(event.user.id, (freshUser, currentConfig) => resolveRecomputedUserUpdates({
-      currentUser: freshUser,
-      userId: event.user.id,
-      records: relatedRecords,
-      stateEvents,
-      affectedRecord: savedRecord,
-      config: currentConfig || config,
-      referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
-    }))
-    : null;
-
-  if (!updatedUser) {
-    return { success: true, saved: true, userUpdated: false };
-  }
-
-  await syncReadingStatusFiles({ db, userId: event.user.id, savedRecord });
+  const referenceTime = normalizeTimestamp(event?.timestamp) ?? Date.now();
+  const stateMutation = await applyCheckinRecordToUserState({
+    db,
+    userId: event.user.id,
+    record: savedRecord,
+    stateEvents,
+    config,
+    referenceTime,
+  });
+  const consistency = await ensureCheckinStateConsistency({
+    db,
+    userId: event.user.id,
+    record: savedRecord,
+    stateEvents,
+    expectedState: stateMutation.nextState,
+    previousState: stateMutation.previousState,
+    config,
+    referenceTime,
+  });
   publishCheckinMutationEvent({
     type: 'checkin_record_saved',
     reason: 'auto_checkin_saved',
@@ -251,8 +254,9 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   return {
     success: true,
     saved: true,
-    userUpdated: true,
-    updates: updatedUser
+    userUpdated: Boolean(stateMutation.changed || consistency.repaired),
+    consistency,
+    updates: consistency.user || stateMutation.user
   };
 }
 
@@ -301,30 +305,29 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     savedRecord.id = saveResult.checkinId;
   }
 
-  const relatedRecords = typeof db.getCheckinRecords === 'function'
-    ? await db.getCheckinRecords({ userId: user.id })
-    : [];
   const stateEvents = typeof db.listReadingStateEvents === 'function'
     ? await db.listReadingStateEvents({ userId: user.id, final: true })
     : [];
 
-  const updatedUser = typeof db.modifyUser === 'function'
-    ? await db.modifyUser(user.id, (freshUser, currentConfig) => resolveRecomputedUserUpdates({
-      currentUser: freshUser,
-      userId: user.id,
-      records: relatedRecords,
-      stateEvents,
-      affectedRecord: savedRecord,
-      config: currentConfig || config,
-      referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
-    }))
-    : null;
-
-  if (!updatedUser) {
-    return { success: true, saved: true, userUpdated: false };
-  }
-
-  await syncReadingStatusFiles({ db, userId: user.id, savedRecord });
+  const referenceTime = normalizeTimestamp(event?.timestamp) ?? Date.now();
+  const stateMutation = await applyCheckinRecordToUserState({
+    db,
+    userId: user.id,
+    record: savedRecord,
+    stateEvents,
+    config,
+    referenceTime,
+  });
+  const consistency = await ensureCheckinStateConsistency({
+    db,
+    userId: user.id,
+    record: savedRecord,
+    stateEvents,
+    expectedState: stateMutation.nextState,
+    previousState: stateMutation.previousState,
+    config,
+    referenceTime,
+  });
   publishCheckinMutationEvent({
     type: 'checkin_record_saved',
     reason: 'manual_checkin_saved',
@@ -338,8 +341,9 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
   return {
     success: true,
     saved: true,
-    userUpdated: true,
-    updates: updatedUser
+    userUpdated: Boolean(stateMutation.changed || consistency.repaired),
+    consistency,
+    updates: consistency.user || stateMutation.user
   };
 }
 

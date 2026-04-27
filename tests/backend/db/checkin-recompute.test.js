@@ -6,6 +6,7 @@ process.env.DATA_DIR = tempDir;
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 const { ingestWhatsAppCheckinEvent, ingestManualCheckinEvent } = await import('../../../backend/domain/checkin/event-service.js');
+const { ensureCheckinStateConsistency } = await import('../../../backend/domain/checkin/checkin-consistency-service.js');
 const { executeReadingStateCommand } = await import('../../../backend/domain/checkin/reading-state-command-service.js');
 const {
   recomputeUserStateFromRecordChange,
@@ -64,6 +65,167 @@ describe('checkin recompute service', () => {
     const previousDay = await db.getUserReadingStatus(user.id, '2026-03-07');
     expect(currentDay).toEqual(expect.objectContaining({ is_read: true, completed: true, messageId: 'auto-msg-1' }));
     expect(previousDay).toEqual(expect.objectContaining({ is_read: true, completed: true, messageId: 'auto-msg-1' }));
+  });
+
+  test('重置后一天未读用户自动打卡会立即转为已读', async () => {
+    const user = await db.addUser({
+      name: '重置后一日未读用户',
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+      whatsapp_contact_id: '8613800000001@s.whatsapp.net',
+    });
+
+    const ingestResult = await ingestWhatsAppCheckinEvent({
+      db,
+      config: { maxUnreadDays: 7, resetHour: 4 },
+      event: {
+        user,
+        mode: 'self',
+        line: '读经完成',
+        date: '2026-03-08',
+        days: 1,
+        parsedUserName: user.name,
+        needsAdminReview: false,
+        senderJid: '8613800000001@s.whatsapp.net',
+        senderName: user.name,
+        messageId: 'reset-day-checkin-1',
+        chatId: 'group@g.us',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        source: 'whatsapp-auto',
+      },
+    });
+
+    expect(ingestResult).toEqual(expect.objectContaining({
+      success: true,
+      saved: true,
+      userUpdated: true,
+    }));
+    const updatedUser = await db.getUserById(user.id);
+    expect(updatedUser).toEqual(expect.objectContaining({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+    }));
+  });
+
+  test('记录与 reading-status 已读但卡片未转绿时自动修复并留痕', async () => {
+    const user = await db.addUser({
+      name: '一致性修复用户',
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+      whatsapp_contact_id: '8613800000002@s.whatsapp.net',
+    });
+    const record = {
+      userId: user.id,
+      userName: user.name,
+      whatsappId: '8613800000002@s.whatsapp.net',
+      chatId: 'group@g.us',
+      date: '2026-03-08',
+      messageId: 'consistency-repair-1',
+      content: '读经完成',
+      days: 1,
+      timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      locked: false,
+    };
+    const saveResult = await db.saveCheckinRecord(record);
+    record.id = saveResult.checkinId;
+    await db.updateUserReadingStatus(user.id, '2026-03-08', {
+      is_read: true,
+      completed: true,
+      messageId: record.messageId,
+    });
+
+    const result = await ensureCheckinStateConsistency({
+      db,
+      userId: user.id,
+      record,
+      expectedState: { isRead: true, unreadDays: 0, frozen: false },
+      previousState: { isRead: false, unreadDays: 1, frozen: false },
+      config: { maxUnreadDays: 7 },
+      referenceTime: Date.parse('2026-03-08T14:00:01.000Z'),
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      checked: true,
+      repaired: true,
+      reason: 'checkin_record_saved_but_user_card_not_green',
+    }));
+    expect(await db.getUserById(user.id)).toEqual(expect.objectContaining({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+    }));
+    const auditEntries = await db.listReadingStateAuditEntries({ userId: user.id });
+    expect(auditEntries[0]).toEqual(expect.objectContaining({
+      action: 'auto_checkin_consistency_repair',
+      source: 'auto_checkin_consistency',
+    }));
+  });
+
+  test('管理员在打卡后裁定为未读时一致性检查不覆盖最终结果', async () => {
+    const user = await db.addUser({
+      name: '管理员后续裁定用户',
+      isRead: false,
+      unreadDays: 1,
+      frozen: false,
+    });
+    const record = {
+      userId: user.id,
+      userName: user.name,
+      whatsappId: '8613800000003@s.whatsapp.net',
+      chatId: 'group@g.us',
+      date: '2026-03-08',
+      messageId: 'admin-final-after-record-1',
+      content: '读经完成',
+      days: 1,
+      timestamp: Date.parse('2026-03-08T10:00:00.000Z'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      locked: false,
+    };
+    const saveResult = await db.saveCheckinRecord(record);
+    record.id = saveResult.checkinId;
+    await db.updateUserReadingStatus(user.id, '2026-03-08', {
+      is_read: true,
+      completed: true,
+      messageId: record.messageId,
+    });
+    await executeReadingStateCommand({
+      db,
+      userId: user.id,
+      action: 'set_unread_days',
+      payload: { unreadDays: 3 },
+      source: 'admin_card',
+      businessDate: '2026-03-08',
+      referenceTime: Date.parse('2026-03-08T11:00:00.000Z'),
+      operator: { operatorId: 'admin-1', operatorRole: 'admin' },
+    });
+
+    const stateEvents = await db.listReadingStateEvents({ userId: user.id, final: true });
+    const result = await ensureCheckinStateConsistency({
+      db,
+      userId: user.id,
+      record,
+      stateEvents,
+      expectedState: { isRead: true, unreadDays: 0, frozen: false },
+      config: { maxUnreadDays: 7 },
+      referenceTime: Date.parse('2026-03-08T11:01:00.000Z'),
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      checked: true,
+      repaired: false,
+      reason: 'admin_final_after_record',
+    }));
+    expect(await db.getUserById(user.id)).toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 3,
+      frozen: false,
+    }));
   });
 
   test('重复上报会按已入账记录修复冻结用户状态', async () => {

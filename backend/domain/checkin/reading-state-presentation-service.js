@@ -40,12 +40,18 @@ const ACTION_SEMANTICS = Object.freeze({
     label: '人工审核入账',
     description: '管理员通过台账确认正式入账',
   },
+  auto_checkin_consistency_repair: {
+    key: 'system_consistency_repair',
+    label: '一致性修复',
+    description: '系统发现正式记录已入账但用户卡片未同步后自动修复',
+  },
 });
 
 const SOURCE_LABELS = Object.freeze({
   admin_card: '前端卡片',
   audit_panel: '后台审核',
   auto_checkin: '自动识别',
+  auto_checkin_consistency: '自动一致性修复',
   daily_reconcile: '每日对账',
   legacy_user_snapshot: '历史快照迁移',
 });

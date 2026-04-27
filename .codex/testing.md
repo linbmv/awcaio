@@ -209,3 +209,14 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/db/checkin-recompute.test.js`：通过，11 tests passed。
 - `npm run lint:backend`：通过，无 error；存在 40 个仓库既有 warning。
 - `npm run guard:frozen-modules`：通过。
+
+## 2026-04-27 自动打卡三态一致性根治验证
+- PASS: `npm run test:backend -- tests/backend/db/checkin-recompute.test.js`（14 tests）
+- PASS: `npm run test:backend -- tests/backend/db/checkin-detector.test.js`（47 tests）
+- PASS (escalated after sandbox spawn EPERM): `npm run test:backend`（25 suites / 213 tests）
+- PASS (escalated after sandbox spawn EPERM): `npm --prefix frontend run test -- src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`（1 test）
+- PASS: `npm run guard:frozen-modules`
+- Notes:
+  - 新增回归覆盖：重置后 `unreadDays=1` 用户收到“一日读经完成”后立即转绿；记录与 reading-status 已读但卡片未转绿时自动修复并留痕；管理员在打卡后裁定未读时一致性校验不覆盖最终结果。
+  - sandbox 内全量后端/前端组件测试首次出现 `spawn EPERM`，已按授权在 sandbox 外重跑并通过。
+  - 未触碰冻结模块；冻结模块 guard 通过。

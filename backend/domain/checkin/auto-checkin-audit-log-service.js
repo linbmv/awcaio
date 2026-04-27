@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { DATA_DIR, fsSync, path, readJSONIfMissing, writeJSON } from '../../repositories/_shared.js';
+import { buildConsistencyIssues } from './checkin-diagnostics-issue-service.js';
 
 const RETENTION_DAYS = 3;
 const MAX_ENTRIES_PER_FILE = 5000;
@@ -183,7 +184,18 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
     readingStateEvents,
     readingStateAudits,
     auditLogs,
-    dayHealth: buildDayHealth({ users, records, date }),
+    dayHealth: {
+      ...buildDayHealth({ users, records, date }),
+      consistencyIssues: buildConsistencyIssues({
+        users,
+        records,
+        date,
+        statusFiles,
+        readingStateEvents,
+        readingStateAudits,
+        config,
+      }),
+    },
   };
 }
 

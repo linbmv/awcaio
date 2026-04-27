@@ -73,6 +73,10 @@
           <span class="summary-label">状态不一致</span>
           <strong>{{ mismatchCount }}</strong>
         </article>
+        <article class="summary-card danger">
+          <span class="summary-label">一致性问题</span>
+          <strong>{{ consistencyIssueCount }}</strong>
+        </article>
       </div>
 
       <div v-if="diagnostics" class="detail-grid">
@@ -88,6 +92,21 @@
           <ul v-else class="compact-list">
             <li v-for="user in diagnostics.dayHealth.recordStateMismatches" :key="user.id">
               {{ user.name }} / unreadDays={{ user.unreadDays }} / frozen={{ user.frozen }}
+            </li>
+          </ul>
+        </section>
+
+        <section class="detail-card wide-card">
+          <h4>一致性问题明细</h4>
+          <p v-if="consistencyIssueCount === 0" class="ok-text">当前没有发现三份状态不同步。</p>
+          <ul v-else class="compact-list issue-list">
+            <li v-for="issue in consistencyIssueRows" :key="issue.key">
+              <strong>{{ issue.userName }}</strong>
+              <span>{{ issue.typeLabel }}</span>
+              <span>当前：{{ issue.currentLabel }}</span>
+              <span>应有：{{ issue.expectedLabel }}</span>
+              <span>打卡：{{ issue.recordLabel }}</span>
+              <span>管理员后续裁定：{{ issue.hasAdminDecision ? '有' : '无' }}</span>
             </li>
           </ul>
         </section>
@@ -145,6 +164,8 @@ const normalizedGroups = computed(() => (Array.isArray(props.groups) ? props.gro
   .filter(group => group.id))
 
 const mismatchCount = computed(() => diagnostics.value?.dayHealth?.recordStateMismatches?.length || 0)
+const consistencyIssues = computed(() => diagnostics.value?.dayHealth?.consistencyIssues || [])
+const consistencyIssueCount = computed(() => consistencyIssues.value.length)
 
 const matchedUserNames = computed(() => (diagnostics.value?.matchedUsers || [])
   .map(user => String(user?.name || '').trim())
@@ -171,8 +192,37 @@ const logRows = computed(() => (logs.value || []).slice(0, 40).map(item => ({
   senderName: item.senderName || ''
 })))
 
+function formatStateLabel(state = {}) {
+  if (state?.frozen) return `冻结/未读${state.unreadDays || 0}天`
+  if (state?.isRead) return '已读'
+  return `未读${state?.unreadDays || 0}天`
+}
+
+function formatIssueType(type = '') {
+  const labels = {
+    record_saved_but_user_card_not_green: '记录已入账，但用户卡片未转绿',
+    record_saved_but_status_file_not_read: '记录已入账，但 reading-status 未同步',
+    admin_final_after_record: '管理员后续裁定覆盖',
+    record_saved_but_user_card_state_mismatch: '记录已入账，但用户卡片状态不匹配',
+  }
+  return labels[type] || type || '未知问题'
+}
+
+const consistencyIssueRows = computed(() => consistencyIssues.value.map(issue => ({
+  key: `${issue.userId}-${issue.record?.messageId || issue.record?.id || issue.type}`,
+  userName: issue.userName || '-',
+  typeLabel: formatIssueType(issue.type),
+  currentLabel: formatStateLabel(issue.currentState),
+  expectedLabel: formatStateLabel(issue.expectedState),
+  recordLabel: `${issue.record?.createdAt || issue.record?.date || '-'} / ${issue.record?.content || '-'}`,
+  hasAdminDecision: Boolean(issue.administratorDecisionAfterRecord),
+})))
+
 const reasonHint = computed(() => {
   if (!diagnostics.value) return ''
+  if (consistencyIssueCount.value > 0) {
+    return '发现三份状态不同步：请查看“一致性问题明细”，系统修复记录会随 JSON 导出供复核。'
+  }
   if (mismatchCount.value > 0) {
     return '发现状态不一致：请核对用户记录和诊断日志；需要进一步判断时导出 JSON。'
   }
@@ -348,6 +398,10 @@ function downloadBundle() {
   border: 1px solid #e2e8f0;
 }
 
+.wide-card {
+  grid-column: 1 / -1;
+}
+
 .summary-card strong {
   display: block;
   margin-top: 0.35rem;
@@ -375,6 +429,12 @@ function downloadBundle() {
   font-family: Consolas, Monaco, monospace;
   font-size: 0.82rem;
   word-break: break-word;
+}
+
+.issue-list li {
+  display: grid;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
 }
 
 @media (max-width: 720px) {
