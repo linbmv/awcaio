@@ -81,3 +81,13 @@
 - 变更摘要：新增自动打卡一致性服务与诊断 issue 构建服务；自动/人工打卡入账后执行三态一致性校验，系统原因导致“记录已入账但卡片未转绿”时自动修复并写入审计、诊断日志、实时同步事件；若打卡后已有管理员后续裁定，则不覆盖管理员最终结果。
 - 诊断增强：诊断面板和导出 JSON 明确输出“记录已入账，但用户卡片未转绿”等问题类型，并包含用户名、打卡记录、当前状态、应有状态、管理员后续裁定、是否可能被 reset 覆盖等字段。
 - 明确未做：没有加入统计发送拦截；没有修改发送统计报告流程；管理仍可按最终审核状态发送报告。
+
+## 2026-04-29 自动打卡 04:05 业务日边界修复
+- 授权：用户明确要求“彻底解决”。
+- 根因更新：每日重置与打卡记录本身不是冲突路径；冲突来自业务日边界未统一。00:02/00:38 这类消息应按 04:05 分界归入上一业务日，否则会被当成当天记录，和 04:05 后的新业务日推进产生表面不一致。
+- 关键变更：
+  - `backend/domain/checkin/recompute-service.js`：新增 `resetMinute`，默认业务日边界为 04:05；日期解析与窗口计算统一使用时/分边界。
+  - `backend/repositories/checkin-repository.js`：`getAutoCheckinConfig` 合并全局运行配置中的 `resetHour/resetMinute/timezone/maxUnreadDays`，避免自动打卡链路与每日重置边界不一致。
+  - `backend/checkin-detector.js`、`backend/domain/checkin/event-service.js`、`backend/repositories/checkin-repository.js`：记录 `dateSource`，区分 timestamp/relative/explicit/manual 日期来源，便于后续诊断与数据修复。
+  - 默认配置补充 `resetMinute: 5`。
+- 冻结模块：未修改 AGENTS.md 中列出的冻结路径。

@@ -309,6 +309,32 @@ describe('Local Database', () => {
     expect(config.keywords).toEqual(expect.arrayContaining(['打卡']));
   });
 
+  test('getAutoCheckinConfig 合并 04:05 业务日分界配置', async () => {
+    await fs.writeFile(path.join(tempDir, 'local-data.json'), JSON.stringify({
+      users: [],
+      config: {
+        resetHour: 4,
+        resetMinute: 5,
+        timezone: 'Asia/Shanghai',
+        maxUnreadDays: 7,
+      },
+    }), 'utf-8');
+
+    const configPath = path.join(tempDir, 'auto-checkin-config.json');
+    await fs.writeFile(configPath, JSON.stringify({
+      enabled: true,
+      monitoredGroups: ['group@g.us'],
+    }), 'utf-8');
+
+    const config = await db.getAutoCheckinConfig();
+    expect(config).toEqual(expect.objectContaining({
+      resetHour: 4,
+      resetMinute: 5,
+      timezone: 'Asia/Shanghai',
+      maxUnreadDays: 7,
+    }));
+  });
+
   test('getBatchProcessState 兼容升级旧状态文件', async () => {
     const statePath = path.join(tempDir, 'batch-process-state.json');
     await fs.writeFile(statePath, JSON.stringify({

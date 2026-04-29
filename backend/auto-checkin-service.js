@@ -141,7 +141,7 @@ class AutoCheckinService {
   async resolveOperationalContext(referenceTime = Date.now()) {
     const config = typeof this.db.getConfig === 'function'
       ? await this.db.getConfig()
-      : { resetHour: 4, timezone: 'Asia/Shanghai' };
+      : { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai' };
 
     const window = resolveOperationalDayWindow(referenceTime, config || {});
     const windowStart = window?.windowStart;
@@ -151,7 +151,7 @@ class AutoCheckinService {
       : windowStart;
 
     return {
-      operationalConfig: config || { resetHour: 4, timezone: 'Asia/Shanghai' },
+      operationalConfig: config || { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai' },
       ...window,
       windowStartWithOverlap,
     };

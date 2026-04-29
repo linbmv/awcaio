@@ -220,3 +220,9 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
   - 新增回归覆盖：重置后 `unreadDays=1` 用户收到“一日读经完成”后立即转绿；记录与 reading-status 已读但卡片未转绿时自动修复并留痕；管理员在打卡后裁定未读时一致性校验不覆盖最终结果。
   - sandbox 内全量后端/前端组件测试首次出现 `spawn EPERM`，已按授权在 sandbox 外重跑并通过。
   - 未触碰冻结模块；冻结模块 guard 通过。
+
+## 2026-04-29 自动打卡 04:05 业务日边界修复验证
+- `npm run test:backend -- tests/backend/db/checkin-detector.test.js tests/backend/db/local-db.test.js tests/backend/server-cron.test.js`：通过，3 suites / 67 tests。
+- `npm run guard:frozen-modules`：通过。
+- `npm run lint:backend`：通过，无 error；存在 41 个仓库既有 warning。
+- 备注：定向 Jest 首次在 sandbox 内因 worker `spawn EPERM` 失败，已按授权在非沙箱重跑并通过。

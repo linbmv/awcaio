@@ -197,6 +197,12 @@ function applySelfReportPrefix(result, prefix) {
   return consumed.prefix;
 }
 
+function resolveParsedDateSource(parsed = {}) {
+  if (parsed.date) return 'explicit';
+  if (Number.isInteger(parsed.relativeDateOffset)) return 'relative';
+  return 'timestamp';
+}
+
 
 const CN_DIGIT_TOKEN = '[\u96f6\u3007\u25cb\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
 const CN_TENS_HEAD = '[\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
@@ -590,6 +596,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
         mode,
         line,
         date: baseDate,
+        dateSource: resolveParsedDateSource(parsed),
         days: eventDays,
         parsedUserName: targetName || null,
         needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),

@@ -179,7 +179,13 @@ function normalizeBatchProcessState(state = {}) {
 async function getOperationalConfig() {
   const { readData } = await import('./_shared.js');
   const data = await readData();
-  return data?.config || { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null };
+  return data?.config || {
+    resetHour: 4,
+    resetMinute: 5,
+    timezone: 'Asia/Shanghai',
+    maxUnreadDays: 7,
+    lastReset: null,
+  };
 }
 
 async function resolveRecentBusinessDateRange(days = 2) {
@@ -210,6 +216,7 @@ async function saveCheckinRecord(record) {
       userName: record.userName || null,
       whatsappId: record.whatsappId,
       date: record.date,
+      dateSource: record.dateSource || null,
       messageId: record.messageId,
       content: record.content,
       days: record.days ?? null,
@@ -598,7 +605,14 @@ async function getAutoCheckinConfig() {
   if (JSON.stringify(parsed) !== JSON.stringify(normalized)) {
     await writeJSON(configFile, normalized);
   }
-  return normalized;
+  const operationalConfig = await getOperationalConfig();
+  return {
+    ...normalized,
+    resetHour: operationalConfig.resetHour ?? 4,
+    resetMinute: operationalConfig.resetMinute ?? 5,
+    timezone: operationalConfig.timezone || 'Asia/Shanghai',
+    maxUnreadDays: operationalConfig.maxUnreadDays || 7,
+  };
 }
 
 // --- 批量处理状态 ---

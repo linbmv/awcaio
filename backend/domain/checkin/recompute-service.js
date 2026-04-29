@@ -15,6 +15,8 @@ const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
 });
 const SHANGHAI_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DEFAULT_RESET_HOUR = 4;
+const DEFAULT_RESET_MINUTE = 5;
 
 export function normalizeOperationalDateString(value) {
   const text = String(value || '').trim();
@@ -41,7 +43,21 @@ function normalizeMaxUnreadDays(config = {}) {
 function normalizeResetHour(config = {}) {
   const value = Number(config?.resetHour);
   if (Number.isInteger(value) && value >= 0 && value <= 23) return value;
-  return 4;
+  return DEFAULT_RESET_HOUR;
+}
+
+function normalizeResetMinute(config = {}) {
+  const value = Number(config?.resetMinute);
+  if (Number.isInteger(value) && value >= 0 && value <= 59) return value;
+  return DEFAULT_RESET_MINUTE;
+}
+
+function isBeforeResetBoundary(parts = {}, config = {}) {
+  const resetHour = normalizeResetHour(config);
+  const resetMinute = normalizeResetMinute(config);
+  if (parts.hour < resetHour) return true;
+  if (parts.hour > resetHour) return false;
+  return Number(parts.minute || 0) < resetMinute;
 }
 
 function shiftDate(dateStr, deltaDays) {
@@ -94,7 +110,7 @@ export function resolveOperationalDate(input, config = {}) {
 
   const parts = getShanghaiParts(timestamp);
   let dateStr = `${parts.year}-${parts.month}-${parts.day}`;
-  if (parts.hour < normalizeResetHour(config)) {
+  if (isBeforeResetBoundary(parts, config)) {
     dateStr = shiftDate(dateStr, -1) || dateStr;
   }
   return dateStr;
@@ -108,20 +124,23 @@ export function resolveOperationalDayWindow(input = Date.now(), config = {}) {
       windowStart: null,
       windowEnd: null,
       resetHour: normalizeResetHour(config),
+      resetMinute: normalizeResetMinute(config),
       timezone: 'Asia/Shanghai',
     };
   }
 
   const resetHour = normalizeResetHour(config);
+  const resetMinute = normalizeResetMinute(config);
   const nextBusinessDate = shiftDate(businessDate, 1);
-  const windowStart = buildShanghaiTimestamp(businessDate, resetHour, 0, 0, 0);
-  const nextWindowStart = buildShanghaiTimestamp(nextBusinessDate, resetHour, 0, 0, 0);
+  const windowStart = buildShanghaiTimestamp(businessDate, resetHour, resetMinute, 0, 0);
+  const nextWindowStart = buildShanghaiTimestamp(nextBusinessDate, resetHour, resetMinute, 0, 0);
 
   return {
     businessDate,
     windowStart,
     windowEnd: nextWindowStart === null ? null : nextWindowStart - 1,
     resetHour,
+    resetMinute,
     timezone: 'Asia/Shanghai',
   };
 }

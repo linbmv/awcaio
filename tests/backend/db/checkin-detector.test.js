@@ -213,6 +213,13 @@ describe('checkin-detector parse rules', () => {
     expect(result).toBe('2026-03-07');
   });
 
+  test('resolveCheckinDate 以 04:05 作为业务日分界', () => {
+    const config = { resetHour: 4, resetMinute: 5 };
+
+    expect(resolveCheckinDate('2026-04-29T04:04:59+08:00', config)).toBe('2026-04-28');
+    expect(resolveCheckinDate('2026-04-29T04:05:00+08:00', config)).toBe('2026-04-29');
+  });
+
   test('extractCheckinEvents 使用业务日而不是自然日', async () => {
     const messageObj = {
       id: 'm2',
@@ -225,6 +232,28 @@ describe('checkin-detector parse rules', () => {
     const events = await extractCheckinEvents(messageObj, { resetHour: 4 }, null, new Map(), { skipKeywordCheck: true });
     expect(events).toHaveLength(1);
     expect(events[0].date).toBe('2026-03-07');
+  });
+
+  test('00:02 打卡归入 04:05 分界前的上一业务日', async () => {
+    const messageObj = {
+      id: 'm-boundary',
+      chatId: 'group@g.us',
+      from: { id: '8613800000001@s.whatsapp.net', name: '凌晨用户' },
+      message: '读经完成',
+      timestamp: '2026-04-29T00:02:06+08:00',
+    };
+
+    const events = await extractCheckinEvents(
+      messageObj,
+      { resetHour: 4, resetMinute: 5 },
+      null,
+      new Map(),
+      { skipKeywordCheck: true },
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0].date).toBe('2026-04-28');
+    expect(events[0].dateSource).toBe('timestamp');
   });
 
   test('parses "今天补上了" as 1 day checkin', () => {

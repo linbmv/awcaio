@@ -51,7 +51,7 @@ function withDataLock(fn) {
 async function readData() {
   return readJSONIfMissing(DATA_FILE, {
     users: [],
-    config: { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null }
+    config: { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null }
   });
 }
 

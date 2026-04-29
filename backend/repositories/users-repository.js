@@ -87,7 +87,13 @@ async function getUserByPhone(phone) {
 
 async function getConfig() {
   const data = await readData();
-  return data.config || { resetHour: 4, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null };
+  return data.config || {
+    resetHour: 4,
+    resetMinute: 5,
+    timezone: 'Asia/Shanghai',
+    maxUnreadDays: 7,
+    lastReset: null,
+  };
 }
 
 async function updateLastResetTime() {
