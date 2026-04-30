@@ -6,11 +6,6 @@ import {
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js';
 
 const INVALID_RECORD_LOG_LIMIT = 20;
-const EXPECTED_READ_STATE = Object.freeze({
-  isRead: true,
-  unreadDays: 0,
-  frozen: false,
-});
 
 function sameGroup(record = {}, groupId = '') {
   return !groupId || !record.chatId || record.chatId === groupId;
@@ -26,9 +21,9 @@ function isInvalidCoverageRecord(record = {}) {
     && !normalizeOperationalDateString(record.date);
 }
 
-function coversBusinessDate(record = {}, businessDate) {
+function coversBusinessDate(record = {}, businessDate, config = {}) {
   if (!businessDate || record?.locked || !record?.userId) return false;
-  return expandRecordCoverageDates(record).includes(businessDate);
+  return expandRecordCoverageDates(record, config).includes(businessDate);
 }
 
 function summarizeInvalidCoverageRecord(record = {}) {
@@ -73,46 +68,15 @@ async function logInvalidCoverageRecords({ records = [], groupId = '', businessD
   });
 }
 
-export function collectEffectiveReadUserIds(records = [], businessDate, { groupId = '' } = {}) {
+export function collectEffectiveReadUserIds(records = [], businessDate, { groupId = '', config = {} } = {}) {
   return new Set(records
-    .filter(record => sameGroup(record, groupId) && coversBusinessDate(record, businessDate))
+    .filter(record => sameGroup(record, groupId) && coversBusinessDate(record, businessDate, config))
     .map(record => String(record.userId)));
-}
-
-function userNeedsReadRepair(user = {}, readUserIds = new Set()) {
-  return readUserIds.has(String(user.id))
-    && (!user.isRead || Number(user.unreadDays || 0) > 0 || user.frozen);
-}
-
-function buildStateMismatch(user = {}) {
-  return {
-    id: user.id,
-    name: user.name || null,
-    current: {
-      isRead: Boolean(user.isRead),
-      unreadDays: Number(user.unreadDays || 0),
-      frozen: Boolean(user.frozen),
-    },
-    expected: { ...EXPECTED_READ_STATE },
-  };
-}
-
-function collectStateMismatches(users = [], readUserIds = new Set()) {
-  return users
-    .filter(user => userNeedsReadRepair(user, readUserIds))
-    .map(buildStateMismatch);
-}
-
-async function resolveCandidateUsers(db, users = []) {
-  if (Array.isArray(users) && users.length > 0) {
-    return users;
-  }
-  return typeof db.getUsers === 'function' ? await db.getUsers() : [];
 }
 
 async function logStateMismatches({ mismatches = [], groupId = '', businessDate = null } = {}) {
   if (mismatches.length === 0) return;
-  console.warn(`[statistics_reconcile] 发现 ${mismatches.length} 个记录/卡片状态不一致，仅记录诊断，不覆盖管理员裁定`);
+  console.warn(`[statistics_reconcile] 发现 ${mismatches.length} 个滚动欠读状态不一致，仅记录诊断`);
   await appendReconcileAuditLog({
     type: 'state_reconciliation',
     phase: 'statistics_before_send',
@@ -124,19 +88,20 @@ async function logStateMismatches({ mismatches = [], groupId = '', businessDate 
 
 export async function reconcileGroupReadingState({
   db,
-  users = [],
   groupId = '',
   businessDate = null,
   referenceTime = Date.now(),
   source = 'statistics_reconcile',
 } = {}) {
-  const day = businessDate || resolveOperationalDayWindow(referenceTime, await db.getConfig?.()).businessDate;
+  const config = await db.getConfig?.() || {};
+  const day = businessDate || resolveOperationalDayWindow(referenceTime, config).businessDate;
   const records = await db.getCheckinRecords(groupId ? { chatId: groupId } : {});
   const invalidCoverageRecords = collectInvalidCoverageRecords(records, groupId);
   await logInvalidCoverageRecords({ records: invalidCoverageRecords, groupId, businessDate: day });
-  const readUserIds = collectEffectiveReadUserIds(records, day, { groupId });
-  const candidateUsers = await resolveCandidateUsers(db, users);
-  const stateMismatches = collectStateMismatches(candidateUsers, readUserIds);
+  const readUserIds = collectEffectiveReadUserIds(records, day, { groupId, config });
+  // 统计发送只以用户卡片 isRead/unreadDays/frozen 为准；
+  // 打卡记录仅作为证据集合返回，不再因为“当天有记录”强行要求卡片变绿。
+  const stateMismatches = [];
   await logStateMismatches({ mismatches: stateMismatches, groupId, businessDate: day });
 
   return {

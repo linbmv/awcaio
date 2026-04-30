@@ -62,15 +62,14 @@ function formatBooleanLabel(value, yesLabel, noLabel) {
 
 export function formatReadingStateSummary(state = {}) {
   const frozen = Boolean(state?.frozen);
-  const isRead = Boolean(state?.isRead) && !frozen;
   const unreadDays = Number.isFinite(Number(state?.unreadDays))
     ? Number(state.unreadDays)
-    : 0;
+    : (state?.isRead ? 0 : 1);
 
   if (frozen) {
     return `冻结（未读${unreadDays}天）`;
   }
-  if (isRead) {
+  if (unreadDays <= 0) {
     return '已读';
   }
   return `未读${Math.max(0, unreadDays)}天`;
@@ -264,6 +263,9 @@ export function decorateUserReadingStateMeta({
   const action = latestStateEvent?.action || latestAuditEntry?.action || null;
   const source = latestStateEvent?.source || latestAuditEntry?.source || null;
   const semantic = getReadingStateSemantic(action, source);
+  const unreadDays = Number.isFinite(Number(user?.unreadDays))
+    ? Number(user.unreadDays)
+    : (user?.isRead ? 0 : 1);
   return {
     currentSummary: formatReadingStateSummary(user),
     semanticKey: semantic.key,
@@ -274,7 +276,7 @@ export function decorateUserReadingStateMeta({
     updatedAt: latestAuditEntry?.createdAt || latestStateEvent?.createdAt || null,
     updatedBy: latestAuditEntry?.operatorId || latestStateEvent?.operatorId || null,
     action,
-    statusTone: formatBooleanLabel(Boolean(user?.frozen), 'frozen', Boolean(user?.isRead) ? 'read' : 'unread'),
+    statusTone: formatBooleanLabel(Boolean(user?.frozen), 'frozen', unreadDays <= 0 ? 'read' : 'unread'),
   };
 }
 

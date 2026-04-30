@@ -91,3 +91,22 @@
   - `backend/checkin-detector.js`、`backend/domain/checkin/event-service.js`、`backend/repositories/checkin-repository.js`：记录 `dateSource`，区分 timestamp/relative/explicit/manual 日期来源，便于后续诊断与数据修复。
   - 默认配置补充 `resetMinute: 5`。
 - 冻结模块：未修改 AGENTS.md 中列出的冻结路径。
+
+## 2026-04-30 04:05 cutover 计算去业务日化
+- 授权：延续用户要求“不要因为业务日产生问题”的同一自动打卡根治任务。
+- 根因更新：用户不需要感知“业务日”；系统内部只需要一个 04:05 cutover。此前实现依赖 `Intl.DateTimeFormat` 提取 Asia/Shanghai 时分，不同 Node/ICU 环境在午夜可能出现 `24:xx` 表达，导致 00:13 这类消息被误判为 cutover 之后。
+- 变更：
+  - `backend/domain/checkin/recompute-service.js`：移除 cutover 计算对 `Intl.DateTimeFormat` 的依赖，改用固定 UTC+8 毫秒偏移 + UTC getter 做纯时间戳算术，避免运行环境差异。
+  - `tests/backend/db/checkin-detector.test.js`：新增 `2026-04-30T00:13:55+08:00 => 2026-04-29` 回归断言。
+- 影响：未来 04:05 前的消息稳定归入上一 cutover 日；用户侧仍只看连续读经状态，不需要理解“业务日”。
+
+## 2026-04-30 滚动欠读最终规则统一
+- 授权：用户明确要求“统一成最终规则”，并确认管理只关心“有没有读、欠几天”。
+- 决策：统计与卡片判断只以 `unreadDays / frozen` 为最终口径；`record` 与 `reading-status` 只作为证据/流水，不再因为“某天有记录”直接要求用户卡片变绿。
+- 关键变更：
+  - `backend/domain/checkin/state-reducer.js`：按用户确认保留冻结用户特殊规则：冻结用户只要有一条正式打卡记录，直接解冻并清零欠读。
+  - `backend/domain/reporting/statistics-service.js`：统计提醒按卡片欠读天数分桶；移除 `effectiveReadUserIds` 对未读提醒的遮蔽。
+  - `backend/domain/checkin/state-reconciliation-service.js`：发送统计前只返回记录证据与非法日期诊断，不再把“当天有记录但卡片未绿”当作 mismatch。
+  - `backend/domain/checkin/recompute-service.js`：记录覆盖日期按 `dateSource=timestamp` + 04:05 cutover 计算；回算窗口从相关记录/裁定开始，避免旧 lookback 导致欠读天数被错误推到冻结。
+  - `backend/domain/checkin/checkin-consistency-service.js`：打卡入账后的卡片修复原因改为通用“卡片状态不一致”；正常入账会记录 `apply_record_state` 审计事件，方便后续定位。
+- 冻结模块：未修改 AGENTS.md 中列出的冻结路径。

@@ -1,6 +1,7 @@
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js';
 import { publishCheckinLiveSync } from './live-sync-service.js';
 import { expandRecordCoverageDates } from './recompute-service.js';
+import { READING_STATE_ACTIONS } from './reading-state-event-model.js';
 import { applyCheckinEvent } from './state-reducer.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
@@ -27,6 +28,12 @@ function statesEqual(left = {}, right = {}) {
 
 function isReadStatus(status = {}) {
   return Boolean(status?.is_read) || Boolean(status?.completed);
+}
+
+function buildMismatchReason(expectedState = {}) {
+  return expectedState?.isRead
+    ? 'checkin_record_saved_but_user_card_not_green'
+    : 'checkin_record_saved_but_user_card_state_mismatch';
 }
 
 function isSameRecord(record = {}, target = {}) {
@@ -59,10 +66,10 @@ function buildStatusPayload(record = {}) {
   };
 }
 
-async function syncReadingStatusFiles({ db, userId, record }) {
+async function syncReadingStatusFiles({ db, userId, record, config = {} }) {
   if (!userId || !record || typeof db?.updateUserReadingStatus !== 'function') return;
   const payload = buildStatusPayload(record);
-  for (const date of expandRecordCoverageDates(record)) {
+  for (const date of expandRecordCoverageDates(record, config)) {
     await db.updateUserReadingStatus(userId, date, payload);
   }
 }
@@ -77,10 +84,45 @@ function buildAppliedState(user = {}, record = {}, config = {}) {
   return normalizeState(applyCheckinEvent(user, { days: record?.days }, config));
 }
 
-async function appendRepairAudit({ db, userId, record, previousState, nextState, referenceTime }) {
+async function appendRecordStateEvent({ db, userId, record, previousState, nextState, referenceTime }) {
+  if (typeof db?.appendReadingStateEvent !== 'function') return null;
+  const source = record?.source || 'checkin_record';
+  const event = await db.appendReadingStateEvent({
+    userId,
+    action: READING_STATE_ACTIONS.APPLY_RECORD_STATE,
+    state: nextState,
+    payload: {
+      state: nextState,
+      recordId: record?.id || null,
+      messageId: record?.messageId || null,
+    },
+    source,
+    businessDate: record?.date || null,
+    timestamp: referenceTime,
+    recordId: record?.id || null,
+    final: true,
+  });
+
+  if (typeof db?.appendReadingStateAuditEntry === 'function') {
+    await db.appendReadingStateAuditEntry({
+      userId,
+      action: READING_STATE_ACTIONS.APPLY_RECORD_STATE,
+      source,
+      businessDate: record?.date || null,
+      eventId: event?.id || null,
+      recordId: record?.id || null,
+      previousState,
+      nextState,
+      reason: 'checkin_record_applied',
+    });
+  }
+  return event;
+}
+
+async function appendRepairAudit({ db, userId, record, previousState, nextState, referenceTime, reason }) {
   const payload = {
     state: nextState,
-    reason: 'checkin_record_saved_but_user_card_not_green',
+    reason,
     recordId: record?.id || null,
     messageId: record?.messageId || null,
   };
@@ -108,7 +150,7 @@ async function appendRepairAudit({ db, userId, record, previousState, nextState,
     recordId: record?.id || null,
     previousState,
     nextState,
-    reason: payload.reason,
+    reason,
   });
   return event;
 }
@@ -155,6 +197,9 @@ export async function applyCheckinRecordToUserState({
     changed = true;
     return nextState;
   });
+  if (changed) {
+    await appendRecordStateEvent({ db, userId, record, previousState, nextState, referenceTime });
+  }
 
   return {
     changed,
@@ -166,10 +211,11 @@ export async function applyCheckinRecordToUserState({
   };
 }
 
-async function readConsistencySources({ db, userId, record }) {
+async function readConsistencySources({ db, userId, record, config = {} }) {
   const persistedRecord = await findPersistedRecord({ db, userId, record });
+  const statusDate = expandRecordCoverageDates(record, config)[0] || record?.date;
   const status = typeof db?.getUserReadingStatus === 'function'
-    ? await db.getUserReadingStatus(userId, record.date)
+    ? await db.getUserReadingStatus(userId, statusDate)
     : null;
   const currentUser = typeof db?.getUserById === 'function' ? await db.getUserById(userId) : null;
   return { persistedRecord, status, currentUser };
@@ -195,6 +241,7 @@ async function repairUserCardState({
   referenceTime,
 }) {
   const repairPreviousState = previousState || normalizeState(currentUser);
+  const reason = buildMismatchReason(expectedState);
   const repairedUser = typeof db?.applyDerivedReadingState === 'function'
     ? await db.applyDerivedReadingState(userId, expectedState)
     : await db.updateUser?.(userId, expectedState);
@@ -206,23 +253,24 @@ async function repairUserCardState({
     previousState: repairPreviousState,
     nextState: expectedState,
     referenceTime,
+    reason,
   });
   await appendConsistencyLog({
     record,
     userId,
     userName: currentUser?.name,
     result: 'repaired',
-    reason: 'checkin_record_saved_but_user_card_not_green',
+    reason,
     details: { previousState: repairPreviousState, nextState: expectedState },
   });
   return { repairedUser, repairPreviousState };
 }
 
-function publishRepairEvent({ userId, currentUser, record }) {
+function publishRepairEvent({ userId, currentUser, record, reason }) {
   publishCheckinLiveSync({
     type: 'reading_state_consistency_repaired',
     scope: 'devotional_checkin',
-    reason: 'checkin_record_saved_but_user_card_not_green',
+    reason,
     userId,
     userName: currentUser?.name || null,
     recordId: record?.id || null,
@@ -246,8 +294,8 @@ export async function ensureCheckinStateConsistency({
     return { checked: false, repaired: false, reason: 'not_repairable_record' };
   }
 
-  await syncReadingStatusFiles({ db, userId, record });
-  const { persistedRecord, status, currentUser } = await readConsistencySources({ db, userId, record });
+  await syncReadingStatusFiles({ db, userId, record, config });
+  const { persistedRecord, status, currentUser } = await readConsistencySources({ db, userId, record, config });
 
   if (!persistedRecord || !isReadStatus(status) || !currentUser) {
     await logMissingConsistencySources({ record, userId, persistedRecord, status });
@@ -261,6 +309,7 @@ export async function ensureCheckinStateConsistency({
     return { checked: true, repaired: false, reason: 'admin_final_after_record' };
   }
 
+  const reason = buildMismatchReason(expectedState);
   const { repairedUser, repairPreviousState } = await repairUserCardState({
     db,
     userId,
@@ -270,12 +319,12 @@ export async function ensureCheckinStateConsistency({
     expectedState,
     referenceTime,
   });
-  publishRepairEvent({ userId, currentUser, record });
+  publishRepairEvent({ userId, currentUser, record, reason });
 
   return {
     checked: true,
     repaired: true,
-    reason: 'checkin_record_saved_but_user_card_not_green',
+    reason,
     user: repairedUser,
     previousState: repairPreviousState,
     nextState: expectedState,

@@ -12,13 +12,16 @@ function normalizeEventDays(event) {
   return 1;
 }
 
+function normalizeCurrentUnreadDays(user = {}, maxUnreadDays = 7) {
+  if (user?.frozen) return maxUnreadDays;
+  const value = Number(user?.unreadDays);
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(Math.max(0, Math.floor(value)), maxUnreadDays);
+}
+
 export function applyCheckinEvent(user, event = {}, config = {}) {
   const maxUnreadDays = normalizeMaxUnreadDays(config);
   const days = normalizeEventDays(event);
-
-  const currentUnreadDays = Number.isFinite(Number(user?.unreadDays))
-    ? Number(user.unreadDays)
-    : 0;
 
   if (user?.frozen) {
     return {
@@ -29,10 +32,12 @@ export function applyCheckinEvent(user, event = {}, config = {}) {
     };
   }
 
+  const currentUnreadDays = normalizeCurrentUnreadDays(user, maxUnreadDays);
   const unreadDays = Math.max(0, currentUnreadDays - days);
   return {
     unreadDays,
     isRead: unreadDays === 0,
+    frozen: unreadDays >= maxUnreadDays,
     maxUnreadDays
   };
 }

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { DATA_DIR, fsSync, path, readJSONIfMissing, writeJSON } from '../../repositories/_shared.js';
 import { buildConsistencyIssues } from './checkin-diagnostics-issue-service.js';
+import { expandRecordCoverageDates } from './recompute-service.js';
 
 const RETENTION_DAYS = 3;
 const MAX_ENTRIES_PER_FILE = 5000;
@@ -126,25 +127,19 @@ async function listStateAuditsForUsers(db, users = []) {
   return batches.flat();
 }
 
-function buildDayHealth({ users = [], records = [], date }) {
-  const unlockedUserIds = new Set(records
-    .filter(record => record.date === date && !record.locked && record.userId)
-    .map(record => String(record.userId)));
-  const mismatches = users.filter(user =>
-    unlockedUserIds.has(String(user.id))
-    && (!user.isRead || Number(user.unreadDays || 0) > 0 || user.frozen));
+function recordCoversDate(record = {}, date, config = {}) {
+  return expandRecordCoverageDates(record, config).includes(date);
+}
+
+function buildDayHealth({ records = [], date, config = {} }) {
+  const dayRecords = records.filter(record => recordCoversDate(record, date, config));
   return {
-    totalRecords: records.filter(record => record.date === date).length,
-    autoRecords: records.filter(record => record.date === date
-      && (record.autoDetected || String(record.source || '').includes('whatsapp-auto'))).length,
-    lockedRecords: records.filter(record => record.date === date && record.locked).length,
-    recordStateMismatches: mismatches.map(user => ({
-      id: user.id,
-      name: user.name,
-      isRead: user.isRead,
-      unreadDays: user.unreadDays,
-      frozen: user.frozen,
-    })),
+    totalRecords: dayRecords.length,
+    autoRecords: dayRecords
+      .filter(record => record.autoDetected || String(record.source || '').includes('whatsapp-auto'))
+      .length,
+    lockedRecords: dayRecords.filter(record => record.locked).length,
+    recordStateMismatches: [],
   };
 }
 
@@ -158,7 +153,7 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
   const records = normalizeRecords(rawRecords);
   const matchedUsers = findMatchingUsers(users, query);
   const ids = new Set(matchedUsers.map(user => String(user.id)));
-  const userRecords = records.filter(record => record.date === date
+  const userRecords = records.filter(record => recordCoversDate(record, date, config)
     && (ids.has(String(record.userId)) || String(record.userName || '').includes(query)));
   const statusFiles = await Promise.all(matchedUsers
     .map(async user => ({ userId: user.id, name: user.name, data: await readReadingStatusFile(user.id, date) })));
@@ -177,6 +172,10 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
       keywordsCount: config?.keywords?.length || 0,
       hasNakedCompleteKeyword: Boolean(config?.keywords?.includes('完成')),
       normalizationRules: config?.normalizationRules || [],
+      resetHour: config?.resetHour,
+      resetMinute: config?.resetMinute,
+      timezone: config?.timezone || 'Asia/Shanghai',
+      maxUnreadDays: config?.maxUnreadDays,
     },
     matchedUsers,
     userRecords,
@@ -185,7 +184,7 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
     readingStateAudits,
     auditLogs,
     dayHealth: {
-      ...buildDayHealth({ users, records, date }),
+      ...buildDayHealth({ records, date, config }),
       consistencyIssues: buildConsistencyIssues({
         users,
         records,

@@ -8,6 +8,16 @@ function isDevotionalUser(user) {
   return Boolean(user) && user.isDevotionalUser !== false;
 }
 
+function resolveOutstandingDays(user = {}) {
+  const days = Number(user?.unreadDays);
+  if (Number.isFinite(days)) return Math.max(0, Math.floor(days));
+  return user?.isRead ? 0 : 1;
+}
+
+function hasReadCardState(user = {}) {
+  return !user?.frozen && resolveOutstandingDays(user) === 0;
+}
+
 function resolveReminderIdentity(user = {}, normalizedJid = null) {
   const preferredName = String(user.name || user.username || '').trim();
   if (preferredName) {
@@ -51,22 +61,18 @@ function buildGroupMemberJidSet(groupMembers = []) {
   return jids;
 }
 
-function hasEffectiveReadRecord(user = {}, effectiveReadUserIds = new Set()) {
-  return effectiveReadUserIds.has(String(user?.id));
-}
-
-function buildReminderRecipients(users = [], { groupMembers = [], effectiveReadUserIds = new Set() } = {}) {
+function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
   const groupMemberJids = buildGroupMemberJidSet(groupMembers);
   const recipients = [];
 
   for (const user of users) {
-    // 统计提醒以“当天有效打卡记录”为最终保护线，避免状态缓存滞后误提醒。
-    if (!isDevotionalUser(user) || user?.frozen || user?.isRead || hasEffectiveReadRecord(user, effectiveReadUserIds)) {
+    // 统计提醒只看用户卡片最终状态：是否已读、欠几天、是否冻结。
+    if (!isDevotionalUser(user) || user?.frozen) {
       continue;
     }
 
-    const days = Number(user?.unreadDays);
-    if (!Number.isFinite(days) || days < 1 || days > REMINDER_DAY_BUCKET_COUNT) {
+    const days = resolveOutstandingDays(user);
+    if (days < 1 || days > REMINDER_DAY_BUCKET_COUNT) {
       continue;
     }
 
@@ -175,7 +181,7 @@ export function buildStatistics(users = [], options = {}) {
       continue;
     }
 
-    if (user?.isRead || hasEffectiveReadRecord(user, options.effectiveReadUserIds)) {
+    if (hasReadCardState(user)) {
       summary.readUsers += 1;
     } else {
       summary.unreadUsers += 1;

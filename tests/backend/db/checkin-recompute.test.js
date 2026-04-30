@@ -428,16 +428,16 @@ describe('checkin recompute service', () => {
     }));
   });
 
-  test('03:59:59 与 04:00:00 落入不同业务日窗口', () => {
-    const config = { resetHour: 4 };
+  test('04:04:59 与 04:05:00 落入不同统计周期窗口', () => {
+    const config = { resetHour: 4, resetMinute: 5 };
 
-    expect(resolveOperationalDate('2026-03-09T19:59:59.000Z', config)).toBe('2026-03-09');
-    expect(resolveOperationalDate('2026-03-09T20:00:00.000Z', config)).toBe('2026-03-10');
+    expect(resolveOperationalDate('2026-03-09T20:04:59.000Z', config)).toBe('2026-03-09');
+    expect(resolveOperationalDate('2026-03-09T20:05:00.000Z', config)).toBe('2026-03-10');
 
-    expect(resolveOperationalDayWindow('2026-03-09T19:59:59.000Z', config)).toEqual(expect.objectContaining({
+    expect(resolveOperationalDayWindow('2026-03-09T20:04:59.000Z', config)).toEqual(expect.objectContaining({
       businessDate: '2026-03-09',
     }));
-    expect(resolveOperationalDayWindow('2026-03-09T20:00:00.000Z', config)).toEqual(expect.objectContaining({
+    expect(resolveOperationalDayWindow('2026-03-09T20:05:00.000Z', config)).toEqual(expect.objectContaining({
       businessDate: '2026-03-10',
     }));
   });
@@ -448,6 +448,15 @@ describe('checkin recompute service', () => {
       '2026-03-07',
       '2026-03-06',
     ]);
+  });
+
+  test('timestamp 来源记录按 04:05 分界展开覆盖日期', () => {
+    expect(expandRecordCoverageDates({
+      date: '2026-04-30',
+      dateSource: 'timestamp',
+      days: 1,
+      timestamp: Date.parse('2026-04-29T16:13:55.000Z'),
+    }, { resetHour: 4, resetMinute: 5 })).toEqual(['2026-04-29']);
   });
 
   test('非法历史日期不会阻断覆盖日期展开', () => {
@@ -518,14 +527,7 @@ describe('checkin recompute service', () => {
     expect(result.readUserIds.has(String(user.id))).toBe(true);
     expect(result.invalidCoverageRecords).toHaveLength(1);
     expect(result.fixedUsers).toEqual([]);
-    expect(result.stateMismatches).toEqual([
-      expect.objectContaining({
-        id: user.id,
-        name: user.name,
-        current: { isRead: false, unreadDays: 1, frozen: false },
-        expected: { isRead: true, unreadDays: 0, frozen: false },
-      }),
-    ]);
+    expect(result.stateMismatches).toEqual([]);
 
     const unchangedUser = await db.getUserById(user.id);
     expect(unchangedUser).toEqual(expect.objectContaining({

@@ -3,20 +3,11 @@ import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 import { normalizeReadingStateSnapshot } from './reading-state-event-model.js';
 
-const SHANGHAI_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Asia/Shanghai',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hour12: false,
-});
 const SHANGHAI_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const DEFAULT_RESET_HOUR = 4;
 const DEFAULT_RESET_MINUTE = 5;
+const AUTHORITATIVE_STATE_SOURCES = new Set(['admin_card', 'audit_panel']);
 
 export function normalizeOperationalDateString(value) {
   const text = String(value || '').trim();
@@ -85,16 +76,16 @@ function compareDateStrings(a, b) {
 }
 
 function getShanghaiParts(input = Date.now()) {
-  const date = input instanceof Date ? input : new Date(input);
-  const parts = SHANGHAI_PARTS_FORMATTER.formatToParts(date);
-  const map = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const timestamp = normalizeTimestamp(input) ?? Date.now();
+  const date = new Date(timestamp + SHANGHAI_UTC_OFFSET_MS);
+
   return {
-    year: map.year,
-    month: map.month,
-    day: map.day,
-    hour: Number(map.hour || 0),
-    minute: Number(map.minute || 0),
-    second: Number(map.second || 0),
+    year: String(date.getUTCFullYear()),
+    month: String(date.getUTCMonth() + 1).padStart(2, '0'),
+    day: String(date.getUTCDate()).padStart(2, '0'),
+    hour: date.getUTCHours(),
+    minute: date.getUTCMinutes(),
+    second: date.getUTCSeconds(),
   };
 }
 
@@ -145,10 +136,19 @@ export function resolveOperationalDayWindow(input = Date.now(), config = {}) {
   };
 }
 
+function shouldUseRecordTimestamp(record = {}) {
+  const dateSource = String(record?.dateSource || '').trim();
+  return dateSource === 'timestamp' || !normalizeOperationalDateString(record?.date);
+}
+
 function resolveOperationalDateForRecord(record, config = {}) {
   if (!record) return null;
-  return resolveOperationalDate(record.timestamp, config)
-    || normalizeOperationalDateString(record.date);
+  if (shouldUseRecordTimestamp(record)) {
+    return resolveOperationalDate(record.timestamp, config)
+      || normalizeOperationalDateString(record.date);
+  }
+  return normalizeOperationalDateString(record.date)
+    || resolveOperationalDate(record.timestamp, config);
 }
 
 function listDateRange(startDate, endDate) {
@@ -240,9 +240,15 @@ function filterUnlockedRecords(records = [], userId) {
   return records.filter(record => String(record?.userId || '') === String(userId) && !record?.locked);
 }
 
+function isAuthoritativeStateEvent(event = {}) {
+  const source = String(event?.source || '').trim();
+  return event?.final !== false
+    && (AUTHORITATIVE_STATE_SOURCES.has(source) || event?.operatorRole === 'admin');
+}
+
 function filterFinalStateEvents(events = [], userId, config = {}) {
   return [...events]
-    .filter(event => String(event?.userId || '') === String(userId) && event?.final !== false)
+    .filter(event => String(event?.userId || '') === String(userId) && isAuthoritativeStateEvent(event))
     .sort((left, right) => {
       const leftDay = resolveOperationalDateForStateEvent(left, config) || '';
       const rightDay = resolveOperationalDateForStateEvent(right, config) || '';
@@ -359,8 +365,36 @@ function simulateUserState({
   return normalizeStateCandidate(state, config);
 }
 
-function resolveSimulationStartDate({ currentUser, todayOperationalDate, config = {} }) {
+function collectReplayStartDates({ records = [], stateEvents = [], config = {} }) {
+  const dates = [];
+  for (const record of records) {
+    const date = resolveOperationalDateForRecord(record, config);
+    if (date) dates.push(date);
+  }
+  for (const event of stateEvents) {
+    const date = resolveOperationalDateForStateEvent(event, config);
+    if (date) dates.push(date);
+  }
+  return dates;
+}
+
+function resolveSimulationStartDate({
+  currentUser,
+  todayOperationalDate,
+  config = {},
+  records = [],
+  stateEvents = [],
+}) {
   const lookbackStartDate = shiftDate(todayOperationalDate, -(normalizeMaxUnreadDays(config) + 2));
+  const replayStartDate = collectReplayStartDates({ records, stateEvents, config })
+    .filter(date => compareDateStrings(date, todayOperationalDate) <= 0)
+    .sort(compareDateStrings)[0];
+  if (replayStartDate) {
+    return compareDateStrings(replayStartDate, lookbackStartDate) > 0
+      ? replayStartDate
+      : lookbackStartDate;
+  }
+
   const createdAtOperationalDate = resolveOperationalDate(currentUser?.createdAt, config);
   if (!createdAtOperationalDate || compareDateStrings(createdAtOperationalDate, todayOperationalDate) > 0) {
     return lookbackStartDate;
@@ -370,25 +404,23 @@ function resolveSimulationStartDate({ currentUser, todayOperationalDate, config 
     : lookbackStartDate;
 }
 
-function buildInitialBaselineState(currentUser, config = {}) {
-  if (!currentUser?.createdAt) {
-    return normalizeStateCandidate({ isRead: false, unreadDays: 1, frozen: false }, config);
-  }
-
-  return normalizeStateCandidate({
-    isRead: false,
-    unreadDays: 1,
-    frozen: false,
-  }, config);
-}
-
-function selectBaselineState({ currentUser, beforeRecords = [], startDate, endDate, config = {} }) {
+function selectBaselineState({
+  currentUser,
+  beforeRecords = [],
+  stateEvents = [],
+  userId = null,
+  startDate,
+  endDate,
+  config = {},
+}) {
   const targetState = normalizeStateCandidate(currentUser, config);
 
   for (const candidateState of enumerateCandidateStates(config)) {
     const simulated = simulateUserState({
       baselineState: candidateState,
       records: beforeRecords,
+      stateEvents,
+      userId,
       startDate,
       endDate,
       config,
@@ -414,8 +446,8 @@ function normalizeRecordDays(record = {}) {
   return 1;
 }
 
-export function expandRecordCoverageDates(record = {}) {
-  const endDate = normalizeOperationalDateString(record?.date);
+export function expandRecordCoverageDates(record = {}, config = {}) {
+  const endDate = resolveOperationalDateForRecord(record, config);
   if (!endDate) return [];
 
   const days = normalizeRecordDays(record);
@@ -440,12 +472,18 @@ function buildReadingStatusPayload(record = {}) {
   };
 }
 
-async function syncReadingStatusFiles({ db, userId, records = [], affectedRecords = [] }) {
+async function syncReadingStatusFiles({
+  db,
+  userId,
+  records = [],
+  affectedRecords = [],
+  config = {},
+}) {
   if (typeof db?.updateUserReadingStatus !== 'function') return;
 
   const impactedDates = new Set();
   for (const record of affectedRecords) {
-    for (const date of expandRecordCoverageDates(record)) {
+    for (const date of expandRecordCoverageDates(record, config)) {
       impactedDates.add(date);
     }
   }
@@ -455,10 +493,11 @@ async function syncReadingStatusFiles({ db, userId, records = [], affectedRecord
   const unlockedRecords = filterUnlockedRecords(records, userId);
 
   for (const impactedDate of impactedDates) {
-    const coveringRecords = unlockedRecords.filter(record => expandRecordCoverageDates(record).includes(impactedDate));
+    const coveringRecords = unlockedRecords
+      .filter(record => expandRecordCoverageDates(record, config).includes(impactedDate));
 
     if (coveringRecords.length > 0) {
-      const latestRecord = sortRecords(coveringRecords).at(-1);
+      const latestRecord = sortRecords(coveringRecords, config).at(-1);
       await db.updateUserReadingStatus(userId, impactedDate, buildReadingStatusPayload(latestRecord));
       continue;
     }
@@ -490,16 +529,28 @@ export function deriveUserStateFromRecordChange({
     currentUser,
     todayOperationalDate,
     config,
+    records: [...beforeRecords, ...afterRecords, ...affectedRecords],
+    stateEvents,
   });
   const filteredAfterRecords = filterUnlockedRecords(afterRecords, effectiveUserId);
+  const filteredBeforeRecords = filterUnlockedRecords(beforeRecords, effectiveUserId);
   const filteredStateEvents = filterFinalStateEvents(stateEvents, effectiveUserId, config)
     .filter(event => {
       const operationalDate = resolveOperationalDateForStateEvent(event, config);
       return operationalDate && compareDateStrings(operationalDate, startDate) >= 0;
     });
+  const baseline = selectBaselineState({
+    currentUser,
+    beforeRecords: filteredBeforeRecords,
+    stateEvents: filteredStateEvents,
+    userId: effectiveUserId,
+    startDate,
+    endDate: todayOperationalDate,
+    config,
+  });
 
   const updates = simulateUserState({
-    baselineState: buildInitialBaselineState(currentUser, config),
+    baselineState: baseline.baselineState,
     records: filteredAfterRecords,
     stateEvents: filteredStateEvents,
     userId: effectiveUserId,
@@ -515,7 +566,7 @@ export function deriveUserStateFromRecordChange({
       frozen: updates.frozen,
       maxUnreadDays: updates.maxUnreadDays,
     },
-    baselineMatched: true,
+    baselineMatched: baseline.baselineMatched,
     window: {
       startDate,
       endDate: todayOperationalDate,
@@ -596,7 +647,7 @@ export async function recomputeUserStateFromRecordChange({
   } else {
     await db.updateUser(userId, result.updates);
   }
-  await syncReadingStatusFiles({ db, userId, records: afterRecords, affectedRecords });
+  await syncReadingStatusFiles({ db, userId, records: afterRecords, affectedRecords, config });
   publishCheckinLiveSync({
     type: 'user_state_recomputed',
     scope: 'devotional_checkin',

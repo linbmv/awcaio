@@ -1,4 +1,5 @@
 import { applyCheckinEvent } from './state-reducer.js';
+import { expandRecordCoverageDates } from './recompute-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 function normalizeUserState(user = {}) {
@@ -17,6 +18,7 @@ function summarizeRecord(record = {}) {
   return {
     id: record.id || null,
     date: record.date || null,
+    dateSource: record.dateSource || null,
     content: record.content || null,
     days: record.days ?? null,
     messageId: record.messageId || null,
@@ -56,6 +58,10 @@ function statesEqual(left = {}, right = {}) {
   return left.isRead === right.isRead
     && left.unreadDays === right.unreadDays
     && left.frozen === right.frozen;
+}
+
+function recordCoversDate(record = {}, date, config = {}) {
+  return expandRecordCoverageDates(record, config).includes(date);
 }
 
 function buildConsistencyIssue({
@@ -101,7 +107,7 @@ export function buildConsistencyIssues({
   const userMap = new Map(users.map(user => [String(user.id), user]));
   const statusMap = new Map(statusFiles.map(item => [String(item.userId), item.data]));
   return records
-    .filter(record => record.date === date && !record.locked && record.userId)
+    .filter(record => recordCoversDate(record, date, config) && !record.locked && record.userId)
     .map(record => buildConsistencyIssue({
       user: userMap.get(String(record.userId)),
       record,

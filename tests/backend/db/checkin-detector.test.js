@@ -216,6 +216,7 @@ describe('checkin-detector parse rules', () => {
   test('resolveCheckinDate 以 04:05 作为业务日分界', () => {
     const config = { resetHour: 4, resetMinute: 5 };
 
+    expect(resolveCheckinDate('2026-04-30T00:13:55+08:00', config)).toBe('2026-04-29');
     expect(resolveCheckinDate('2026-04-29T04:04:59+08:00', config)).toBe('2026-04-28');
     expect(resolveCheckinDate('2026-04-29T04:05:00+08:00', config)).toBe('2026-04-29');
   });

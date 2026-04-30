@@ -226,3 +226,22 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - `npm run guard:frozen-modules`：通过。
 - `npm run lint:backend`：通过，无 error；存在 41 个仓库既有 warning。
 - 备注：定向 Jest 首次在 sandbox 内因 worker `spawn EPERM` 失败，已按授权在非沙箱重跑并通过。
+
+## 2026-04-30 04:05 cutover 去环境差异验证
+- `npm run test:backend -- tests/backend/db/checkin-detector.test.js tests/backend/db/local-db.test.js tests/backend/server-cron.test.js`：通过，3 suites / 67 tests。
+- `npm run guard:frozen-modules`：通过。
+- `npm run lint:backend`：通过，无 error；存在 41 个仓库既有 warning。
+- 新增断言：`2026-04-30T00:13:55+08:00` 必须归入 `2026-04-29`。
+
+## 2026-04-30 滚动欠读最终规则验证
+- 首次定向 Jest 在 sandbox 内出现 `spawn EPERM`，按授权在非沙箱重跑。
+- 首次非沙箱定向 Jest 并行 worker 出现 Node OOM；随后重新运行并通过。
+- PASS: `npm run test:backend -- tests/backend/db/checkin-recompute.test.js tests/backend/db/checkin-detector.test.js tests/backend/domain/reporting/statistics-service.test.js`（3 suites / 70 tests）。
+- PASS: `npm run lint:backend`（0 errors，37 个仓库既有 warnings）。
+- PASS: `npm run guard:frozen-modules`。
+- PASS: `npm run test:backend`（25 suites / 218 tests / 3 snapshots）。
+- 新增/调整断言：
+  - timestamp 来源记录在 04:05 前按上一 cutover 日展开覆盖日期。
+  - 冻结用户保持特殊规则：一条正式记录直接解冻并清零欠读。
+  - 统计只看卡片欠读天数，`effectiveReadUserIds` 不再遮蔽未读提醒。
+  - 发送统计前诊断不再把“当天有记录但卡片未绿”作为 mismatch。

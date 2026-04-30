@@ -183,6 +183,38 @@ describe('buildStatistics', () => {
     expect(statistics.text).toBe('归荣耀于神，在人不能，在神凡事都能！');
   });
 
+  test('统计只按卡片欠读天数判断，不用当天记录掩盖未读', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'u1',
+        name: '林芳',
+        unreadDays: 2,
+        isRead: true,
+        frozen: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'u2',
+        name: '已清零成员',
+        unreadDays: 0,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+      },
+    ], {
+      effectiveReadUserIds: new Set(['u1']),
+    });
+
+    expect(statistics.summary).toEqual(expect.objectContaining({
+      readUsers: 1,
+      unreadUsers: 1,
+      remindableUsers: 1,
+    }));
+    expect(statistics.reminderUsers).toEqual([
+      expect.objectContaining({ userId: 'u1', days: 2 }),
+    ]);
+  });
+
   test('预览与发送文本结构一致性（快照测试）', () => {
     const users = [
       { id: 'u1', name: '张三', unreadDays: 1, isRead: false, frozen: false, isDevotionalUser: true, whatsapp_contact_id: '8613800000000@s.whatsapp.net' },
