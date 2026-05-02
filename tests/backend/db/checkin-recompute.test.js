@@ -228,7 +228,7 @@ describe('checkin recompute service', () => {
     }));
   });
 
-  test('重复上报会按已入账记录修复冻结用户状态', async () => {
+  test('重复上报只做幂等跳过，不再作为补偿修复路径', async () => {
     const user = await db.addUser({
       name: '冻结补偿用户',
       isRead: false,
@@ -275,16 +275,16 @@ describe('checkin recompute service', () => {
     expect(ingestResult).toEqual(expect.objectContaining({
       success: true,
       saved: false,
-      userUpdated: true,
-      compensated: true,
-      reason: 'duplicate_compensated',
+      userUpdated: false,
+      compensated: false,
+      reason: 'duplicate_message_event',
     }));
 
     const updatedUser = await db.getUserById(user.id);
     expect(updatedUser).toEqual(expect.objectContaining({
-      isRead: true,
-      unreadDays: 0,
-      frozen: false,
+      isRead: false,
+      unreadDays: 7,
+      frozen: true,
     }));
   });
 

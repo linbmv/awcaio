@@ -48,16 +48,16 @@ async function appendReconcileAuditLog(entry = {}) {
   try {
     await appendAutoCheckinAuditLog(entry);
   } catch (error) {
-    console.warn('写入统计校准诊断日志失败:', error?.message || error);
+    console.warn('写入状态诊断日志失败:', error?.message || error);
   }
 }
 
 async function logInvalidCoverageRecords({ records = [], groupId = '', businessDate = null } = {}) {
   if (records.length === 0) return;
-  console.warn(`[statistics_reconcile] 跳过 ${records.length} 条非法日期打卡记录，不阻断管理员发送统计`);
+  console.warn(`[state_diagnostic] 跳过 ${records.length} 条非法日期打卡记录，仅记录诊断`);
   await appendReconcileAuditLog({
     type: 'state_reconciliation',
-    phase: 'statistics_before_send',
+    phase: 'diagnostic_only',
     groupId,
     reason: 'invalid_record_date_skipped',
     details: {
@@ -76,10 +76,10 @@ export function collectEffectiveReadUserIds(records = [], businessDate, { groupI
 
 async function logStateMismatches({ mismatches = [], groupId = '', businessDate = null } = {}) {
   if (mismatches.length === 0) return;
-  console.warn(`[statistics_reconcile] 发现 ${mismatches.length} 个滚动欠读状态不一致，仅记录诊断`);
+  console.warn(`[state_diagnostic] 发现 ${mismatches.length} 个滚动欠读状态不一致，仅记录诊断`);
   await appendReconcileAuditLog({
     type: 'state_reconciliation',
-    phase: 'statistics_before_send',
+    phase: 'diagnostic_only',
     groupId,
     reason: 'record_state_mismatch_detected',
     details: { businessDate, mismatches },
@@ -91,7 +91,7 @@ export async function reconcileGroupReadingState({
   groupId = '',
   businessDate = null,
   referenceTime = Date.now(),
-  source = 'statistics_reconcile',
+  source = 'diagnostic_only',
 } = {}) {
   const config = await db.getConfig?.() || {};
   const day = businessDate || resolveOperationalDayWindow(referenceTime, config).businessDate;
@@ -99,7 +99,7 @@ export async function reconcileGroupReadingState({
   const invalidCoverageRecords = collectInvalidCoverageRecords(records, groupId);
   await logInvalidCoverageRecords({ records: invalidCoverageRecords, groupId, businessDate: day });
   const readUserIds = collectEffectiveReadUserIds(records, day, { groupId, config });
-  // 统计发送只以用户卡片 isRead/unreadDays/frozen 为准；
+  // 该函数仅保留为人工诊断工具，不参与发送统计或用户卡片修复。
   // 打卡记录仅作为证据集合返回，不再因为“当天有记录”强行要求卡片变绿。
   const stateMismatches = [];
   await logStateMismatches({ mismatches: stateMismatches, groupId, businessDate: day });

@@ -1,7 +1,4 @@
 import {
-  deriveUserStateFromRecordChange,
-} from './recompute-service.js';
-import {
   applyCheckinRecordToUserState,
   ensureCheckinStateConsistency,
 } from './checkin-consistency-service.js';
@@ -11,20 +8,6 @@ import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 function resolveCheckinSource(event) {
   if (event?.source) return event.source;
   return event?.mode === 'proxy' ? 'whatsapp-auto-proxy' : 'whatsapp-auto';
-}
-
-function hasSameUserState(user = {}, updates = {}) {
-  return Boolean(user?.isRead) === Boolean(updates?.isRead)
-    && Boolean(user?.frozen) === Boolean(updates?.frozen)
-    && Number(user?.unreadDays) === Number(updates?.unreadDays);
-}
-
-function pickUserState(user = {}) {
-  return {
-    isRead: Boolean(user?.isRead) && !Boolean(user?.frozen),
-    unreadDays: Number.isFinite(Number(user?.unreadDays)) ? Number(user.unreadDays) : 0,
-    frozen: Boolean(user?.frozen),
-  };
 }
 
 function isValidIsoDate(dateText) {
@@ -37,37 +20,6 @@ function isValidIsoDate(dateText) {
   return date.getUTCFullYear() === year
     && date.getUTCMonth() === month - 1
     && date.getUTCDate() === day;
-}
-
-function resolveRecomputedUserUpdates({
-  currentUser,
-  userId,
-  records = [],
-  stateEvents = [],
-  affectedRecord,
-  config = {},
-  referenceTime = Date.now(),
-}) {
-  if (!currentUser || !userId || !affectedRecord) {
-    return null;
-  }
-
-  const recomputed = deriveUserStateFromRecordChange({
-    currentUser,
-    userId,
-    beforeRecords: records,
-    afterRecords: records,
-    affectedRecords: [affectedRecord],
-    stateEvents,
-    config,
-    referenceTime,
-  });
-
-  if (hasSameUserState(currentUser, recomputed?.updates)) {
-    return null;
-  }
-
-  return recomputed.updates;
 }
 
 function publishCheckinMutationEvent({
@@ -121,71 +73,11 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
       });
 
       if (duplicateRecord) {
-        // 重复消息补偿：只要正式记录已存在，就尝试按记录统一回算，
-        // 用于修复“记录已在，但用户缓存状态仍未回退/未解冻”的历史脏数据。
-        let compensationApplied = false;
-        let updatedUser = null;
-        let consistency = null;
-        let stateEvents = [];
-        if (event.user?.id && !event.needsAdminReview && typeof db.modifyUser === 'function') {
-          const userRecords = await db.getCheckinRecords({ userId: event.user.id });
-          stateEvents = typeof db.listReadingStateEvents === 'function'
-            ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
-            : [];
-
-          updatedUser = await db.modifyUser(event.user.id, (freshUser, currentConfig) => {
-            const updates = resolveRecomputedUserUpdates({
-              currentUser: freshUser,
-              userId: event.user.id,
-              records: userRecords,
-              stateEvents,
-              affectedRecord: duplicateRecord,
-              config: currentConfig,
-              referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
-            });
-            if (!updates) return null;
-
-            compensationApplied = true;
-            return updates;
-          });
-
-          consistency = await ensureCheckinStateConsistency({
-            db,
-            userId: event.user.id,
-            record: duplicateRecord,
-            stateEvents,
-            expectedState: compensationApplied ? pickUserState(updatedUser) : null,
-            config,
-            referenceTime: normalizeTimestamp(event?.timestamp) ?? Date.now(),
-          });
-        }
-
-        if (compensationApplied || consistency?.repaired) {
-          publishCheckinMutationEvent({
-            type: consistency?.repaired ? 'user_state_consistency_repaired' : 'user_state_compensated',
-            reason: consistency?.reason || 'duplicate_record_compensated',
-            userId: event.user.id,
-            userName: event.user?.name || null,
-            record: duplicateRecord,
-            businessDate: event.date || duplicateRecord?.date || null,
-            source: event.source || duplicateRecord?.source || null,
-          });
-          return {
-            success: true,
-            saved: false,
-            userUpdated: Boolean(compensationApplied || consistency?.repaired),
-            compensated: Boolean(compensationApplied),
-            consistency,
-            updates: consistency?.user || updatedUser,
-            reason: consistency?.repaired ? 'duplicate_consistency_repaired' : 'duplicate_compensated',
-          };
-        }
         return {
           success: true,
           saved: false,
           userUpdated: false,
           compensated: false,
-          consistency,
           reason: 'duplicate_message_event',
         };
       }

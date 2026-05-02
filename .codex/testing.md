@@ -245,3 +245,26 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
   - 冻结用户保持特殊规则：一条正式记录直接解冻并清零欠读。
   - 统计只看卡片欠读天数，`effectiveReadUserIds` 不再遮蔽未读提醒。
   - 发送统计前诊断不再把“当天有记录但卡片未绿”作为 mismatch。
+
+## 2026-05-02 自动打卡状态引擎小范围重构验证
+
+- `npm run test:backend -- tests/backend/whatsapp/auto-checkin-service.test.js tests/backend/domain/checkin-state-engine.test.js tests/backend/api/checkin-routes.int.test.js tests/backend/db/checkin-recompute.test.js tests/backend/db/checkin-detector.test.js tests/backend/domain/reporting/statistics-service.test.js tests/backend/server-cron.test.js`
+  - 首次沙箱内失败：`Error: spawn EPERM`（Jest worker 受限）。
+  - 沙箱外复跑通过：7 suites / 103 tests / 3 snapshots。
+- `npm run test:backend`
+  - 通过：26 suites / 221 tests / 3 snapshots。
+- `npm run lint:backend`
+  - 通过：0 errors / 37 existing warnings。
+- `npm run guard:frozen-modules`
+  - 通过。
+
+## 2026-05-02 最终复跑（状态诊断文案调整后）
+
+- `npm run test:backend -- tests/backend/db/checkin-recompute.test.js tests/backend/domain/checkin-state-engine.test.js tests/backend/whatsapp/auto-checkin-service.test.js tests/backend/api/checkin-routes.int.test.js`
+  - 通过：4 suites / 47 tests。
+- `npm run test:backend`
+  - 通过：26 suites / 221 tests / 3 snapshots。
+- `npm run lint:backend`
+  - 通过：0 errors / 37 existing warnings。
+- `npm run guard:frozen-modules`
+  - 通过。

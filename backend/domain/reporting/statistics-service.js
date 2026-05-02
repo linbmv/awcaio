@@ -1,4 +1,5 @@
 import { normalizeJid } from '../../../api/_lib/user-mapping.js';
+import { getReminderDays, isUserCardRead } from '../checkin/checkin-state-engine.js';
 
 // 统计聚合服务：后端统一统计口径，供 API 和发送流程复用
 
@@ -6,16 +7,6 @@ const REMINDER_DAY_BUCKET_COUNT = 7;
 
 function isDevotionalUser(user) {
   return Boolean(user) && user.isDevotionalUser !== false;
-}
-
-function resolveOutstandingDays(user = {}) {
-  const days = Number(user?.unreadDays);
-  if (Number.isFinite(days)) return Math.max(0, Math.floor(days));
-  return user?.isRead ? 0 : 1;
-}
-
-function hasReadCardState(user = {}) {
-  return !user?.frozen && resolveOutstandingDays(user) === 0;
 }
 
 function resolveReminderIdentity(user = {}, normalizedJid = null) {
@@ -71,7 +62,7 @@ function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
       continue;
     }
 
-    const days = resolveOutstandingDays(user);
+    const days = getReminderDays(user);
     if (days < 1 || days > REMINDER_DAY_BUCKET_COUNT) {
       continue;
     }
@@ -181,7 +172,7 @@ export function buildStatistics(users = [], options = {}) {
       continue;
     }
 
-    if (hasReadCardState(user)) {
+    if (isUserCardRead(user)) {
       summary.readUsers += 1;
     } else {
       summary.unreadUsers += 1;

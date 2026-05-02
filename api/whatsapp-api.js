@@ -1086,7 +1086,7 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
   }
 });
 
-// 手动触发刷新闭环：自动连接 → 增量拉消息 → 自动识别 → 返回结果
+// 批量补扫/手动刷新已删除：自动打卡只处理实时群消息事件。
 router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) => {
   const { groupId, limit } = req.body || {};
 
@@ -1094,79 +1094,14 @@ router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) =>
     return res.status(400).json({ success: false, error: '缺少groupId参数' });
   }
 
-  const autoCheckinService = registry.get('autoCheckinService');
-  if (!autoCheckinService?.processGroupIncrementalMessages) {
-    return res.status(503).json({
-      success: false,
-      error: '自动打卡服务未初始化',
-      phase: 'service_unavailable'
-    });
-  }
-
-  try {
-    const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
-      limit: Math.min(parseInt(limit || 500, 10) || 500, 500),
-      referenceTime: Date.now(),
-    });
-
-    if (!result?.success) {
-      const state = getConnectionStatus();
-      const status = state.connected ? 500 : 503;
-      const errorMessage = result?.error || '刷新失败';
-      return res.status(status).json({
-        success: false,
-        error: errorMessage,
-        phase: state.phase,
-        connected: state.connected,
-        qrReady: state.qrReady,
-        isConnecting: state.isConnecting,
-        message: state.qrReady
-          ? 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
-          : state.isConnecting
-            ? 'WhatsApp 正在连接中，请稍后再重试刷新'
-            : errorMessage,
-      });
-    }
-
-    publishAutoCheckinStreamEvent({
-      type: 'group_refresh_completed',
-      reason: 'manual_refresh_group',
-      groupId,
-      groupIds: [groupId],
-      businessDate: result.businessDate || null,
-      source: 'auto-checkin/refresh-group',
-    });
-
-    return res.json({
-      success: true,
-      groupId,
-      fetched: result.fetched || 0,
-      saved: result.saved || 0,
-      processed: result.processed || 0,
-      detected: result.detected || 0,
-      skipped: result.skipped || 0,
-      businessDate: result.businessDate || null,
-      cursor: result.cursor || null,
-      message: `刷新完成：拉取 ${result.fetched || 0} 条消息，识别 ${result.detected || 0} 条打卡记录`
-    });
-  } catch (error) {
-    const state = getConnectionStatus();
-    const errorMessage = error?.message || '刷新失败';
-    const status = state.connected ? 500 : 503;
-    return res.status(status).json({
-      success: false,
-      error: errorMessage,
-      phase: state.phase,
-      connected: state.connected,
-      qrReady: state.qrReady,
-      isConnecting: state.isConnecting,
-      message: state.qrReady
-        ? 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
-        : state.isConnecting
-          ? 'WhatsApp 正在连接中，请稍后再重试刷新'
-          : errorMessage,
-    });
-  }
+  return res.status(410).json({
+    success: false,
+    disabled: true,
+    reason: 'batch_backfill_removed',
+    groupId,
+    limit: Math.min(parseInt(limit || 500, 10) || 500, 500),
+    message: '批量补扫/手动刷新已删除；自动打卡只处理实时群消息事件',
+  });
 });
 
 // 手动触发拉取消息

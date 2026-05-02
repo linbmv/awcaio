@@ -3,6 +3,7 @@ import {
     businessUserGauge,
     cronJobCounter
 } from './backend/observability/metrics/prometheus.js';
+import { applyDailyUnreadProgress } from './backend/domain/checkin/checkin-state-engine.js';
 
 export async function runCronJob() {
     try {
@@ -10,7 +11,6 @@ export async function runCronJob() {
         const users = await dbModule.getUsers();
         console.log(`获取到 ${users.length} 个用户`);
         const config = await dbModule.getConfig();
-        const maxUnreadDays = config.maxUnreadDays || 7;
 
         let processedUsers = 0;
         for (const user of users) {
@@ -20,20 +20,7 @@ export async function runCronJob() {
             // 避免与实时打卡并发时覆盖对方的更新
             await dbModule.modifyUser(user.id, (freshUser) => {
                 if (freshUser.frozen) return null;
-
-                if (!freshUser.isRead) {
-                    const unreadDays = (freshUser.unreadDays || 0) + 1;
-                    return {
-                        isRead: false,
-                        unreadDays: Math.min(unreadDays, maxUnreadDays),
-                        frozen: unreadDays >= maxUnreadDays,
-                    };
-                }
-
-                return {
-                    isRead: false,
-                    unreadDays: 1,
-                };
+                return applyDailyUnreadProgress(freshUser, config);
             });
             processedUsers++;
         }

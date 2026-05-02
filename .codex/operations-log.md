@@ -110,3 +110,16 @@
   - `backend/domain/checkin/recompute-service.js`：记录覆盖日期按 `dateSource=timestamp` + 04:05 cutover 计算；回算窗口从相关记录/裁定开始，避免旧 lookback 导致欠读天数被错误推到冻结。
   - `backend/domain/checkin/checkin-consistency-service.js`：打卡入账后的卡片修复原因改为通用“卡片状态不一致”；正常入账会记录 `apply_record_state` 审计事件，方便后续定位。
 - 冻结模块：未修改 AGENTS.md 中列出的冻结路径。
+
+## 2026-05-02 自动打卡状态引擎小范围重构
+
+- 背景：`auto-checkin-diagnostics-2026-05-02.json` 显示林文英 `record/status` 已完成，但管理员卡片仍欠 1 天；后续批量补扫命中同一消息后走 `duplicate_message_event` 并直接跳过，未回填卡片状态。
+- 决策：删除“计划任务/批量扫描旧消息”作为自动打卡业务路径；`duplicate_message_event` 只作为同一实时消息幂等保护，不再承担补偿修复。
+- 决策：删除发送统计前的 `reconcileGroupReadingState` 诊断参与路径；发送统计只读取管理员卡片最终状态，不再做发送前一致性判断/修复。
+- 实现：新增 `backend/domain/checkin/checkin-state-engine.js`，统一 04:05 推进欠读、群消息扣减欠读、冻结用户一条正式记录清零、管理员卡片绿色判定和提醒天数口径。
+- 实现：`backend/auto-checkin-service.js` 停用 `processGroupIncrementalMessages`、`runCheckinDetection`、`fetchAllMonitoredGroups` 批量补扫入口，并删除旧消息拉取识别实现。
+- 实现：`api/whatsapp-enhanced.js` 停用 `processBatchCheckins` 与重连补扫；`generateAndSendStatistic` 不再调用发送前 reconcile。
+- 实现：`api/whatsapp-api.js` `/auto-checkin/refresh-group` 返回 410 disabled，避免手动触发批量补扫。
+- 约束：未修改冻结保护清单内的消息发送模块；只在 `whatsapp-enhanced.js` 中删除发送统计前诊断，不改变实际发送入口。
+- 工具说明：ACE codebase-retrieval 调用失败（Transport closed），已改用本地精确搜索和文件读取。
+- 补充：`state-reconciliation-service.js` 仅保留为 `diagnostic_only` 人工诊断工具，日志不再使用 `statistics_before_send` / `statistics_reconcile` 命名，避免把诊断误认为发送统计前业务路径。

@@ -52,9 +52,7 @@ if (isVercel) {
 
 // 导入统一打卡检测引擎
 const { detectAndSave } = await import('../backend/checkin-detector.js');
-const { default: AutoCheckinService } = await import('../backend/auto-checkin-service.js');
 const { buildStatistics } = await import('../backend/domain/reporting/statistics-service.js');
-const { reconcileGroupReadingState } = await import('../backend/domain/checkin/state-reconciliation-service.js');
 const { appendAutoCheckinAuditLog } = await import('../backend/domain/checkin/auto-checkin-audit-log-service.js');
 
 // 解构导入的函数
@@ -857,40 +855,21 @@ class EnhancedWhatsAppService {
     return triggers.some(trigger => text.includes(trigger));
   }
 
-  // 批量补录打卡记录
+  // 批量补扫已删除：自动打卡只由实时群消息驱动。
   async processBatchCheckins(groupId, referenceTime = Date.now()) {
-    console.log(`[批量处理] 开始为群组 ${groupId} 进行增量补偿...`);
-
-    try {
-      const autoCheckinService = registry.get('autoCheckinService') || new AutoCheckinService(db, () => this);
-      const config = await db.getAutoCheckinConfig();
-      const batchState = typeof db.getBatchProcessState === 'function'
-        ? await db.getBatchProcessState()
-        : { groups: {} };
-      const users = await db.getUsers();
-      const userMap = buildUserLookupMap(users);
-      const operationalContext = await autoCheckinService.resolveOperationalContext(referenceTime);
-
-      const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
-        service: this,
-        config,
-        userMap,
-        cursor: batchState?.groups?.[groupId] || null,
-        operationalContext,
-        referenceTime,
-      });
-
-      if (!result.success) {
-        console.warn(`[批量处理] 群组 ${groupId} 增量补偿失败: ${result.error}`);
-        return result;
-      }
-
-      console.log(`[批量处理] 群组 ${groupId} 业务日 ${result.businessDate} 窗口消息 ${result.fetched || 0} 条，增量检测 ${result.processed || 0} 条`);
-      return result;
-    } catch (error) {
-      console.error('❌[批量处理] 执行过程中发生错误', error);
-      return { success: false, error: error.message, fetched: 0, processed: 0, detected: 0, skipped: 0 };
-    }
+    console.log(`[批量处理] 已停用：群组 ${groupId} 不再扫描旧消息`);
+    return {
+      success: false,
+      disabled: true,
+      reason: 'batch_backfill_removed',
+      error: '批量补扫已删除；自动打卡只处理实时群消息',
+      groupId,
+      referenceTime,
+      fetched: 0,
+      processed: 0,
+      detected: 0,
+      skipped: 0,
+    };
   }
 
   // 构建带@提及的用户名列表（仅对群内成员进行@）
@@ -990,15 +969,6 @@ class EnhancedWhatsAppService {
   async generateAndSendStatistic(groupId, requester) {
     console.log('📊 调用 generateAndSendStatistic 方法（按管理员卡片最终状态发送统计）');
     try {
-      // 发送阶段只读诊断，不做自动补偿、清理或状态修复；管理员卡片状态是最终定论。
-      const reconcileConfig = await db.getConfig?.() || {};
-      const reconcileResult = await reconcileGroupReadingState({
-        db,
-        groupId,
-        referenceTime: Date.now(),
-        source: 'statistics_before_send_diagnostic',
-      });
-
       // 基于当前用户卡片状态生成提醒文本与 mentions。
       const allUsers = await db.getUsers();
       const { groupMembers } = await resolvePreferredGroupMemberSnapshot({
@@ -1027,13 +997,10 @@ class EnhancedWhatsAppService {
         result: 'generated',
         reason: 'admin_card_authoritative',
         details: {
-          businessDate: reconcileResult.businessDate,
-          stateMismatches: reconcileResult.stateMismatches || [],
-          invalidCoverageRecords: reconcileResult.invalidCoverageRecords || [],
           remindableUsers: statistics.summary?.remindableUsers || 0,
           requester: requester || null,
-          resetHour: reconcileConfig.resetHour,
           automaticMutationSkipped: true,
+          preSendReconcileRemoved: true,
         },
       }).catch(err => console.warn('写入统计诊断日志失败:', err.message));
 
@@ -1683,71 +1650,13 @@ class EnhancedWhatsAppService {
     }
   }
 
-  // 重连后延迟补拉监控群组消息，补偿断连期间可能丢失的消息
+  // 重连补扫已删除：离线期间同步到的群消息仍走实时消息事件，禁止再批量扫描旧消息。
   _scheduleReconnectBackfill() {
     if (this._reconnectBackfillTimer) {
       clearTimeout(this._reconnectBackfillTimer);
-    }
-
-    // 延迟 15 秒：给 Baileys syncFullHistory 留时间先推送离线消息
-    this._reconnectBackfillTimer = setTimeout(async () => {
       this._reconnectBackfillTimer = null;
-
-      if (!this.isConnected()) {
-        console.log('⚠️ 重连补拉取消：连接已断开');
-        return;
-      }
-
-      const autoCheckinService = registry.get('autoCheckinService');
-      if (!autoCheckinService?.processGroupIncrementalMessages) {
-        console.log('⚠️ 重连补拉跳过：自动打卡服务未初始化');
-        return;
-      }
-
-      try {
-        const config = await db.getAutoCheckinConfig();
-        if (!config?.enabled) {
-          console.log('ℹ️ 重连补拉跳过：自动打卡未启用');
-          return;
-        }
-
-        const monitoredGroups = Array.isArray(config.monitoredGroups)
-          ? config.monitoredGroups
-          : [];
-        if (monitoredGroups.length === 0) {
-          console.log('ℹ️ 重连补拉跳过：无监控群组');
-          return;
-        }
-
-        console.log(`🔄 开始重连补拉：${monitoredGroups.length} 个监控群组`);
-        let totalFetched = 0;
-        let totalDetected = 0;
-
-        for (const groupId of monitoredGroups) {
-          try {
-            const result = await autoCheckinService.processGroupIncrementalMessages(groupId, {
-              service: this,
-            });
-
-            if (result.success) {
-              totalFetched += result.fetched || 0;
-              totalDetected += result.detected || 0;
-              if (result.fetched > 0) {
-                console.log(`  📥 ${groupId}: 窗口内 ${result.fetched} 条，新增检测 ${result.processed || 0} 条，识别 ${result.detected || 0} 条打卡`);
-              }
-            } else {
-              console.warn(`  ⚠️ ${groupId}: 补拉失败 - ${result.error || '未知错误'}`);
-            }
-          } catch (groupError) {
-            console.warn(`  ⚠️ ${groupId}: 补拉异常 - ${groupError.message}`);
-          }
-        }
-
-        console.log(`✅ 重连补拉完成：共拉取 ${totalFetched} 条消息，识别 ${totalDetected} 条打卡`);
-      } catch (error) {
-        console.error('❌ 重连补拉失败:', error.message);
-      }
-    }, 15_000);
+    }
+    console.log('ℹ️ 重连补扫已停用：自动打卡只处理 WhatsApp 实时群消息事件');
   }
 
   // 处理群组更新

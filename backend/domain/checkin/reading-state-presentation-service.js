@@ -1,4 +1,5 @@
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
+import { normalizeOutstandingDays } from './checkin-state-engine.js';
 const ACTION_SEMANTICS = Object.freeze({
   mark_read: {
     key: 'manual_decision',
@@ -62,9 +63,7 @@ function formatBooleanLabel(value, yesLabel, noLabel) {
 
 export function formatReadingStateSummary(state = {}) {
   const frozen = Boolean(state?.frozen);
-  const unreadDays = Number.isFinite(Number(state?.unreadDays))
-    ? Number(state.unreadDays)
-    : (state?.isRead ? 0 : 1);
+  const unreadDays = normalizeOutstandingDays(state);
 
   if (frozen) {
     return `冻结（未读${unreadDays}天）`;
@@ -263,9 +262,7 @@ export function decorateUserReadingStateMeta({
   const action = latestStateEvent?.action || latestAuditEntry?.action || null;
   const source = latestStateEvent?.source || latestAuditEntry?.source || null;
   const semantic = getReadingStateSemantic(action, source);
-  const unreadDays = Number.isFinite(Number(user?.unreadDays))
-    ? Number(user.unreadDays)
-    : (user?.isRead ? 0 : 1);
+  const unreadDays = normalizeOutstandingDays(user);
   return {
     currentSummary: formatReadingStateSummary(user),
     semanticKey: semantic.key,

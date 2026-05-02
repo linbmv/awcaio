@@ -568,41 +568,30 @@ describe('checkin routes integrations', () => {
     ]));
   });
 
-  it('refresh-group 在未完成连接时返回明确错误信息', async () => {
+  it('refresh-group 已删除批量补扫，不再调用自动打卡服务', async () => {
     const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
       success: false,
       error: 'WhatsApp未连接',
     });
     registry.set('autoCheckinService', { processGroupIncrementalMessages });
-    mockConnectionStatus.mockReturnValue({
-      phase: 'qr_ready',
-      connected: false,
-      qrReady: true,
-      isConnecting: true,
-    });
 
     const res = await request(app)
       .post('/api/whatsapp/auto-checkin/refresh-group')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ groupId: 'group@g.us' });
 
-    expect(res.status).toBe(503);
-    expect(processGroupIncrementalMessages).toHaveBeenCalledWith('group@g.us', expect.objectContaining({
-      limit: 500,
-      referenceTime: expect.any(Number),
-    }));
+    expect(res.status).toBe(410);
+    expect(processGroupIncrementalMessages).not.toHaveBeenCalled();
     expect(res.body).toEqual(expect.objectContaining({
       success: false,
-      error: 'WhatsApp未连接',
-      phase: 'qr_ready',
-      connected: false,
-      qrReady: true,
-      isConnecting: true,
-      message: 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新',
+      disabled: true,
+      reason: 'batch_backfill_removed',
+      groupId: 'group@g.us',
+      message: '批量补扫/手动刷新已删除；自动打卡只处理实时群消息事件',
     }));
   });
 
-  it('refresh-group 成功返回抓取与识别统计', async () => {
+  it('refresh-group 删除后仍保留 limit 入参校验展示', async () => {
     const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
       success: true,
       fetched: 5,
@@ -620,22 +609,14 @@ describe('checkin routes integrations', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ groupId: 'group@g.us', limit: 120 });
 
-    expect(res.status).toBe(200);
-    expect(processGroupIncrementalMessages).toHaveBeenCalledWith('group@g.us', expect.objectContaining({
-      limit: 120,
-      referenceTime: expect.any(Number),
-    }));
+    expect(res.status).toBe(410);
+    expect(processGroupIncrementalMessages).not.toHaveBeenCalled();
     expect(res.body).toEqual(expect.objectContaining({
-      success: true,
+      success: false,
+      disabled: true,
       groupId: 'group@g.us',
-      fetched: 5,
-      saved: 5,
-      processed: 3,
-      detected: 2,
-      skipped: 1,
-      businessDate: '2026-03-11',
-      cursor: { lastMessageId: 'msg-5' },
-      message: '刷新完成：拉取 5 条消息，识别 2 条打卡记录',
+      limit: 120,
+      reason: 'batch_backfill_removed',
     }));
   });
 
