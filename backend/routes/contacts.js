@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAssistantAuth } from '../middleware/auth.js';
+import { normalizeJid, normalizePhoneValue, phoneFromJid } from '../repositories/_shared.js';
 
 function buildBindingAudit(users = []) {
   const items = users.map(user => {
@@ -53,6 +54,84 @@ function resolvePrimaryContactJid(contact = {}) {
   return String(contact?.whatsappJids?.[0]?.jid || '').trim();
 }
 
+function uniqueNormalized(values = []) {
+  return [...new Set(values.map(value => String(value || '').trim()).filter(Boolean))];
+}
+
+function normalizeIdentityJid(value) {
+  return normalizeJid(value) || String(value || '').trim();
+}
+
+function collectContactJids(contact = {}) {
+  return uniqueNormalized((contact.whatsappJids || []).map(item => normalizeIdentityJid(item?.jid)));
+}
+
+function collectContactPhones(contact = {}) {
+  const phones = (contact.phones || []).map(item => normalizePhoneValue(item?.number));
+  const jidPhones = collectContactJids(contact).map(jid => normalizePhoneValue(phoneFromJid(jid)));
+  return uniqueNormalized([...phones, ...jidPhones]);
+}
+
+function collectUserJids(user = {}) {
+  const phone = normalizePhoneValue(user.whatsapp_phone || user.phone);
+  return uniqueNormalized([
+    normalizeIdentityJid(user.whatsapp_contact_id),
+    normalizeIdentityJid(user.whatsapp_lid),
+    phone ? `${phone}@s.whatsapp.net` : '',
+  ]);
+}
+
+function collectUserPhones(user = {}) {
+  return uniqueNormalized([
+    normalizePhoneValue(user.whatsapp_phone || user.phone),
+    normalizePhoneValue(phoneFromJid(user.whatsapp_contact_id)),
+  ]);
+}
+
+function appendIndexValue(index, key, userId) {
+  if (!key || !userId) return;
+  const values = index.get(key) || [];
+  values.push(normalizeEntityId(userId));
+  index.set(key, values);
+}
+
+function buildUserIdentityIndexes(users = []) {
+  const jidToUserIds = new Map();
+  const phoneToUserIds = new Map();
+  for (const user of users) {
+    const userId = normalizeEntityId(user?.id);
+    for (const jid of collectUserJids(user)) appendIndexValue(jidToUserIds, jid, userId);
+    for (const phone of collectUserPhones(user)) appendIndexValue(phoneToUserIds, phone, userId);
+  }
+  return { jidToUserIds, phoneToUserIds };
+}
+
+function inferLinkedUserIds(contact = {}, indexes = {}) {
+  const inferred = new Set(normalizeEntityIdList(contact.linkedUserIds || []));
+  for (const jid of collectContactJids(contact)) {
+    for (const userId of indexes.jidToUserIds?.get(jid) || []) inferred.add(userId);
+  }
+  for (const phone of collectContactPhones(contact)) {
+    for (const userId of indexes.phoneToUserIds?.get(phone) || []) inferred.add(userId);
+  }
+  return [...inferred];
+}
+
+function buildLinkedContactNameByUserId(contacts = [], indexes = {}) {
+  const linkedContactNameByUserId = {};
+  for (const contact of contacts) {
+    const name = contact.displayName || contact.pushName || '';
+    for (const userId of inferLinkedUserIds(contact, indexes)) {
+      linkedContactNameByUserId[userId] ||= name;
+    }
+  }
+  return linkedContactNameByUserId;
+}
+
+function resolveLinkedJid(user = {}) {
+  return collectUserJids(user)[0] || null;
+}
+
 /**
  * 联系人通讯录路由
  * 依赖注入：db（数据层）、getWhatsAppContacts（WhatsApp 联系人同步源）
@@ -81,23 +160,9 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
 
       // 装配关联用户：根据用户 whatsapp_contact_id 反向推断联系人的关联用户
       const users = await db.getUsers();
-      const jidToUserIds = new Map();
-      for (const u of users) {
-        if (u.whatsapp_contact_id) {
-          const arr = jidToUserIds.get(u.whatsapp_contact_id) || [];
-          arr.push(normalizeEntityId(u.id));
-          jidToUserIds.set(u.whatsapp_contact_id, arr);
-        }
-      }
+      const identityIndexes = buildUserIdentityIndexes(users);
       for (const contact of result.contacts) {
-        const existing = normalizeEntityIdList(contact.linkedUserIds || []);
-        const inferred = new Set(existing);
-        for (const { jid } of (contact.whatsappJids || [])) {
-          for (const uid of (jidToUserIds.get(jid) || [])) {
-            inferred.add(uid);
-          }
-        }
-        contact.linkedUserIds = [...inferred];
+        contact.linkedUserIds = inferLinkedUserIds(contact, identityIndexes);
       }
 
       res.json(result);
@@ -126,18 +191,16 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         db.listGroupMemberSnapshots()
       ]);
 
-      // 构建 userId → 联系人 displayName 的映射
-      const userLinkedContactName = {};
-      for (const contact of (contactsData.contacts || [])) {
-        for (const uid of (contact.linkedUserIds || [])) {
-          userLinkedContactName[normalizeEntityId(uid)] = contact.displayName || contact.pushName || '';
-        }
-      }
+      const identityIndexes = buildUserIdentityIndexes(users);
+      const userLinkedContactName = buildLinkedContactNameByUserId(
+        contactsData.contacts || [],
+        identityIndexes
+      );
 
       const linkable = users.map(u => ({
         id: normalizeEntityId(u.id),
         name: u.name || u.username,
-        linkedJid: u.whatsapp_contact_id || null,
+        linkedJid: resolveLinkedJid(u),
         linkedContactName: userLinkedContactName[normalizeEntityId(u.id)] || null,
         primaryGroupId: u.primaryGroupId || null
       }));
@@ -317,14 +380,9 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       // displayName 变更时同步到已关联用户的 name
       if (req.body.displayName) {
         // 静态关联 + JID 反向推断，确保所有关联用户都同步
-        const allLinkedIds = new Set(updated.linkedUserIds || []);
         const users = await db.getUsers();
-        const contactJids = new Set((updated.whatsappJids || []).map(j => j.jid));
-        for (const u of users) {
-          if (u.whatsapp_contact_id && contactJids.has(u.whatsapp_contact_id)) {
-            allLinkedIds.add(u.id);
-          }
-        }
+        const identityIndexes = buildUserIdentityIndexes(users);
+        const allLinkedIds = inferLinkedUserIds(updated, identityIndexes);
         for (const uid of allLinkedIds) {
           await db.updateUser(uid, { name: req.body.displayName });
         }

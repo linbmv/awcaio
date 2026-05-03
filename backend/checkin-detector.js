@@ -712,6 +712,29 @@ function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, conte
   };
 }
 
+function normalizePhoneDigits(value) {
+  return String(value || '').replace(/\D/g, '');
+}
+
+function phoneFromWhatsAppJid(jid) {
+  const value = String(jid || '').trim();
+  if (!value.includes('@')) return '';
+  const [local, domain] = value.split('@');
+  if (domain !== 's.whatsapp.net' && domain !== 'c.us') return '';
+  return normalizePhoneDigits(String(local || '').split(':')[0]);
+}
+
+async function findAutoPromotionContact({ db, senderJid, context = {} }) {
+  if (typeof db?.findContactByJid === 'function') {
+    const contact = await db.findContactByJid(senderJid);
+    if (contact) return contact;
+  }
+
+  if (typeof db?.findContactByPhone !== 'function') return null;
+  const phone = normalizePhoneDigits(context.groupMember?.phone) || phoneFromWhatsAppJid(senderJid);
+  return phone ? await db.findContactByPhone(phone) : null;
+}
+
 async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, observedSender = null }) {
   if (event?.user?.id || typeof db?.createOrPromoteDevotionalUser !== 'function') {
     return { autoPromoted: false, user: event?.user || null };
@@ -771,9 +794,9 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
   event.autoPromoted = true;
 
   // 反向关联联系人表：用 JID 查找联系人，将新用户追加到 linkedUserIds
-  if (promotedUser?.id && typeof db.findContactByJid === 'function') {
+  if (promotedUser?.id) {
     try {
-      const contact = await db.findContactByJid(senderJid);
+      const contact = await findAutoPromotionContact({ db, senderJid, context });
       if (contact?.id) {
         const existing = Array.isArray(contact.linkedUserIds) ? contact.linkedUserIds : [];
         if (!existing.includes(promotedUser.id)) {

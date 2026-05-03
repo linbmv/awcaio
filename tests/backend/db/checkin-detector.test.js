@@ -407,6 +407,13 @@ describe('checkin-detector parse rules', () => {
     const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
     const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c1' });
     const updateUser = jest.fn().mockResolvedValue(createdUser);
+    const findContactByJid = jest.fn().mockResolvedValue(null);
+    const findContactByPhone = jest.fn().mockResolvedValue({
+      id: 'c-new',
+      displayName: '新成员',
+      linkedUserIds: [],
+    });
+    const updateContact = jest.fn().mockResolvedValue({});
 
     const db = {
       upsertUserJid,
@@ -427,6 +434,9 @@ describe('checkin-detector parse rules', () => {
       getUserById: jest.fn().mockResolvedValue(createdUser),
       getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
       updateUser,
+      findContactByJid,
+      findContactByPhone,
+      updateContact,
       updateUserReadingStatus: jest.fn().mockResolvedValue(true),
       getUsers: jest.fn().mockResolvedValue([]),
     };
@@ -466,6 +476,9 @@ describe('checkin-detector parse rules', () => {
     }));
     expect(onAutoPromote).toHaveBeenCalledWith(createdUser, expect.objectContaining({ id: 'm-auto-1' }));
     expect(userMap.get('8613900000000@s.whatsapp.net')).toEqual(createdUser);
+    expect(findContactByJid).toHaveBeenCalledWith('8613900000000@s.whatsapp.net');
+    expect(findContactByPhone).toHaveBeenCalledWith('8613900000000');
+    expect(updateContact).toHaveBeenCalledWith('c-new', { linkedUserIds: ['u-new'] });
   });
 
   test('detectAndSave 对“我读经完成”这类首报也会自动升级为读经用户', async () => {

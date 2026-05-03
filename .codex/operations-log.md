@@ -123,3 +123,12 @@
 - 约束：未修改冻结保护清单内的消息发送模块；只在 `whatsapp-enhanced.js` 中删除发送统计前诊断，不改变实际发送入口。
 - 工具说明：ACE codebase-retrieval 调用失败（Transport closed），已改用本地精确搜索和文件读取。
 - 补充：`state-reconciliation-service.js` 仅保留为 `diagnostic_only` 人工诊断工具，日志不再使用 `statistics_before_send` / `statistics_reconcile` 命名，避免把诊断误认为发送统计前业务路径。
+
+## 2026-05-02 修复自动添加读经用户无法编辑统计群组
+
+- 背景：Grace 属于自动打卡创建/升级的读经用户，联系人管理页显示手机号和所属群组，但“关联用户”未推断出来，导致“统计群组”下拉被禁用。
+- 根因：联系人列表只按 `whatsapp_contact_id` 精确反推 `linkedUserIds`，没有按 `whatsapp_lid`、`whatsapp_phone`、联系人手机号、联系人 JID 提取手机号进行身份匹配。
+- 修复：`backend/routes/contacts.js` 增加统一身份索引，联系人列表和 linkable-users 均按 JID/LID/手机号推断关联读经用户。
+- 修复：联系人改名同步用户名称时，也使用同一身份推断，避免自动用户没有静态 `linkedUserIds` 时漏同步。
+- 修复：`backend/checkin-detector.js` 自动创建/升级读经用户后，如果按 JID 找不到联系人，会按群成员手机号/发送者手机号回退查找联系人并补写 `linkedUserIds`。
+- 前端说明：`ContactsManagementPanel.vue` 原本根据 `contact.linkedUserIds` 启用“统计群组”；后端现在会返回推断后的 `linkedUserIds`，因此 Grace 这类自动用户刷新后下拉可编辑。

@@ -45,6 +45,51 @@ function createApp(dbOverrides = {}, routerOverrides = {}) {
   return { app, db };
 }
 
+describe('GET /api/contacts', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('按手机号推断自动添加读经用户，允许前端编辑统计群组', async () => {
+    const { app } = createApp({
+      getContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'c-grace',
+            displayName: 'Grace',
+            pushName: 'Grace',
+            phones: [{ number: '6593904568', label: '手机', isPrimary: true }],
+            whatsappJids: [],
+            linkedUserIds: []
+          }
+        ],
+        total: 1
+      })),
+      getUsers: jest.fn(async () => [
+        {
+          id: 'u-grace',
+          name: 'Grace',
+          whatsapp_contact_id: '6593904568@s.whatsapp.net',
+          whatsapp_phone: '6593904568',
+          primaryGroupId: null
+        }
+      ])
+    });
+
+    const res = await request(app)
+      .get('/api/contacts')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.contacts[0]).toEqual(expect.objectContaining({
+      id: 'c-grace',
+      linkedUserIds: ['u-grace']
+    }));
+  });
+});
+
 describe('GET /api/contacts/linkable-users', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
@@ -112,6 +157,45 @@ describe('GET /api/contacts/linkable-users', () => {
         { groupId: 'g1@g.us', groupName: '晨读一群' }
       ]
     });
+  });
+
+  it('linkable-users 按手机号标记自动用户的联系人名称', async () => {
+    const { app } = createApp({
+      getUsers: jest.fn(async () => [
+        {
+          id: 'u-grace',
+          name: 'Grace',
+          whatsapp_contact_id: '6593904568@s.whatsapp.net',
+          whatsapp_phone: '6593904568',
+          primaryGroupId: null
+        }
+      ]),
+      readContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'c-grace',
+            displayName: 'Grace',
+            phones: [{ number: '6593904568', label: '手机', isPrimary: true }],
+            whatsappJids: [],
+            linkedUserIds: []
+          }
+        ]
+      }))
+    });
+
+    const res = await request(app)
+      .get('/api/contacts/linkable-users')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.users).toEqual([
+      expect.objectContaining({
+        id: 'u-grace',
+        linkedJid: '6593904568@s.whatsapp.net',
+        linkedContactName: 'Grace',
+        primaryGroupId: null
+      })
+    ]);
   });
 });
 

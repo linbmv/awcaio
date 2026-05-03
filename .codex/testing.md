@@ -268,3 +268,15 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
   - 通过：0 errors / 37 existing warnings。
 - `npm run guard:frozen-modules`
   - 通过。
+
+## 2026-05-02 自动用户统计群组编辑修复验证
+
+- `npm run test:backend -- tests/backend/api/contacts.int.test.js tests/backend/db/checkin-detector.test.js`
+  - 首次沙箱内失败：`Error: spawn EPERM`（Jest worker 受限）。
+  - 沙箱外复跑通过：2 suites / 56 tests。
+- `npm run test:backend`
+  - 通过：26 suites / 223 tests / 3 snapshots。
+- `npm run lint:backend`
+  - 通过：0 errors / 37 existing warnings。
+- `npm run guard:frozen-modules`
+  - 通过。
