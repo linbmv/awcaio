@@ -289,3 +289,8 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - `npm --prefix frontend run test -- src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`：通过，1 个测试；首次沙箱内 esbuild spawn EPERM，已按流程提权重跑通过。
 - JSON 回放：`auto-checkin-diagnostics-2026-05-10.json` 用新诊断逻辑重算 `consistencyIssues` 为 0。
 - 补充验证（新增“已读三日”覆盖后）：targeted 后端测试通过，2 个 suite / 60 个测试；全量后端测试通过，27 个 suite / 234 个测试 / 3 个 snapshots。
+
+## 2026-05-11 GitHub Actions validate 工作流验证
+- `npm run test:backend -- tests/backend/whatsapp/messaging.test.js`：通过，1 suite / 7 tests。
+- `pnpm --dir frontend run build`：通过。
+- 说明：本地首次沙箱内 Jest/Vite 因子进程 `spawn EPERM` 失败，按流程提权复跑通过；GitHub Actions Linux runner 不应受该沙箱限制。

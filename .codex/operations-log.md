@@ -144,3 +144,8 @@
   - tests/backend/db/checkin-detector.test.js、tests/backend/db/checkin-diagnostics-issue-service.test.js：覆盖新语义解析和诊断异常分类。
 - 关键决策：跨日重置和欠读余额未清均视为“可解释状态”，不进入一致性问题日志；只有真正缺源或无法解释才输出。
 - 数据验证：用 auto-checkin-diagnostics-2026-05-10.json 回放新 buildConsistencyIssues，输出 count=0，确认原 38 条误报会被过滤。
+
+## 2026-05-11 GitHub Actions validate Node 20 警告处理
+- 现象：GitHub Actions validate 输出 Node.js 20 actions deprecation 警告并以 exit code 1 结束。该警告本身不是业务测试失败日志，但 validate 使用的 actions/checkout@v4 与 actions/setup-node@v4 会触发 Node 20 action runtime 警告。
+- 变更：.github/workflows/docker.yml 将 validate/build checkout 升级到 actions/checkout@v6，setup-node 升级到 actions/setup-node@v6，并将验证 Node 版本改为 24；同时显式启用 FORCE_JAVASCRIPT_ACTIONS_TO_NODE24 与 corepack prepare pnpm@10.20.0 --activate。
+- 本地复现：validate 两个业务步骤本地通过；首次沙箱内 Jest/Vite 子进程 spawn EPERM，已提权复跑。
