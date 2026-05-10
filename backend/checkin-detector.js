@@ -96,6 +96,11 @@ function hasKeyword(text, config) {
   // 1) “读/补” + “章/节/篇”组合
   if (/读了?.{0,15}[章节篇]/u.test(trimmed)) return true;
   if (/补读?.{0,15}[章节篇]/u.test(trimmed)) return true;
+  const hasColloquialDayCount = /(?:读了|已读|读经了|读经|补了|补读了|补读)\s*[0-9零一二三四五六七八九十两〇○]+\s*[日天]/u
+    .test(trimmed);
+  if (hasColloquialDayCount) {
+    return true;
+  }
 
   // 2) ✅ emoji 短消息
   if (trimmed.includes('✅') && trimmed.length < 50) return true;
@@ -206,10 +211,82 @@ function resolveParsedDateSource(parsed = {}) {
 
 const CN_DIGIT_TOKEN = '[\u96f6\u3007\u25cb\u4e00\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
 const CN_TENS_HEAD = '[\u4e8c\u4e24\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d]';
+const DAY_COUNT_VALUE_PATTERN = `[0-9]+|\u5341${CN_DIGIT_TOKEN}?|${CN_TENS_HEAD}\u5341${CN_DIGIT_TOKEN}?|${CN_DIGIT_TOKEN}`;
 const DAY_COUNT_PREFIX_PATTERN = new RegExp(
-  `([0-9]+|\u5341${CN_DIGIT_TOKEN}?|${CN_TENS_HEAD}\u5341${CN_DIGIT_TOKEN}?|${CN_DIGIT_TOKEN})\s*(\u65e5|\u5929)$`,
+  `(${DAY_COUNT_VALUE_PATTERN})\\s*(\u65e5|\u5929)$`,
   'u'
 );
+const REMAINING_UNREAD_PATTERN = new RegExp(
+  `(?:还有|还剩|剩余|剩|还差)\\s*(${DAY_COUNT_VALUE_PATTERN})\\s*(?:日|天)?\\s*(?:未读|没读|未完成|未补)?`,
+  'u'
+);
+const COLLOQUIAL_READ_PATTERN = new RegExp(
+  `^(.{0,30}?)(?:读了|已读|读经了|读经|补了|补读了|补读)\\s*(${DAY_COUNT_VALUE_PATTERN})\\s*(?:日|天)(?:\\s*[了啦喽咯])?`,
+  'u'
+);
+
+function extractRemainingUnreadDays(input) {
+  const match = String(input || '').match(REMAINING_UNREAD_PATTERN);
+  if (!match) return null;
+  const days = chineseToNumber(match[1]);
+  return days && days >= 0 ? days : null;
+}
+
+function applyRemainingUnreadHint(result, text) {
+  const remainingDays = extractRemainingUnreadDays(text);
+  if (remainingDays !== null) result.remainingUnreadDays = remainingDays;
+}
+
+function parseColloquialCompletion(text, result, dateMatch) {
+  const match = text.match(COLLOQUIAL_READ_PATTERN);
+  if (!match || /(?:没|未|没有|还没)\s*(?:读|补)/u.test(text)) return false;
+  const days = chineseToNumber(match[2]);
+  if (days && days > 0) result.days = days;
+
+  let prefix = applySelfReportPrefix(result, match[1].trim());
+  if (dateMatch) prefix = prefix.replace(dateMatch[0], '').trim();
+  prefix = prefix.replace(/都$/u, '').trim();
+  if (prefix) {
+    result.userName = prefix;
+    result.isProxy = true;
+  }
+  return true;
+}
+
+function isRemainingUnreadHintOnly(input) {
+  const text = String(input || '').trim();
+  if (!text) return false;
+  if (/读经(?:已|以)?完成|补读(?:已|以)?完成|读了|已读|补了|补读/u.test(text)) {
+    return false;
+  }
+  return extractRemainingUnreadDays(text) !== null;
+}
+
+function splitCommaSeparatedSegment(segment) {
+  const parts = String(segment || '').split(/[，,]+/).map(part => part.trim()).filter(Boolean);
+  const clauses = [];
+  let current = '';
+  for (const part of parts) {
+    if (!current) {
+      current = part;
+    } else if (isRemainingUnreadHintOnly(part)) {
+      current = `${current}，${part}`;
+    } else {
+      clauses.push(current);
+      current = part;
+    }
+  }
+  if (current) clauses.push(current);
+  return clauses;
+}
+
+function splitCheckinLines(message) {
+  return String(message || '')
+    .split(/[\n；;。!?！？]+/)
+    .flatMap(splitCommaSeparatedSegment)
+    .map(line => line.trim())
+    .filter(Boolean);
+}
 
 function extractDayCountPrefix(prefix, action, result, context = {}) {
   if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
@@ -256,6 +333,51 @@ function isSenderSelfAlias(targetName, aliasCandidates = []) {
     .some(alias => alias === normalizedTarget);
 }
 
+function createParseResult() {
+  return {
+    userName: null,
+    days: 1,
+    date: null,
+    isProxy: false,
+    needsAdminReview: false,
+    relativeDateOffset: null,
+    remainingUnreadDays: null,
+  };
+}
+
+function applyDateMatch(result, text) {
+  const dateMatch = text.match(/(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})/);
+  if (!dateMatch) return null;
+  const raw = dateMatch[1];
+  const normalized = raw.replace(/\//g, '-').split('-');
+  if (normalized.length === 3) {
+    const [y, m, d] = normalized;
+    result.date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  } else {
+    const [m, d] = normalized;
+    result.date = `${new Date().getFullYear()}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  return dateMatch;
+}
+
+function applyCompletionPrefix({ result, match, dateMatch, text, config }) {
+  const action = match[2];
+  let prefix = applySelfReportPrefix(result, match[1].trim());
+  if (/读经(?:已|以)?完成|补读(?:已|以)?完成/.test(prefix)) return;
+  if (dateMatch) prefix = prefix.replace(dateMatch[0], '').trim();
+  prefix = extractDayCountPrefix(prefix, action, result, { text, config });
+  prefix = applySelfReportPrefix(result, prefix);
+  prefix = applySelfReportPrefix(result, prefix.replace(/都$/u, '').trim());
+  if (/^全部?$/.test(prefix)) {
+    result.allCatchUp = true;
+    return;
+  }
+  if (prefix) {
+    result.userName = prefix;
+    result.isProxy = true;
+  }
+}
+
 /**
  * 解析消息，提取用户名、天数、日期
  * @param {string} message - 消息内容
@@ -268,70 +390,18 @@ function parseMessage(message, config = {}) {
   const text = normalizeCheckinTypos(message.trim(), config);
   if (!hasKeyword(text, config)) return null;
 
-  const result = {
-    userName: null,
-    days: 1,
-    date: null,
-    isProxy: false,
-    needsAdminReview: false,
-    relativeDateOffset: null
-  };
-
-  // 提取日期（YYYY-MM-DD / YYYY/MM/DD / MM-DD / MM/DD）
-  const dateMatch = text.match(/(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})/);
-  if (dateMatch) {
-    const raw = dateMatch[1];
-    if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(raw)) {
-      const [y, m, d] = raw.replace(/\//g, '-').split('-');
-      result.date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    } else {
-      const [m, d] = raw.replace(/\//g, '-').split('-');
-      const y = new Date().getFullYear();
-      result.date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    }
-  }
+  const result = createParseResult();
+  applyRemainingUnreadHint(result, text);
+  const dateMatch = applyDateMatch(result, text);
 
   // 提取”完成动作”前的内容
   const match = text.match(/^(.+?)(读经(?:已|以)?完成|补读(?:已|以)?完成)/);
   if (!match) {
+    if (parseColloquialCompletion(text, result, dateMatch)) return result;
     return result;
   }
 
-  const action = match[2];
-  let prefix = applySelfReportPrefix(result, match[1].trim());
-
-  // 如果 prefix 本身含打卡关键词，说明正则跳过了开头的关键词匹配到了后面的
-  // 例如 “读经完成。昨天读经完成...” → prefix=”读经完成。昨天”，应视为自己打卡
-  if (/读经(?:已|以)?完成|补读(?:已|以)?完成/.test(prefix)) {
-    return result;
-  }
-
-  // 移除日期部分
-  if (dateMatch) {
-    prefix = prefix.replace(dateMatch[0], '').trim();
-  }
-
-  // 提取天数（支持：今日、X日、X天）
-  // 纯 X日/X天 前缀是本人补读天数，不能被误当作用户名。
-  prefix = extractDayCountPrefix(prefix, action, result, { text, config });
-
-  prefix = applySelfReportPrefix(result, prefix);
-
-  prefix = prefix.replace(/都$/u, '').trim();
-  prefix = applySelfReportPrefix(result, prefix);
-
-  // 识别全量补读标记："全部"/"全都"等前缀表示把所有未读天数一次补完
-  if (/^全部?$/.test(prefix)) {
-    result.allCatchUp = true;
-    prefix = '';
-  }
-
-  // 剩余部分作为用户名（允许保留多人字符串，后续在 extract 阶段拆分）
-  if (prefix) {
-    result.userName = prefix;
-    result.isProxy = true;
-  }
-
+  applyCompletionPrefix({ result, match, dateMatch, text, config });
   return result;
 }
 
@@ -544,7 +614,7 @@ function validateMessageForProcessing(messageObj, config = {}, options = {}) {
  * 提取消息中的逐行逐日期打卡事件
  */
 async function extractCheckinEvents(messageObj, config = {}, db, userMap, options = {}) {
-  const lines = messageObj.message.split('\n').map(l => l.trim()).filter(l => l);
+  const lines = splitCheckinLines(messageObj.message);
   const events = [];
 
   for (const line of lines) {
@@ -598,6 +668,10 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
         date: baseDate,
         dateSource: resolveParsedDateSource(parsed),
         days: eventDays,
+        remainingUnreadDays: parsed.remainingUnreadDays,
+        semanticHints: {
+          remainingUnreadDays: parsed.remainingUnreadDays,
+        },
         parsedUserName: targetName || null,
         needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),
         senderJid: normalizeJid(messageObj.from.id),

@@ -70,6 +70,38 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
+  test('parses remaining unread hint without changing checkin days', () => {
+    const result = parseMessage('三日读经完成，还有一日未读', {});
+    expect(result).toEqual(expect.objectContaining({
+      userName: null,
+      days: 3,
+      remainingUnreadDays: 1,
+      isProxy: false,
+    }));
+  });
+
+  test('parses colloquial proxy day-count report', () => {
+    const result = parseMessage('杨起圣读了三日', {});
+    expect(result).toEqual(expect.objectContaining({
+      userName: '杨起圣',
+      days: 3,
+      isProxy: true,
+    }));
+  });
+
+  test('parses colloquial already-read day-count report', () => {
+    const result = parseMessage('杨起圣已读三日', {});
+    expect(result).toEqual(expect.objectContaining({
+      userName: '杨起圣',
+      days: 3,
+      isProxy: true,
+    }));
+  });
+
+  test('does not treat remaining unread text alone as checkin', () => {
+    expect(parseMessage('还有一日未读', {})).toBeNull();
+    expect(parseMessage('没读三日', {})).toBeNull();
+  });
 
   test('treats "\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210" as sender self checkin', async () => {
     const parsed = parseMessage('\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210', {});
@@ -211,6 +243,37 @@ describe('checkin-detector parse rules', () => {
   test('resolveCheckinDate 在 resetHour 前回退到上一业务日', () => {
     const result = resolveCheckinDate('2026-03-08T03:30:00+08:00', { resetHour: 4 });
     expect(result).toBe('2026-03-07');
+  });
+
+  test('extracts self completion hint and colloquial proxy report from one message', async () => {
+    const sender = { id: 'u-self-combo', name: '孙莉' };
+    const proxy = { id: 'u-proxy-combo', name: '杨起圣' };
+    const db = { getUsers: async () => [sender, proxy] };
+    const events = await extractCheckinEvents({
+      id: 'm-combo-semantic',
+      chatId: 'group@g.us',
+      from: { id: '8613800000300@s.whatsapp.net', name: sender.name },
+      message: '三日读经完成，还有一日未读；杨起圣读了三日',
+      timestamp: Date.parse('2026-05-10T20:00:00+08:00'),
+    }, { resetHour: 4, resetMinute: 5 }, db, new Map([
+      ['8613800000300@s.whatsapp.net', sender],
+    ]));
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual(expect.objectContaining({
+      user: sender,
+      mode: 'self',
+      days: 3,
+      remainingUnreadDays: 1,
+      line: '三日读经完成，还有一日未读',
+    }));
+    expect(events[1]).toEqual(expect.objectContaining({
+      user: proxy,
+      mode: 'proxy',
+      parsedUserName: '杨起圣',
+      days: 3,
+      line: '杨起圣读了三日',
+    }));
   });
 
   test('resolveCheckinDate 以 04:05 作为业务日分界', () => {

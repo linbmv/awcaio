@@ -144,6 +144,7 @@ function buildDayHealth({ records = [], date, config = {} }) {
 }
 
 export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupId = '' } = {}) {
+  const referenceTime = Date.now();
   const [users, rawRecords, config, auditLogs] = await Promise.all([
     db.getUsers(),
     db.getCheckinRecords(groupId ? { chatId: groupId } : {}),
@@ -162,7 +163,7 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
     listStateAuditsForUsers(db, matchedUsers),
   ]);
   return {
-    generatedAt: new Date().toISOString(),
+    generatedAt: new Date(referenceTime).toISOString(),
     date,
     query,
     groupId: groupId || null,
@@ -193,6 +194,8 @@ export async function buildAutoCheckinDiagnostics({ db, date, query = '', groupI
         readingStateEvents,
         readingStateAudits,
         config,
+        groupId,
+        referenceTime,
       }),
     },
   };

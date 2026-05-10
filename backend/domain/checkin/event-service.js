@@ -96,6 +96,8 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     messageId: event.messageId,
     content: event.line,
     days: event.days,
+    remainingUnreadDays: event.remainingUnreadDays ?? null,
+    semanticHints: event.semanticHints || null,
     timestamp: event.timestamp,
     autoDetected: true,
     locked: Boolean(event.needsAdminReview),

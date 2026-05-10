@@ -202,6 +202,10 @@ function formatIssueType(type = '') {
   const labels = {
     record_saved_but_user_card_not_green: '记录已入账，但用户卡片未转绿',
     record_saved_but_status_file_not_read: '记录已入账，但 reading-status 未同步',
+    record_saved_but_apply_event_missing: '记录已入账，但缺少状态应用事件',
+    reading_status_record_missing: 'reading-status 已读，但缺少对应记录',
+    apply_event_record_missing: '状态应用事件存在，但缺少对应记录',
+    user_card_state_unexplained: '用户卡片状态无法由记录/重置/后续事件解释',
     admin_final_after_record: '管理员后续裁定覆盖',
     record_saved_but_user_card_state_mismatch: '记录已入账，但用户卡片状态不匹配',
   }

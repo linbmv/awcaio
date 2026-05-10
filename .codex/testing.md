@@ -280,3 +280,12 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
   - 通过：0 errors / 37 existing warnings。
 - `npm run guard:frozen-modules`
   - 通过。
+
+## 2026-05-11 自动打卡语义解析与诊断降噪验证
+- `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand tests/backend/db/checkin-detector.test.js tests/backend/db/checkin-diagnostics-issue-service.test.js`：通过，2 个 suite / 59 个测试。
+- `npm run lint:backend`：通过，保留既有 37 个 warning，无 error。
+- `node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js --runInBand`：通过，27 个 suite / 233 个测试 / 3 个 snapshots。
+- `npm run guard:frozen-modules`：通过；首次沙箱内 git spawn EPERM，已按流程提权重跑通过。
+- `npm --prefix frontend run test -- src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`：通过，1 个测试；首次沙箱内 esbuild spawn EPERM，已按流程提权重跑通过。
+- JSON 回放：`auto-checkin-diagnostics-2026-05-10.json` 用新诊断逻辑重算 `consistencyIssues` 为 0。
+- 补充验证（新增“已读三日”覆盖后）：targeted 后端测试通过，2 个 suite / 60 个测试；全量后端测试通过，27 个 suite / 234 个测试 / 3 个 snapshots。

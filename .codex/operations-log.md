@@ -132,3 +132,15 @@
 - 修复：联系人改名同步用户名称时，也使用同一身份推断，避免自动用户没有静态 `linkedUserIds` 时漏同步。
 - 修复：`backend/checkin-detector.js` 自动创建/升级读经用户后，如果按 JID 找不到联系人，会按群成员手机号/发送者手机号回退查找联系人并补写 `linkedUserIds`。
 - 前端说明：`ContactsManagementPanel.vue` 原本根据 `contact.linkedUserIds` 启用“统计群组”；后端现在会返回推断后的 `linkedUserIds`，因此 Grace 这类自动用户刷新后下拉可编辑。
+
+## 2026-05-11 自动打卡语义解析与诊断降噪
+- 授权：用户明确要求“请直接修改”，允许代码写操作。
+- 变更范围：
+  - backend/checkin-detector.js：新增剩余未读提示解析、口语化“读了/已读/补了X日”解析、分号/逗号子句切分，并保留剩余欠读语义提示。
+  - backend/domain/checkin/event-service.js：保存自动打卡事件的 remainingUnreadDays / semanticHints 证据。
+  - backend/domain/checkin/checkin-diagnostics-issue-service.js：一致性问题改为仅输出真正异常：status 缺失、apply_record_state 缺失、status/apply 孤儿记录、状态链无法解释。
+  - backend/domain/checkin/auto-checkin-audit-log-service.js：诊断传入统一 referenceTime 与 groupId，避免历史日期与当前时间不一致。
+  - frontend/src/components/report/ReportAutoCheckinDiagnosticsPanel.vue：补充新异常类型中文标签。
+  - tests/backend/db/checkin-detector.test.js、tests/backend/db/checkin-diagnostics-issue-service.test.js：覆盖新语义解析和诊断异常分类。
+- 关键决策：跨日重置和欠读余额未清均视为“可解释状态”，不进入一致性问题日志；只有真正缺源或无法解释才输出。
+- 数据验证：用 auto-checkin-diagnostics-2026-05-10.json 回放新 buildConsistencyIssues，输出 count=0，确认原 38 条误报会被过滤。
