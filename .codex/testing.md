@@ -291,6 +291,14 @@ pm run test:ci -> PASS (guard:frozen-modules, lint with warnings only, backend 2
 - 补充验证（新增“已读三日”覆盖后）：targeted 后端测试通过，2 个 suite / 60 个测试；全量后端测试通过，27 个 suite / 234 个测试 / 3 个 snapshots。
 
 ## 2026-05-11 GitHub Actions validate 工作流验证
+
+## 2026-05-13 Auto-checkin evidence export bundle verification
+- PASS: `npm --prefix frontend run test -- src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`
+  - Result: 1 test file passed, 2 tests passed.
+  - Coverage: diagnostics panel still lazy-loads diagnostics/logs; export button now downloads a fresh evidence bundle containing diagnostics, audit logs, two-day messages, two-day checkin records, users, contacts, and auto-checkin config.
+- PASS: `git diff --check -- frontend\\src\\services\\api.js frontend\\src\\components\\report\\ReportAutoCheckinDiagnosticsPanel.vue frontend\\src\\components\\report\\ReportAutoCheckinDiagnosticsPanel.test.js`
+  - Result: no whitespace errors.
+
 - `npm run test:backend -- tests/backend/whatsapp/messaging.test.js`：通过，1 suite / 7 tests。
 - `pnpm --dir frontend run build`：通过。
 - 说明：本地首次沙箱内 Jest/Vite 因子进程 `spawn EPERM` 失败，按流程提权复跑通过；GitHub Actions Linux runner 不应受该沙箱限制。

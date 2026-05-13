@@ -6,6 +6,11 @@ const { apiServiceMock } = vi.hoisted(() => ({
   apiServiceMock: {
     exportAutoCheckinDiagnostics: vi.fn(),
     getAutoCheckinDiagnosticsLogs: vi.fn(),
+    getAutoCheckinMessages: vi.fn(),
+    getAutoCheckinRecords: vi.fn(),
+    getUsers: vi.fn(),
+    getContacts: vi.fn(),
+    getAutoCheckinConfig: vi.fn(),
   }
 }))
 
@@ -15,6 +20,21 @@ vi.mock('../../services/api', () => ({
 
 function flushPromises() {
   return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+function stubDownloadRuntime() {
+  const click = vi.fn()
+  const anchor = { click, href: '', download: '' }
+  const originalCreateElement = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation(tag => {
+    return tag === 'a' ? anchor : originalCreateElement(tag)
+  })
+  vi.stubGlobal('Blob', vi.fn(parts => ({ parts })))
+  vi.stubGlobal('URL', {
+    createObjectURL: vi.fn(() => 'blob:diagnostics'),
+    revokeObjectURL: vi.fn(),
+  })
+  return { anchor, click }
 }
 
 describe('ReportAutoCheckinDiagnosticsPanel', () => {
@@ -64,6 +84,22 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
         ]
       }
     })
+
+    apiServiceMock.getAutoCheckinMessages.mockReset().mockResolvedValue({
+      data: { messages: [{ id: 'm-1', message: '读经完成', chatId: 'group-1@g.us' }] }
+    })
+    apiServiceMock.getAutoCheckinRecords.mockReset().mockResolvedValue({
+      data: { records: [{ id: 'r-1', messageId: 'm-1', userId: 'u-1' }] }
+    })
+    apiServiceMock.getUsers.mockReset().mockResolvedValue({
+      data: [{ id: 'u-1', name: '杨起圣', isRead: true, unreadDays: 0, frozen: false }]
+    })
+    apiServiceMock.getContacts.mockReset().mockResolvedValue({
+      data: { contacts: [{ id: 'c-1', linkedUserIds: ['u-1'] }] }
+    })
+    apiServiceMock.getAutoCheckinConfig.mockReset().mockResolvedValue({
+      data: { config: { monitoredGroups: ['group-1@g.us'], keywords: ['读经完成'] } }
+    })
   })
 
   afterEach(() => {
@@ -103,5 +139,42 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
     expect(wrapper.text()).toContain('杨起圣')
     expect(wrapper.text()).toContain('statistics_reconciled')
     expect(wrapper.text()).toContain('发现状态不一致')
+  })
+  test('导出诊断 JSON 会下载完整排障证据包', async () => {
+    const { anchor, click } = stubDownloadRuntime()
+    const wrapper = mount(ReportAutoCheckinDiagnosticsPanel, {
+      props: { groups: [{ id: 'group-1@g.us', name: '测试群' }] }
+    })
+
+    await wrapper.find('.diagnostics-toggle').trigger('click')
+    await wrapper.find('.download-json').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    expect(apiServiceMock.getAutoCheckinMessages).toHaveBeenCalledWith({
+      fromDate: expect.stringMatching(/T00:00:00\.000Z$/),
+      toDate: expect.stringMatching(/T23:59:59\.999Z$/),
+      limit: 2000,
+    })
+    expect(apiServiceMock.getAutoCheckinRecords).toHaveBeenCalledWith({
+      fromDate: expect.any(String),
+      toDate: expect.any(String),
+    })
+    expect(apiServiceMock.getUsers).toHaveBeenCalled()
+    expect(apiServiceMock.getContacts).toHaveBeenCalledWith({ page: 1, pageSize: 500 })
+    expect(apiServiceMock.getAutoCheckinConfig).toHaveBeenCalled()
+    expect(anchor.download).toMatch(/^auto-checkin-evidence-/)
+    expect(click).toHaveBeenCalledTimes(1)
+
+    const blobPayload = Blob.mock.calls[0][0][0]
+    const bundle = JSON.parse(blobPayload)
+    expect(bundle.schema).toBe('auto-checkin-evidence-bundle/v1')
+    expect(bundle.files.whatsappMessages.items).toHaveLength(1)
+    expect(bundle.files.checkinRecords.items).toHaveLength(1)
+    expect(bundle.files.localUsers.items).toHaveLength(1)
+    expect(bundle.files.contacts.items).toHaveLength(1)
+    expect(bundle.files.autoCheckinConfig.config.keywords).toContain('读经完成')
+    expect(bundle.files.autoCheckinDiagnostics.diagnostics.date).toBe('2026-04-25')
+    expect(bundle.files.autoCheckinAuditLogs.items[0].id).toBe('log-1')
   })
 })

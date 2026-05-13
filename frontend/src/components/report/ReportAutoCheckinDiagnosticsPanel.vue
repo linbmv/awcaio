@@ -24,8 +24,8 @@
         <button class="btn-secondary load-logs" type="button" :disabled="logsLoading" @click="loadLogs">
           {{ logsLoading ? '加载中...' : '最近日志' }}
         </button>
-        <button class="btn-primary download-json" type="button" :disabled="!diagnostics" @click="downloadBundle">
-          导出诊断 JSON
+        <button class="btn-primary download-json" type="button" :disabled="downloadLoading" @click="downloadBundle">
+          {{ downloadLoading ? '导出中...' : '导出诊断 JSON' }}
         </button>
       </div>
 
@@ -154,6 +154,7 @@ const logs = ref([])
 const isOpen = ref(false)
 const loading = ref(false)
 const logsLoading = ref(false)
+const downloadLoading = ref(false)
 const error = ref('')
 
 const normalizedGroups = computed(() => (Array.isArray(props.groups) ? props.groups : [])
@@ -247,6 +248,32 @@ function buildParams() {
   }
 }
 
+function toUtcDayStart(day) {
+  return `${day}T00:00:00.000Z`
+}
+
+function toUtcDayEnd(day) {
+  return `${day}T23:59:59.999Z`
+}
+
+function shiftDate(day, offset) {
+  const parsed = new Date(`${day}T00:00:00.000Z`)
+  parsed.setUTCDate(parsed.getUTCDate() + offset)
+  return parsed.toISOString().slice(0, 10)
+}
+
+function buildEvidenceWindow() {
+  const selectedDate = date.value || new Date().toISOString().slice(0, 10)
+  const fromDate = shiftDate(selectedDate, -1)
+  return {
+    selectedDate,
+    fromDate,
+    toDate: selectedDate,
+    fromTimestamp: toUtcDayStart(fromDate),
+    toTimestamp: toUtcDayEnd(selectedDate)
+  }
+}
+
 function toggleOpen() {
   isOpen.value = !isOpen.value
 }
@@ -282,19 +309,87 @@ async function loadLogs() {
   }
 }
 
-function downloadBundle() {
-  if (!diagnostics.value) return
-  const text = JSON.stringify({
-    diagnostics: diagnostics.value,
-    logs: logs.value,
-  }, null, 2)
+function readResponseArray(response, key) {
+  const value = response?.data?.[key]
+  return Array.isArray(value) ? value : []
+}
+
+function buildQueryContext(evidenceWindow) {
+  return {
+    filters: buildParams(),
+    evidenceWindow,
+    selectedGroupId: groupId.value || null,
+    selectedUserQuery: query.value || null,
+  }
+}
+
+function triggerJsonDownload(bundle) {
+  const text = JSON.stringify(bundle, null, 2)
   const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `auto-checkin-diagnostics-${date.value || 'unknown'}.json`
+  anchor.download = `auto-checkin-evidence-${date.value || 'unknown'}.json`
   anchor.click()
   URL.revokeObjectURL(url)
+}
+
+function buildEvidenceBundlePayload({ responses, evidenceWindow }) {
+  const [diagnosticsRes, logsRes, messagesRes, recordsRes, usersRes, contactsRes, configRes] = responses
+  return {
+    generatedAt: new Date().toISOString(),
+    schema: 'auto-checkin-evidence-bundle/v1',
+    context: buildQueryContext(evidenceWindow),
+    files: {
+      autoCheckinDiagnostics: diagnosticsRes?.data || {},
+      autoCheckinAuditLogs: logsRes?.data || {},
+      whatsappMessages: { items: readResponseArray(messagesRes, 'messages') },
+      checkinRecords: { items: readResponseArray(recordsRes, 'records') },
+      localUsers: { items: Array.isArray(usersRes?.data) ? usersRes.data : [] },
+      contacts: { items: readResponseArray(contactsRes, 'contacts') },
+      autoCheckinConfig: configRes?.data || {},
+    },
+  }
+}
+
+async function fetchEvidenceBundle() {
+  const evidenceWindow = buildEvidenceWindow()
+  const params = buildParams()
+  const scoped = groupId.value ? { chatId: groupId.value } : {}
+  const responses = await Promise.all([
+    apiService.exportAutoCheckinDiagnostics(params),
+    apiService.getAutoCheckinDiagnosticsLogs({ ...params, limit: 1000 }),
+    apiService.getAutoCheckinMessages({
+      ...scoped,
+      fromDate: evidenceWindow.fromTimestamp,
+      toDate: evidenceWindow.toTimestamp,
+      limit: 2000,
+    }),
+    apiService.getAutoCheckinRecords({
+      ...scoped,
+      fromDate: evidenceWindow.fromDate,
+      toDate: evidenceWindow.toDate,
+    }),
+    apiService.getUsers(),
+    apiService.getContacts({ page: 1, pageSize: 500 }),
+    apiService.getAutoCheckinConfig(),
+  ])
+  return buildEvidenceBundlePayload({ responses, evidenceWindow })
+}
+
+async function downloadBundle() {
+  downloadLoading.value = true
+  error.value = ''
+  try {
+    const bundle = await fetchEvidenceBundle()
+    diagnostics.value = bundle.files.autoCheckinDiagnostics.diagnostics
+    logs.value = bundle.files.autoCheckinAuditLogs.items
+    triggerJsonDownload(bundle)
+  } catch (err) {
+    error.value = err?.response?.data?.error || err?.message || '导出诊断 JSON 失败'
+  } finally {
+    downloadLoading.value = false
+  }
 }
 </script>
 
