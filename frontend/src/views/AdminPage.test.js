@@ -6,6 +6,7 @@ import AdminPage from './AdminPage.vue'
 const { authStoreMock } = vi.hoisted(() => ({
   authStoreMock: {
     isAuthenticated: true,
+    role: 'admin',
     restoreSession: vi.fn(async () => true),
     login: vi.fn(async () => ({ role: 'admin' })),
   }
@@ -80,6 +81,7 @@ describe('AdminPage 壳层导航与深链', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     authStoreMock.isAuthenticated = true
+    authStoreMock.role = 'admin'
     authStoreMock.restoreSession.mockReset().mockResolvedValue(true)
 
     localStorage.clear()

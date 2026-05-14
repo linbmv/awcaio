@@ -1,11 +1,13 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { afterEach, describe, expect, test } from '@jest/globals'
 
 const {
   findBlockedPathMatch,
   findPollutionMatches,
+  resolveScanTargets,
   shouldScanFile,
   scanFiles,
 } = await import('../../../scripts/precommit-pollution-scan.js')
@@ -15,6 +17,10 @@ const tempDirs = []
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })))
 })
+
+function git(cwd, args) {
+  execFileSync('git', args, { cwd, stdio: 'ignore' })
+}
 
 describe('precommit-pollution-scan', () => {
   const invalidMaybe = ['invalid ', 'maybe?'].join('')
@@ -85,6 +91,36 @@ describe('precommit-pollution-scan', () => {
     expect(results[0]).toEqual(expect.objectContaining({
       filePath,
       matches: [expect.objectContaining({ pattern: doesntParse, line: 1 })],
+    }))
+  })
+
+  test('scanFiles changedRefs 只扫描 git 变更文件并阻断敏感路径', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pollution-scan-git-'))
+    tempDirs.push(dir)
+    git(dir, ['init'])
+    git(dir, ['config', 'user.email', 'test@example.com'])
+    git(dir, ['config', 'user.name', 'Test User'])
+
+    await fs.writeFile(path.join(dir, 'clean.js'), 'export const value = 1\n', 'utf8')
+    git(dir, ['add', 'clean.js'])
+    git(dir, ['commit', '-m', 'initial'])
+    const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: dir, encoding: 'utf8' }).trim()
+
+    await fs.mkdir(path.join(dir, 'data'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'data', 'contacts.json'), '{}\n', 'utf8')
+    git(dir, ['add', 'data/contacts.json'])
+    git(dir, ['commit', '-m', 'add sensitive runtime data'])
+
+    const targets = await resolveScanTargets({ cwd: dir, changedRefs: [base, 'HEAD'] })
+    expect(targets.map(item => path.relative(dir, item).replace(/\\/g, '/'))).toEqual([
+      'data/contacts.json',
+    ])
+
+    const results = await scanFiles({ cwd: dir, changedRefs: [base, 'HEAD'] })
+    expect(results).toHaveLength(1)
+    expect(results[0].matches[0]).toEqual(expect.objectContaining({
+      pattern: 'data/contacts.json',
+      type: 'blocked_path',
     }))
   })
 })

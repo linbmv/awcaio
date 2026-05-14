@@ -61,6 +61,14 @@ export function findBlockedPathMatch(filePath = '', cwd = process.cwd()) {
   return BLOCKED_PATH_RULES.find(rule => rule.test(normalized)) || null
 }
 
+function splitGitNameOutput(output = '', cwd = process.cwd()) {
+  return String(output || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(file => path.resolve(cwd, file))
+}
+
 export function findPollutionMatches(content = '') {
   const lines = String(content || '').split(/\r?\n/)
   const matches = []
@@ -126,7 +134,12 @@ async function walk(dirPath, acc = []) {
   return acc
 }
 
-export async function resolveScanTargets({ cwd = process.cwd(), staged = false, files = [] } = {}) {
+export async function resolveScanTargets({
+  cwd = process.cwd(),
+  staged = false,
+  changedRefs = [],
+  files = [],
+} = {}) {
   if (Array.isArray(files) && files.length > 0) {
     return files.map(file => path.resolve(cwd, file))
   }
@@ -136,8 +149,21 @@ export async function resolveScanTargets({ cwd = process.cwd(), staged = false, 
       cwd,
       encoding: 'utf8',
     }).trim()
-    if (!output) return []
-    return output.split(/\r?\n/).filter(Boolean).map(file => path.resolve(cwd, file))
+    return splitGitNameOutput(output, cwd)
+  }
+
+  if (Array.isArray(changedRefs) && changedRefs.length > 0) {
+    const output = execFileSync('git', [
+      'diff',
+      '--name-only',
+      '--diff-filter=ACMR',
+      ...changedRefs,
+      '--',
+    ], {
+      cwd,
+      encoding: 'utf8',
+    }).trim()
+    return splitGitNameOutput(output, cwd)
   }
 
   return walk(cwd)
@@ -172,8 +198,14 @@ function printResults(results = [], cwd = process.cwd()) {
 async function main() {
   const args = process.argv.slice(2)
   const staged = args.includes('--staged')
-  const files = args.filter(arg => arg !== '--staged')
-  const results = await scanFiles({ staged, files, cwd: process.cwd() })
+  const changedIndex = args.indexOf('--changed')
+  const changedRefs = changedIndex === -1 ? [] : args.slice(changedIndex + 1, changedIndex + 3)
+  const controlArgs = new Set(['--staged', '--changed', ...changedRefs])
+  const files = args.filter(arg => !controlArgs.has(arg))
+  if (changedIndex !== -1 && changedRefs.length === 0) {
+    throw new Error('--changed requires at least one git ref or range')
+  }
+  const results = await scanFiles({ staged, files, changedRefs, cwd: process.cwd() })
   printResults(results, process.cwd())
   process.exit(results.length > 0 ? 1 : 0)
 }

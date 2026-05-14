@@ -13,6 +13,8 @@
     "install-frontend": "cd frontend && npm install",
     "postinstall": "node scripts/patch-baileys.js",
     "scan:pollution": "node scripts/precommit-pollution-scan.js",
+    "scan:pollution:staged": "node scripts/precommit-pollution-scan.js --staged",
+    "scan:pollution:changed": "node scripts/precommit-pollution-scan.js --changed",
     "guard:frozen-modules": "node scripts/guard-frozen-modules.mjs",
     "lint": "npm run lint:backend && npm run lint:frontend",
     "lint:backend": "node scripts/run-eslint.cjs \"server.js\" \"api/**/*.js\" \"backend/**/*.js\" \"scripts/**/*.js\" \"tests/backend/**/*.js\"",
@@ -20,11 +22,12 @@
     "test": "npm run test:backend && npm run test:frontend",
     "test:backend": "cross-env NODE_ENV=test node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js",
     "test:frontend": "npm --prefix frontend run test",
+    "test:permissions": "npm run test:backend -- tests/backend/api/r1-sensitive-routes-auth.int.test.js tests/backend/api/auth-login.test.js tests/backend/api/contacts.int.test.js",
     "test:watch": "npm run test:backend -- --watch & cd frontend && npm run test -- --watch",
     "test:e2e": "npm run test:e2e:backend && npm run test:e2e:frontend",
     "test:e2e:backend": "cross-env NODE_ENV=test node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js tests/backend/api/reading-state-routes.int.test.js tests/backend/api/checkin-routes.int.test.js",
     "test:e2e:frontend": "npm --prefix frontend run test -- src/e2e",
-    "test:ci": "npm run guard:frozen-modules && npm run lint && npm run test && npm run build",
+    "test:ci": "npm run guard:frozen-modules && npm run scan:pollution:staged && npm run lint && npm run test:permissions && npm run test && npm run build",
     "review:codex": "node scripts/codex-audit-template.mjs",
     "review:codex:new": "node scripts/codex-audit-template.mjs --new-session",
     "review:codex:raw": "node scripts/codex-audit-template.mjs --return-all-messages"
@@ -46,6 +49,7 @@
   "devDependencies": {
     "@types/node": "^24.10.1",
     "cross-env": "^10.1.0",
+    "eslint": "^9.39.4",
     "jest": "^29.7.0",
     "nodemon": "^3.0.1",
     "supertest": "^7.1.4"

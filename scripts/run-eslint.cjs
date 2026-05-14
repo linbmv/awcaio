@@ -3,9 +3,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 function findEslintBin() {
+  const npmBin = path.join(process.cwd(), 'node_modules', 'eslint', 'bin', 'eslint.js');
+  if (fs.existsSync(npmBin)) {
+    return npmBin;
+  }
+
   const pnpmDir = path.join(process.cwd(), 'node_modules', '.pnpm');
   if (!fs.existsSync(pnpmDir)) {
-    throw new Error('node_modules/.pnpm not found');
+    throw new Error('eslint package not found in node_modules');
   }
 
   const match = fs.readdirSync(pnpmDir)
