@@ -14,6 +14,25 @@ export const BLOCKED_PATTERNS = [
   phrase('proper? ', "let's ", 'see'),
 ]
 
+const BLOCKED_PATH_RULES = [
+  { pattern: 'data/contacts.json', test: p => p === 'data/contacts.json' },
+  { pattern: 'data/runtime.db*', test: p => /^data\/runtime\.db(?:[-.].*)?$/u.test(p) },
+  { pattern: 'data/*.db*', test: p => /^data\/[^/]+\.db(?:[-.].*)?$/u.test(p) },
+  { pattern: 'data/backups/**', test: p => p.startsWith('data/backups/') },
+  { pattern: 'data/contact-photos/**', test: p => p.startsWith('data/contact-photos/') },
+  { pattern: 'data/contact-profiles.json', test: p => p === 'data/contact-profiles.json' },
+  { pattern: 'data/group-memberships.json', test: p => p === 'data/group-memberships.json' },
+  { pattern: 'data/devices.json', test: p => p === 'data/devices.json' },
+  { pattern: 'data/pushname-cache.json', test: p => p === 'data/pushname-cache.json' },
+  { pattern: 'data/reading-state-events.json', test: p => p === 'data/reading-state-events.json' },
+  { pattern: 'data/auto-checkin-audit-*.json', test: p => /^data\/auto-checkin-audit-.+\.json$/u.test(p) },
+  { pattern: 'backup/whatsapp_backups/**', test: p => p.startsWith('backup/whatsapp_backups/') },
+  { pattern: 'logs/**', test: p => p.startsWith('logs/') },
+  { pattern: 'tests/data-local-db/**', test: p => p.startsWith('tests/data-local-db/') },
+  { pattern: '*.xlsx', test: p => p.toLowerCase().endsWith('.xlsx') },
+  { pattern: 'auto-checkin-diagnostics-*.json', test: p => /^auto-checkin-diagnostics-.+\.json$/u.test(p) },
+]
+
 const ALLOWED_EXTENSIONS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue',
   '.json', '.md', '.sh', '.yml', '.yaml', '.py',
@@ -29,6 +48,17 @@ export function shouldScanFile(filePath = '') {
   const segments = normalized.split('/')
   if (segments.some(segment => IGNORED_SEGMENTS.has(segment))) return false
   return ALLOWED_EXTENSIONS.has(path.extname(normalized).toLowerCase())
+}
+
+function normalizeScanPath(filePath = '', cwd = process.cwd()) {
+  const rawPath = String(filePath || '')
+  const relativePath = path.isAbsolute(rawPath) ? path.relative(cwd, rawPath) : rawPath
+  return relativePath.replace(/\\/g, '/').replace(/^\.\//u, '')
+}
+
+export function findBlockedPathMatch(filePath = '', cwd = process.cwd()) {
+  const normalized = normalizeScanPath(filePath, cwd)
+  return BLOCKED_PATH_RULES.find(rule => rule.test(normalized)) || null
 }
 
 export function findPollutionMatches(content = '') {
@@ -59,7 +89,20 @@ async function isLikelyBinary(filePath) {
   }
 }
 
-async function scanOneFile(filePath) {
+async function scanOneFile(filePath, cwd) {
+  const blockedPath = findBlockedPathMatch(filePath, cwd)
+  if (blockedPath) {
+    return {
+      filePath,
+      matches: [{
+        line: 0,
+        pattern: blockedPath.pattern,
+        text: 'runtime or sensitive data file must not be committed',
+        type: 'blocked_path',
+      }],
+    }
+  }
+
   if (!shouldScanFile(filePath)) return null
   if (await isLikelyBinary(filePath)) return null
 
@@ -101,10 +144,11 @@ export async function resolveScanTargets({ cwd = process.cwd(), staged = false, 
 }
 
 export async function scanFiles(options = {}) {
+  const cwd = options.cwd || process.cwd()
   const targets = await resolveScanTargets(options)
   const results = []
   for (const filePath of targets) {
-    const result = await scanOneFile(filePath)
+    const result = await scanOneFile(filePath, cwd)
     if (result) results.push(result)
   }
   return results

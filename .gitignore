@@ -25,16 +25,33 @@ data/checkin-records.json
 data/local-data.json
 data/whatsapp-contacts.json
 data/whatsapp-messages.json
+data/contacts.json
+data/contact-profiles.json
+data/contact-photos/
+data/devices.json
+data/group-memberships.json
+data/pushname-cache.json
+data/reading-state-events.json
+data/runtime.db*
+data/*.db*
+data/backups/
+data/auto-checkin-audit-*.json
+tests/data/
+tests/data-local-db/
 data/reading-status_*.json
 .ace-tool/
 
 # 临时文件
 .tmp-*
 *.tgz
+*.xlsx
+auto-checkin-diagnostics-*.json
 .claude/
 
 # 日志审计文件（运行时生成）
 logs/*-audit.json
+logs/
+backup/whatsapp_backups/
 
 # 临时文件夹
 temp/

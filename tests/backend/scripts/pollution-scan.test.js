@@ -3,7 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, test } from '@jest/globals'
 
-const { findPollutionMatches, shouldScanFile, scanFiles } = await import('../../../scripts/precommit-pollution-scan.js')
+const {
+  findBlockedPathMatch,
+  findPollutionMatches,
+  shouldScanFile,
+  scanFiles,
+} = await import('../../../scripts/precommit-pollution-scan.js')
 
 const tempDirs = []
 
@@ -32,6 +37,14 @@ describe('precommit-pollution-scan', () => {
     ])
   })
 
+  test('findBlockedPathMatch 能识别敏感运行时路径', () => {
+    expect(findBlockedPathMatch('data/contacts.json')?.pattern).toBe('data/contacts.json')
+    expect(findBlockedPathMatch('data/runtime.db-wal')?.pattern).toBe('data/runtime.db*')
+    expect(findBlockedPathMatch('data/backups/runtime.zip')?.pattern).toBe('data/backups/**')
+    expect(findBlockedPathMatch('Asiawide Contact List - 2025.xlsx')?.pattern).toBe('*.xlsx')
+    expect(findBlockedPathMatch('static-data/devotional-books.json')).toBeNull()
+  })
+
   test('scanFiles 在无污染时返回空数组', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pollution-scan-clean-'))
     tempDirs.push(dir)
@@ -40,6 +53,25 @@ describe('precommit-pollution-scan', () => {
 
     const results = await scanFiles({ files: [filePath], cwd: dir })
     expect(results).toEqual([])
+  })
+
+  test('scanFiles 阻止运行时数据文件进入提交', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pollution-scan-runtime-'))
+    tempDirs.push(dir)
+    const dataDir = path.join(dir, 'data')
+    await fs.mkdir(dataDir, { recursive: true })
+    const filePath = path.join(dataDir, 'contacts.json')
+    await fs.writeFile(filePath, '{}\n', 'utf8')
+
+    const results = await scanFiles({ files: ['data/contacts.json'], cwd: dir })
+    expect(results).toHaveLength(1)
+    expect(results[0]).toEqual(expect.objectContaining({
+      filePath,
+      matches: [expect.objectContaining({
+        pattern: 'data/contacts.json',
+        type: 'blocked_path',
+      })],
+    }))
   })
 
   test('scanFiles 在有污染时返回文件与命中详情', async () => {
