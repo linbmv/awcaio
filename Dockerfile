@@ -1,5 +1,5 @@
 # 阶段1: 构建前端
-FROM node:20-alpine AS frontend-builder
+FROM node:24-alpine AS frontend-builder
 RUN npm install -g pnpm
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
@@ -12,7 +12,7 @@ ENV VITE_API_BASE=${VITE_API_BASE}
 RUN rm -rf dist && pnpm run build && rm -rf node_modules
 
 # 阶段2: 运行时镜像（精简版，无 Puppeteer/Chromium）
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 
@@ -28,10 +28,11 @@ RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
 # 复制 package 文件及 postinstall 脚本，然后安装生产依赖
 COPY package.json package-lock.json* ./
-COPY scripts/patch-baileys.js ./scripts/
+COPY scripts/patch-baileys.js scripts/check-runtime-sqlite.mjs ./scripts/
 # --ignore-scripts 跳过 sharp 等原生模块的 install 脚本，避免 QEMU ARM64 模拟 SIGILL
 # 随后手动执行 postinstall 补丁，并移除未使用的 sharp（baileys 未标记其为 optional peer）
 RUN npm ci --omit=dev --no-audit --no-fund --ignore-scripts && \
+    node scripts/check-runtime-sqlite.mjs && \
     node scripts/patch-baileys.js && \
     rm -rf node_modules/sharp node_modules/@img && \
     npm cache clean --force

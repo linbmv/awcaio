@@ -1,17 +1,16 @@
 // SQLite 运行时数据库（热数据）
-// 使用 Node 20+ 内置 node:sqlite，优先承载消息热路径
+// Startup must verify node:sqlite explicitly; runtime DB must not silently fall back.
 
 import path from 'node:path'
 import configDefault from '../config/default.js'
 
 let db = null
-let runtimeDbUnavailableReason = null
-let runtimeDbWarned = false
 
-function warnRuntimeDbUnavailable(reason) {
-  if (runtimeDbWarned) return
-  runtimeDbWarned = true
-  console.warn(`runtimeDb 不可用，已回退到 JSON 热数据路径: ${reason}`)
+function runtimeDbError(message, cause) {
+  const error = new Error(`${message}; run check:runtime-sqlite and use the Node 24 runtime baseline`)
+  error.code = 'RUNTIME_DB_UNAVAILABLE'
+  error.cause = cause
+  return error
 }
 
 function resolveDbPath() {
@@ -22,24 +21,23 @@ function resolveDbPath() {
 
 export async function getRuntimeDb() {
   if (db) return db
-  if (runtimeDbUnavailableReason) return null
 
   let DatabaseSync
   try {
     ({ DatabaseSync } = await import('node:sqlite'))
   } catch (error) {
-    runtimeDbUnavailableReason = error?.code || error?.message || 'node:sqlite unavailable'
-    warnRuntimeDbUnavailable(runtimeDbUnavailableReason)
-    return null
+    throw runtimeDbError('runtimeDb initialization failed: node:sqlite cannot be imported', error)
+  }
+
+  if (typeof DatabaseSync !== 'function') {
+    throw runtimeDbError('runtimeDb initialization failed: node:sqlite does not expose DatabaseSync')
   }
 
   try {
     const dbPath = resolveDbPath()
     db = new DatabaseSync(dbPath)
   } catch (error) {
-    runtimeDbUnavailableReason = error?.message || 'open_failed'
-    warnRuntimeDbUnavailable(runtimeDbUnavailableReason)
-    return null
+    throw runtimeDbError(`runtimeDb initialization failed: cannot open ${resolveDbPath()}`, error)
   }
 
   db.exec('PRAGMA journal_mode = WAL;')

@@ -33,6 +33,9 @@ jobs:
       - name: Run frozen module guard
         run: npm run guard:frozen-modules
 
+      - name: Check runtime SQLite support
+        run: npm run check:runtime-sqlite
+
       - name: Run sensitive file scan
         shell: bash
         run: |

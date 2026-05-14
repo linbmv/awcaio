@@ -12,6 +12,7 @@
     "build-frontend": "cd frontend && npm run build",
     "install-frontend": "cd frontend && npm install",
     "postinstall": "node scripts/patch-baileys.js",
+    "check:runtime-sqlite": "node scripts/check-runtime-sqlite.mjs",
     "scan:pollution": "node scripts/precommit-pollution-scan.js",
     "scan:pollution:staged": "node scripts/precommit-pollution-scan.js --staged",
     "scan:pollution:changed": "node scripts/precommit-pollution-scan.js --changed",
@@ -27,7 +28,7 @@
     "test:e2e": "npm run test:e2e:backend && npm run test:e2e:frontend",
     "test:e2e:backend": "cross-env NODE_ENV=test node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.js tests/backend/api/reading-state-routes.int.test.js tests/backend/api/checkin-routes.int.test.js",
     "test:e2e:frontend": "npm --prefix frontend run test -- src/e2e",
-    "test:ci": "npm run guard:frozen-modules && npm run scan:pollution:staged && npm run lint && npm run test:permissions && npm run test && npm run build",
+    "test:ci": "npm run guard:frozen-modules && npm run check:runtime-sqlite && npm run scan:pollution:staged && npm run lint && npm run test:permissions && npm run test && npm run build",
     "review:codex": "node scripts/codex-audit-template.mjs",
     "review:codex:new": "node scripts/codex-audit-template.mjs --new-session",
     "review:codex:raw": "node scripts/codex-audit-template.mjs --return-all-messages"
