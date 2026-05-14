@@ -819,7 +819,8 @@ describe('checkin routes integrations', () => {
     mockEnhancedGetQRCode.mockReturnValue('qr-payload');
 
     const res = await request(app)
-      .get('/api/whatsapp/qr');
+      .get('/api/whatsapp/qr')
+      .set(createAdminAuthHeaders());
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual({

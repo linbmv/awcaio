@@ -202,7 +202,7 @@ router.get('/status', async (req, res) => {
 });
 
 // 获取二维码（只读，不再隐式触发连接）
-router.get('/qr', async (req, res) => {
+router.get('/qr', requireAdminAuth, async (req, res) => {
   try {
     const currentState = getConnectionStatus();
     const qrData = enhancedWhatsAppService.getQRCode();
@@ -240,7 +240,7 @@ router.get('/qr', async (req, res) => {
 });
 
 // 调试端点：直接查看 QR 码原始数据
-router.get('/qr/debug', async (req, res) => {
+router.get('/qr/debug', requireAdminAuth, async (req, res) => {
   try {
     const qrData = enhancedWhatsAppService.getQRCode();
     const state = getConnectionStatus();
@@ -595,7 +595,7 @@ router.get('/contacts', requireAdminAuth, async (req, res) => {
 });
 
 // 配置统计报告发送（使用短连接服务）
-router.post('/stats-report', async (req, res) => {
+router.post('/stats-report', requireAdminAuth, async (req, res) => {
   try {
     const { enabled, groupId } = req.body;
 
@@ -649,7 +649,7 @@ router.post('/stats-report', async (req, res) => {
 });
 
 // 获取聊天记录
-router.get('/messages/:jid', async (req, res) => {
+router.get('/messages/:jid', requireAssistantAuth, async (req, res) => {
   try {
     const { jid } = req.params;
     const { limit = 50, since } = req.query;
@@ -678,7 +678,7 @@ router.get('/messages/:jid', async (req, res) => {
 });
 
 // 增量获取新消息
-router.get('/messages/new/:jid', async (req, res) => {
+router.get('/messages/new/:jid', requireAssistantAuth, async (req, res) => {
   try {
     const { jid } = req.params;
     const { limit = 50 } = req.query;
@@ -708,7 +708,7 @@ router.get('/messages/new/:jid', async (req, res) => {
 });
 
 // 获取所有群组的新消息
-router.get('/groups/messages/new', async (req, res) => {
+router.get('/groups/messages/new', requireAssistantAuth, async (req, res) => {
   try {
     const { limit = 50 } = req.query;
 
@@ -739,7 +739,7 @@ router.get('/groups/messages/new', async (req, res) => {
 });
 
 // 获取最后已读消息ID
-router.get('/messages/last-read/:jid', async (req, res) => {
+router.get('/messages/last-read/:jid', requireAssistantAuth, async (req, res) => {
   try {
     const { jid } = req.params;
 
@@ -760,7 +760,7 @@ router.get('/messages/last-read/:jid', async (req, res) => {
 });
 
 // 获取消息历史记录
-router.get('/message-history', async (req, res) => {
+router.get('/message-history', requireAssistantAuth, async (req, res) => {
   try {
     const { limit = 100, groupId } = req.query;
 

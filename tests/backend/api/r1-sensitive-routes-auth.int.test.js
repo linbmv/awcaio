@@ -1,0 +1,151 @@
+import express from 'express';
+import request from 'supertest';
+import { jest } from '@jest/globals';
+import { signTokens } from '../../../backend/auth/jwt.js';
+import { requireAdminAuth } from '../../../backend/middleware/auth.js';
+
+const mockSendText = jest.fn();
+const mockEnhancedWhatsAppService = {
+  isConnected: () => false,
+  getQRCode: () => 'mock-qr',
+  getConnectionStatus: () => ({
+    connected: false,
+    phase: 'qr_ready',
+    hasQR: true,
+    isConnecting: false,
+  }),
+  messageHistory: [
+    {
+      id: 'msg-1',
+      chatId: 'group@g.us',
+      message: 'hello',
+      timestamp: Date.now(),
+    },
+  ],
+};
+
+jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
+  sendText: mockSendText,
+}));
+
+jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
+  default: mockEnhancedWhatsAppService,
+}));
+
+jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
+  getConnectionStatus: () => ({
+    connected: false,
+    phase: 'qr_ready',
+    qrReady: true,
+    isConnecting: false,
+  }),
+  ensureConnected: jest.fn(),
+  releaseConnection: jest.fn(),
+  refreshConnectionActivity: jest.fn(),
+}));
+
+jest.unstable_mockModule('../../../backend/local-db.js', () => ({
+  db: {
+    getUsers: async () => [],
+    getAutoCheckinConfig: async () => ({ monitoredGroups: [] }),
+  },
+  default: {
+    db: {
+      getUsers: async () => [],
+      getAutoCheckinConfig: async () => ({ monitoredGroups: [] }),
+    },
+  },
+}));
+
+const { default: instantMessageRouter } = await import('../../../api/instant-message.js');
+const { default: notificationHandler } = await import('../../../api/notification.js');
+const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');
+
+function createToken(role = 'admin') {
+  return signTokens({ role, method: 'test', issuedAt: Date.now() }).accessToken;
+}
+
+function createApp() {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/instant-message', requireAdminAuth, instantMessageRouter);
+  app.use('/api/notification', notificationHandler);
+  app.use('/api/whatsapp', whatsappRouter);
+  app.use((error, _req, res, _next) => {
+    res.status(error.statusCode || 500).json({
+      error: error.message,
+      code: error.code,
+    });
+  });
+  return app;
+}
+
+describe('R1 sensitive route authentication', () => {
+  let app;
+
+  beforeEach(() => {
+    app = createApp();
+    mockSendText.mockReset();
+  });
+
+  it('requires admin auth before sending instant messages', async () => {
+    const unauthenticated = await request(app)
+      .post('/api/instant-message/send-instant-message')
+      .send({ content: 'hello', recipients: ['group@g.us'] });
+
+    expect(unauthenticated.status).toBe(401);
+    expect(mockSendText).not.toHaveBeenCalled();
+
+    const assistant = await request(app)
+      .post('/api/instant-message/send-instant-message')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ content: 'hello', recipients: ['group@g.us'] });
+
+    expect(assistant.status).toBe(403);
+    expect(mockSendText).not.toHaveBeenCalled();
+  });
+
+  it('requires admin auth before accepting notification pushes', async () => {
+    const unauthenticated = await request(app)
+      .post('/api/notification')
+      .send({ channel: 'notification', message: 'hello' });
+
+    expect(unauthenticated.status).toBe(401);
+
+    const authenticated = await request(app)
+      .post('/api/notification')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({});
+
+    expect(authenticated.status).toBe(400);
+    expect(authenticated.body.error).toBe('缺少message参数');
+  });
+
+  it('keeps WhatsApp status public but protects QR and stats test send', async () => {
+    const status = await request(app).get('/api/whatsapp/status');
+    expect(status.status).toBe(200);
+
+    const qr = await request(app).get('/api/whatsapp/qr');
+    expect(qr.status).toBe(401);
+
+    const debugQr = await request(app).get('/api/whatsapp/qr/debug');
+    expect(debugQr.status).toBe(401);
+
+    const statsReport = await request(app)
+      .post('/api/whatsapp/stats-report')
+      .send({ enabled: true, groupId: 'group@g.us' });
+    expect(statsReport.status).toBe(401);
+  });
+
+  it('allows assistants to read message history while rejecting anonymous access', async () => {
+    const unauthenticated = await request(app).get('/api/whatsapp/message-history');
+    expect(unauthenticated.status).toBe(401);
+
+    const assistant = await request(app)
+      .get('/api/whatsapp/message-history')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(assistant.status).toBe(200);
+    expect(assistant.body.success).toBe(true);
+  });
+});

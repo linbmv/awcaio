@@ -158,7 +158,7 @@ app.put('/api/auth/devices/:id/name', requireAdminAuth, renameDevice);
 const scheduledMessagesRoutes = await import('./api/scheduled-messages-routes.js');
 app.use('/api/scheduled-messages', scheduledMessagesRoutes.default);
 const instantMessageHandler = await import('./api/instant-message.js');
-app.use('/api/instant-message', instantMessageHandler.default);
+app.use('/api/instant-message', requireAdminAuth, instantMessageHandler.default);
 const triggerMessageHandler = await import('./api/trigger-message.js');
 app.post('/api/trigger-message', triggerMessageHandler.default);
 const readingReportConfigHandler = await import('./api/reading-report-config.js');

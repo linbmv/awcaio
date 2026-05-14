@@ -2,6 +2,7 @@
 // /api/notification.js - 消息推送API
 
 import { sendText } from './_lib/message-sender.js';
+import { requireAdminAuth } from '../backend/middleware/auth.js';
 import logger, { getCurrentTraceId } from '../backend/observability/logger/index.js';
 
 class NotificationService {
@@ -143,12 +144,52 @@ class NotificationService {
 // 导出NotificationService类
 export { NotificationService };
 
+function resolveAllowedOrigin(req) {
+    const origin = req.headers?.origin;
+    if (!origin) return null;
+    const configuredOrigins = (process.env.ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '')
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean);
+    if (configuredOrigins.includes('*') || configuredOrigins.includes(origin)) {
+        return origin;
+    }
+    return null;
+}
+
+function setCorsHeaders(req, res) {
+    const allowedOrigin = resolveAllowedOrigin(req);
+    if (allowedOrigin) {
+        res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+        res.setHeader('Vary', 'Origin');
+    } else {
+        res.removeHeader?.('Access-Control-Allow-Origin');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+}
+
+function requireNotificationAdmin(req, res, traceId) {
+    return new Promise(resolve => {
+        requireAdminAuth(req, res, error => {
+            if (!error) {
+                resolve(true);
+                return;
+            }
+            const statusCode = error.statusCode || 401;
+            res.status(statusCode).json({
+                error: error.message || '未授权的访问',
+                code: error.code || 'UNAUTHENTICATED',
+                traceId
+            });
+            resolve(false);
+        });
+    });
+}
+
 // Vercel Serverless Function for notification
 const handler = async (req, res) => {
-    // Set CORS headers
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    setCorsHeaders(req, res);
     const traceId =
         req.traceId ||
         req.headers?.['x-trace-id'] ||
@@ -167,6 +208,10 @@ const handler = async (req, res) => {
     // Only allow POST requests
     if (req.method !== 'POST') {
         return res.status(405).json({ error: 'Method not allowed', traceId });
+    }
+
+    if (!(await requireNotificationAdmin(req, res, traceId))) {
+        return;
     }
 
     try {
