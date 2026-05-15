@@ -1,169 +1,269 @@
-# 读经管理系统部署和使用指南
+# AWCAIO 部署和运维指南
 
-## 概述
+本文面向私有服务器 / Docker 部署。部署前请先阅读 `README.md` 和
+`.env.example`。
 
-本系统是一个完整的读经管理系统，包含以下核心功能：
-- 用户读经状态跟踪
-- 每日读经计划自动发送
-- 每日圣徒日历（箴言）自动发送
-- WhatsApp群组消息发送
-- 用户管理（添加/删除/冻结）
+---
 
-## 环境配置
+## 1. 部署前检查
 
-### 1. 环境变量配置
+### 必需软件
 
-复制 `.env.example` 到 `.env` 并根据需要修改配置：
+- Docker
+- Docker Compose
+- Git（可选，用于拉取代码）
+
+### 必需环境变量
+
+生产 `.env` 至少需要：
 
 ```env
-# 应用密码（默认为 admin123）
-APP_PASSWORD=admin123
+APP_PASSWORD=ChangeMe_Admin#2026
+ADMIN_SECRET=ChangeMe_AdminSecret#2026
+JWT_SECRET=replace-with-64-hex-random-string
+JWT_ACCESS_TTL=15m
+JWT_REFRESH_TTL=7d
 
-# 时区设置（默认为 Asia/Shanghai）
+ASSISTANT_PASSWORDS=ChangeMe_Assistant#2026
 TIMEZONE=Asia/Shanghai
-
-# 最大未读天数（默认为 7）
 MAX_UNREAD_DAYS=7
+DEVOTIONAL_BOOK=kuangye
 
-# Vercel Cron 任务密钥（用于保护定时任务）
-CRON_SECRET=your_cron_secret_here
-
-# WhatsApp Baileys (可选，用于直接发送消息，需要首次登录)
 WHATSAPP_BAILEYS_ENABLED=true
-WHATSAPP_BAILEYS_RECIPIENT_PHONE=recipient_phone_number
 WHATSAPP_BAILEYS_AUTO_INIT=true
-
-# Bark (可选, iOS推送)
-BARK_URL=your_bark_url
-
-# 通用 Webhook (可选)
-WEBHOOK_URL=your_webhook_url
-
-# WhatsApp群组ID（用于发送每日读经计划和圣徒日历）
-WHATSAPP_GROUP_1=your_group_1_id@s.whatsapp.net
-WHATSAPP_GROUP_2=your_group_2_id@s.whatsapp.net
-WHATSAPP_GROUP_3=your_group_3_id@s.whatsapp.net
-
-# 管理员密钥（用于内容管理API）
-ADMIN_SECRET=your_admin_secret_here
+WHATSAPP_ON_DEMAND=true
+WHATSAPP_BAILEYS_RECIPIENT_PHONE=120363xxxxxxxxxxxx@g.us
+WHATSAPP_GROUP_1=120363xxxxxxxxxxxx@g.us
+WHATSAPP_GROUP_2=
+WHATSAPP_GROUP_3=
 ```
 
-### 2. WhatsApp配置
+口令要求：
 
-1. 确保设置了正确的WhatsApp群组ID（WHATSAPP_GROUP_1, WHATSAPP_GROUP_2, WHATSAPP_GROUP_3）
-2. 群组ID格式应为：`群组ID@g.us`
-3. 首次使用时需要扫描QR码登录
+- `APP_PASSWORD`、`ADMIN_SECRET` 和各角色口令必须至少 12 位；
+- 必须包含大小写、数字、特殊字符；
+- 生产环境不要使用示例值。
 
-## 首次部署步骤
-
-### 1. 安装依赖
+生成 `JWT_SECRET`：
 
 ```bash
-npm install
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-### 2. 首次登录WhatsApp
+---
 
-1. 启动应用后，控制台会显示QR码
-2. 使用手机WhatsApp扫描终端中显示的QR码
-3. 登录成功后，凭据将保存在 `./whatsapp_auth` 目录中
+## 2. 首次部署
 
-### 3. 导入读经计划数据
-
-使用提供的数据导入脚本：
+### 2.1 准备目录
 
 ```bash
-# 生成示例数据并导入
-node scripts/import-reading-plans.js generate
-
-# 或从文件导入
-node scripts/import-reading-plans.js import your-reading-plans.json
+mkdir -p data whatsapp_auth logs static-data
+cp .env.example .env
 ```
 
-## 功能说明
+编辑 `.env`，填入生产口令、JWT 密钥和 WhatsApp 群组。
 
-### 1. 自动发送功能
+### 2.2 启动服务
 
-系统将在每天北京时间凌晨4:01自动执行以下操作：
-- 重置所有用户的读经状态
-- 向三个指定的WhatsApp群组发送每日读经计划
-- 向三个指定的WhatsApp群组发送每日圣徒日历（箴言）
+```bash
+docker-compose up -d --build
+docker-compose logs -f
+```
 
-### 2. 用户管理
+默认访问地址：
 
-- **添加用户**：点击右上角的"+"按钮
-- **更新状态**：点击用户卡片切换读经状态
-- **管理用户**：长按或右键点击用户卡片进行删除/冻结操作
+```text
+http://<server-ip>:3001
+```
 
-### 3. 统计功能
+如果前面有 Nginx、Caddy 或其他反向代理，请以实际暴露域名为准。
 
-- 点击"统计"按钮生成当前统计信息
-- 统计信息会自动复制到剪贴板
-- 可选择发送到指定的通知渠道
+### 2.3 首次登录 WhatsApp
 
-### 4. 每日内容查看
+1. 打开后台或查看容器日志。
+2. 根据二维码提示扫码登录。
+3. 登录凭据会写入 `whatsapp_auth/`。
+4. 确认 `/api/whatsapp/status` 返回连接状态正常。
 
-- 前端页面顶部显示当日的读经计划和圣徒日历
-- 用户可以点击"标记为已读"按钮记录自己的阅读状态
+---
 
-## 数据管理
+## 3. 数据持久化
 
-### 1. 数据格式模板
+`docker-compose.yaml` 默认挂载：
 
-系统提供了数据格式模板：
-- `templates/reading-plans-template.json` - 读经计划数据模板
-- `templates/saint-calendar-template.json` - 圣徒日历数据模板
+```yaml
+- ./data:/app/data
+- ./whatsapp_auth:/app/whatsapp_auth
+- ./logs:/app/logs
+- ./static-data:/app/static-data
+```
 
-### 2. 管理员API
+迁移服务器时至少复制：
 
-管理员可以通过API管理内容：
-- GET `/api/admin/content?type=bible-reading-plan&date=2025-01-01` - 获取特定日期的读经计划
-- GET `/api/admin/content?type=saint-calendar&date=2025-01-01` - 获取特定日期的圣徒日历
-- POST `/api/admin/content` - 批量导入内容
+- `.env`
+- `data/`
+- `whatsapp_auth/`
 
-## 部署说明
+建议同时复制：
 
-### Vercel部署
+- `logs/`
+- `static-data/`
 
-1. 确保在Vercel项目设置中配置了正确的环境变量
-2. 定时任务会在每天北京时间凌晨4:01执行
-3. 首次部署后需要在本地完成WhatsApp登录流程，然后将`whatsapp_auth`目录上传
+---
 
-### Docker部署
+## 4. 定时任务
 
-系统也支持Docker部署，参考`docker/`目录中的Dockerfile。
+固定任务：
 
-## 故障排除
+| 时间 | 任务 |
+|---|---|
+| 00:01 | 每日内容预热 |
+| 02:00 | WhatsApp 认证备份 |
+| 03:50 | 发送前内容兜底 |
+| 03:59 | WhatsApp 发送前预热连接 |
+| 04:05 | 每日读经状态重置 |
 
-### 1. WhatsApp连接问题
+自定义消息任务位于：
 
-- 检查`whatsapp_auth`目录是否存在且有读写权限
-- 确认网络连接正常
-- 如果连接断开，系统会自动尝试重连
+```text
+data/scheduled-messages.json
+```
 
-### 2. 定时任务不执行
+建议在配置中引用环境变量：
 
-- 检查`CRON_SECRET`环境变量是否正确配置
-- 确认Vercel定时任务已启用
+```json
+{
+  "broadcastGroups": {
+    "daily": ["${WHATSAPP_GROUP_1}", "${WHATSAPP_GROUP_2}"]
+  }
+}
+```
 
-### 3. 消息发送失败
+这样重建容器或迁移环境时，不需要把真实群组 ID 写死到业务配置。
 
-- 确认WhatsApp群组ID格式正确
-- 检查群组权限设置
-- 确认WhatsApp账号未被限制
+---
 
-## 安全考虑
+## 5. 备份与恢复
 
-- 管理员API需要使用`ADMIN_SECRET`进行认证
-- 定时任务API需要使用`CRON_SECRET`进行认证
-- 敏感的认证凭据文件需要适当保护
-- 不要将认证文件提交到版本控制系统
+### 5.1 手动备份
 
-## 维护说明
+```bash
+ts=$(date +%F-%H%M%S)
+mkdir -p /root/backups/awcaio
+tar -czf "/root/backups/awcaio/awcaio-$ts.tar.gz" \
+  .env data whatsapp_auth static-data
+```
 
-- 定期检查系统日志
-- 监控WhatsApp连接状态
-- 定期备份数据（系统会自动备份到Gist）
-- 根据需要更新读经计划和圣徒日历数据
+### 5.2 恢复
 
-此系统提供了一个完整的自动化读经管理解决方案，支持每日内容自动发送和用户状态跟踪。
+```bash
+docker-compose down
+tar -xzf /root/backups/awcaio/awcaio-YYYY-MM-DD-HHMMSS.tar.gz
+docker-compose up -d
+```
+
+恢复后检查：
+
+```bash
+docker-compose logs -f
+```
+
+### 5.3 定期备份建议
+
+每天备份一次，并至少保留 7 天：
+
+```cron
+30 3 * * * /root/backups/awcaio/backup-awcaio.sh >> /root/backups/awcaio/backup.log 2>&1
+```
+
+清理旧备份：
+
+```bash
+find /root/backups/awcaio -type f -name 'awcaio-*.tar.gz' -mtime +7 -delete
+```
+
+---
+
+## 6. 升级流程
+
+推荐流程：
+
+1. 备份 `.env`、`data/`、`whatsapp_auth/`、`static-data/`。
+2. 拉取或切换到目标代码版本。
+3. 执行本地验证：
+
+   ```bash
+   npm run test:ci
+   ```
+
+4. 构建并启动：
+
+   ```bash
+   docker-compose up -d --build
+   ```
+
+5. 查看日志并验证核心功能：
+   - 登录
+   - WhatsApp 状态
+   - 每日读经计划 / 圣徒日历显示
+   - 定时消息配置读取
+   - 每日统计生成
+
+---
+
+## 7. 生产验收清单
+
+上线或升级后建议逐项确认：
+
+- [ ] 管理员登录成功。
+- [ ] 助理登录成功（如启用）。
+- [ ] WhatsApp 状态正常。
+- [ ] 每日读经计划正常显示。
+- [ ] 圣徒日历 / 属灵书籍正常显示。
+- [ ] 定时消息配置可读取。
+- [ ] 手动触发测试消息在测试群成功。
+- [ ] 每日统计可生成。
+- [ ] 日志没有持续报错。
+- [ ] `data/` 和 `whatsapp_auth/` 已纳入备份。
+
+---
+
+## 8. 故障排查
+
+### 启动失败：环境变量校验失败
+
+检查：
+
+- `.env` 是否被 Docker Compose 加载；
+- `APP_PASSWORD`、`ADMIN_SECRET` 是否满足强度；
+- `JWT_SECRET` 是否已设置。
+
+### WhatsApp 需要重新登录
+
+1. 检查 `whatsapp_auth/` 是否存在。
+2. 检查目录权限。
+3. 查看容器日志中的二维码。
+4. 使用手机重新扫码。
+
+### 定时消息未发送
+
+1. 检查 `data/scheduled-messages.json`。
+2. 检查任务是否启用。
+3. 检查群组 JID 是否有效。
+4. 检查 `${WHATSAPP_GROUP_1}` 等变量是否已设置。
+5. 检查 WhatsApp 是否已连接。
+
+### 每日统计未发送
+
+1. 先在前端确认统计内容可以生成。
+2. 检查统计消息目标群组。
+3. 查看后端统计编排器和消息发送日志。
+
+---
+
+## 9. 安全注意事项
+
+- 不要提交 `.env`。
+- 不要提交 `whatsapp_auth/`。
+- 不要提交真实联系人数据、SQLite 运行库、备份文件和 Excel 原始数据。
+- 修改消息发送、每日读经、圣徒日历、定时消息、每日统计链路前，必须先做影响评估。
