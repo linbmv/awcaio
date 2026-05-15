@@ -460,12 +460,15 @@ class EnhancedWhatsAppService {
   // 处理接收到的消息
   async handleIncomingMessage(messageUpsert) {
     for (const message of messageUpsert.messages) {
-      if (message.fromMe || message.isStatus) continue;
+      const messageKey = message.key || {};
+      if (messageKey.fromMe || message.isStatus) continue;
 
       try {
-        const jid = message.key.remoteJid;
+        const jid = messageKey.remoteJid;
+        if (!jid) continue;
         const isGroup = jid.endsWith('@g.us');
-        const senderId = isGroup ? message.key.participant : jid;
+        const senderId = isGroup ? messageKey.participant : jid;
+        if (!senderId) continue;
 
         // 采集 pushName：消息中的 pushName 是获取 LID 用户真实姓名的唯一可靠来源
         if (message.pushName && senderId) {
@@ -554,7 +557,7 @@ class EnhancedWhatsAppService {
 
         // 保存消息信息
         const messageInfo = {
-          id: message.key.id,
+          id: messageKey.id,
           from: senderInfo,
           chatId: jid,
           chatName: isGroup ? '群组' : '私聊',
@@ -620,7 +623,7 @@ class EnhancedWhatsAppService {
           continue;
         }
 
-        const key = update.key;
+        const key = update.key || {};
         if (key.fromMe) continue;
 
         const jid = key.remoteJid;
