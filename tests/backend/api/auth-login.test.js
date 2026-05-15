@@ -7,7 +7,8 @@ jest.unstable_mockModule('../../../backend/routes/device-manager.js', () => ({
 
 // mock jwt
 jest.unstable_mockModule('../../../backend/auth/jwt.js', () => ({
-    signTokens: jest.fn(() => ({ accessToken: 'access-token', refreshToken: 'refresh-token' }))
+    signTokens: jest.fn(() => ({ accessToken: 'access-token', refreshToken: 'refresh-token' })),
+    verifyToken: jest.fn(() => ({ role: 'admin' }))
 }));
 
 // mock env-validator 避免副作用
@@ -17,6 +18,13 @@ jest.unstable_mockModule('../../../config/env-validator.js', () => ({
 }));
 
 const { resolveRoleByPassword, loginHandler } = await import('../../../backend/routes/auth-login.js');
+const {
+    getAssistantPasswords,
+    getDirectoryFullPasswords,
+    getDirectoryPublicPasswords,
+} = await import('../../../backend/routes/auth-login.js');
+const { checkPasswordStrength } = await import('../../../config/env-validator.js');
+const { signTokens } = await import('../../../backend/auth/jwt.js');
 
 const makeRes = () => {
     const obj = {};
@@ -30,6 +38,8 @@ describe('resolveRoleByPassword', () => {
         process.env.APP_PASSWORD = 'Admin@Pass123!';
         process.env.ADMIN_SECRET = 'Admin@Secret456!';
         process.env.ASSISTANT_PASSWORDS = 'assistant1@Pass!,assistant2@Pass!';
+        process.env.DIRECTORY_FULL_PASSWORDS = 'full-directory@Pass!';
+        process.env.DIRECTORY_PUBLIC_PASSWORDS = 'public-directory@Pass!';
     });
 
     it('returns admin for APP_PASSWORD', () => {
@@ -44,6 +54,14 @@ describe('resolveRoleByPassword', () => {
         expect(resolveRoleByPassword('assistant1@Pass!')).toBe('assistant');
     });
 
+    it('returns directory_full for DIRECTORY_FULL_PASSWORDS entry', () => {
+        expect(resolveRoleByPassword('full-directory@Pass!')).toBe('directory_full');
+    });
+
+    it('returns directory_public for DIRECTORY_PUBLIC_PASSWORDS entry', () => {
+        expect(resolveRoleByPassword('public-directory@Pass!')).toBe('directory_public');
+    });
+
     it('returns null for unknown password', () => {
         expect(resolveRoleByPassword('wrong-password')).toBeNull();
     });
@@ -52,6 +70,17 @@ describe('resolveRoleByPassword', () => {
         expect(resolveRoleByPassword('')).toBeNull();
         expect(resolveRoleByPassword(undefined)).toBeNull();
     });
+
+    it('rejects weak assistant and directory passwords when configured', () => {
+        checkPasswordStrength.mockImplementation(password => !String(password).startsWith('weak'));
+        process.env.ASSISTANT_PASSWORDS = 'weak-assistant';
+        process.env.DIRECTORY_FULL_PASSWORDS = 'weak-full';
+        process.env.DIRECTORY_PUBLIC_PASSWORDS = 'weak-public';
+
+        expect(() => getAssistantPasswords()).toThrow(/ASSISTANT_PASSWORDS/);
+        expect(() => getDirectoryFullPasswords()).toThrow(/DIRECTORY_FULL_PASSWORDS/);
+        expect(() => getDirectoryPublicPasswords()).toThrow(/DIRECTORY_PUBLIC_PASSWORDS/);
+    });
 });
 
 describe('loginHandler', () => {
@@ -59,7 +88,12 @@ describe('loginHandler', () => {
         process.env.APP_PASSWORD = 'Admin@Pass123!';
         process.env.ADMIN_SECRET = 'Admin@Secret456!';
         process.env.ASSISTANT_PASSWORDS = 'assistant1@Pass!';
+        process.env.DIRECTORY_FULL_PASSWORDS = 'full-directory@Pass!';
+        process.env.DIRECTORY_PUBLIC_PASSWORDS = 'public-directory@Pass!';
+        process.env.DIRECTORY_JWT_ACCESS_TTL = '';
+        process.env.DIRECTORY_JWT_REFRESH_TTL = '';
         jest.clearAllMocks();
+        checkPasswordStrength.mockReturnValue(true);
     });
 
     it('returns 401 for wrong password', async () => {
@@ -85,6 +119,25 @@ describe('loginHandler', () => {
         expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
             valid: true,
             role: 'assistant'
+        }));
+    });
+
+    it('returns 200 with tokens for valid directory password', async () => {
+        process.env.DIRECTORY_JWT_ACCESS_TTL = '10m';
+        process.env.DIRECTORY_JWT_REFRESH_TTL = '2h';
+        const res = makeRes();
+        await loginHandler({ body: { password: 'full-directory@Pass!' }, headers: {}, ip: '127.0.0.1' }, res);
+        expect(signTokens).toHaveBeenCalledWith(expect.objectContaining({
+            role: 'directory_full',
+            method: 'directory_full-password'
+        }), {
+            accessTtl: '10m',
+            refreshTtl: '2h'
+        });
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+            valid: true,
+            role: 'directory_full',
+            expiresIn: '10m'
         }));
     });
 

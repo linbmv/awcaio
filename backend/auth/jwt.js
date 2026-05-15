@@ -10,9 +10,11 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const ACCESS_TOKEN_TTL = process.env.JWT_ACCESS_TTL || '15m';
 const REFRESH_TOKEN_TTL = process.env.JWT_REFRESH_TTL || '7d';
 
-export function signTokens(payload) {
-  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_TTL });
-  const refreshToken = jwt.sign(payload, JWT_SECRET, { expiresIn: REFRESH_TOKEN_TTL });
+export function signTokens(payload, options = {}) {
+  const accessTokenTtl = options.accessTtl || ACCESS_TOKEN_TTL;
+  const refreshTokenTtl = options.refreshTtl || REFRESH_TOKEN_TTL;
+  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: accessTokenTtl });
+  const refreshToken = jwt.sign(payload, JWT_SECRET, { expiresIn: refreshTokenTtl });
   return { accessToken, refreshToken };
 }
 
