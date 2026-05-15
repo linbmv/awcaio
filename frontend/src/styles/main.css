@@ -22,8 +22,17 @@
     touch-action: manipulation; /* 禁用双击放大 */
 }
 
-/* 禁用文字选择 - 修改为只针对特定元素 */
-.user-card, .user-card *, .modal-buttons, .modal h2 {
+/* 只对明确的控件禁用选中，正文/统计/名单文本保持可复制 */
+button,
+.btn,
+.add-user-btn,
+.send-stats-btn,
+.modal-buttons,
+.modal-buttons *,
+.modal h2,
+.unread-badge,
+.whatsapp-status,
+.collapsible-header {
     -webkit-touch-callout: none !important;
     -webkit-user-select: none !important;
     -khtml-user-select: none !important;
@@ -32,7 +41,14 @@
     user-select: none !important;
 }
 
-/* 允许输入框的文本选择和编辑 */
+/* 允许正文和输入内容复制/选择 */
+.reading-plan,
+.live-statistics,
+.stats-content,
+.tips,
+.modal-content,
+.message,
+.user-name,
 .input-group input,
 .modal textarea {
     -webkit-touch-callout: text !important;
@@ -484,7 +500,6 @@ h1 {
         font-size: 14px;
         white-space: nowrap;
         text-overflow: ellipsis;
-        user-select: none;
         display: flex;
         align-items: center;
         justify-content: center;
