@@ -1,4 +1,5 @@
 // 健康检查端点
+import fs from 'node:fs';
 import { getConnectionStatus } from '../backend/services/whatsapp/connection-enhanced.js';
 import connectionStability from '../backend/services/whatsapp/connection-stability.js';
 
@@ -38,10 +39,9 @@ export default async function handler(req, res) {
 
     // 磁盘空间检查
     try {
-      const fs = await import('fs');
       const stats = fs.statSync('./data');
       health.storage = {
-        available: true,
+        available: stats.isDirectory(),
         dataDirectory: './data'
       };
     } catch (error) {
