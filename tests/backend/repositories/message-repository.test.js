@@ -1,0 +1,87 @@
+import { jest } from '@jest/globals';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+async function loadRepository(dataDir) {
+  process.env.DATA_DIR = dataDir;
+  process.env.AWCAIO_RUNTIME_DB = path.join(dataDir, 'runtime.db');
+  const suffix = `${Date.now()}-${Math.random()}`;
+  const repository = await import(`../../../backend/repositories/message-repository.js?test=${suffix}`);
+  const runtime = await import('../../../backend/runtime-db.js');
+  return { repository, runtime };
+}
+
+function testMessage(id, timestamp = Date.parse('2026-05-14T01:00:00.000Z')) {
+  return {
+    id,
+    chatId: 'group@g.us',
+    from: { id: 'user@s.whatsapp.net', name: 'User' },
+    message: `message ${id}`,
+    timestamp,
+    mentionedUsers: [],
+    raw: { id },
+  };
+}
+
+describe('message-repository runtime DB primary storage', () => {
+  let dataDir;
+  let repository;
+  let runtime;
+  let warnSpy;
+
+  beforeAll(async () => {
+    dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'awcaio-messages-'));
+    ({ repository, runtime } = await loadRepository(dataDir));
+  });
+
+  beforeEach(async () => {
+    await runtime.closeRuntimeDb();
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.mkdir(dataDir, { recursive: true });
+    warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(async () => {
+    await runtime.closeRuntimeDb();
+    warnSpy.mockRestore();
+  });
+
+  afterAll(async () => {
+    delete process.env.AWCAIO_RUNTIME_DB;
+    process.env.DATA_DIR = './tests/data';
+    await fs.rm(dataDir, { recursive: true, force: true });
+  });
+
+  it('读取以 runtime DB 为准，不回读 JSON 兼容副本', async () => {
+    await repository.saveWhatsAppMessages([testMessage('runtime-1')]);
+    await fs.writeFile(path.join(dataDir, 'whatsapp-messages.json'), JSON.stringify([
+      testMessage('json-only'),
+    ]));
+
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+
+    expect(messages.map(message => message.id)).toEqual(['runtime-1']);
+  });
+
+  it('JSON 兼容副本写入失败不影响 runtime DB 主写入', async () => {
+    await fs.mkdir(path.join(dataDir, 'whatsapp-messages.json'));
+
+    const result = await repository.saveWhatsAppMessages([testMessage('runtime-only')]);
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+
+    expect(result).toEqual(expect.objectContaining({ success: true, saved: 1, jsonSaved: 0 }));
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('JSON 兼容写入失败'), expect.any(String));
+    expect(messages.map(message => message.id)).toEqual(['runtime-only']);
+  });
+
+  it('runtime DB 初始化会创建全局时间索引', async () => {
+    const db = await runtime.getRuntimeDb();
+    const row = db.prepare(`
+      SELECT name FROM sqlite_master
+      WHERE type = 'index' AND name = 'idx_whatsapp_messages_ts'
+    `).get();
+
+    expect(row.name).toBe('idx_whatsapp_messages_ts');
+  });
+});

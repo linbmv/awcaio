@@ -14,9 +14,10 @@ function runtimeDbError(message, cause) {
 }
 
 function resolveDbPath() {
-  return path.isAbsolute(configDefault.paths?.runtimeDb)
-    ? configDefault.paths.runtimeDb
-    : path.join(process.cwd(), configDefault.paths?.runtimeDb || 'data/runtime.db')
+  const configuredPath = process.env.AWCAIO_RUNTIME_DB || configDefault.paths?.runtimeDb || 'data/runtime.db'
+  return path.isAbsolute(configuredPath)
+    ? configuredPath
+    : path.join(process.cwd(), configuredPath)
 }
 
 export async function getRuntimeDb() {
@@ -55,6 +56,7 @@ export async function getRuntimeDb() {
       raw_json TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_chat_ts ON whatsapp_messages(chat_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_ts ON whatsapp_messages(ts);
 
     CREATE TABLE IF NOT EXISTS contacts (
       id TEXT PRIMARY KEY,

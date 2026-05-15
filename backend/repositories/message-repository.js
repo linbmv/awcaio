@@ -17,11 +17,7 @@ async function resolveRecentBusinessDateRangeLocal(days = 2) {
 }
 
 async function openRuntimeDb() {
-  try {
-    return await getRuntimeDb();
-  } catch {
-    return null;
-  }
+  return await getRuntimeDb();
 }
 
 function normalizeStoredMessage(message = {}) {
@@ -50,7 +46,7 @@ function mapRuntimeMessage(row = {}) {
 
 async function saveMessagesToRuntimeDb(messages = []) {
   const runtimeDb = await openRuntimeDb();
-  if (!runtimeDb) return null;
+  if (!runtimeDb) throw new Error('runtime_db_unavailable');
 
   const insert = runtimeDb.prepare(`
     INSERT OR IGNORE INTO whatsapp_messages(id, chat_id, from_json, message, ts, mentioned_users_json, raw_json)
@@ -58,20 +54,27 @@ async function saveMessagesToRuntimeDb(messages = []) {
   `);
 
   let saved = 0;
-  for (const rawMessage of messages) {
-    const message = normalizeStoredMessage(rawMessage);
-    const result = insert.run(
-      String(message.id),
-      String(message.chatId || ''),
-      JSON.stringify(message.from || {}),
-      String(message.message || ''),
-      Number(message.timestamp) || Date.now(),
-      JSON.stringify(message.mentionedUsers || []),
-      JSON.stringify(message.raw || null)
-    );
-    if (Number(result?.changes) > 0) {
-      saved += 1;
+  runtimeDb.exec('BEGIN IMMEDIATE');
+  try {
+    for (const rawMessage of messages) {
+      const message = normalizeStoredMessage(rawMessage);
+      const result = insert.run(
+        String(message.id),
+        String(message.chatId || ''),
+        JSON.stringify(message.from || {}),
+        String(message.message || ''),
+        Number(message.timestamp) || Date.now(),
+        JSON.stringify(message.mentionedUsers || []),
+        JSON.stringify(message.raw || null)
+      );
+      if (Number(result?.changes) > 0) {
+        saved += 1;
+      }
     }
+    runtimeDb.exec('COMMIT');
+  } catch (error) {
+    runtimeDb.exec('ROLLBACK');
+    throw error;
   }
 
   const totalRow = runtimeDb.prepare('SELECT COUNT(*) as count FROM whatsapp_messages').get();
@@ -80,7 +83,7 @@ async function saveMessagesToRuntimeDb(messages = []) {
 
 async function readMessagesFromRuntimeDb(filters = {}) {
   const runtimeDb = await openRuntimeDb();
-  if (!runtimeDb) return null;
+  if (!runtimeDb) throw new Error('runtime_db_unavailable');
 
   const conditions = [];
   const values = [];
@@ -132,7 +135,7 @@ async function readMessagesFromRuntimeDb(filters = {}) {
 
 async function cleanupRuntimeMessages() {
   const runtimeDb = await openRuntimeDb();
-  if (!runtimeDb) return null;
+  if (!runtimeDb) throw new Error('runtime_db_unavailable');
   const { config, businessDate } = await resolveRecentBusinessDateRangeLocal(2);
   const retentionStart = resolveOperationalDayWindow(shiftOperationalDate(businessDate, -1), config).windowStart;
   const beforeRow = runtimeDb.prepare('SELECT COUNT(*) as count FROM whatsapp_messages').get();
@@ -146,7 +149,7 @@ async function cleanupRuntimeMessages() {
 
 async function cleanupRuntimeMessagesBeforeTimestamp(chatId, beforeTimestamp) {
   const runtimeDb = await openRuntimeDb();
-  if (!runtimeDb) return null;
+  if (!runtimeDb) throw new Error('runtime_db_unavailable');
   const threshold = normalizeTimestamp(beforeTimestamp);
   if (threshold == null) {
     return { success: false, error: 'invalid_timestamp' };
@@ -174,65 +177,6 @@ async function saveMessagesJson(messages = []) {
   }
 
   return { success: true, saved: newMessages.length, total: existingMessages.length };
-}
-
-async function readMessagesJson(filters = {}) {
-  const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
-
-  if (!fsSync.existsSync(messagesFile)) {
-    return [];
-  }
-
-  const content = await fs.readFile(messagesFile, 'utf-8');
-  let messages = JSON.parse(content);
-
-  messages = messages.map(m => ({
-    ...m,
-    timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
-  }));
-
-  if (filters.chatId) {
-    messages = messages.filter(m => m.chatId === filters.chatId);
-  }
-
-  let fromMs = null;
-  let toMs = null;
-
-  if (filters.fromTimestamp !== undefined) {
-    fromMs = normalizeTimestamp(filters.fromTimestamp);
-  } else if (filters.fromDate) {
-    fromMs = normalizeTimestamp(filters.fromDate);
-  }
-
-  if (filters.toTimestamp !== undefined) {
-    toMs = normalizeTimestamp(filters.toTimestamp);
-  } else if (filters.toDate) {
-    toMs = normalizeTimestamp(filters.toDate);
-  }
-
-  if (fromMs !== null || toMs !== null) {
-    if (fromMs !== null) {
-      messages = messages.filter(m => m.timestamp >= fromMs);
-    }
-    if (toMs !== null) {
-      messages = messages.filter(m => m.timestamp <= toMs);
-    }
-  } else {
-    const now = Date.now();
-    const oneDayAgo = now - 24 * 60 * 60 * 1000;
-    messages = messages.filter(m =>
-      typeof m.timestamp === 'number' && m.timestamp >= oneDayAgo
-    );
-  }
-
-  if (filters.limit) {
-    const limit = parseInt(filters.limit, 10);
-    if (Number.isFinite(limit) && limit > 0) {
-      messages = messages.slice(-limit);
-    }
-  }
-
-  return messages;
 }
 
 async function cleanupMessagesJson() {
@@ -287,11 +231,21 @@ async function cleanupMessagesJsonBeforeTimestamp(chatId, beforeTimestamp) {
   }
   return { success: true, deletedCount };
 }
+
+async function runJsonCompatibilityWrite(task, action) {
+  try {
+    return await task();
+  } catch (error) {
+    console.warn(`WhatsApp 消息 JSON 兼容${action}失败，runtime DB 已作为主存储继续:`, error.message);
+    return { success: false, error: error.message };
+  }
+}
+
 async function saveWhatsAppMessage(message) {
   try {
     const saveResult = await saveMessagesToRuntimeDb([message]);
-    await saveMessagesJson([message]);
-    return { success: true, messageId: message.id, saved: saveResult?.saved ?? 1 };
+    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson([message]), '写入');
+    return { success: true, messageId: message.id, saved: saveResult.saved, jsonSaved: jsonResult?.saved || 0 };
   } catch (error) {
     console.error('保存WhatsApp消息失败:', error);
     throw error;
@@ -301,8 +255,8 @@ async function saveWhatsAppMessage(message) {
 async function saveWhatsAppMessages(messages) {
   try {
     const runtimeResult = await saveMessagesToRuntimeDb(messages);
-    const jsonResult = await saveMessagesJson(messages);
-    return runtimeResult || jsonResult;
+    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson(messages), '写入');
+    return { ...runtimeResult, jsonSaved: jsonResult?.saved || 0 };
   } catch (error) {
     console.error('批量保存WhatsApp消息失败:', error);
     throw error;
@@ -311,22 +265,18 @@ async function saveWhatsAppMessages(messages) {
 
 async function getWhatsAppMessages(filters = {}) {
   try {
-    const runtimeMessages = await readMessagesFromRuntimeDb(filters);
-    if (Array.isArray(runtimeMessages)) {
-      return runtimeMessages;
-    }
-    return await readMessagesJson(filters);
+    return await readMessagesFromRuntimeDb(filters);
   } catch (error) {
     console.error('获取WhatsApp消息失败:', error);
-    return [];
+    throw error;
   }
 }
 
 async function cleanupOldMessages() {
   try {
     const runtimeResult = await cleanupRuntimeMessages();
-    const jsonResult = await cleanupMessagesJson();
-    const deletedCount = Math.max(Number(runtimeResult?.deletedCount) || 0, Number(jsonResult?.deletedCount) || 0);
+    await runJsonCompatibilityWrite(() => cleanupMessagesJson(), '清理');
+    const deletedCount = Number(runtimeResult?.deletedCount) || 0;
     console.log(`🗑️ 清理了 ${deletedCount} 条超出最近两个业务日的消息`);
     return { success: true, deletedCount };
   } catch (error) {
@@ -338,10 +288,10 @@ async function cleanupOldMessages() {
 async function cleanupMessagesBeforeTimestamp(chatId, beforeTimestamp) {
   try {
     const runtimeResult = await cleanupRuntimeMessagesBeforeTimestamp(chatId, beforeTimestamp);
-    const jsonResult = await cleanupMessagesJsonBeforeTimestamp(chatId, beforeTimestamp);
+    await runJsonCompatibilityWrite(() => cleanupMessagesJsonBeforeTimestamp(chatId, beforeTimestamp), '清理');
     return {
       success: true,
-      deletedCount: Math.max(Number(runtimeResult?.deletedCount) || 0, Number(jsonResult?.deletedCount) || 0)
+      deletedCount: Number(runtimeResult?.deletedCount) || 0
     };
   } catch (error) {
     console.error('按阈值清理消息失败:', error);
