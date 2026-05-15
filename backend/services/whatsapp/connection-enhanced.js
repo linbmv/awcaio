@@ -19,7 +19,7 @@ const DEFAULT_MANUAL_LEASE_MS = parseInt(process.env.WHATSAPP_MANUAL_LEASE_MS ??
 let serviceInstance = null;
 let serviceInitPromise = null;
 let heartbeatTimer = null;
-let reconnecting = false;
+let connectPromise = null;
 let currentSocket = null;
 let detachConnectionListener = null;
 let intentionalDisconnect = false;
@@ -303,8 +303,7 @@ export async function getService() {
   if (serviceInstance) return serviceInstance;
   if (!serviceInitPromise) {
     serviceInitPromise = (async () => {
-      const moduleUrl = new URL('../../../api/whatsapp-enhanced.js', import.meta.url);
-      const module = await import(moduleUrl.href);
+      const module = await import('../../../api/whatsapp-enhanced.js');
       serviceInstance = module.default || module;
       patchServiceConnect(serviceInstance);
       attachServiceHandlers(serviceInstance);
@@ -421,9 +420,14 @@ export async function ensureConnected(force = false, options = {}) {
 }
 
 async function connectWithRetry(service) {
-  if (reconnecting) return service;
-  reconnecting = true;
+  if (connectPromise) return connectPromise;
+  connectPromise = runConnectWithRetry(service).finally(() => {
+    connectPromise = null;
+  });
+  return connectPromise;
+}
 
+async function runConnectWithRetry(service) {
   let attempt = 0;
   let delay = 1000;
 
@@ -435,7 +439,6 @@ async function connectWithRetry(service) {
       await service.connect();
       attachServiceHandlers(service);
       syncPhaseFromService(service, { reconnectAttempts: attempt });
-      reconnecting = false;
       return service;
     } catch (err) {
       attempt += 1;
@@ -444,7 +447,6 @@ async function connectWithRetry(service) {
       incrementCounter('whatsapp_connection_retry_total');
       logger.error('[WhatsApp] Connect failed', { attempt, error: err.message });
       if (NON_RETRYABLE_CODES.has(getStatusCode(err))) {
-        reconnecting = false;
         updateState({ phase: 'disconnected', lastError: err.message });
         await sendAlert({
           title: 'WhatsApp 连接已终止',
@@ -458,7 +460,6 @@ async function connectWithRetry(service) {
     }
   }
 
-  reconnecting = false;
   const error = new Error('WhatsApp connection failed after retries');
   updateState({ phase: 'disconnected', lastError: error.message });
   await sendAlert({
