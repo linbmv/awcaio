@@ -687,31 +687,6 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
   return events;
 }
 
-function updateUserMapWithUser(userMap, user) {
-  if (!(userMap instanceof Map) || !user) {
-    return;
-  }
-
-  const normalizedContactJid = normalizeJid(user.whatsapp_contact_id) || user.whatsapp_contact_id;
-  if (normalizedContactJid) {
-    userMap.set(normalizedContactJid, user);
-  }
-  if (user.whatsapp_contact_id) {
-    userMap.set(user.whatsapp_contact_id, user);
-  }
-
-  if (user.whatsapp_lid) {
-    const normalizedLid = normalizeJid(user.whatsapp_lid) || user.whatsapp_lid;
-    userMap.set(normalizedLid, user);
-    userMap.set(user.whatsapp_lid, user);
-  }
-
-  const normalizedPhone = String(user.whatsapp_phone || user.phone || '').replace(/\D/g, '');
-  if (normalizedPhone) {
-    userMap.set(`${normalizedPhone}@s.whatsapp.net`, user);
-  }
-}
-
 async function recordObservedSenderJid(db, messageObj = {}) {
   if (typeof db?.upsertUserJid !== 'function') {
     return null;
@@ -763,12 +738,12 @@ async function resolveSelfCheckinPromotionContext(db, messageObj = {}, senderJid
   };
 }
 
-function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, context = {}, options = {}) {
+function buildSelfCheckinActivationEvidence(messageObj = {}, senderJid, context = {}, options = {}) {
   const { groupMember = null, observedSender = null } = context;
   const { parsedUserName = null, matchedBySelfAlias = false } = options;
 
   return {
-    type: 'self-checkin-auto',
+    type: 'self-checkin-pending-activation',
     jid: senderJid,
     groupId: messageObj.chatId || null,
     messageId: messageObj.id || null,
@@ -786,37 +761,67 @@ function buildSelfCheckinAutoPromotionEvidence(messageObj = {}, senderJid, conte
   };
 }
 
-function normalizePhoneDigits(value) {
-  return String(value || '').replace(/\D/g, '');
+function isActiveDevotionalUser(user) {
+  return Boolean(user?.id) && user.isDevotionalUser !== false;
 }
 
-function phoneFromWhatsAppJid(jid) {
-  const value = String(jid || '').trim();
-  if (!value.includes('@')) return '';
-  const [local, domain] = value.split('@');
-  if (domain !== 's.whatsapp.net' && domain !== 'c.us') return '';
-  return normalizePhoneDigits(String(local || '').split(':')[0]);
+function normalizeGroupId(value) {
+  return String(value || '').trim();
 }
 
-async function findAutoPromotionContact({ db, senderJid, context = {} }) {
-  if (typeof db?.findContactByJid === 'function') {
-    const contact = await db.findContactByJid(senderJid);
-    if (contact) return contact;
+function isMonitoredCheckinGroup(config = {}, groupId = '') {
+  const normalizedGroupId = normalizeGroupId(groupId);
+  if (!normalizedGroupId) return false;
+  return (config?.monitoredGroups || [])
+    .map(normalizeGroupId)
+    .filter(Boolean)
+    .includes(normalizedGroupId);
+}
+
+function resolveReportGroupId(messageObj = {}, event = {}, config = {}) {
+  const groupId = normalizeGroupId(messageObj.chatId || event.chatId);
+  return isMonitoredCheckinGroup(config, groupId) ? groupId : null;
+}
+
+async function ensureActiveUserReportGroup({ event, messageObj, db, config }) {
+  if (!isActiveDevotionalUser(event?.user) || event.user.primaryGroupId) return false;
+  if (typeof db?.updateUser !== 'function') return false;
+
+  const reportGroupId = resolveReportGroupId(messageObj, event, config);
+  if (!reportGroupId) return false;
+
+  const updated = await db.updateUser(event.user.id, { primaryGroupId: reportGroupId });
+  event.user = updated || { ...event.user, primaryGroupId: reportGroupId };
+  return true;
+}
+
+function resolveSelfCheckinDisplayName({ messageObj = {}, senderJid, context = {} }) {
+  return String(
+    messageObj?.from?.name
+    || context.groupMember?.displayName
+    || context.groupMember?.notify
+    || context.groupMember?.pushName
+    || context.observedSender?.displayName
+    || senderJid.split('@')[0]
+  ).trim() || senderJid.split('@')[0];
+}
+
+async function ensurePendingActivationContact({ db, senderJid, displayName, context = {} }) {
+  if (typeof db?.ensureContactFromWhatsAppSender !== 'function') {
+    return null;
   }
-
-  if (typeof db?.findContactByPhone !== 'function') return null;
-  const phone = normalizePhoneDigits(context.groupMember?.phone) || phoneFromWhatsAppJid(senderJid);
-  return phone ? await db.findContactByPhone(phone) : null;
+  return await db.ensureContactFromWhatsAppSender({
+    jid: senderJid,
+    name: displayName,
+    phone: context.groupMember?.phone || null,
+    source: 'checkin_pending_activation',
+  });
 }
 
-async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, observedSender = null }) {
-  if (event?.user?.id || typeof db?.createOrPromoteDevotionalUser !== 'function') {
-    return { autoPromoted: false, user: event?.user || null };
-  }
-
+async function maybeQueueSelfCheckinActivation({ event, messageObj, db, observedSender = null, config = {} }) {
   const senderJid = normalizeJid(event?.senderJid || messageObj?.from?.id);
   if (!senderJid) {
-    return { autoPromoted: false, user: event?.user || null };
+    return { pendingActivation: false, user: event?.user || null };
   }
 
   const context = await resolveSelfCheckinPromotionContext(db, messageObj, senderJid, observedSender);
@@ -830,64 +835,43 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
   const matchedBySelfAlias = event?.mode === 'proxy' && isSenderSelfAlias(event?.parsedUserName, aliasCandidates);
 
   if (event?.mode !== 'self' && !matchedBySelfAlias) {
-    return { autoPromoted: false, user: event?.user || null };
+    return { pendingActivation: false, user: event?.user || null };
+  }
+
+  if (isActiveDevotionalUser(event?.user)) {
+    return { pendingActivation: false, user: event.user };
   }
 
   if (matchedBySelfAlias) {
     event.mode = 'self';
   }
 
-  const displayName = String(
-    messageObj?.from?.name
-    || context.groupMember?.displayName
-    || context.groupMember?.notify
-    || context.groupMember?.pushName
-    || context.observedSender?.displayName
-    || senderJid.split('@')[0]
-  ).trim() || senderJid.split('@')[0];
+  const displayName = resolveSelfCheckinDisplayName({ messageObj, senderJid, context });
+  const existingUserId = event?.user?.id || null;
+  const contactResult = await ensurePendingActivationContact({ db, senderJid, displayName, context });
+  const defaultPrimaryGroupId = resolveReportGroupId(messageObj, event, config);
 
-  // 消息来源群组作为用户的默认打卡群组
-  const chatId = messageObj?.chatId || event?.chatId || null;
-  const primaryGroupId = chatId && String(chatId).endsWith('@g.us') ? chatId : null;
-
-  const promotedUser = await db.createOrPromoteDevotionalUser({
-    jid: senderJid,
-    name: displayName,
-    phone: context.groupMember?.phone || null,
-    primaryGroupId,
-    source: 'self-checkin-auto',
-    evidence: buildSelfCheckinAutoPromotionEvidence(messageObj, senderJid, context, {
+  event.needsAdminReview = true;
+  event.pendingActivation = true;
+  event.pendingActivationContactId = contactResult?.contact?.id || null;
+  event.source = 'whatsapp-auto-pending-activation';
+  event.semanticHints = {
+    ...(event.semanticHints || {}),
+    pendingActivation: true,
+    contactId: contactResult?.contact?.id || null,
+    defaultPrimaryGroupId,
+    existingUserId,
+    evidence: buildSelfCheckinActivationEvidence(messageObj, senderJid, context, {
       parsedUserName: event?.parsedUserName || null,
       matchedBySelfAlias,
     }),
-    markedBy: 'auto-checkin',
-  });
-
-  updateUserMapWithUser(userMap, promotedUser);
-  event.user = promotedUser;
-  event.autoPromoted = true;
-
-  // 反向关联联系人表：用 JID 查找联系人，将新用户追加到 linkedUserIds
-  if (promotedUser?.id) {
-    try {
-      const contact = await findAutoPromotionContact({ db, senderJid, context });
-      if (contact?.id) {
-        const existing = Array.isArray(contact.linkedUserIds) ? contact.linkedUserIds : [];
-        if (!existing.includes(promotedUser.id)) {
-          await db.updateContact(contact.id, {
-            linkedUserIds: [...existing, promotedUser.id],
-          });
-          console.log(`🔗 自动关联：用户 ${promotedUser.name}(${promotedUser.id}) → 联系人 ${contact.displayName || contact.id}`);
-        }
-      }
-    } catch (linkError) {
-      console.warn('自动关联联系人失败:', linkError.message);
-    }
-  }
+  };
+  event.user = null;
 
   return {
-    autoPromoted: true,
-    user: promotedUser,
+    pendingActivation: true,
+    contact: contactResult?.contact || null,
+    user: null,
   };
 }
 
@@ -933,20 +917,21 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
     const events = await extractCheckinEvents(messageObj, config, db, userMap, options);
     let totalSaved = 0;
     let totalSkipped = 0;
-    let autoPromotedUser = null;
+    let pendingActivationContact = null;
     const allResults = [];
 
     for (const event of events) {
-      const promotionResult = await maybeAutoPromoteSelfCheckin({
+      const activationResult = await maybeQueueSelfCheckinActivation({
         event,
         messageObj,
         db,
-        userMap,
         observedSender,
+        config,
       });
-      if (promotionResult.autoPromoted && promotionResult.user) {
-        autoPromotedUser = promotionResult.user;
+      if (activationResult.pendingActivation && activationResult.contact) {
+        pendingActivationContact = activationResult.contact;
       }
+      const groupAssigned = await ensureActiveUserReportGroup({ event, messageObj, db, config });
 
       const ingestResult = await ingestWhatsAppCheckinEvent({
         db,
@@ -971,12 +956,11 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
         reason: ingestResult.reason || null,
         userUpdated: Boolean(ingestResult.userUpdated),
         compensated: Boolean(ingestResult.compensated),
-        autoPromoted: Boolean(event.autoPromoted)
+        autoPromoted: false,
+        pendingActivation: Boolean(event.pendingActivation),
+        pendingActivationContactId: event.pendingActivationContactId || null,
+        primaryGroupAssigned: groupAssigned,
       });
-    }
-
-    if (autoPromotedUser && typeof options?.onAutoPromote === 'function') {
-      await options.onAutoPromote(autoPromotedUser, messageObj);
     }
 
     return {
@@ -986,12 +970,14 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       results: allResults,
       reason: events.length > 0 ? null : 'parsed_no_event',
       userUpdated: allResults.some(result => result.userUpdated),
-      user: events[0]?.user || autoPromotedUser || null,
-      userName: events[0]?.user?.name || autoPromotedUser?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
+      user: events[0]?.user || null,
+      userName: events[0]?.user?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
       mode: events[0]?.mode || 'self',
       days: events[0]?.days || 1,
-      autoPromoted: Boolean(autoPromotedUser),
-      autoPromotedUser
+      autoPromoted: false,
+      autoPromotedUser: null,
+      pendingActivation: allResults.some(result => result.pendingActivation),
+      pendingActivationContact,
     };
   } catch (error) {
     logDetectionError(error, messageObj, options);

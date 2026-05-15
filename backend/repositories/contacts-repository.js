@@ -324,6 +324,101 @@ async function addContact(contactData) {
   });
 }
 
+function uniqueBy(items = [], keyFn = item => item) {
+  const seen = new Set();
+  return items.filter(item => {
+    const key = keyFn(item);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function buildSenderPhones(phone) {
+  const normalizedPhone = normalizePhoneValue(phone);
+  return normalizedPhone ? [{ number: normalizedPhone, label: 'whatsapp' }] : [];
+}
+
+function buildSenderWhatsappJids(jid, now) {
+  const normalized = normalizeJid(jid);
+  return normalized ? [{ jid: normalized, label: 'whatsapp', lastSeenAt: now }] : [];
+}
+
+function findContactIndexBySender(contacts = [], { jid, phone }) {
+  const normalizedJidVal = normalizeJid(jid);
+  const normalizedPhone = normalizePhoneValue(phone);
+  return contacts.findIndex(contact => {
+    const jidMatched = normalizedJidVal && (contact.whatsappJids || [])
+      .some(item => (normalizeJid(item?.jid) || item?.jid) === normalizedJidVal);
+    const phoneMatched = normalizedPhone && (contact.phones || [])
+      .some(item => normalizePhoneValue(item?.number) === normalizedPhone);
+    return jidMatched || phoneMatched;
+  });
+}
+
+function buildSenderContactId(jid, contacts = []) {
+  const base = String(normalizeJid(jid) || jid || 'contact').split('@')[0].replace(/[^a-zA-Z0-9_-]/g, '') || 'contact';
+  let candidate = `wa_${base}`;
+  let suffix = 1;
+  const ids = new Set(contacts.map(contact => contact.id));
+  while (ids.has(candidate)) {
+    suffix += 1;
+    candidate = `wa_${base}_${suffix}`;
+  }
+  return candidate;
+}
+
+function mergeContactFromWhatsAppSender(contact = {}, payload = {}, now = new Date().toISOString()) {
+  const displayName = String(payload.name || '').trim();
+  return {
+    ...contact,
+    displayName: contact.displayName || displayName,
+    pushName: contact.pushName || displayName,
+    phones: uniqueBy([...(contact.phones || []), ...buildSenderPhones(payload.phone)], item => normalizePhoneValue(item?.number)),
+    whatsappJids: uniqueBy([...(contact.whatsappJids || []), ...buildSenderWhatsappJids(payload.jid, now)], item => normalizeJid(item?.jid) || item?.jid),
+    source: contact.source || payload.source || 'checkin_pending',
+    updatedAt: now,
+  };
+}
+
+function buildContactFromWhatsAppSender(payload = {}, contacts = [], now = new Date().toISOString()) {
+  const displayName = String(payload.name || '').trim() || String(payload.jid || '').split('@')[0] || 'Unnamed contact';
+  return {
+    id: buildSenderContactId(payload.jid, contacts),
+    displayName,
+    pushName: displayName,
+    phones: buildSenderPhones(payload.phone),
+    whatsappJids: buildSenderWhatsappJids(payload.jid, now),
+    tags: [],
+    note: '',
+    linkedUserIds: [],
+    source: payload.source || 'checkin_pending',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+async function ensureContactFromWhatsAppSender(payload = {}) {
+  const normalizedJidVal = normalizeJid(payload.jid);
+  if (!normalizedJidVal) {
+    throw new Error('Missing valid WhatsApp JID');
+  }
+  const isLid = normalizedJidVal.endsWith('@lid');
+  const normalizedPhone = normalizePhoneValue(payload.phone || (!isLid ? phoneFromJid(normalizedJidVal) : null));
+  return updateContactsStore(async (data) => {
+    const contacts = data.contacts || [];
+    const now = new Date().toISOString();
+    const index = findContactIndexBySender(contacts, { jid: normalizedJidVal, phone: normalizedPhone });
+    if (index >= 0) {
+      contacts[index] = mergeContactFromWhatsAppSender(contacts[index], { ...payload, jid: normalizedJidVal, phone: normalizedPhone }, now);
+      return { data: { ...data, contacts }, value: { contact: contacts[index], created: false, updated: true } };
+    }
+    const contact = buildContactFromWhatsAppSender({ ...payload, jid: normalizedJidVal, phone: normalizedPhone }, contacts, now);
+    contacts.push(contact);
+    return { data: { ...data, contacts }, value: { contact, created: true, updated: false } };
+  });
+}
+
 async function updateContact(id, updates) {
   return updateContactsStore(async (data) => {
     const idx = data.contacts.findIndex(c => c.id === id);
@@ -483,6 +578,7 @@ export {
   getContacts,
   getContactById,
   addContact,
+  ensureContactFromWhatsAppSender,
   updateContact,
   deleteContact,
   findContactByJid,

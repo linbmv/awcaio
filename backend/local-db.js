@@ -97,6 +97,7 @@ const db = {
   },
   getContactById: contactsRepo.getContactById,
   addContact: contactsRepo.addContact,
+  ensureContactFromWhatsAppSender: contactsRepo.ensureContactFromWhatsAppSender,
   updateContact: contactsRepo.updateContact,
   deleteContact: contactsRepo.deleteContact,
   findContactByJid: contactsRepo.findContactByJid,

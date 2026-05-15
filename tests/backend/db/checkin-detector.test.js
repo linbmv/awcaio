@@ -454,29 +454,24 @@ describe('checkin-detector parse rules', () => {
     expect(names).toContain('张三');
   });
 
-  test('detectAndSave 在 self-report 未命中旧用户时自动升级为读经用户', async () => {
-    const createdUser = {
-      id: 'u-new',
-      name: '新成员',
-      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
-      whatsapp_phone: '8613900000000',
-      isDevotionalUser: true,
+  test('detectAndSave 在 self-report 未命中读经成员时创建联系人并进入待审核', async () => {
+    const pendingContact = {
+      id: 'c-new',
+      displayName: '新成员',
+      linkedUserIds: [],
     };
     const upsertUserJid = jest.fn().mockResolvedValue({
       jid: '8613900000000@s.whatsapp.net',
       displayName: '新成员',
       lastSeenAt: Date.now(),
     });
-    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
-    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c1' });
-    const updateUser = jest.fn().mockResolvedValue(createdUser);
-    const findContactByJid = jest.fn().mockResolvedValue(null);
-    const findContactByPhone = jest.fn().mockResolvedValue({
-      id: 'c-new',
-      displayName: '新成员',
-      linkedUserIds: [],
+    const createOrPromoteDevotionalUser = jest.fn();
+    const ensureContactFromWhatsAppSender = jest.fn().mockResolvedValue({
+      contact: pendingContact,
+      created: true,
+      updated: false,
     });
-    const updateContact = jest.fn().mockResolvedValue({});
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c1' });
 
     const db = {
       upsertUserJid,
@@ -492,14 +487,11 @@ describe('checkin-detector parse rules', () => {
         ],
       }),
       createOrPromoteDevotionalUser,
+      ensureContactFromWhatsAppSender,
       saveCheckinRecord,
       getCheckinRecords: jest.fn().mockResolvedValue([]),
-      getUserById: jest.fn().mockResolvedValue(createdUser),
+      getUserById: jest.fn().mockResolvedValue(null),
       getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
-      updateUser,
-      findContactByJid,
-      findContactByPhone,
-      updateContact,
       updateUserReadingStatus: jest.fn().mockResolvedValue(true),
       getUsers: jest.fn().mockResolvedValue([]),
     };
@@ -517,42 +509,126 @@ describe('checkin-detector parse rules', () => {
     }, db, userMap, { onAutoPromote });
 
     expect(result.success).toBe(true);
-    expect(result.autoPromoted).toBe(true);
-    expect(result.user).toEqual(expect.objectContaining({ id: 'u-new', isDevotionalUser: true }));
-    expect(createOrPromoteDevotionalUser).toHaveBeenCalledWith(expect.objectContaining({
+    expect(result.autoPromoted).toBe(false);
+    expect(result.pendingActivation).toBe(true);
+    expect(result.user).toBeNull();
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(ensureContactFromWhatsAppSender).toHaveBeenCalledWith(expect.objectContaining({
       jid: '8613900000000@s.whatsapp.net',
       name: '新成员',
-      source: 'self-checkin-auto',
-      markedBy: 'auto-checkin',
-      evidence: expect.objectContaining({
-        type: 'self-checkin-auto',
-        groupId: 'group@g.us',
-        matchedBy: expect.objectContaining({ groupSnapshot: true }),
-      }),
+      phone: '8613900000000',
+      source: 'checkin_pending_activation',
     }));
     expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
-      userId: 'u-new',
+      userId: null,
       userName: '新成员',
       whatsappId: '8613900000000@s.whatsapp.net',
       days: 2,
-      source: 'whatsapp-auto',
+      locked: true,
+      source: 'whatsapp-auto-pending-activation',
+      semanticHints: expect.objectContaining({
+        pendingActivation: true,
+        contactId: 'c-new',
+        defaultPrimaryGroupId: 'group@g.us',
+      }),
     }));
-    expect(onAutoPromote).toHaveBeenCalledWith(createdUser, expect.objectContaining({ id: 'm-auto-1' }));
-    expect(userMap.get('8613900000000@s.whatsapp.net')).toEqual(createdUser);
-    expect(findContactByJid).toHaveBeenCalledWith('8613900000000@s.whatsapp.net');
-    expect(findContactByPhone).toHaveBeenCalledWith('8613900000000');
-    expect(updateContact).toHaveBeenCalledWith('c-new', { linkedUserIds: ['u-new'] });
+    expect(onAutoPromote).not.toHaveBeenCalled();
+    expect(userMap.get('8613900000000@s.whatsapp.net')).toBeUndefined();
   });
 
-  test('detectAndSave 对“我读经完成”这类首报也会自动升级为读经用户', async () => {
-    const createdUser = {
-      id: 'u-self-pronoun',
-      name: '首报用户',
-      whatsapp_contact_id: '8613900000100@s.whatsapp.net',
-      whatsapp_phone: '8613900000100',
+  test('detectAndSave 给未设置统计归属的 active 用户默认使用报告所在 WhatsApp 群', async () => {
+    const user = {
+      id: 'u-active',
+      name: '已启用成员',
+      whatsapp_contact_id: '8613900000300@s.whatsapp.net',
       isDevotionalUser: true,
+      primaryGroupId: null,
     };
-    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
+    const updateUser = jest.fn().mockResolvedValue({ ...user, primaryGroupId: 'evening@g.us' });
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c-active' });
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue(null),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      updateUser,
+      saveCheckinRecord,
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      getUsers: jest.fn().mockResolvedValue([user]),
+    };
+    const userMap = new Map([['8613900000300@s.whatsapp.net', user]]);
+
+    const result = await detectAndSave({
+      id: 'm-active-1',
+      chatId: 'evening@g.us',
+      from: { id: '8613900000300@s.whatsapp.net', name: '已启用成员' },
+      message: '读经完成',
+      timestamp: Date.now(),
+    }, { monitoredGroups: ['morning@g.us', 'evening@g.us'] }, db, userMap);
+
+    expect(result.success).toBe(true);
+    expect(result.pendingActivation).toBe(false);
+    expect(updateUser).toHaveBeenCalledWith('u-active', { primaryGroupId: 'evening@g.us' });
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'u-active',
+      locked: false,
+    }));
+    expect(result.results[0]).toEqual(expect.objectContaining({
+      primaryGroupAssigned: true,
+    }));
+  });
+
+  test('detectAndSave 对已存在但非 active 读经成员也进入待审核', async () => {
+    const inactiveUser = {
+      id: 'u-inactive',
+      name: '暂停成员',
+      whatsapp_contact_id: '8613900000200@s.whatsapp.net',
+      isDevotionalUser: false,
+    };
+    const createOrPromoteDevotionalUser = jest.fn();
+    const ensureContactFromWhatsAppSender = jest.fn().mockResolvedValue({
+      contact: { id: 'c-inactive', displayName: '暂停成员' },
+      created: false,
+      updated: true,
+    });
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c-inactive' });
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue(null),
+      listUserJids: jest.fn().mockResolvedValue([]),
+      getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
+      createOrPromoteDevotionalUser,
+      ensureContactFromWhatsAppSender,
+      saveCheckinRecord,
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      getUsers: jest.fn().mockResolvedValue([inactiveUser]),
+    };
+    const userMap = new Map([['8613900000200@s.whatsapp.net', inactiveUser]]);
+
+    const result = await detectAndSave({
+      id: 'm-inactive-1',
+      chatId: 'group@g.us',
+      from: { id: '8613900000200@s.whatsapp.net', name: '暂停成员' },
+      message: '读经完成',
+      timestamp: Date.now(),
+    }, { monitoredGroups: ['group@g.us'] }, db, userMap);
+
+    expect(result.success).toBe(true);
+    expect(result.pendingActivation).toBe(true);
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
+      userId: null,
+      locked: true,
+      semanticHints: expect.objectContaining({
+        existingUserId: 'u-inactive',
+        pendingActivation: true,
+      }),
+    }));
+  });
+
+  test('detectAndSave 对“我读经完成”这类首报进入待审核', async () => {
+    const createOrPromoteDevotionalUser = jest.fn();
+    const ensureContactFromWhatsAppSender = jest.fn().mockResolvedValue({
+      contact: { id: 'c-self-pronoun', displayName: '首报用户' },
+      created: true,
+    });
     const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c-self-pronoun' });
 
     const db = {
@@ -564,11 +640,11 @@ describe('checkin-detector parse rules', () => {
       listUserJids: jest.fn().mockResolvedValue([]),
       getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
       createOrPromoteDevotionalUser,
+      ensureContactFromWhatsAppSender,
       saveCheckinRecord,
       getCheckinRecords: jest.fn().mockResolvedValue([]),
-      getUserById: jest.fn().mockResolvedValue(createdUser),
+      getUserById: jest.fn().mockResolvedValue(null),
       getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
-      updateUser: jest.fn().mockResolvedValue(createdUser),
       updateUserReadingStatus: jest.fn().mockResolvedValue(true),
       getUsers: jest.fn().mockResolvedValue([]),
     };
@@ -584,30 +660,33 @@ describe('checkin-detector parse rules', () => {
     }, db, new Map());
 
     expect(result.success).toBe(true);
-    expect(result.autoPromoted).toBe(true);
-    expect(createOrPromoteDevotionalUser).toHaveBeenCalledWith(expect.objectContaining({
+    expect(result.autoPromoted).toBe(false);
+    expect(result.pendingActivation).toBe(true);
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(ensureContactFromWhatsAppSender).toHaveBeenCalledWith(expect.objectContaining({
       jid: '8613900000100@s.whatsapp.net',
       name: '首报用户',
-      evidence: expect.objectContaining({
-        reportedName: '我',
-        matchedBy: expect.objectContaining({ selfAlias: true }),
-      }),
     }));
     expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
-      userId: 'u-self-pronoun',
-      source: 'whatsapp-auto',
+      userId: null,
+      locked: true,
+      source: 'whatsapp-auto-pending-activation',
+      semanticHints: expect.objectContaining({
+        pendingActivation: true,
+        evidence: expect.objectContaining({
+          reportedName: '我',
+          matchedBy: expect.objectContaining({ selfAlias: true }),
+        }),
+      }),
     }));
   });
 
-  test('detectAndSave 对“带自己名字的首报”也会自动升级为读经用户', async () => {
-    const createdUser = {
-      id: 'u-self-name',
-      name: '林小芳',
-      whatsapp_contact_id: '8613900000101@s.whatsapp.net',
-      whatsapp_phone: '8613900000101',
-      isDevotionalUser: true,
-    };
-    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
+  test('detectAndSave 对“带自己名字的首报”也进入待审核', async () => {
+    const createOrPromoteDevotionalUser = jest.fn();
+    const ensureContactFromWhatsAppSender = jest.fn().mockResolvedValue({
+      contact: { id: 'c-self-name', displayName: '林小芳' },
+      created: true,
+    });
     const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c-self-name' });
 
     const db = {
@@ -628,11 +707,11 @@ describe('checkin-detector parse rules', () => {
         ],
       }),
       createOrPromoteDevotionalUser,
+      ensureContactFromWhatsAppSender,
       saveCheckinRecord,
       getCheckinRecords: jest.fn().mockResolvedValue([]),
-      getUserById: jest.fn().mockResolvedValue(createdUser),
+      getUserById: jest.fn().mockResolvedValue(null),
       getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
-      updateUser: jest.fn().mockResolvedValue(createdUser),
       updateUserReadingStatus: jest.fn().mockResolvedValue(true),
       getUsers: jest.fn().mockResolvedValue([]),
     };
@@ -648,22 +727,26 @@ describe('checkin-detector parse rules', () => {
     }, db, new Map());
 
     expect(result.success).toBe(true);
-    expect(result.autoPromoted).toBe(true);
-    expect(createOrPromoteDevotionalUser).toHaveBeenCalledWith(expect.objectContaining({
+    expect(result.autoPromoted).toBe(false);
+    expect(result.pendingActivation).toBe(true);
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(ensureContactFromWhatsAppSender).toHaveBeenCalledWith(expect.objectContaining({
       jid: '8613900000101@s.whatsapp.net',
       name: '林小芳',
-      evidence: expect.objectContaining({
-        reportedName: '林小芳',
-        matchedBy: expect.objectContaining({
-          selfAlias: true,
-          groupSnapshot: true,
-        }),
-      }),
     }));
     expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({
-      userId: 'u-self-name',
       userName: '林小芳',
-      source: 'whatsapp-auto',
+      locked: true,
+      source: 'whatsapp-auto-pending-activation',
+      semanticHints: expect.objectContaining({
+        evidence: expect.objectContaining({
+          reportedName: '林小芳',
+          matchedBy: expect.objectContaining({
+            selfAlias: true,
+            groupSnapshot: true,
+          }),
+        }),
+      }),
     }));
   });
 
@@ -708,16 +791,14 @@ describe('checkin-detector parse rules', () => {
     }));
   });
 
-  test('detectAndSave 自动升级后会补写共享 userMap 供后续消息复用', async () => {
-    const createdUser = {
-      id: 'u-followup',
-      name: '连续消息用户',
-      whatsapp_contact_id: '8613900000002@s.whatsapp.net',
-      whatsapp_phone: '8613900000002',
-      isDevotionalUser: true,
-    };
-    const createOrPromoteDevotionalUser = jest.fn().mockResolvedValue(createdUser);
-    const getUserById = jest.fn().mockResolvedValue(createdUser);
+  test('detectAndSave 待审核首报不会补写共享 userMap 进入正式统计', async () => {
+    const createOrPromoteDevotionalUser = jest.fn();
+    const ensureContactFromWhatsAppSender = jest.fn().mockResolvedValue({
+      contact: { id: 'c-followup', displayName: '连续消息用户' },
+      created: false,
+      updated: true,
+    });
+    const getUserById = jest.fn().mockResolvedValue(null);
     const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'c3' });
 
     const db = {
@@ -729,11 +810,11 @@ describe('checkin-detector parse rules', () => {
       listUserJids: jest.fn().mockResolvedValue([]),
       getGroupMemberSnapshot: jest.fn().mockResolvedValue(null),
       createOrPromoteDevotionalUser,
+      ensureContactFromWhatsAppSender,
       saveCheckinRecord,
       getCheckinRecords: jest.fn().mockResolvedValue([]),
       getUserById,
       getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
-      updateUser: jest.fn().mockResolvedValue(createdUser),
       updateUserReadingStatus: jest.fn().mockResolvedValue(true),
       getUsers: jest.fn().mockResolvedValue([]),
     };
@@ -759,10 +840,14 @@ describe('checkin-detector parse rules', () => {
       monitoredGroups: ['group@g.us'],
     }, db, userMap);
 
-    expect(first.autoPromoted).toBe(true);
+    expect(first.autoPromoted).toBe(false);
+    expect(first.pendingActivation).toBe(true);
     expect(second.autoPromoted).toBe(false);
-    expect(createOrPromoteDevotionalUser).toHaveBeenCalledTimes(1);
-    expect(second.user).toEqual(expect.objectContaining({ id: 'u-followup' }));
+    expect(second.pendingActivation).toBe(true);
+    expect(createOrPromoteDevotionalUser).not.toHaveBeenCalled();
+    expect(ensureContactFromWhatsAppSender).toHaveBeenCalledTimes(2);
+    expect(second.user).toBeNull();
+    expect(userMap.get('8613900000002@s.whatsapp.net')).toBeUndefined();
   });
 
   test('发送者已绑定用户时，带名字但未命中姓名的报告仍回退到已绑定用户', async () => {
