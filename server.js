@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { requestTraceMiddleware } from './backend/middleware/request-trace.js';
+import { createReadinessState, readinessEndpoint, readinessGate } from './backend/middleware/readiness.js';
 import { validateEnvOrExit } from './config/env-validator.js';
 import { registry } from './backend/service-registry.js';
 import configDefault from './config/default.js';
@@ -69,6 +70,7 @@ import { runCronJob } from './server-cron.js';
 let whatsappServiceInstance = null;
 let serverInstance = null;
 let shuttingDown = false;
+const readinessState = createReadinessState();
 
 const initWhatsAppService = async () => {
     if (!whatsappServiceInstance) {
@@ -105,6 +107,8 @@ app.use(express.json({ encoding: 'utf-8' }));
 
 app.use(requestTraceMiddleware);
 app.use(prometheusHttpMetrics);
+app.get('/api/ready', readinessEndpoint(readinessState));
+app.use(readinessGate(readinessState));
 
 // --- 路由挂载 ---
 const metricsApi = { whatsappConnectionSuccess, whatsappConnectionStatus, whatsappMessagesSent, getMetrics };
@@ -358,12 +362,16 @@ if (process.env.NODE_ENV !== 'test') {
         console.log(`Server is running on port ${PORT}`);
         try {
             await initializeComponents();
+            readinessState.markReady();
+            console.log('Service initialization complete; readiness is ready');
         } catch (error) {
+            readinessState.markFailed(error);
             console.error('关键初始化失败，服务即将退出:', error);
             await gracefulShutdown('init_failure', 1);
         }
     });
 } else {
+    readinessState.markReady();
     console.log('Server initialized in test mode');
 }
 
