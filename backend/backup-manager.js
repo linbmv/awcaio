@@ -4,12 +4,16 @@ import path from 'path';
 import fsSync from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
+import { closeRuntimeDb } from './runtime-db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = process.env.ABREAD_DATA_DIR
+  ? path.resolve(process.env.ABREAD_DATA_DIR)
+  : path.join(__dirname, '..', 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const RUNTIME_DB_FILES = new Set(['runtime.db', 'runtime.db-wal', 'runtime.db-shm']);
 
 // 需要备份的重要文件
 const IMPORTANT_FILES = [
@@ -18,14 +22,86 @@ const IMPORTANT_FILES = [
   'reading-plans.json',
   'saint-calendar.json',
   'whatsapp-contacts.json',
+  'runtime.db',
+  'runtime.db-wal',
+  'runtime.db-shm',
+  'contact-profiles.json',
   'scheduled-messages.json',
   'auto-checkin-config.json',
   'reading-report-config.json'
 ];
+const IMPORTANT_FILE_SET = new Set(IMPORTANT_FILES);
 
 // 确保备份目录存在
 if (!fsSync.existsSync(BACKUP_DIR)) {
   fsSync.mkdirSync(BACKUP_DIR, { recursive: true });
+}
+
+async function fileExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function checkpointRuntimeDbIfPresent() {
+  const dbPath = path.join(DATA_DIR, 'runtime.db');
+  if (!await fileExists(dbPath)) return false;
+
+  const { DatabaseSync } = await import('node:sqlite');
+  const runtimeDb = new DatabaseSync(dbPath);
+  try {
+    runtimeDb.exec('PRAGMA busy_timeout = 5000;');
+    runtimeDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    return true;
+  } finally {
+    runtimeDb.close?.();
+  }
+}
+
+function isValidBackupPath(backupPath) {
+  const pathParts = String(backupPath || '').split(/[/\\]/).filter(Boolean);
+  return pathParts.length > 0
+    && pathParts.length <= 2
+    && pathParts.every(p => /^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})$/.test(p));
+}
+
+async function selectBackupDirectory(backupPath) {
+  if (!isValidBackupPath(backupPath)) throw new Error('无效的备份路径格式');
+  const pathParts = backupPath.split(/[/\\]/).filter(Boolean);
+  if (pathParts.length === 2) return path.join(BACKUP_DIR, ...pathParts);
+
+  const dateDir = path.join(BACKUP_DIR, backupPath);
+  if (!await fileExists(dateDir)) throw new Error(`备份 ${backupPath} 不存在`);
+  const timeSlices = await fs.readdir(dateDir);
+  const validTimes = timeSlices.filter(t => /^\d{2}-\d{2}-\d{2}$/.test(t)).sort().reverse();
+  if (validTimes.length === 0) throw new Error(`日期 ${backupPath} 下没有有效的备份`);
+  console.log(`自动选择最新备份: ${backupPath}/${validTimes[0]}`);
+  return path.join(dateDir, validTimes[0]);
+}
+
+async function listRestorableFiles(backupSubDir) {
+  const files = await fs.readdir(backupSubDir);
+  const restorable = [];
+  for (const file of files) {
+    if (!IMPORTANT_FILE_SET.has(file)) continue;
+    const sourcePath = path.join(backupSubDir, file);
+    const stat = await fs.stat(sourcePath);
+    if (stat.isFile()) restorable.push(file);
+  }
+  return restorable;
+}
+
+async function clearStaleRuntimeDbFiles(restorableFiles) {
+  if (!restorableFiles.some(file => RUNTIME_DB_FILES.has(file))) return;
+  await closeRuntimeDb();
+  for (const file of RUNTIME_DB_FILES) {
+    if (!restorableFiles.includes(file)) {
+      await fs.rm(path.join(DATA_DIR, file), { force: true });
+    }
+  }
 }
 
 /**
@@ -33,6 +109,9 @@ if (!fsSync.existsSync(BACKUP_DIR)) {
  */
 async function performBackup() {
   try {
+    // WAL 模式下先 checkpoint，避免只复制 runtime.db 时遗漏 WAL 中的已提交数据。
+    await checkpointRuntimeDbIfPresent();
+
     const now = new Date();
     const dateStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
     const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-'); // HH-mm-ss
@@ -106,47 +185,15 @@ async function cleanupOldBackups(keepDays = 7) {
  */
 async function restoreBackup(backupPath) {
   try {
-    // 安全验证：只允许 YYYY-MM-DD 或 YYYY-MM-DD/HH-mm-ss 格式
-    const pathParts = backupPath.split(/[/\\]/);
-    if (pathParts.length > 2 ||
-        !pathParts.every(p => /^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})$/.test(p))) {
-      throw new Error('无效的备份路径格式');
-    }
+    const backupSubDir = await selectBackupDirectory(backupPath);
+    if (!await fileExists(backupSubDir)) throw new Error(`备份 ${backupPath} 不存在`);
 
-    let backupSubDir = path.join(BACKUP_DIR, backupPath);
-
-    // 如果只提供日期，自动选择最新的时间分片
-    if (pathParts.length === 1) {
-      const dateDir = path.join(BACKUP_DIR, backupPath);
-      try {
-        await fs.access(dateDir);
-      } catch {
-        throw new Error(`备份 ${backupPath} 不存在`);
-      }
-      const timeSlices = await fs.readdir(dateDir);
-      const validTimes = timeSlices.filter(t => /^\d{2}-\d{2}-\d{2}$/.test(t));
-      if (validTimes.length === 0) {
-        throw new Error(`日期 ${backupPath} 下没有有效的备份`);
-      }
-      validTimes.sort().reverse(); // 最新的在前
-      backupSubDir = path.join(dateDir, validTimes[0]);
-      console.log(`自动选择最新备份: ${backupPath}/${validTimes[0]}`);
-    }
-
-    try {
-      await fs.access(backupSubDir);
-    } catch {
-      throw new Error(`备份 ${backupPath} 不存在`);
-    }
-
-    const files = await fs.readdir(backupSubDir);
+    const files = await listRestorableFiles(backupSubDir);
+    await clearStaleRuntimeDbFiles(files);
     let restoredCount = 0;
 
     for (const file of files) {
       const sourcePath = path.join(backupSubDir, file);
-      const stat = await fs.stat(sourcePath);
-      if (!stat.isFile()) continue; // 跳过目录
-
       const destPath = path.join(DATA_DIR, file);
       await fs.copyFile(sourcePath, destPath);
       restoredCount++;
