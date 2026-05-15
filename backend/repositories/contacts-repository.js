@@ -12,6 +12,42 @@ import { getRuntimeDb } from '../runtime-db.js';
 
 const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
 
+const writeQueues = new Map();
+
+function runSerialized(queueKey, task) {
+  const previous = writeQueues.get(queueKey) || Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  const tail = next.catch(() => undefined).finally(() => {
+    if (writeQueues.get(queueKey) === tail) writeQueues.delete(queueKey);
+  });
+  writeQueues.set(queueKey, tail);
+  return next;
+}
+
+function withContactsWriteLock(task) {
+  return runSerialized('contacts', task);
+}
+
+function withUserJidsWriteLock(task) {
+  return runSerialized('user-jids', task);
+}
+
+function runSqliteTransaction(runtimeDb, task) {
+  runtimeDb.exec('BEGIN IMMEDIATE');
+  try {
+    const result = task();
+    runtimeDb.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      runtimeDb.exec('ROLLBACK');
+    } catch (rollbackError) {
+      error.rollbackError = rollbackError;
+    }
+    throw error;
+  }
+}
+
 async function openRuntimeDb() {
   try {
     return await getRuntimeDb();
@@ -56,31 +92,33 @@ async function writeContactsToRuntimeDb(data = {}) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) return false;
 
-  runtimeDb.exec('DELETE FROM contacts');
-  const insert = runtimeDb.prepare(`
-    INSERT OR REPLACE INTO contacts(
-      id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  return runSqliteTransaction(runtimeDb, () => {
+    runtimeDb.exec('DELETE FROM contacts');
+    const insert = runtimeDb.prepare(`
+      INSERT OR REPLACE INTO contacts(
+        id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
 
-  for (const contact of (data.contacts || [])) {
-    insert.run(
-      contact.id,
-      contact.displayName || '',
-      contact.pushName || '',
-      JSON.stringify(contact.phones || []),
-      JSON.stringify(contact.whatsappJids || []),
-      JSON.stringify(contact.tags || []),
-      contact.note || '',
-      JSON.stringify(contact.linkedUserIds || []),
-      contact.source || 'manual',
-      contact.createdAt || new Date().toISOString(),
-      contact.updatedAt || new Date().toISOString(),
-    );
-  }
+    for (const contact of (data.contacts || [])) {
+      insert.run(
+        contact.id,
+        contact.displayName || '',
+        contact.pushName || '',
+        JSON.stringify(contact.phones || []),
+        JSON.stringify(contact.whatsappJids || []),
+        JSON.stringify(contact.tags || []),
+        contact.note || '',
+        JSON.stringify(contact.linkedUserIds || []),
+        contact.source || 'manual',
+        contact.createdAt || new Date().toISOString(),
+        contact.updatedAt || new Date().toISOString(),
+      );
+    }
 
-  runtimeDb.prepare('INSERT OR REPLACE INTO contact_tags(id, tags_json) VALUES (1, ?)').run(JSON.stringify(data.tags || []));
-  return true;
+    runtimeDb.prepare('INSERT OR REPLACE INTO contact_tags(id, tags_json) VALUES (1, ?)').run(JSON.stringify(data.tags || []));
+    return true;
+  });
 }
 
 async function readUserJidsFromRuntimeDb() {
@@ -104,22 +142,24 @@ async function readUserJidsFromRuntimeDb() {
 async function writeUserJidsToRuntimeDb(jids = []) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) return false;
-  runtimeDb.exec('DELETE FROM user_jids');
-  const insert = runtimeDb.prepare(`
-    INSERT OR REPLACE INTO user_jids(jid, display_name, last_seen_at, last_message_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  for (const row of jids) {
-    insert.run(
-      row.jid,
-      row.displayName || null,
-      Number(row.lastSeenAt) || null,
-      row.lastMessageId || null,
-      Number(row.createdAt) || Date.now(),
-      Number(row.updatedAt) || Date.now(),
-    );
-  }
-  return true;
+  return runSqliteTransaction(runtimeDb, () => {
+    runtimeDb.exec('DELETE FROM user_jids');
+    const insert = runtimeDb.prepare(`
+      INSERT OR REPLACE INTO user_jids(jid, display_name, last_seen_at, last_message_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const row of jids) {
+      insert.run(
+        row.jid,
+        row.displayName || null,
+        Number(row.lastSeenAt) || null,
+        row.lastMessageId || null,
+        Number(row.createdAt) || Date.now(),
+        Number(row.updatedAt) || Date.now(),
+      );
+    }
+    return true;
+  });
 }
 
 // --- User JID 管理 ---
@@ -137,37 +177,37 @@ async function readUserJids() {
   }
 }
 
-async function writeUserJids(jids) {
+async function writeUserJidsUnlocked(jids) {
   await writeUserJidsToRuntimeDb(jids);
   await writeJSON(USER_JIDS_FILE, jids);
 }
 
 async function upsertUserJid(jid, payload) {
-  const jids = await readUserJids();
-  const now = Date.now();
-  const idx = jids.findIndex(x => x.jid === jid);
-
-  if (idx >= 0) {
-    jids[idx] = {
-      ...jids[idx],
-      displayName: payload.displayName || jids[idx].displayName,
-      lastSeenAt: Math.max(payload.lastSeenAt || 0, jids[idx].lastSeenAt || 0),
-      lastMessageId: payload.lastMessageId || jids[idx].lastMessageId,
-      updatedAt: now
-    };
-  } else {
-    jids.push({
-      jid,
-      displayName: payload.displayName || null,
-      lastSeenAt: payload.lastSeenAt || now,
-      lastMessageId: payload.lastMessageId || null,
-      createdAt: now,
-      updatedAt: now
-    });
-  }
-
-  await writeUserJids(jids);
-  return jids[idx >= 0 ? idx : jids.length - 1];
+  return withUserJidsWriteLock(async () => {
+    const jids = await readUserJids();
+    const now = Date.now();
+    const idx = jids.findIndex(x => x.jid === jid);
+    if (idx >= 0) {
+      jids[idx] = {
+        ...jids[idx],
+        displayName: payload.displayName || jids[idx].displayName,
+        lastSeenAt: Math.max(payload.lastSeenAt || 0, jids[idx].lastSeenAt || 0),
+        lastMessageId: payload.lastMessageId || jids[idx].lastMessageId,
+        updatedAt: now
+      };
+    } else {
+      jids.push({
+        jid,
+        displayName: payload.displayName || null,
+        lastSeenAt: payload.lastSeenAt || now,
+        lastMessageId: payload.lastMessageId || null,
+        createdAt: now,
+        updatedAt: now
+      });
+    }
+    await writeUserJidsUnlocked(jids);
+    return jids[idx >= 0 ? idx : jids.length - 1];
+  });
 }
 
 async function listUserJids() {
@@ -185,9 +225,25 @@ async function readContacts() {
   return data;
 }
 
-async function writeContacts(data) {
+async function writeContactsUnlocked(data) {
   await writeContactsToRuntimeDb(data);
   await writeJSON(CONTACTS_FILE, data);
+}
+
+async function writeContacts(data) {
+  return withContactsWriteLock(() => writeContactsUnlocked(data));
+}
+
+async function updateContactsStore(mutator) {
+  return withContactsWriteLock(async () => {
+    const data = await readContacts();
+    const result = await mutator({
+      ...data,
+      contacts: Array.isArray(data.contacts) ? [...data.contacts] : [],
+    });
+    await writeContactsUnlocked(result?.data || data);
+    return result?.value;
+  });
 }
 
 async function getContacts({ q, tag, linked, groupId, page = 1, pageSize = 50 } = {}, listGroupMemberSnapshotsFn) {
@@ -247,43 +303,42 @@ async function getContactById(id) {
 }
 
 async function addContact(contactData) {
-  const data = await readContacts();
-  const now = new Date().toISOString();
-  const newContact = {
-    id: `ct_${Date.now()}`,
-    displayName: '',
-    pushName: '',
-    phones: [],
-    whatsappJids: [],
-    tags: [],
-    note: '',
-    linkedUserIds: [],
-    source: 'manual',
-    createdAt: now,
-    updatedAt: now,
-    ...contactData,
-  };
-  data.contacts.push(newContact);
-  await writeContacts(data);
-  return newContact;
+  return updateContactsStore(async (data) => {
+    const now = new Date().toISOString();
+    const newContact = {
+      id: `ct_${Date.now()}`,
+      displayName: '',
+      pushName: '',
+      phones: [],
+      whatsappJids: [],
+      tags: [],
+      note: '',
+      linkedUserIds: [],
+      source: 'manual',
+      createdAt: now,
+      updatedAt: now,
+      ...contactData,
+    };
+    data.contacts.push(newContact);
+    return { data, value: newContact };
+  });
 }
 
 async function updateContact(id, updates) {
-  const data = await readContacts();
-  const idx = data.contacts.findIndex(c => c.id === id);
-  if (idx === -1) return null;
-  data.contacts[idx] = { ...data.contacts[idx], ...updates, updatedAt: new Date().toISOString() };
-  await writeContacts(data);
-  return data.contacts[idx];
+  return updateContactsStore(async (data) => {
+    const idx = data.contacts.findIndex(c => c.id === id);
+    if (idx === -1) return { data, value: null };
+    data.contacts[idx] = { ...data.contacts[idx], ...updates, updatedAt: new Date().toISOString() };
+    return { data, value: data.contacts[idx] };
+  });
 }
 
 async function deleteContact(id) {
-  const data = await readContacts();
-  const before = data.contacts.length;
-  data.contacts = data.contacts.filter(c => c.id !== id);
-  if (data.contacts.length === before) return null;
-  await writeContacts(data);
-  return { success: true };
+  return updateContactsStore(async (data) => {
+    const before = data.contacts.length;
+    data.contacts = data.contacts.filter(c => c.id !== id);
+    return { data, value: data.contacts.length === before ? null : { success: true } };
+  });
 }
 
 async function findContactByJid(jid) {
@@ -407,16 +462,17 @@ async function getContactTags() {
 }
 
 async function updateContactTags(tags) {
-  const data = await readContacts();
-  data.tags = tags;
-  await writeContacts(data);
-  return tags;
+  return updateContactsStore(async (data) => {
+    data.tags = tags;
+    return { data, value: tags };
+  });
 }
 
 async function setContactsSyncTime() {
-  const data = await readContacts();
-  data.lastSyncAt = new Date().toISOString();
-  await writeContacts(data);
+  await updateContactsStore(async (data) => {
+    data.lastSyncAt = new Date().toISOString();
+    return { data };
+  });
 }
 
 export {

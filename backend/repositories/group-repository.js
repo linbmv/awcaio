@@ -7,6 +7,31 @@ import {
 } from './_shared.js';
 import { getRuntimeDb } from '../runtime-db.js';
 
+let groupMembershipWriteQueue = Promise.resolve();
+
+function withGroupMembershipWriteLock(task) {
+  const previous = groupMembershipWriteQueue;
+  const next = previous.catch(() => undefined).then(task);
+  groupMembershipWriteQueue = next.catch(() => undefined);
+  return next;
+}
+
+function runSqliteTransaction(runtimeDb, task) {
+  runtimeDb.exec('BEGIN IMMEDIATE');
+  try {
+    const result = task();
+    runtimeDb.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      runtimeDb.exec('ROLLBACK');
+    } catch (rollbackError) {
+      error.rollbackError = rollbackError;
+    }
+    throw error;
+  }
+}
+
 async function openRuntimeDb() {
   try {
     return await getRuntimeDb();
@@ -39,21 +64,23 @@ async function readGroupSnapshotsFromRuntimeDb() {
 async function writeGroupSnapshotsToRuntimeDb(snapshots = []) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) return false;
-  runtimeDb.exec('DELETE FROM group_snapshots');
-  const insert = runtimeDb.prepare(`
-    INSERT OR REPLACE INTO group_snapshots(group_id, group_name, synced_at, member_count, members_json)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-  for (const snapshot of snapshots) {
-    insert.run(
-      snapshot.groupId,
-      snapshot.groupName || snapshot.groupId,
-      snapshot.syncedAt || new Date().toISOString(),
-      Number(snapshot.memberCount) || (snapshot.members || []).length || 0,
-      JSON.stringify(snapshot.members || []),
-    );
-  }
-  return true;
+  return runSqliteTransaction(runtimeDb, () => {
+    runtimeDb.exec('DELETE FROM group_snapshots');
+    const insert = runtimeDb.prepare(`
+      INSERT OR REPLACE INTO group_snapshots(group_id, group_name, synced_at, member_count, members_json)
+      VALUES (?, ?, ?, ?, ?)
+    `);
+    for (const snapshot of snapshots) {
+      insert.run(
+        snapshot.groupId,
+        snapshot.groupName || snapshot.groupId,
+        snapshot.syncedAt || new Date().toISOString(),
+        Number(snapshot.memberCount) || (snapshot.members || []).length || 0,
+        JSON.stringify(snapshot.members || []),
+      );
+    }
+    return true;
+  });
 }
 
 function normalizeGroupMember(member = {}) {
@@ -136,10 +163,12 @@ async function saveGroupMemberSnapshot(snapshot) {
     throw new Error('缺少有效的 groupId');
   }
 
-  const store = await readGroupMembershipStore();
-  store.groups[normalized.groupId] = normalized;
-  await writeGroupMembershipStore(store);
-  return normalized;
+  return withGroupMembershipWriteLock(async () => {
+    const store = await readGroupMembershipStore();
+    store.groups[normalized.groupId] = normalized;
+    await writeGroupMembershipStore(store);
+    return normalized;
+  });
 }
 
 async function getGroupMemberSnapshot(groupId) {
