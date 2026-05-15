@@ -1,4 +1,9 @@
-// backend/observability/logger/index.js
-import logger, { setLogLevel, getCurrentTraceId, setTraceId } from './enhanced.js';
-export { logger, setLogLevel, getCurrentTraceId, setTraceId };
+import logger, {
+  getCurrentTraceId,
+  runWithTraceId,
+  setLogLevel,
+  setTraceId
+} from './enhanced.js';
+
+export { logger, getCurrentTraceId, runWithTraceId, setLogLevel, setTraceId };
 export default logger;

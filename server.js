@@ -5,8 +5,8 @@ import path, { dirname } from 'path';
 import { schedulerRegistry } from './backend/scheduler/registry.js';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
-import { randomUUID } from 'node:crypto';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
+import { requestTraceMiddleware } from './backend/middleware/request-trace.js';
 import { validateEnvOrExit } from './config/env-validator.js';
 import { registry } from './backend/service-registry.js';
 import configDefault from './config/default.js';
@@ -103,14 +103,7 @@ const app = express();
 app.use(cors());
 app.use(express.json({ encoding: 'utf-8' }));
 
-app.use((req, res, next) => {
-    const headerTraceId = req.headers['x-trace-id'] || req.headers['x-request-id'];
-    const candidate = Array.isArray(headerTraceId) ? headerTraceId[0] : headerTraceId;
-    req.traceId = typeof candidate === 'string' && candidate.trim() ? candidate : randomUUID();
-    if (!res.getHeader('X-Trace-Id')) res.setHeader('X-Trace-Id', req.traceId);
-    next();
-});
-
+app.use(requestTraceMiddleware);
 app.use(prometheusHttpMetrics);
 
 // --- 路由挂载 ---

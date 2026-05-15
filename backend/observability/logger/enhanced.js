@@ -1,5 +1,6 @@
 import { createLogger, format, transports } from 'winston';
 import DailyRotateFile from 'winston-daily-rotate-file';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import fs from 'fs';
 import path from 'path';
@@ -9,6 +10,7 @@ const { combine, timestamp, json, printf, errors } = format;
 const LOG_DIR = process.env.LOG_DIR || path.join(process.cwd(), 'logs');
 const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
 const CONSOLE_LOG_LEVEL = process.env.CONSOLE_LOG_LEVEL || LOG_LEVEL;
+const traceContext = new AsyncLocalStorage();
 
 const LOG_FILE_ENABLED = (() => {
   const raw = process.env.LOG_FILE_ENABLED;
@@ -32,8 +34,29 @@ const LOG_ERROR_MAX_FILES = parseMaxFiles(
   process.env.LOG_MAX_FILES ? LOG_MAX_FILES : '60d'
 );
 
+function normalizeTraceId(traceId) {
+  if (typeof traceId !== 'string') return randomUUID();
+  const normalized = traceId.trim();
+  return normalized || randomUUID();
+}
+
+export function runWithTraceId(traceId, callback) {
+  return traceContext.run({ traceId: normalizeTraceId(traceId) }, callback);
+}
+
+export function getCurrentTraceId() {
+  const traceId = traceContext.getStore()?.traceId;
+  return traceId || randomUUID();
+}
+
+export function setTraceId(traceId) {
+  const normalized = normalizeTraceId(traceId);
+  traceContext.enterWith({ traceId: normalized });
+  return normalized;
+}
+
 const traceFormat = format((info) => {
-  info.traceId = info.traceId || global.__traceId || randomUUID();
+  info.traceId = info.traceId || getCurrentTraceId();
   return info;
 });
 
@@ -116,14 +139,6 @@ export function setLogLevel(level) {
   logger.level = level;
   consoleTransport.level = level;
   if (fileTransport) fileTransport.level = level;
-}
-
-export function getCurrentTraceId() {
-  return global.__traceId || randomUUID();
-}
-
-export function setTraceId(traceId) {
-  global.__traceId = traceId;
 }
 
 export default logger;
