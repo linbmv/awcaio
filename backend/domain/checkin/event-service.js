@@ -45,6 +45,57 @@ function publishCheckinMutationEvent({
   });
 }
 
+async function rollbackSavedCheckinRecord({ db, record }) {
+  if (!record?.id || typeof db?.deleteCheckinRecord !== 'function') {
+    return { rolledBack: false, reason: 'delete_checkin_unavailable' };
+  }
+  const result = await db.deleteCheckinRecord(record.id);
+  return {
+    rolledBack: result?.success !== false,
+    reason: result?.success === false ? 'delete_checkin_failed' : 'checkin_record_deleted',
+    error: result?.error || null,
+  };
+}
+
+function buildPostSaveFailure(error, rollback) {
+  return {
+    success: false,
+    saved: !rollback.rolledBack,
+    userUpdated: false,
+    reason: 'post_save_state_update_failed',
+    error: error?.message || String(error),
+    rollback,
+    partial: !rollback.rolledBack,
+  };
+}
+
+async function applySavedCheckinToUserState({ db, event, record, config = {} }) {
+  const userId = event.user.id;
+  const stateEvents = typeof db.listReadingStateEvents === 'function'
+    ? await db.listReadingStateEvents({ userId, final: true })
+    : [];
+  const referenceTime = normalizeTimestamp(event?.timestamp) ?? Date.now();
+  const stateMutation = await applyCheckinRecordToUserState({
+    db,
+    userId,
+    record,
+    stateEvents,
+    config,
+    referenceTime,
+  });
+  const consistency = await ensureCheckinStateConsistency({
+    db,
+    userId,
+    record,
+    stateEvents,
+    expectedState: stateMutation.nextState,
+    previousState: stateMutation.previousState,
+    config,
+    referenceTime,
+  });
+  return { stateMutation, consistency };
+}
+
 export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
   if (!db || !event) {
     return { success: false, reason: 'invalid_input' };
@@ -113,29 +164,19 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     return { success: true, saved: true, userUpdated: false };
   }
 
-  const stateEvents = typeof db.listReadingStateEvents === 'function'
-    ? await db.listReadingStateEvents({ userId: event.user.id, final: true })
-    : [];
-
-  const referenceTime = normalizeTimestamp(event?.timestamp) ?? Date.now();
-  const stateMutation = await applyCheckinRecordToUserState({
-    db,
-    userId: event.user.id,
-    record: savedRecord,
-    stateEvents,
-    config,
-    referenceTime,
-  });
-  const consistency = await ensureCheckinStateConsistency({
-    db,
-    userId: event.user.id,
-    record: savedRecord,
-    stateEvents,
-    expectedState: stateMutation.nextState,
-    previousState: stateMutation.previousState,
-    config,
-    referenceTime,
-  });
+  let stateMutation;
+  let consistency;
+  try {
+    ({ stateMutation, consistency } = await applySavedCheckinToUserState({
+      db,
+      event,
+      record: savedRecord,
+      config,
+    }));
+  } catch (error) {
+    const rollback = await rollbackSavedCheckinRecord({ db, record: savedRecord });
+    return buildPostSaveFailure(error, rollback);
+  }
   publishCheckinMutationEvent({
     type: 'checkin_record_saved',
     reason: 'auto_checkin_saved',
@@ -201,29 +242,19 @@ export async function ingestManualCheckinEvent({ db, user, event, config = {} })
     savedRecord.id = saveResult.checkinId;
   }
 
-  const stateEvents = typeof db.listReadingStateEvents === 'function'
-    ? await db.listReadingStateEvents({ userId: user.id, final: true })
-    : [];
-
-  const referenceTime = normalizeTimestamp(event?.timestamp) ?? Date.now();
-  const stateMutation = await applyCheckinRecordToUserState({
-    db,
-    userId: user.id,
-    record: savedRecord,
-    stateEvents,
-    config,
-    referenceTime,
-  });
-  const consistency = await ensureCheckinStateConsistency({
-    db,
-    userId: user.id,
-    record: savedRecord,
-    stateEvents,
-    expectedState: stateMutation.nextState,
-    previousState: stateMutation.previousState,
-    config,
-    referenceTime,
-  });
+  let stateMutation;
+  let consistency;
+  try {
+    ({ stateMutation, consistency } = await applySavedCheckinToUserState({
+      db,
+      event: { ...event, user },
+      record: savedRecord,
+      config,
+    }));
+  } catch (error) {
+    const rollback = await rollbackSavedCheckinRecord({ db, record: savedRecord });
+    return buildPostSaveFailure(error, rollback);
+  }
   publishCheckinMutationEvent({
     type: 'checkin_record_saved',
     reason: 'manual_checkin_saved',
