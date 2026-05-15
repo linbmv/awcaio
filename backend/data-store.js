@@ -2,10 +2,14 @@
 // 统一 JSON 读写 + 写入串行化 + 原子写入 + 可选内存缓存
 import fs from 'fs/promises';
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 
 const writeQueues = new Map();           // filePath -> Promise 链，确保串行
 const cache = new Map();                 // filePath -> { expireAt, value }
 const DEFAULT_TTL_MS = 5_000;            // 复用 local-db 的 5s 缓存策略
+const RENAME_RETRY_DELAY_MS = 25;
+const RENAME_MAX_ATTEMPTS = 5;
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 const resolvePath = (p) => path.isAbsolute(p) ? p : path.join(process.cwd(), p);
 
@@ -15,6 +19,42 @@ function isMissingFileError(error) {
 
 function shouldPreserveDefaultValue(value) {
   return value !== undefined;
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isRetryableRenameError(error) {
+  return RETRYABLE_RENAME_CODES.has(error?.code);
+}
+
+function buildTempFilePath(filePath) {
+  const dir = path.dirname(filePath);
+  const fileName = path.basename(filePath);
+  return path.join(dir, `.${fileName}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`);
+}
+
+async function renameWithRetry(tempFile, filePath) {
+  for (let attempt = 1; attempt <= RENAME_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await fs.rename(tempFile, filePath);
+      return;
+    } catch (error) {
+      if (!isRetryableRenameError(error) || attempt === RENAME_MAX_ATTEMPTS) {
+        throw error;
+      }
+      await delay(RENAME_RETRY_DELAY_MS * attempt);
+    }
+  }
+}
+
+async function cleanupTempFile(tempFile, cause) {
+  try {
+    await fs.rm(tempFile, { force: true });
+  } catch (cleanupError) {
+    cause.cleanupError = cleanupError;
+  }
 }
 
 // 内存缓存读
@@ -82,31 +122,28 @@ export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAUL
   const dir = path.dirname(filePath);
 
   const task = async () => {
-    const tempFile = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tempFile = buildTempFilePath(filePath);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(tempFile, JSON.stringify(data, null, 2), 'utf8');
     try {
-      await fs.rename(tempFile, filePath);
+      await renameWithRetry(tempFile, filePath);
     } catch (error) {
-      if (!['EPERM', 'EEXIST', 'EACCES'].includes(error?.code)) {
-        throw error;
-      }
-      await fs.rm(filePath, { force: true });
-      await fs.rename(tempFile, filePath);
+      await cleanupTempFile(tempFile, error);
+      throw error;
     }
     if (useCache) setCache(filePath, data, ttlMs);
   };
 
   // 将写入串行化（同一文件按顺序执行）
   const prev = writeQueues.get(filePath) || Promise.resolve();
-  const next = prev.then(task).catch((e) => {
-    // 避免链断裂；错误向上抛
-    throw e;
-  });
-  writeQueues.set(filePath, next.finally(() => {
+  const next = prev.catch(() => {}).then(task);
+  writeQueues.set(filePath, next);
+
+  try {
+    return await next;
+  } finally {
     if (writeQueues.get(filePath) === next) writeQueues.delete(filePath);
-  }));
-  return next;
+  }
 }
 
 // 清理缓存（可选，用于测试或手动刷新）
