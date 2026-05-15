@@ -891,6 +891,25 @@ async function maybeAutoPromoteSelfCheckin({ event, messageObj, db, userMap, obs
   };
 }
 
+function buildDetectionErrorContext(error, messageObj = {}, options = {}) {
+  return {
+    traceId: options.traceId || messageObj.traceId || null,
+    messageId: messageObj.id || null,
+    groupJid: messageObj.chatId || null,
+    senderJid: normalizeJid(messageObj.from?.id) || messageObj.from?.id || null,
+    senderName: messageObj.from?.name || null,
+    error: error?.message || String(error),
+    stack: error?.stack || null,
+  };
+}
+
+function logDetectionError(error, messageObj, options = {}) {
+  const context = buildDetectionErrorContext(error, messageObj, options);
+  const logger = options.logger?.error ? options.logger : console;
+  logger.error('[checkin-detector] detection failed', context);
+  return context;
+}
+
 /**
  * 检测并保存打卡记录
  * @param {Object} messageObj - 消息对象 { id, chatId, from:{id,name}, message, timestamp }
@@ -975,6 +994,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       autoPromotedUser
     };
   } catch (error) {
+    logDetectionError(error, messageObj, options);
     return {
       success: false,
       reason: 'exception',
