@@ -104,7 +104,26 @@ async function gracefulShutdown(reason, exitCode = 0) {
 });
 
 const app = express();
-app.use(cors());
+
+// CORS：默认仅同源（不返回 Access-Control-Allow-Origin），CORS_ALLOWED_ORIGINS 配置后启用 allowlist
+// 配置示例：CORS_ALLOWED_ORIGINS="https://app.example.com,https://admin.example.com"
+const corsAllowlist = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(item => item.trim())
+    .filter(Boolean);
+
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (corsAllowlist.length === 0) return callback(null, false);
+        if (corsAllowlist.includes(origin)) return callback(null, true);
+        return callback(null, false);
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'X-Requested-With']
+}));
+
 app.use(express.json({ encoding: 'utf-8' }));
 app.use(requestTraceMiddleware);
 app.use(prometheusHttpMetrics);

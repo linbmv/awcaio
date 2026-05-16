@@ -1,5 +1,5 @@
 // backend/middleware/auth.js
-import { verifyToken } from '../auth/jwt.js';
+import { verifyAccessToken } from '../auth/jwt.js';
 import { AppError } from '../observability/errors/error-types.js';
 
 export const AUTH_ROLES = Object.freeze({
@@ -30,10 +30,6 @@ function extractBearerToken(req) {
   return authHeader && authHeader.startsWith('Bearer ')
     ? authHeader.substring(7)
     : null;
-}
-
-function extractTokenFromRequest(req) {
-  return extractBearerToken(req) || req.cookies?.accessToken || null;
 }
 
 function normalizePayload(payload, method = 'jwt') {
@@ -75,9 +71,9 @@ async function authenticateToken(token) {
     }
   }
 
-  // JWT 验证
+  // JWT 验证（仅接受 access token，拒绝 refresh token 冒用）
   try {
-    const payload = verifyToken(token);
+    const payload = verifyAccessToken(token);
     return normalizePayload(payload);
   } catch {
     throw new AppError({
@@ -88,12 +84,10 @@ async function authenticateToken(token) {
   }
 }
 
-function createRoleGuard(allowedRoles, { allowCookieFallback = true } = {}) {
+function createRoleGuard(allowedRoles) {
   return async (req, res, next) => {
     try {
-      const token = allowCookieFallback
-        ? extractTokenFromRequest(req)
-        : extractBearerToken(req);
+      const token = extractBearerToken(req);
 
       const payload = await authenticateToken(token);
 
@@ -119,8 +113,6 @@ export const requireDirectoryAuth = createRoleGuard(DIRECTORY_ROLES);
 export const requireKnownAuth = createRoleGuard(KNOWN_ROLES);
 
 export function requireAuthBearer(req, res, next) {
-  const guard = createRoleGuard(ASSISTANT_ROLES, {
-    allowCookieFallback: false
-  });
+  const guard = createRoleGuard(ASSISTANT_ROLES);
   return guard(req, res, next);
 }

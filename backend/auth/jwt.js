@@ -10,14 +10,45 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const ACCESS_TOKEN_TTL = process.env.JWT_ACCESS_TTL || '15m';
 const REFRESH_TOKEN_TTL = process.env.JWT_REFRESH_TTL || '7d';
 
+export const TOKEN_TYPES = Object.freeze({
+  ACCESS: 'access',
+  REFRESH: 'refresh'
+});
+
 export function signTokens(payload, options = {}) {
   const accessTokenTtl = options.accessTtl || ACCESS_TOKEN_TTL;
   const refreshTokenTtl = options.refreshTtl || REFRESH_TOKEN_TTL;
-  const accessToken = jwt.sign(payload, JWT_SECRET, { expiresIn: accessTokenTtl });
-  const refreshToken = jwt.sign(payload, JWT_SECRET, { expiresIn: refreshTokenTtl });
+  const accessToken = jwt.sign(
+    { ...payload, tokenType: TOKEN_TYPES.ACCESS },
+    JWT_SECRET,
+    { expiresIn: accessTokenTtl }
+  );
+  const refreshToken = jwt.sign(
+    { ...payload, tokenType: TOKEN_TYPES.REFRESH },
+    JWT_SECRET,
+    { expiresIn: refreshTokenTtl }
+  );
   return { accessToken, refreshToken };
 }
 
-export function verifyToken(token) {
-  return jwt.verify(token, JWT_SECRET);
+// 校验 access token：拒绝 refresh token 冒用
+export function verifyAccessToken(token) {
+  const payload = jwt.verify(token, JWT_SECRET);
+  if (payload.tokenType && payload.tokenType !== TOKEN_TYPES.ACCESS) {
+    const err = new Error('token 类型不匹配：需要 access token');
+    err.name = 'JsonWebTokenError';
+    throw err;
+  }
+  return payload;
+}
+
+// 校验 refresh token：拒绝 access token 冒用
+export function verifyRefreshToken(token) {
+  const payload = jwt.verify(token, JWT_SECRET);
+  if (payload.tokenType !== TOKEN_TYPES.REFRESH) {
+    const err = new Error('token 类型不匹配：需要 refresh token');
+    err.name = 'JsonWebTokenError';
+    throw err;
+  }
+  return payload;
 }

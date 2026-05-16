@@ -8,7 +8,9 @@ jest.unstable_mockModule('../../../backend/routes/device-manager.js', () => ({
 // mock jwt
 jest.unstable_mockModule('../../../backend/auth/jwt.js', () => ({
     signTokens: jest.fn(() => ({ accessToken: 'access-token', refreshToken: 'refresh-token' })),
-    verifyToken: jest.fn(() => ({ role: 'admin' }))
+    verifyAccessToken: jest.fn(() => ({ role: 'admin', tokenType: 'access' })),
+    verifyRefreshToken: jest.fn(() => ({ role: 'admin', tokenType: 'refresh' })),
+    TOKEN_TYPES: Object.freeze({ ACCESS: 'access', REFRESH: 'refresh' })
 }));
 
 // mock env-validator 避免副作用
