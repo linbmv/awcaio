@@ -1,8 +1,11 @@
 import { useReportOpsStore } from '../stores/report-ops-store'
-import { getAuthHeaders } from '../services/api'
+import api from '../services/http-client'
 import apiService from '../services/api'
 
-const baseURL = import.meta.env.VITE_API_BASE || '/api'
+function extractError(error, fallback) {
+  const payload = error?.response?.data
+  return payload?.message || payload?.error || error?.message || fallback
+}
 
 /**
  * report 域操作 composable
@@ -14,11 +17,8 @@ export function useReportOperations() {
   // 加载群组列表（供选择器使用）
   async function loadGroups() {
     try {
-      const res = await fetch(`${baseURL}/whatsapp/groups`, {
-        headers: getAuthHeaders()
-      })
-      const data = await res.json()
-      return data.groups || []
+      const { data } = await api.get('/whatsapp/groups')
+      return data?.groups || []
     } catch (e) {
       console.error('加载群组失败:', e)
       return []
@@ -27,48 +27,44 @@ export function useReportOperations() {
 
   // 加载单群消息
   async function loadMessages(groupId) {
-    const params = new URLSearchParams({ chatId: groupId })
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/messages?${params}`, {
-      headers: getAuthHeaders()
-    })
-    if (!res.ok) throw new Error('加载消息失败')
-    const data = await res.json()
-    return Array.isArray(data?.messages) ? data.messages : []
+    try {
+      const { data } = await api.get('/whatsapp/auto-checkin/messages', { params: { chatId: groupId } })
+      return Array.isArray(data?.messages) ? data.messages : []
+    } catch (error) {
+      throw new Error(extractError(error, '加载消息失败'))
+    }
   }
 
   // 加载单群打卡记录
   async function loadRecords(groupId) {
-    const params = new URLSearchParams()
-    if (groupId) params.set('chatId', groupId)
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`, {
-      headers: getAuthHeaders()
-    })
-    if (!res.ok) throw new Error('加载记录失败')
-    const data = await res.json()
-
-    const today = new Date().toISOString().split('T')[0]
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-
-    return Array.isArray(data?.records)
-      ? data.records
-          .filter(r => r.date === today || r.date === yesterday)
-          .map(r => ({ ...r, locked: r.locked || false }))
-      : []
+    const params = {}
+    if (groupId) params.chatId = groupId
+    try {
+      const { data } = await api.get('/whatsapp/auto-checkin/records', { params })
+      const today = new Date().toISOString().split('T')[0]
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+      return Array.isArray(data?.records)
+        ? data.records
+            .filter(r => r.date === today || r.date === yesterday)
+            .map(r => ({ ...r, locked: r.locked || false }))
+        : []
+    } catch (error) {
+      throw new Error(extractError(error, '加载记录失败'))
+    }
   }
 
   // 加载单群自动打卡记录
   async function loadAutoRecords(groupId) {
-    const params = new URLSearchParams()
-    if (groupId) params.set('chatId', groupId)
-    params.set('sourceType', 'auto')
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/records?${params.toString()}`, {
-      headers: getAuthHeaders()
-    })
-    if (!res.ok) throw new Error('加载自动记录失败')
-    const data = await res.json()
-    return Array.isArray(data?.records)
-      ? data.records.map(r => ({ ...r, locked: r.locked || false }))
-      : []
+    const params = { sourceType: 'auto' }
+    if (groupId) params.chatId = groupId
+    try {
+      const { data } = await api.get('/whatsapp/auto-checkin/records', { params })
+      return Array.isArray(data?.records)
+        ? data.records.map(r => ({ ...r, locked: r.locked || false }))
+        : []
+    } catch (error) {
+      throw new Error(extractError(error, '加载自动记录失败'))
+    }
   }
 
   async function loadStatisticsPreview(groupId) {
@@ -133,17 +129,11 @@ export function useReportOperations() {
     groupIds.forEach(gid => store.setLoading(gid, 'overview', true))
 
     try {
-      const params = new URLSearchParams({
-        groupIds: groupIds.join(','),
-        days: '7'
+      const { data } = await api.get('/whatsapp/auto-checkin/overview', {
+        params: { groupIds: groupIds.join(','), days: '7' }
       })
-      const res = await fetch(`${baseURL}/whatsapp/auto-checkin/overview?${params}`, {
-        headers: getAuthHeaders()
-      })
-      if (!res.ok) throw new Error('加载总览失败')
-      const data = await res.json()
 
-      if (data.success && Array.isArray(data.groups)) {
+      if (data?.success && Array.isArray(data.groups)) {
         for (const g of data.groups) {
           store.setGroupOverview(g.groupId, {
             messageCount: g.messageCount,
@@ -156,11 +146,11 @@ export function useReportOperations() {
         }
       }
 
-      // 写入全群待处理队列
-      store.queueItems = Array.isArray(data.pendingQueue) ? data.pendingQueue : []
+      store.queueItems = Array.isArray(data?.pendingQueue) ? data.pendingQueue : []
       store.lastOverviewLoadedAt = Date.now()
-    } catch (e) {
-      groupIds.forEach(gid => store.setError(gid, e.message || '加载总览失败'))
+    } catch (error) {
+      const message = extractError(error, '加载总览失败')
+      groupIds.forEach(gid => store.setError(gid, message))
     } finally {
       groupIds.forEach(gid => store.setLoading(gid, 'overview', false))
       store.overviewLoading = false
@@ -174,28 +164,21 @@ export function useReportOperations() {
     store.clearError(groupId)
 
     try {
-      const res = await fetch(`${baseURL}/whatsapp/auto-checkin/refresh-group`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ groupId })
-      })
-      const data = await res.json().catch(() => ({}))
+      const { data } = await api.post('/whatsapp/auto-checkin/refresh-group', { groupId })
 
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || data.error || '刷新失败')
+      if (!data?.success) {
+        throw new Error(data?.message || data?.error || '刷新失败')
       }
 
-      // 重新加载详情
       await loadGroupDetail(groupId)
 
-      // 重新拉取所有固定群组的总览（确保队列和计数器都更新）
       if (store.pinnedGroupIds.length > 0) {
         await loadOverview(store.pinnedGroupIds)
       }
 
       return data
     } catch (e) {
-      const message = e.message || '刷新失败'
+      const message = extractError(e, '刷新失败')
       store.setError(groupId, message)
       throw new Error(message)
     } finally {
@@ -203,21 +186,17 @@ export function useReportOperations() {
     }
   }
 
-
   // 手动补跑统计（只发送统计，不触发 fetch/detect）
   async function rerunStatistics(groupId) {
     store.setLoading(groupId, 'statistics', true)
     try {
-      const res = await fetch(`${baseURL}/statistics-to-channel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ groupId })
-      })
-      const data = await res.json()
-      if (!res.ok || !data.success) {
-        throw new Error(data.message || '统计发送失败')
+      const { data } = await api.post('/statistics-to-channel', { groupId })
+      if (!data?.success) {
+        throw new Error(data?.message || '统计发送失败')
       }
       return data
+    } catch (error) {
+      throw new Error(extractError(error, '统计发送失败'))
     } finally {
       store.setLoading(groupId, 'statistics', false)
     }
@@ -229,143 +208,134 @@ export function useReportOperations() {
     record.locked = !record.locked
 
     try {
-      const res = await fetch(`${baseURL}/whatsapp/auto-checkin/toggle-lock`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({
-          groupId,
-          recordId: record.id,
-          whatsappId: record.whatsappId,
-          date: record.date,
-          locked: record.locked
-        })
+      const { data } = await api.post('/whatsapp/auto-checkin/toggle-lock', {
+        groupId,
+        recordId: record.id,
+        whatsappId: record.whatsappId,
+        date: record.date,
+        locked: record.locked
       })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok || !data.success) {
+      if (!data?.success) {
         record.locked = prevLocked
-        throw new Error(data.message || data.error || '更新锁定状态失败')
+        throw new Error(data?.message || data?.error || '更新锁定状态失败')
       }
     } catch (e) {
       record.locked = prevLocked
-      throw e
+      throw new Error(extractError(e, '更新锁定状态失败'))
     }
   }
 
   // 加载关键词配置
   async function loadKeywords() {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
-      headers: getAuthHeaders()
-    })
-    if (!res.ok) throw new Error('加载关键词失败')
-    const data = await res.json()
-    return data?.config || {}
+    try {
+      const { data } = await api.get('/whatsapp/auto-checkin/config')
+      return data?.config || {}
+    } catch (error) {
+      throw new Error(extractError(error, '加载关键词失败'))
+    }
   }
 
   // 保存关键词配置
   async function saveKeywords(config) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify(config)
-    })
-    if (!res.ok) throw new Error('保存关键词失败')
-    const data = await res.json()
-    return data?.config || {}
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/config', config)
+      return data?.config || {}
+    } catch (error) {
+      throw new Error(extractError(error, '保存关键词失败'))
+    }
   }
 
   // 保存监控群组列表到后端配置
   async function saveMonitoredGroups(groupIds) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/config`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ monitoredGroups: groupIds })
-    })
-    if (!res.ok) throw new Error('保存监控群组失败')
-    const data = await res.json()
-    return data?.config || {}
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/config', { monitoredGroups: groupIds })
+      return data?.config || {}
+    } catch (error) {
+      throw new Error(extractError(error, '保存监控群组失败'))
+    }
   }
 
   async function addNoKeywordAsKeyword({ ids, keyword }) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/keyword`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ ids, keyword })
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || data.error || '加入关键词失败')
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/no-keyword-inbox/keyword', { ids, keyword })
+      if (!data?.success) {
+        throw new Error(data?.message || data?.error || '加入关键词失败')
+      }
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '加入关键词失败'))
     }
-    return data
   }
 
   async function dismissNoKeywordItems(ids) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/dismiss`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ ids })
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || data.error || '忽略失败')
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/no-keyword-inbox/dismiss', { ids })
+      if (!data?.success) {
+        throw new Error(data?.message || data?.error || '忽略失败')
+      }
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '忽略失败'))
     }
-    return data
   }
 
   async function forceCheckinNoKeywordItems(ids) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/force-checkin`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ ids })
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || data.error || '确认打卡失败')
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/no-keyword-inbox/force-checkin', { ids })
+      if (!data?.success) {
+        throw new Error(data?.message || data?.error || '确认打卡失败')
+      }
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '确认打卡失败'))
     }
-    return data
   }
 
   async function addNoKeywordAsNormalization({ ids, from, to }) {
-    const res = await fetch(`${baseURL}/whatsapp/auto-checkin/no-keyword-inbox/normalization`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ ids, from, to })
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.success) {
-      throw new Error(data.message || data.error || '加入归一规则失败')
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/no-keyword-inbox/normalization', { ids, from, to })
+      if (!data?.success) {
+        throw new Error(data?.message || data?.error || '加入归一规则失败')
+      }
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '加入归一规则失败'))
     }
-    return data
   }
 
   // 加载联系人
   async function loadContacts() {
-    const res = await fetch(`${baseURL}/whatsapp/contacts`, {
-      headers: getAuthHeaders()
-    })
-    const result = await res.json()
-    return result.contacts || []
+    try {
+      const { data } = await api.get('/whatsapp/contacts')
+      return data?.contacts || []
+    } catch (error) {
+      throw new Error(extractError(error, '加载联系人失败'))
+    }
   }
 
   // 关联用户
   async function linkUser(userId, whatsappContactId) {
-    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ readingUserId: userId, whatsappId: whatsappContactId })
-    })
-    if (!res.ok) throw new Error('关联失败')
-    return await res.json()
+    try {
+      const { data } = await api.post('/whatsapp/link-contact', {
+        readingUserId: userId,
+        whatsappId: whatsappContactId
+      })
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '关联失败'))
+    }
   }
 
   // 取消关联
   async function unlinkUser(userId) {
-    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-      body: JSON.stringify({ readingUserId: userId })
-    })
-    if (!res.ok) throw new Error('取消关联失败')
-    return await res.json()
+    try {
+      const { data } = await api.delete('/whatsapp/link-contact', {
+        data: { readingUserId: userId }
+      })
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '取消关联失败'))
+    }
   }
 
   return {

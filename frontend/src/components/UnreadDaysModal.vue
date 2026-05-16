@@ -25,6 +25,9 @@
 
 <script setup>
 import { ref, watch, nextTick } from 'vue'
+import { useFeedback } from '../composables/use-feedback'
+
+const feedback = useFeedback()
 
 const props = defineProps({
   show: {
@@ -70,7 +73,7 @@ const confirm = () => {
   if (dayValue >= 1 && dayValue <= 7) {
     emit('confirm', dayValue)
   } else {
-    alert('请输入1-7之间的天数')
+    feedback.error('请输入1-7之间的天数')
   }
 }
 </script>

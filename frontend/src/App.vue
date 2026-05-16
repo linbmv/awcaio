@@ -130,6 +130,8 @@
       @update-statistics="liveStatistics = $event"
     />
   </div>
+
+  <FeedbackOverlay />
 </template>
 
 <script setup>
@@ -141,6 +143,8 @@ import UnreadDaysModal from './components/UnreadDaysModal.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
+import FeedbackOverlay from './components/FeedbackOverlay.vue'
+import { useFeedback } from './composables/use-feedback'
 import { useUserStore } from './stores/user-store'
 import { useAuthStore } from './stores/auth-store'
 import { useCheckinLiveStore } from './stores/checkin-live-store'
@@ -149,6 +153,7 @@ import apiService, { resolvePreferredGroupId } from './services/api'
 const userStore = useUserStore()
 const authStore = useAuthStore()
 const checkinLiveStore = useCheckinLiveStore()
+const feedback = useFeedback()
 
 const DIRECTORY_ROLES = new Set(['directory_full', 'directory_public'])
 
@@ -411,7 +416,7 @@ async function assignUserGroup(user, event) {
     await userStore.updateUser(user.id, { primaryGroupId: groupId })
   } catch (error) {
     console.error('指定群组失败:', error)
-    alert('指定群组失败')
+    feedback.error('指定群组失败')
     event.target.value = ''
   }
 }
@@ -540,7 +545,8 @@ function showContextMenu(event, user) {
 
   deleteBtn.onclick = async () => {
     closeContextMenu()
-    if (confirm(`确定要删除用户“${user.name}”吗？`)) {
+    const confirmed = await feedback.confirm(`确定要删除用户“${user.name}”吗？`, { variant: 'danger', confirmText: '删除' })
+    if (confirmed) {
       try {
         await userStore.deleteUser(user.id)
       } catch (error) {
@@ -670,9 +676,7 @@ async function sendStatistics() {
 // 閿欒鎻愮ず
 function showError(message) {
   console.error(message)
-  if (typeof window !== 'undefined' && typeof window.alert === 'function') {
-    window.alert(message)
-  }
+  feedback.error(message)
 }
 
 // 鎴愬姛鎻愮ず

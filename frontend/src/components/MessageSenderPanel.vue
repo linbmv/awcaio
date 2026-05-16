@@ -10,7 +10,7 @@
       <div class="group-actions">
         <button @click="selectAll">全选</button>
         <button @click="clearAll">清空</button>
-        <button @click="showPhoneManager = true" class="manage-btn">📱 管理手机号</button>
+        <button @click="showPhoneManager = true" class="manage-btn" aria-label="管理联系人手机号" aria-haspopup="dialog">📱 管理手机号</button>
       </div>
       <div v-if="recipientType === 'groups'" class="groups-list">
         <label v-for="g in groups" :key="g.id" class="group-item">
@@ -314,9 +314,9 @@
     </div>
 
     <!-- 模板编辑模态框 -->
-    <div v-if="showTemplateModal" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showTemplateModal=false">
+    <div v-if="showTemplateModal" ref="templateModalRef" role="dialog" aria-modal="true" aria-labelledby="template-modal-title" tabindex="-1" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showTemplateModal=false" @keydown.esc="showTemplateModal=false">
       <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-        <h3>{{ editingTemplate ? '编辑模板' : '新增模板' }}</h3>
+        <h3 id="template-modal-title">{{ editingTemplate ? '编辑模板' : '新增模板' }}</h3>
         <div class="form-row">
           <label>名称</label>
           <input v-model="templateForm.name" type="text" placeholder="模板名称" />
@@ -347,9 +347,9 @@
     </div>
 
     <!-- 手机号管理模态框 -->
-    <div v-if="showPhoneManager" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showPhoneManager=false">
+    <div v-if="showPhoneManager" ref="phoneManagerRef" role="dialog" aria-modal="true" aria-labelledby="phone-manager-title" tabindex="-1" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showPhoneManager=false" @keydown.esc="showPhoneManager=false">
       <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-        <h3>📱 手机号管理</h3>
+        <h3 id="phone-manager-title">📱 手机号管理</h3>
         <p class="hint">为联系人添加手机号，以便使用标准格式发送消息（更可靠）</p>
         <p v-if="!contacts.length" style="color: red; font-size: 20px; font-weight: bold;">暂无联系人数据，请先切换到"个人"标签页加载联系人</p>
 
@@ -392,7 +392,11 @@
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { useMessageSender, resolveMessageRecipients } from '../composables/use-message-sender';
-import { getAuthHeaders } from '../services/api';
+import { useFocusTrap } from '../composables/use-focus-trap';
+import { useFeedback } from '../composables/use-feedback';
+import api from '../services/http-client';
+
+const feedback = useFeedback();
 
 const {
   groups,
@@ -491,40 +495,41 @@ const handleDailyBroadcastMemberSelect = () => {
 const handleAddDailyBroadcastMember = async () => {
   const recipient = getDailyBroadcastMemberValue();
   if (!recipient) {
-    alert('请选择群组或输入群组 ID');
+    feedback.error('请选择群组或输入群组 ID');
     return;
   }
 
   if (dailyBroadcastRecipients.value.includes(recipient)) {
-    alert('该群组已在 daily 共享广播群组中');
+    feedback.error('该群组已在 daily 共享广播群组中');
     return;
   }
 
   dailyBroadcastMemberSubmitting.value = true;
   try {
     await addBroadcastGroupMember(dailyBroadcastGroupKey, recipient);
-    alert('✅ 已加入 daily 共享广播群组');
+    feedback.success('已加入 daily 共享广播群组');
     resetDailyBroadcastMemberForm();
   } catch (error) {
     console.error('新增 daily 共享广播群组成员失败:', error);
-    alert(`❌ 新增失败: ${error.message}`);
+    feedback.error(`新增失败: ${error.message}`);
   } finally {
     dailyBroadcastMemberSubmitting.value = false;
   }
 };
 
 const handleRemoveDailyBroadcastMember = async (recipient) => {
-  if (!confirm(`确定要从 daily 共享广播群组移除 ${getGroupName(recipient)} 吗？`)) {
+  const confirmed = await feedback.confirm(`确定要从 daily 共享广播群组移除 ${getGroupName(recipient)} 吗？`, { variant: 'danger', confirmText: '移除' });
+  if (!confirmed) {
     return;
   }
 
   dailyBroadcastMemberSubmitting.value = true;
   try {
     await removeBroadcastGroupMember(dailyBroadcastGroupKey, recipient);
-    alert('✅ 已从 daily 共享广播群组移除');
+    feedback.success('已从 daily 共享广播群组移除');
   } catch (error) {
     console.error('移除 daily 共享广播群组成员失败:', error);
-    alert(`❌ 移除失败: ${error.message}`);
+    feedback.error(`移除失败: ${error.message}`);
   } finally {
     dailyBroadcastMemberSubmitting.value = false;
   }
@@ -552,67 +557,37 @@ const showPhoneManager = ref(false);
 const phoneNumbers = ref({});
 const phoneChanged = ref({});
 
-// 模态框焦点管理
+// 模态框焦点管理（焦点陷阱 composable 统一处理 Tab 循环与还原焦点）
 const scheduleModalRef = ref(null);
+const templateModalRef = ref(null);
+const phoneManagerRef = ref(null);
 
-// ESC 键全局监听
-const handleEscapeKey = (e) => {
-  if (e.key === 'Escape' && showScheduleModal.value) {
-    closeScheduleModal();
-  }
-};
-
-// 监听模态框显示状态，自动聚焦和添加 ESC 监听
-watch(showScheduleModal, async (newVal) => {
-  if (newVal) {
-    await nextTick();
-    scheduleModalRef.value?.focus();
-    window.addEventListener('keydown', handleEscapeKey);
-  } else {
-    window.removeEventListener('keydown', handleEscapeKey);
-  }
-});
-
-// 组件卸载时清理监听器
-onUnmounted(() => {
-  window.removeEventListener('keydown', handleEscapeKey);
-});
+useFocusTrap(showScheduleModal, scheduleModalRef);
+useFocusTrap(showTemplateModal, templateModalRef);
+useFocusTrap(showPhoneManager, phoneManagerRef);
 
 async function loadContacts() {
   try {
     const [groupsRes, contactsRes] = await Promise.all([
-      fetch(`${baseURL}/whatsapp/groups`, {
-        headers: getAuthHeaders()
-      }),
-      fetch(`${baseURL}/whatsapp/contacts`, {
-        headers: getAuthHeaders()
-      })
+      api.get('/whatsapp/groups'),
+      api.get('/whatsapp/contacts')
     ]);
 
-    if (!groupsRes.ok) {
-      console.error('加载群组失败:', groupsRes.status);
-      return;
-    }
-    if (!contactsRes.ok) {
-      console.error('加载联系人失败:', contactsRes.status);
-      return;
-    }
-
-    const groupsData = await groupsRes.json();
-    const contactsData = await contactsRes.json();
+    const groupsData = groupsRes.data || {};
+    const contactsData = contactsRes.data || {};
     groups.value = groupsData.groups || [];
 
     // 从消息记录中提取联系人信息
-    const msgRes = await fetch(`${baseURL}/whatsapp/message-history?limit=1000`, {
-      headers: getAuthHeaders()
-    });
-    if (!msgRes.ok) {
-      console.error('加载消息记录失败:', msgRes.status);
+    let msgData = { messages: [] };
+    try {
+      const msgRes = await api.get('/whatsapp/message-history', { params: { limit: 1000 } });
+      msgData = msgRes.data || { messages: [] };
+    } catch (e) {
+      console.error('加载消息记录失败:', e?.response?.status);
       contacts.value = contactsData.contacts || [];
       loadPhoneNumbers();
       return;
     }
-    const msgData = await msgRes.json();
 
     // 构建联系人映射
     const contactMap = new Map();
@@ -647,20 +622,12 @@ async function loadContacts() {
     // 保存更新后的联系人到后端
     if (contacts.value.length > 0) {
       try {
-        await fetch(`${baseURL}/whatsapp/contacts`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getAuthHeaders()
-          },
-          body: JSON.stringify({ contacts: contacts.value, groups: groups.value })
-        });
+        await api.post('/whatsapp/contacts', { contacts: contacts.value, groups: groups.value });
       } catch (e) {
         console.error('保存联系人失败:', e);
       }
     }
 
-    // 加载已保存的手机号
     loadPhoneNumbers();
   } catch (e) {
     console.error('加载联系人失败:', e);
@@ -688,7 +655,7 @@ async function savePhoneNumber(jid) {
 
   // 校验手机号格式：只允许数字和可选的+号
   if (!/^[\d+]+$/.test(phone)) {
-    alert('手机号格式错误：只能包含数字和+号');
+    feedback.error('手机号格式错误：只能包含数字和+号');
     return;
   }
 
@@ -697,7 +664,7 @@ async function savePhoneNumber(jid) {
 
   // 长度校验：国际号码通常7-15位
   if (phone.length < 7 || phone.length > 15) {
-    alert('手机号长度错误：应为7-15位数字');
+    feedback.error('手机号长度错误：应为7-15位数字');
     return;
   }
 
@@ -811,14 +778,14 @@ const handleSaveSchedule = async () => {
   scheduleForm.value.template = normalizeTemplatePlaceholders(scheduleForm.value.template || '');
   const validation = validateScheduleTemplate(scheduleForm.value.template, scheduleForm.value.variables || {});
   if (!validation.valid) {
-    alert(`❌ 模板校验失败：${validation.reason}`);
+    feedback.error(`模板校验失败：${validation.reason}`);
     return;
   }
 
   const recipients = scheduleForm.value.recipients.map(r => (r || '').trim()).filter(Boolean);
   scheduleForm.value.recipients = recipients;
   if (!recipients.length && !scheduleForm.value.broadcastGroup) {
-    alert('请至少选择一个有效的群组');
+    feedback.error('请至少选择一个有效的群组');
     scheduleForm.value.recipients = [''];
     return;
   }

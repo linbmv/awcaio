@@ -67,9 +67,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { getAuthHeaders } from '../../services/api'
+import api from '../../services/http-client'
 
-const baseURL = import.meta.env.VITE_API_BASE || '/api'
+function extractError(error, fallback) {
+  const payload = error?.response?.data
+  return payload?.error || payload?.message || error?.message || fallback
+}
 
 const props = defineProps({
   contactId: { type: String, required: true },
@@ -140,16 +143,8 @@ function searchableText(contact = {}) {
   ].filter(Boolean).join(' '))
 }
 
-async function parseJsonResponse(res, fallbackMessage) {
-  const payload = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    throw new Error(payload?.error || payload?.message || fallbackMessage)
-  }
-  return payload
-}
-
 function relationshipUrl(path = '') {
-  return `${baseURL}${props.apiBasePath}/${encodeURIComponent(props.contactId)}${path}`
+  return `${props.apiBasePath}/${encodeURIComponent(props.contactId)}${path}`
 }
 
 function selectContact(contact) {
@@ -168,11 +163,12 @@ async function searchContacts() {
   }
   searching.value = true
   try {
-    const params = new URLSearchParams({ q: query, page: '1', pageSize: '30' })
-    const res = await fetch(`${baseURL}${props.searchBasePath}?${params.toString()}`, { headers: getAuthHeaders() })
-    if (!res.ok) return
-    const payload = await res.json()
-    remoteContacts.value = Array.isArray(payload.contacts) ? payload.contacts : []
+    const { data } = await api.get(props.searchBasePath, {
+      params: { q: query, page: '1', pageSize: '30' }
+    })
+    remoteContacts.value = Array.isArray(data?.contacts) ? data.contacts : []
+  } catch {
+    // 搜索失败保留原值，不打断用户输入
   } finally {
     searching.value = false
   }
@@ -188,20 +184,15 @@ async function addRelationship() {
   saving.value = true
   errorMessage.value = ''
   try {
-    const res = await fetch(relationshipUrl('/relationships'), {
-      method: 'POST',
-      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: form.type,
-        relatedContactId: form.relatedContactId
-      })
+    await api.post(relationshipUrl('/relationships'), {
+      type: form.type,
+      relatedContactId: form.relatedContactId
     })
-    await parseJsonResponse(res, '新增关系失败')
     form.relatedContactId = ''
     contactQuery.value = ''
     emit('updated')
   } catch (error) {
-    errorMessage.value = error.message || '新增关系失败'
+    errorMessage.value = extractError(error, '新增关系失败')
   } finally {
     saving.value = false
   }
@@ -212,11 +203,7 @@ async function removeRelationship(relationshipId) {
   saving.value = true
   errorMessage.value = ''
   try {
-    const res = await fetch(relationshipUrl(`/relationships/${encodeURIComponent(relationshipId)}`), {
-      method: 'DELETE',
-      headers: getAuthHeaders()
-    })
-    await parseJsonResponse(res, '删除关系失败')
+    await api.delete(relationshipUrl(`/relationships/${encodeURIComponent(relationshipId)}`))
     emit('updated')
   } catch (error) {
     errorMessage.value = error.message || '删除关系失败'

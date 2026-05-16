@@ -104,6 +104,10 @@ import MessageSenderPanel from '../components/MessageSenderPanel.vue'
 import ContactsManagementPanel from '../components/ContactsManagementPanel.vue'
 import DevotionalBookImportPanel from '../components/DevotionalBookImportPanel.vue'
 import { useAuthStore } from '../stores/auth-store'
+import { useFeedback } from '../composables/use-feedback'
+import FeedbackOverlay from '../components/FeedbackOverlay.vue'
+
+const feedback = useFeedback()
 
 const ADMIN_SECTION_QUERY_KEY = 'section'
 const ADMIN_SECTION_STORAGE_KEY = 'awcaio.admin.active-section'
@@ -335,9 +339,9 @@ async function handleLogin(inputPassword) {
     await authStore.login(inputPassword)
   } catch (error) {
     if (error.response?.status === 401) {
-      alert('密码错误，请重试')
+      feedback.error('密码错误，请重试')
     } else {
-      alert('登录失败，请稍后再试')
+      feedback.error('登录失败，请稍后再试')
     }
     throw error
   }

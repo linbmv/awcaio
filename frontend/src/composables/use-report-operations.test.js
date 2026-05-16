@@ -9,6 +9,16 @@ const { apiServiceMock } = vi.hoisted(() => ({
   }
 }))
 
+const { httpClientMock } = vi.hoisted(() => ({
+  httpClientMock: {
+    get: vi.fn(),
+    post: vi.fn(),
+    put: vi.fn(),
+    delete: vi.fn(),
+    request: vi.fn()
+  }
+}))
+
 vi.mock('../services/api', () => ({
   default: apiServiceMock,
   getAuthHeaders: () => ({ Authorization: 'Bearer test-token' }),
@@ -16,6 +26,12 @@ vi.mock('../services/api', () => ({
     const monitoredGroups = Array.isArray(config?.monitoredGroups) ? config.monitoredGroups : []
     return monitoredGroups[0] || fallbackGroupId || ''
   })
+}))
+
+vi.mock('../services/http-client', () => ({
+  default: httpClientMock,
+  getAuthHeaders: () => ({ Authorization: 'Bearer test-token' }),
+  resolveAccessToken: () => 'test-token'
 }))
 
 function createLocalStorageMock() {
@@ -37,6 +53,12 @@ function createLocalStorageMock() {
   }
 }
 
+function makeAxiosError(status, payload) {
+  const error = new Error(payload?.message || payload?.error || `HTTP ${status}`)
+  error.response = { status, data: payload }
+  return error
+}
+
 describe('useReportOperations', () => {
   beforeEach(() => {
     vi.stubGlobal('localStorage', createLocalStorageMock())
@@ -44,6 +66,11 @@ describe('useReportOperations', () => {
     localStorage.clear()
     vi.restoreAllMocks()
     apiServiceMock.getStatisticsPreview.mockReset()
+    httpClientMock.get.mockReset()
+    httpClientMock.post.mockReset()
+    httpClientMock.put.mockReset()
+    httpClientMock.delete.mockReset()
+    httpClientMock.request.mockReset()
   })
 
   afterEach(() => {
@@ -70,27 +97,19 @@ describe('useReportOperations', () => {
 
     apiServiceMock.getStatisticsPreview.mockResolvedValue({ data: preview })
 
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          messages: [{ id: 'm-1', message: '读经完成' }]
-        })
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          records: [{ id: 'r-1', date: today, locked: true }]
-        })
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          records: [{ id: 'auto-1', date: '2026-03-14', locked: false }]
-        })
-      })
-
-    vi.stubGlobal('fetch', fetchMock)
+    httpClientMock.get.mockImplementation((url, config = {}) => {
+      if (url === '/whatsapp/auto-checkin/messages') {
+        return Promise.resolve({ data: { messages: [{ id: 'm-1', message: '读经完成' }] } })
+      }
+      if (url === '/whatsapp/auto-checkin/records') {
+        const sourceType = config?.params?.sourceType
+        if (sourceType === 'auto') {
+          return Promise.resolve({ data: { records: [{ id: 'auto-1', date: '2026-03-14', locked: false }] } })
+        }
+        return Promise.resolve({ data: { records: [{ id: 'r-1', date: today, locked: true }] } })
+      }
+      return Promise.resolve({ data: {} })
+    })
 
     const store = useReportOpsStore()
     const ops = useReportOperations()
@@ -117,27 +136,19 @@ describe('useReportOperations', () => {
       data: { error: '统计预览加载失败' }
     })
 
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          messages: [{ id: 'm-2', message: '补读完成' }]
-        })
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          records: [{ id: 'r-2', date: today, locked: false }]
-        })
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          records: []
-        })
-      })
-
-    vi.stubGlobal('fetch', fetchMock)
+    httpClientMock.get.mockImplementation((url, config = {}) => {
+      if (url === '/whatsapp/auto-checkin/messages') {
+        return Promise.resolve({ data: { messages: [{ id: 'm-2', message: '补读完成' }] } })
+      }
+      if (url === '/whatsapp/auto-checkin/records') {
+        const sourceType = config?.params?.sourceType
+        if (sourceType === 'auto') {
+          return Promise.resolve({ data: { records: [] } })
+        }
+        return Promise.resolve({ data: { records: [{ id: 'r-2', date: today, locked: false }] } })
+      }
+      return Promise.resolve({ data: {} })
+    })
 
     const store = useReportOpsStore()
     const ops = useReportOperations()
@@ -159,16 +170,15 @@ describe('useReportOperations', () => {
     const store = useReportOpsStore()
     store.setPinnedGroupIds(['group-1@g.us'])
 
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        json: async () => ({
+    httpClientMock.post.mockImplementation((url) => {
+      if (url === '/whatsapp/auto-checkin/refresh-group') {
+        return Promise.reject(makeAxiosError(400, {
           success: false,
           message: 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
-        })
-      })
-
-    vi.stubGlobal('fetch', fetchMock)
+        }))
+      }
+      return Promise.resolve({ data: {} })
+    })
 
     const ops = useReportOperations()
 
@@ -177,40 +187,35 @@ describe('useReportOperations', () => {
   })
 
   test('loadKeywords 返回包含 normalizationRules 的配置对象', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
+    httpClientMock.get.mockResolvedValue({
+      data: {
         config: {
           keywords: ['读经完成'],
           normalizationRules: [{ from: '都已读了', to: '全部读经完成', enabled: true }]
         }
-      })
+      }
     })
 
-    vi.stubGlobal('fetch', fetchMock)
     const ops = useReportOperations()
-
     const config = await ops.loadKeywords()
 
     expect(config).toEqual({
       keywords: ['读经完成'],
       normalizationRules: [{ from: '都已读了', to: '全部读经完成', enabled: true }]
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/whatsapp/auto-checkin/config', expect.any(Object))
+    expect(httpClientMock.get).toHaveBeenCalledWith('/whatsapp/auto-checkin/config')
   })
 
   test('saveKeywords 可提交 normalizationRules 并返回保存结果', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
+    httpClientMock.post.mockResolvedValue({
+      data: {
         config: {
           keywords: ['读经完成'],
           normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
         }
-      })
+      }
     })
 
-    vi.stubGlobal('fetch', fetchMock)
     const ops = useReportOperations()
     const payload = {
       keywords: ['读经完成'],
@@ -223,9 +228,6 @@ describe('useReportOperations', () => {
       keywords: ['读经完成'],
       normalizationRules: [{ from: '全部已读', to: '全部读经完成', enabled: true }]
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/whatsapp/auto-checkin/config', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify(payload)
-    }))
+    expect(httpClientMock.post).toHaveBeenCalledWith('/whatsapp/auto-checkin/config', payload)
   })
 })

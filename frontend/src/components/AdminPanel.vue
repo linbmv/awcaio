@@ -77,7 +77,7 @@
 import { ref } from 'vue';
 import ScheduledMessagesPanel from './ScheduledMessagesPanel.vue';
 import { login as authLogin } from '../services/auth';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
 
 export default {
   name: 'AdminPanel',
@@ -164,24 +164,19 @@ export default {
           return;
         }
 
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/daily-plan?type=calendar&date=${queryDate.value}`, {
-          headers: getAuthHeaders()
-        });
-
-        if (response.ok) {
-          const data = await response.json();
+        try {
+          const { data } = await api.get('/daily-plan', {
+            params: { type: 'calendar', date: queryDate.value }
+          });
           if (data && data.content) {
             const fullContent = data.content;
             queriedCalendarContent.value = fullContent;
 
-            // 自动复制到剪贴板
             try {
               if (navigator.clipboard && window.isSecureContext) {
                 await navigator.clipboard.writeText(fullContent);
                 showMessage('圣徒日历查询成功并已复制到剪贴板', 'success');
               } else {
-                // 对于非HTTPS环境，使用备用方法
                 const textArea = document.createElement('textarea');
                 textArea.value = fullContent;
                 textArea.style.position = 'fixed';
@@ -201,10 +196,10 @@ export default {
             queriedCalendarContent.value = '未找到指定日期的圣徒日历数据';
             showMessage('未找到数据', 'info');
           }
-        } else {
-          const error = await response.json();
-          queriedCalendarContent.value = `查询失败: ${error.error || '未知错误'}`;
-          showMessage(`查询失败: ${error.error || '未知错误'}`, 'error');
+        } catch (error) {
+          const message = error?.response?.data?.error || error?.message || '未知错误';
+          queriedCalendarContent.value = `查询失败: ${message}`;
+          showMessage(`查询失败: ${message}`, 'error');
         }
       } catch (error) {
         queriedCalendarContent.value = `查询失败: ${error.message}`;
@@ -231,24 +226,15 @@ export default {
           });
         }
 
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/admin/content`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getAuthHeaders()
-          },
-          body: JSON.stringify({
+        try {
+          await api.post('/admin/content', {
             type: importType.value,
             data: jsonData
-          })
-        });
-
-        if (response.ok) {
+          });
           showMessage('批量导入成功', 'success');
-        } else {
-          const error = await response.json();
-          showMessage(`导入失败: ${error.error}`, 'error');
+        } catch (error) {
+          const message = error?.response?.data?.error || error?.message || '未知错误';
+          showMessage(`导入失败: ${message}`, 'error');
         }
       } catch (error) {
         showMessage(`导入失败: ${error.message}`, 'error');

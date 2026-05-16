@@ -4,7 +4,7 @@ const { getAuthHeadersMock } = vi.hoisted(() => ({
   getAuthHeadersMock: vi.fn(() => ({ Authorization: 'Bearer test-token' })),
 }))
 
-vi.mock('./api', () => ({
+vi.mock('./http-client', () => ({
   getAuthHeaders: () => getAuthHeadersMock(),
 }))
 

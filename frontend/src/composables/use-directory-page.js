@@ -6,9 +6,11 @@ import {
   updateDirectoryContact
 } from '../services/directory-api'
 import { useAuthStore } from '../stores/auth-store'
+import { useFeedback } from './use-feedback'
 
 export function useDirectoryPage() {
   const authStore = useAuthStore()
+  const feedback = useFeedback()
   const contacts = ref([])
   const groups = ref([])
   const selectedContact = ref(null)
@@ -152,7 +154,7 @@ export function useDirectoryPage() {
       await authStore.login(password)
       await Promise.all([loadGroups(), loadContacts()])
     } catch (error) {
-      alert(error?.response?.data?.error || '登录失败')
+      feedback.error(error?.response?.data?.error || '登录失败')
       throw error
     }
   }

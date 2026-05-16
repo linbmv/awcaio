@@ -16,6 +16,21 @@ vi.mock('../stores/auth-store', () => ({
   useAuthStore: () => authStoreMock,
 }))
 
+vi.mock('../composables/use-feedback', () => ({
+  useFeedback: () => ({
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    toast: vi.fn(),
+    dismiss: vi.fn(),
+    confirm: vi.fn(async () => true),
+  }),
+}))
+
+vi.mock('../components/FeedbackOverlay.vue', () => ({
+  default: { name: 'FeedbackOverlay', template: '<div class="feedback-overlay-stub" />' },
+}))
+
 vi.mock('../components/LoginModal.vue', () => ({
   default: {
     name: 'LoginModal',

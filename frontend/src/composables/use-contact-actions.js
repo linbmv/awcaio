@@ -1,8 +1,10 @@
 import * as contactsApi from '../services/contacts-api'
 import { bestName } from '../utils/contact-display'
 import { normalizeId } from '../utils/contact-management-helpers'
+import { useFeedback } from './use-feedback'
 
 export function useContactActions(options) {
+  const feedback = useFeedback()
   async function setPrimaryGroup(contact, groupId) {
     const userId = normalizeId((contact.linkedUserIds || [])[0])
     if (!userId) return
@@ -54,7 +56,7 @@ export function useContactActions(options) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    if (!confirm(`确认导入「${file.name}」到联系人管理？系统会按手机号/姓名合并，不会修改读经状态。`)) return
+    if (!(await feedback.confirm(`确认导入「${file.name}」到联系人管理？系统会按手机号/姓名合并，不会修改读经状态。`, { confirmText: '导入' }))) return
 
     options.importingSpreadsheet.value = true
     try {
@@ -94,7 +96,7 @@ export function useContactActions(options) {
   async function mergeDuplicateContact(contact) {
     const pair = options.mergePair(contact)
     if (!pair) return
-    if (!confirm(`确认合并「${bestName(pair.source)}」到「${bestName(pair.target)}」？源联系人会被删除，资料会补齐到目标联系人。`)) return
+    if (!(await feedback.confirm(`确认合并「${bestName(pair.source)}」到「${bestName(pair.target)}」？源联系人会被删除，资料会补齐到目标联系人。`, { variant: 'danger', confirmText: '合并' }))) return
     try {
       await contactsApi.mergeContacts(pair.target.id, pair.source.id)
       options.setSuccess('联系人已合并')
@@ -175,7 +177,7 @@ async function saveDirectorySettings(contact, settings, options) {
 }
 
 async function deleteContact(contact, options) {
-  if (!confirm(`确认删除联系人「${bestName(contact)}」？`)) return
+  if (!(await feedback.confirm(`确认删除联系人「${bestName(contact)}」？`, { variant: 'danger', confirmText: '删除' }))) return
   try {
     await contactsApi.deleteContact(contact.id)
     options.setSuccess('联系人已删除')
@@ -200,7 +202,7 @@ async function linkUser(contact, userId, options) {
 async function unlinkUser(contact, options) {
   const userId = normalizeId((contact.linkedUserIds || [])[0])
   if (!userId) return
-  if (!confirm(`确认解绑联系人「${bestName(contact)}」与当前读经用户？`)) return
+  if (!(await feedback.confirm(`确认解绑联系人「${bestName(contact)}」与当前读经用户？`, { confirmText: '解绑' }))) return
   try {
     await contactsApi.unlinkContactUser(contact.id, userId)
     options.setSuccess('已解绑')

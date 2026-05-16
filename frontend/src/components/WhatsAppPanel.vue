@@ -4,8 +4,8 @@
 
     <!-- 连接状态 -->
     <div class="connection-status">
-      <div class="status-indicator" :class="connectionStatus">
-        <span class="status-dot"></span>
+      <div class="status-indicator" :class="connectionStatus" role="status" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text">{{ connectionText }}</span>
       </div>
       <div v-if="cacheInfo.source" class="cache-info">
@@ -16,7 +16,7 @@
           更新于: {{ formatDate(cacheInfo.lastUpdate) }}
         </span>
       </div>
-      <button @click="handleConnectionToggle" class="connect-btn" :class="{ 'disconnect-btn': isConnected }">
+      <button @click="handleConnectionToggle" class="connect-btn" :class="{ 'disconnect-btn': isConnected }" :aria-label="isConnected ? '断开 WhatsApp 连接' : '连接 WhatsApp'">
         {{ isConnected ? '🔌 断开连接' : '🔗 连接 WhatsApp' }}
       </button>
     </div>
@@ -35,8 +35,8 @@
         </div>
       </div>
       <div class="qr-code-actions">
-        <button @click="resetAndReconnect" class="reset-btn">- 重置连接</button>
-        <button @click="refreshConnection" class="refresh-btn">🔄 刷新连接状态</button>
+        <button @click="resetAndReconnect" class="reset-btn" aria-label="重置连接">- 重置连接</button>
+        <button @click="refreshConnection" class="refresh-btn" aria-label="刷新连接状态">🔄 刷新连接状态</button>
       </div>
     </div>
 
@@ -46,13 +46,20 @@
 <script>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import QRCode from 'qrcode';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
+import { useFeedback } from '../composables/use-feedback';
+
+function extractError(err, fallback) {
+  const payload = err?.response?.data;
+  return payload?.error || payload?.message || err?.message || fallback;
+}
 
 export default {
   name: 'WhatsAppPanel',
   components: {
   },
   setup() {
+    const feedback = useFeedback();
     // 状态
     const isConnected = ref(false);
     const groups = ref([]);
@@ -80,27 +87,17 @@ export default {
     // 方法
     const connectWhatsApp = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-
-        // 先调用 connect API 启动连接
-        const connectRes = await fetch(`${baseURL}/whatsapp/connect`, {
-          method: 'POST',
-          headers: getAuthHeaders()
-        });
-
-        if (!connectRes.ok) {
-          console.error('启动连接失败:', connectRes.status);
-          alert('启动 WhatsApp 连接失败，请检查服务状态');
+        try {
+          await api.post('/whatsapp/connect');
+        } catch (err) {
+          console.error('启动连接失败:', err?.response?.status);
+          feedback.error('启动 WhatsApp 连接失败，请检查服务状态');
           return;
         }
 
-        // 检查服务连接状态
-        const response = await fetch(`${baseURL}/whatsapp/status`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
+        const { data: result } = await api.get('/whatsapp/status');
 
-        isConnected.value = result.connected;
+        isConnected.value = result?.connected;
 
         if (result.connected) {
           // 已连接：加载最新数据
@@ -128,13 +125,9 @@ export default {
     // 获取并生成二维码
     const loadQRCode = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/qr`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
+        const { data: result } = await api.get('/whatsapp/qr');
 
-        if (result.hasQR && result.qrCode) {
+        if (result?.hasQR && result?.qrCode) {
           // 使用qrcode库生成二维码图像
           qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
             width: 300,
@@ -190,21 +183,11 @@ export default {
 
     const loadGroups = async () => {
       try {
-        groupError.value = ''; // 清除之前的错误
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/groups`, {
-          headers: getAuthHeaders()
-        });
+        groupError.value = '';
+        const { data: result } = await api.get('/whatsapp/groups');
+        groups.value = result?.groups || [];
 
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-        }
-
-        const result = await response.json();
-        groups.value = result.groups || [];
-
-        // 保存缓存信息
-        if (result.source) {
+        if (result?.source) {
           cacheInfo.value = {
             source: result.source,
             lastUpdate: result.lastUpdate || ''
@@ -213,28 +196,24 @@ export default {
       } catch (error) {
         console.error('加载群组失败:', error);
         groups.value = [];
-        // 设置用户友好的错误信息
-        if (error.name === 'TypeError' && error.message.includes('fetch')) {
-          groupError.value = '网络连接失败，请检查网络连接或服务器状态';
-        } else if (error.message.includes('500')) {
-          groupError.value = '服务器内部错误，请稍后重试';
-        } else if (error.message.includes('401')) {
+        const status = error?.response?.status;
+        if (status === 401) {
           groupError.value = '身份验证失败，请重新登录';
-        } else if (error.message.includes('403')) {
+        } else if (status === 403) {
           groupError.value = '权限不足，无法访问群组信息';
+        } else if (status === 500) {
+          groupError.value = '服务器内部错误，请稍后重试';
+        } else if (error?.code === 'ERR_NETWORK') {
+          groupError.value = '网络连接失败，请检查网络连接或服务器状态';
         } else {
-          groupError.value = `加载群组失败: ${error.message}`;
+          groupError.value = `加载群组失败: ${extractError(error, '未知错误')}`;
         }
       }
     };
 
     const loadUsers = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/users`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
+        const { data: result } = await api.get('/users');
         users.value = result;
       } catch (error) {
         console.error('加载用户失败:', error);
@@ -243,32 +222,21 @@ export default {
 
     const loadStatistics = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/statistics`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
+        const { data: result } = await api.get('/whatsapp/statistics');
         statistics.value = result;
       } catch (error) {
         console.error('加载统计失败:', error);
       }
     };
 
-
-
-    
     const loadMessageHistory = async () => {
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const params = new URLSearchParams({ limit: 100 });
+        const params = { limit: 100 };
         if (selectedHistoryGroupId.value) {
-          params.append('groupId', selectedHistoryGroupId.value);
+          params.groupId = selectedHistoryGroupId.value;
         }
-        const response = await fetch(`${baseURL}/whatsapp/message-history?${params}`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
-        messageHistory.value = result.messages || [];
+        const { data: result } = await api.get('/whatsapp/message-history', { params });
+        messageHistory.value = result?.messages || [];
       } catch (error) {
         console.error('加载消息历史失败:', error);
         messageHistory.value = [];
@@ -282,60 +250,38 @@ export default {
     // 处理连接/断开切换
     const handleConnectionToggle = async () => {
       if (isConnected.value) {
-        // 已连接，询问是否断开
-        const confirmed = confirm('确定要断开WhatsApp连接吗？这将删除认证文件。');
+        const confirmed = await feedback.confirm('确定要断开WhatsApp连接吗？这将删除认证文件。', { variant: 'danger', confirmText: '断开' });
         if (!confirmed) return;
 
         try {
-          const baseURL = import.meta.env.VITE_API_BASE || '/api';
-          const response = await fetch(`${baseURL}/whatsapp/logout`, {
-            method: 'POST',
-            headers: getAuthHeaders()
-          });
-
-          if (response.ok) {
-            isConnected.value = false;
-            alert('已断开连接');
-          } else {
-            alert('断开失败');
-          }
+          await api.post('/whatsapp/logout');
+          isConnected.value = false;
+          feedback.success('已断开连接');
         } catch (error) {
           console.error('断开连接失败:', error);
-          alert('断开连接失败');
+          feedback.error('断开连接失败');
         }
       } else {
-        // 未连接，显示二维码
         await connectWhatsApp();
       }
     };
 
-    // 重置连接并重新扫码
     const resetAndReconnect = async () => {
       try {
-        const confirmed = confirm('确定要重新扫码吗？这将清除当前的连接状态。');
+        const confirmed = await feedback.confirm('确定要重新扫码吗？这将清除当前的连接状态。', { variant: 'danger', confirmText: '重新扫码' });
         if (!confirmed) return;
 
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/reset`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...getAuthHeaders()
-          }
-        });
-
-        if (response.ok) {
-          const result = await response.json();
-          alert(result.message || '连接已重置');
+        try {
+          const { data: result } = await api.post('/whatsapp/reset');
+          feedback.success(result?.message || '连接已重置');
           await loadQRCode();
           startStatusCheck();
-        } else {
-          const error = await response.json();
-          alert('重置失败：' + (error.error || '未知错误'));
+        } catch (err) {
+          feedback.error('重置失败：' + extractError(err, '未知错误'));
         }
       } catch (error) {
         console.error('重置连接失败:', error);
-        alert('重置连接失败，请检查网络连接');
+        feedback.error('重置连接失败，请检查网络连接');
       }
     };
 
@@ -396,14 +342,10 @@ export default {
       if (statusCheckInterval) return;
       statusCheckInterval = setInterval(async () => {
         try {
-          const baseURL = import.meta.env.VITE_API_BASE || '/api';
-          const response = await fetch(`${baseURL}/whatsapp/status`, {
-            headers: getAuthHeaders()
-          });
-          const result = await response.json();
+          const { data: result } = await api.get('/whatsapp/status');
 
-          if (result.connected !== isConnected.value) {
-            isConnected.value = result.connected;
+          if (result?.connected !== isConnected.value) {
+            isConnected.value = result?.connected;
             if (result.connected) {
               // 连接成功，加载所有数据
               showQRCode.value = false;
@@ -444,13 +386,9 @@ export default {
 
       // 检查连接状态
       try {
-        const baseURL = import.meta.env.VITE_API_BASE || '/api';
-        const response = await fetch(`${baseURL}/whatsapp/status`, {
-          headers: getAuthHeaders()
-        });
-        const result = await response.json();
+        const { data: result } = await api.get('/whatsapp/status');
 
-        if (result.connected) {
+        if (result?.connected) {
           isConnected.value = true;
           await Promise.all([
             loadGroups(),

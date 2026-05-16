@@ -1,76 +1,79 @@
-import { getAuthHeaders } from '../services/api'
+import api from '../services/http-client'
 
-const baseURL = import.meta.env.VITE_API_BASE || '/api'
-
-async function parseResponse(res, fallbackMessage) {
-  if (!res.ok) {
-    const payload = await res.json().catch(() => ({}))
-    throw new Error(payload?.error || payload?.message || fallbackMessage || `请求失败(${res.status})`)
-  }
-  return res.json()
+function extractError(error, fallback) {
+  const payload = error?.response?.data
+  const message = payload?.error || payload?.message
+  if (message) return message
+  if (error?.response?.status) return `${fallback}(${error.response.status})`
+  return error?.message || fallback
 }
 
 export function useContactProfiles() {
   async function getContactProfile(contactId) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/profile`, {
-      headers: getAuthHeaders()
-    })
-    return parseResponse(res, '加载联系人详情失败')
+    try {
+      const { data } = await api.get(`/contacts/${contactId}/profile`)
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '加载联系人详情失败'))
+    }
   }
 
   async function updateContactProfile(contactId, payload) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/profile`, {
-      method: 'PUT',
-      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-    return parseResponse(res, '保存联系人详情失败')
+    try {
+      const { data } = await api.put(`/contacts/${contactId}/profile`, payload)
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '保存联系人详情失败'))
+    }
   }
 
   async function addContactRelationship(contactId, payload) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/relationships`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    })
-    return parseResponse(res, '新增联系人关系失败')
+    try {
+      const { data } = await api.post(`/contacts/${contactId}/relationships`, payload)
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '新增联系人关系失败'))
+    }
   }
 
   async function deleteContactRelationship(contactId, relationshipId) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/relationships/${relationshipId}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders()
-    })
-    return parseResponse(res, '删除联系人关系失败')
+    try {
+      const { data } = await api.delete(`/contacts/${contactId}/relationships/${relationshipId}`)
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '删除联系人关系失败'))
+    }
   }
 
   async function uploadContactPhoto(contactId, file) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/photo`, {
-      method: 'POST',
-      headers: { ...getAuthHeaders(), 'Content-Type': file.type },
-      body: file
-    })
-    return parseResponse(res, '上传联系人照片失败')
+    try {
+      const { data } = await api.post(`/contacts/${contactId}/photo`, file, {
+        headers: { 'Content-Type': file.type },
+        transformRequest: [(payload) => payload]
+      })
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '上传联系人照片失败'))
+    }
   }
 
   async function getContactPhotoBlob(contactId) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/photo`, {
-      headers: getAuthHeaders()
-    })
-    if (res.status === 404) return null
-    if (!res.ok) {
-      const payload = await res.json().catch(() => ({}))
-      throw new Error(payload?.error || payload?.message || `加载联系人照片失败(${res.status})`)
+    try {
+      const { data } = await api.get(`/contacts/${contactId}/photo`, { responseType: 'blob' })
+      return data
+    } catch (error) {
+      if (error?.response?.status === 404) return null
+      throw new Error(extractError(error, '加载联系人照片失败'))
     }
-    return res.blob()
   }
 
   async function deleteContactPhoto(contactId) {
-    const res = await fetch(`${baseURL}/contacts/${contactId}/photo`, {
-      method: 'DELETE',
-      headers: getAuthHeaders()
-    })
-    return parseResponse(res, '删除联系人照片失败')
+    try {
+      const { data } = await api.delete(`/contacts/${contactId}/photo`)
+      return data || {}
+    } catch (error) {
+      throw new Error(extractError(error, '删除联系人照片失败'))
+    }
   }
 
   return {

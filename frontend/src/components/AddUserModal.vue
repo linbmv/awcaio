@@ -23,6 +23,7 @@
 
 <script setup>
 import { ref, watch, nextTick } from 'vue'
+import { useFeedback } from '../composables/use-feedback'
 
 const props = defineProps({
   show: {
@@ -33,6 +34,7 @@ const props = defineProps({
 
 const emit = defineEmits(['close', 'add-users'])
 
+const feedback = useFeedback()
 const namesText = ref('')
 const inputRef = ref(null)
 
@@ -58,7 +60,7 @@ const addUsers = () => {
     .filter(Boolean)
 
   if (names.length === 0) {
-    alert('请输入用户名')
+    feedback.error('请输入用户名')
     return
   }
 

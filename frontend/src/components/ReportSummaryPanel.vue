@@ -100,7 +100,10 @@
 <script setup>
 import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReportOperations } from '../composables/use-report-operations'
+import { useFeedback } from '../composables/use-feedback'
 import apiService from '../services/api'
+
+const feedback = useFeedback()
 import { useCheckinLiveStore } from '../stores/checkin-live-store'
 import { useReportOpsStore } from '../stores/report-ops-store'
 import { useUserStore } from '../stores/user-store'
@@ -372,7 +375,7 @@ async function handleSaveConfig(updatedConfig) {
 async function handleForceCheckinFromQueue(item) {
   const text = String(item?.rawText || item?.normalizedText || '').trim()
   if (!text) return
-  if (!confirm(`确认将这条消息直接记为打卡？\n\n${text}`)) return
+  if (!(await feedback.confirm(`确认将这条消息直接记为打卡？\n\n${text}`, { confirmText: '记录打卡' }))) return
   await ops.forceCheckinNoKeywordItems([item.id])
   await reloadOverviewIfNeeded()
 }
@@ -448,7 +451,7 @@ async function handleOpenTimeline(user) {
     timelineEntries.value = Array.isArray(response?.data?.timeline) ? response.data.timeline : []
   } catch (error) {
     console.error('加载状态时间线失败:', error)
-    alert('加载状态时间线失败')
+    feedback.error('加载状态时间线失败')
   } finally {
     timelineLoading.value = false
   }

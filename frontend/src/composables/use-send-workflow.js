@@ -1,19 +1,19 @@
 // 发送工作流 composable：群组选择、消息发送
 import { ref } from 'vue';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
+import { useFeedback } from './use-feedback';
 
-export function useSendWorkflow(baseURL) {
+// baseURL 参数保留以兼容历史调用，实际请求统一走 http-client 的 axios 实例
+export function useSendWorkflow(_baseURL) {
+  const feedback = useFeedback();
   const groups = ref([]);
   const selectedGroupIds = ref([]);
   const messageToSend = ref('');
 
   const loadGroups = async () => {
     try {
-      const res = await fetch(`${baseURL}/whatsapp/groups`, {
-        headers: getAuthHeaders()
-      });
-      const data = await res.json();
-      groups.value = data.groups || [];
+      const { data } = await api.get('/whatsapp/groups');
+      groups.value = data?.groups || [];
     } catch (e) {
       console.error('加载群组失败:', e);
       groups.value = [];
@@ -23,7 +23,7 @@ export function useSendWorkflow(baseURL) {
   const sendMessageToGroups = async (selectedTemplateRef) => {
     try {
       if (selectedGroupIds.value.length === 0 || !messageToSend.value.trim()) {
-        alert('请选择接收者并输入消息内容');
+        feedback.error('请选择接收者并输入消息内容');
         return;
       }
 
@@ -53,17 +53,8 @@ export function useSendWorkflow(baseURL) {
                 console.log(`🔄 使用标准JID: ${gid} -> ${targetJid}`);
               }
 
-              const headers = {
-                ...getAuthHeaders(),
-                'Content-Type': 'application/json'
-              };
-
-              const resp = await fetch(`${baseURL}/whatsapp/send`, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ to: targetJid, message: messageContent })
-              });
-              return resp.ok;
+              await api.post('/whatsapp/send', { to: targetJid, message: messageContent });
+              return true;
             } catch {
               return false;
             }

@@ -1,6 +1,7 @@
 // 模板管理 composable：模板 CRUD、归一化、应用
 import { ref } from 'vue';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
+import { useFeedback } from './use-feedback';
 
 function createDefaultTemplate() {
   return {
@@ -22,12 +23,19 @@ function normalizeTemplate(t) {
   };
 }
 
+function extractError(error, fallback) {
+  const payload = error?.response?.data;
+  return payload?.error || payload?.message || error?.message || fallback;
+}
+
 export function normalizeTemplatePlaceholders(content) {
   if (!content) return '';
   return content.replace(/\{([a-z]+)\}/gi, (_, key) => '{' + key.toUpperCase() + '}');
 }
 
-export function useTemplateManagement(baseURL) {
+// baseURL 参数保留以兼容历史调用，实际请求统一走 http-client 的 axios 实例
+export function useTemplateManagement(_baseURL) {
+  const feedback = useFeedback();
   const templates = ref([]);
   const showTemplateModal = ref(false);
   const editingTemplate = ref(null);
@@ -37,16 +45,10 @@ export function useTemplateManagement(baseURL) {
   const loadTemplatesLocal = () => {
     (async () => {
       try {
-        const res = await fetch(`${baseURL}/scheduled-messages`, { headers: { ...getAuthHeaders() } });
-        if (res.ok) {
-          const data = await res.json();
-          const rawTemplates = Array.isArray(data.templates) ? data.templates : [];
-          templates.value = rawTemplates.map(normalizeTemplate);
-          localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
-          return;
-        }
-        const saved = localStorage.getItem('whatsapp_templates');
-        templates.value = saved ? JSON.parse(saved).map(normalizeTemplate) : [];
+        const { data } = await api.get('/scheduled-messages');
+        const rawTemplates = Array.isArray(data?.templates) ? data.templates : [];
+        templates.value = rawTemplates.map(normalizeTemplate);
+        localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
       } catch {
         const saved = localStorage.getItem('whatsapp_templates');
         templates.value = saved ? JSON.parse(saved).map(normalizeTemplate) : [];
@@ -90,7 +92,7 @@ export function useTemplateManagement(baseURL) {
 
   const saveTemplate = async () => {
     if (!templateForm.value.name.trim() || !templateForm.value.content.trim()) {
-      alert('请填写模板名称与内容');
+      feedback.error('请填写模板名称与内容');
       return;
     }
 
@@ -104,62 +106,52 @@ export function useTemplateManagement(baseURL) {
         templates.value.push({ ...templateForm.value, id: Date.now().toString() });
       }
 
-      const resp = await fetch(`${baseURL}/scheduled-messages?scope=templates`, {
-        method: 'PUT',
-        headers: {
-          ...getAuthHeaders(),
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ templates: templates.value })
-      });
-
-      if (!resp.ok) {
-        if (resp.status === 401) {
-          alert('⚠️ 没有管理员权限，模板将仅保存在本地');
+      try {
+        await api.put('/scheduled-messages', { templates: templates.value }, {
+          params: { scope: 'templates' }
+        });
+      } catch (error) {
+        if (error?.response?.status === 401) {
+          feedback.error('没有管理员权限，模板将仅保存在本地');
         } else {
-          throw new Error(`保存失败: ${resp.status}`);
+          throw error;
         }
       }
 
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
-      alert(editingTemplate.value ? '✅ 模板更新成功' : '✅ 模板创建成功');
+      feedback.success(editingTemplate.value ? '模板更新成功' : '模板创建成功');
       showTemplateModal.value = false;
     } catch (error) {
       console.error('保存模板失败:', error);
-      alert(`❌ 保存失败: ${error.message}\n模板已保存到本地缓存`);
+      feedback.error(`保存失败: ${extractError(error, '未知错误')}（模板已保存到本地缓存）`);
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
       showTemplateModal.value = false;
     }
   };
 
   const deleteTemplate = async (id) => {
-    if (!confirm('确定要删除这个模板吗？')) return;
+    if (!(await feedback.confirm('确定要删除这个模板吗？', { variant: 'danger', confirmText: '删除' }))) return;
 
     try {
       templates.value = templates.value.filter(t => t.id !== id);
 
-      const resp = await fetch(`${baseURL}/scheduled-messages?scope=templates`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders()
-        },
-        body: JSON.stringify({ templates: templates.value })
-      });
-
-      if (!resp.ok) {
-        if (resp.status === 401) {
+      try {
+        await api.put('/scheduled-messages', { templates: templates.value }, {
+          params: { scope: 'templates' }
+        });
+      } catch (error) {
+        if (error?.response?.status === 401) {
           console.warn('没有管理员权限，删除仅保存在本地');
         } else {
-          throw new Error(`删除失败: ${resp.status}`);
+          throw error;
         }
       }
 
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
-      alert('✅ 模板删除成功');
+      feedback.success('模板删除成功');
     } catch (error) {
       console.error('删除模板失败:', error);
-      alert(`❌ 删除失败: ${error.message}\n已从本地缓存中删除`);
+      feedback.error(`删除失败: ${extractError(error, '未知错误')}（已从本地缓存中删除）`);
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
     }
   };

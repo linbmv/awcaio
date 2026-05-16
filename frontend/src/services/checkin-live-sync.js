@@ -1,4 +1,4 @@
-import { getAuthHeaders } from './api'
+import { getAuthHeaders } from './http-client'
 
 const baseURL = import.meta.env.VITE_API_BASE || '/api'
 const listeners = new Set()

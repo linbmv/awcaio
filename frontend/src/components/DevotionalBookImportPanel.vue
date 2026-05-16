@@ -10,8 +10,8 @@
       </button>
     </header>
 
-    <p v-if="errorMessage" class="feedback feedback--error">{{ errorMessage }}</p>
-    <p v-else-if="successMessage" class="feedback feedback--success">{{ successMessage }}</p>
+    <p v-if="errorMessage" class="feedback feedback--error" role="alert" aria-live="assertive">{{ errorMessage }}</p>
+    <p v-else-if="successMessage" class="feedback feedback--success" role="status" aria-live="polite">{{ successMessage }}</p>
 
     <div class="panel-grid">
       <div class="card">

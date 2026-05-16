@@ -84,6 +84,9 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
+import { useFeedback } from '../../composables/use-feedback'
+
+const feedback = useFeedback()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -179,7 +182,7 @@ function handleLink(userId, whatsappId) {
     /^[0-9:]{6,40}@lid$/.test(whatsappId)
 
   if (!valid) {
-    alert('无效的 WhatsApp JID 格式')
+    feedback.error('无效的 WhatsApp JID 格式')
     return
   }
 

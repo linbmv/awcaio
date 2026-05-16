@@ -1,43 +1,48 @@
-import { getAuthHeaders } from './http-client'
+import api from './http-client'
 
-const API_BASE = import.meta.env.VITE_API_BASE || '/api'
 const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
-async function parseErrorPayload(response) {
-  const payload = await response.json().catch(() => ({}))
-  return payload?.message || payload?.error || ''
+function extractError(error, fallback) {
+  const payload = error?.response?.data
+  const message = payload?.message || payload?.error
+  if (message) return message
+  if (error?.response?.status) return `${fallback}(${error.response.status})`
+  return error?.message || fallback
 }
 
-async function requestJson(path, {
-  method = 'GET',
-  body,
-  contentType = 'application/json',
-  errorMessage = '请求失败'
-} = {}) {
-  const response = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers: { ...getAuthHeaders(), ...(contentType ? { 'Content-Type': contentType } : {}) },
-    ...(body === undefined ? {} : { body })
-  })
-  if (!response.ok) {
-    const message = await parseErrorPayload(response)
-    throw new Error(message || `${errorMessage}(${response.status})`)
+async function request(path, { method = 'GET', body, contentType, errorMessage = '请求失败' } = {}) {
+  try {
+    const headers = contentType === undefined
+      ? { 'Content-Type': 'application/json' }
+      : (contentType ? { 'Content-Type': contentType } : {})
+    const { data } = await api.request({
+      url: path,
+      method,
+      data: body,
+      headers,
+      transformRequest: contentType && contentType !== 'application/json'
+        ? [(payload) => payload]
+        : undefined
+    })
+    return data || {}
+  } catch (error) {
+    throw new Error(extractError(error, errorMessage))
   }
-  return response.json().catch(() => ({}))
 }
 
 export async function getBindingAudit() {
-  const response = await fetch(`${API_BASE}/contacts/binding-audit`, {
-    headers: getAuthHeaders()
-  })
-  if (!response.ok) return null
-  return response.json()
+  try {
+    const { data } = await api.get('/contacts/binding-audit')
+    return data
+  } catch {
+    return null
+  }
 }
 
 export function updateUserPrimaryGroup(userId, groupId) {
-  return requestJson(`/users/${userId}`, {
+  return request(`/users/${userId}`, {
     method: 'PUT',
-    body: JSON.stringify({ primaryGroupId: groupId || null }),
+    body: { primaryGroupId: groupId || null },
     errorMessage: '设置群组失败'
   })
 }
@@ -49,15 +54,15 @@ export function listContacts(params = {}) {
   })
   if (params.q) searchParams.set('q', params.q)
   if (params.groupId) searchParams.set('groupId', params.groupId)
-  return requestJson(`/contacts?${searchParams.toString()}`, { errorMessage: '加载联系人失败' })
+  return request(`/contacts?${searchParams.toString()}`, { errorMessage: '加载联系人失败' })
 }
 
 export function getLinkableUsers() {
-  return requestJson('/contacts/linkable-users', { errorMessage: '加载可关联用户失败' })
+  return request('/contacts/linkable-users', { errorMessage: '加载可关联用户失败' })
 }
 
 export function syncContacts() {
-  return requestJson('/contacts/sync', {
+  return request('/contacts/sync', {
     method: 'POST',
     contentType: null,
     errorMessage: '同步失败'
@@ -65,7 +70,7 @@ export function syncContacts() {
 }
 
 export function importUsersAsContacts() {
-  return requestJson('/contacts/import-users', {
+  return request('/contacts/import-users', {
     method: 'POST',
     contentType: null,
     errorMessage: '初始化失败'
@@ -73,7 +78,7 @@ export function importUsersAsContacts() {
 }
 
 export function importContactsSpreadsheet(file) {
-  return requestJson('/contacts/spreadsheet/import', {
+  return request('/contacts/spreadsheet/import', {
     method: 'POST',
     body: file,
     contentType: XLSX_CONTENT_TYPE,
@@ -82,34 +87,32 @@ export function importContactsSpreadsheet(file) {
 }
 
 export async function exportContactsSpreadsheet() {
-  const response = await fetch(`${API_BASE}/contacts/spreadsheet/export`, {
-    headers: getAuthHeaders()
-  })
-  if (!response.ok) {
-    const message = await parseErrorPayload(response)
-    throw new Error(message || '导出失败')
+  try {
+    const { data } = await api.get('/contacts/spreadsheet/export', { responseType: 'blob' })
+    return data
+  } catch (error) {
+    throw new Error(extractError(error, '导出失败'))
   }
-  return response.blob()
 }
 
 export function mergeContacts(targetId, sourceId) {
-  return requestJson(`/contacts/${targetId}/merge`, {
+  return request(`/contacts/${targetId}/merge`, {
     method: 'POST',
-    body: JSON.stringify({ sourceId }),
+    body: { sourceId },
     errorMessage: '合并失败'
   })
 }
 
 export function updateContact(contactId, body = {}, errorMessage = '保存失败') {
-  return requestJson(`/contacts/${contactId}`, {
+  return request(`/contacts/${contactId}`, {
     method: 'PUT',
-    body: JSON.stringify(body),
+    body,
     errorMessage
   })
 }
 
 export function deleteContact(contactId) {
-  return requestJson(`/contacts/${contactId}`, {
+  return request(`/contacts/${contactId}`, {
     method: 'DELETE',
     contentType: null,
     errorMessage: '删除失败'
@@ -117,17 +120,17 @@ export function deleteContact(contactId) {
 }
 
 export function linkContactUser(contactId, userId) {
-  return requestJson(`/contacts/${contactId}/link-user`, {
+  return request(`/contacts/${contactId}/link-user`, {
     method: 'POST',
-    body: JSON.stringify({ userId }),
+    body: { userId },
     errorMessage: '关联失败'
   })
 }
 
 export function unlinkContactUser(contactId, userId) {
-  return requestJson(`/contacts/${contactId}/link-user`, {
+  return request(`/contacts/${contactId}/link-user`, {
     method: 'DELETE',
-    body: JSON.stringify({ userId }),
+    body: { userId },
     errorMessage: '取消关联失败'
   })
 }

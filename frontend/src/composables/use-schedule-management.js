@@ -1,9 +1,17 @@
 // 定时消息管理 composable：定时任务 CRUD、广播群组管理、即时发送
 import { ref } from 'vue';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
 import { resolveBroadcastGroupRecipients, resolveMessageRecipients } from './use-message-sender';
+import { useFeedback } from './use-feedback';
 
-export function useScheduleManagement(baseURL) {
+function extractError(error, fallback) {
+  const payload = error?.response?.data;
+  return payload?.message || payload?.error || error?.message || fallback;
+}
+
+// baseURL 参数保留以兼容历史调用，实际请求统一走 http-client 的 axios 实例
+export function useScheduleManagement(_baseURL) {
+  const feedback = useFeedback();
   const scheduledMessages = ref([]);
   const broadcastGroups = ref({});
   const showScheduleModal = ref(false);
@@ -52,38 +60,22 @@ export function useScheduleManagement(baseURL) {
     }
   };
 
-  const parseErrorMessage = async (resp, fallbackMessage) => {
-    try {
-      const data = await resp.json();
-      return data?.error || fallbackMessage;
-    } catch {
-      return fallbackMessage;
-    }
-  };
-
   const mutateBroadcastGroupMember = async (groupKey, action, recipient) => {
     const normalizedRecipient = typeof recipient === 'string' ? recipient.trim() : '';
     if (!normalizedRecipient) {
       throw new Error('群组标识不能为空');
     }
 
-    const resp = await fetch(`${baseURL}/scheduled-messages?scope=broadcast-group-members&groupKey=${encodeURIComponent(groupKey)}&action=${encodeURIComponent(action)}`, {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeaders()
-      },
-      body: JSON.stringify({ recipient: normalizedRecipient })
-    });
-
-    if (!resp.ok) {
-      throw new Error(await parseErrorMessage(resp, `共享广播群组更新失败: ${resp.status}`));
+    try {
+      const { data } = await api.put('/scheduled-messages', { recipient: normalizedRecipient }, {
+        params: { scope: 'broadcast-group-members', groupKey, action }
+      });
+      updateBroadcastGroupRecipients(groupKey, Array.isArray(data?.recipients) ? data.recipients : []);
+      await loadScheduledMessages();
+      return Array.isArray(data?.recipients) ? data.recipients : [];
+    } catch (error) {
+      throw new Error(extractError(error, `共享广播群组更新失败`));
     }
-
-    const data = await resp.json();
-    updateBroadcastGroupRecipients(groupKey, Array.isArray(data.recipients) ? data.recipients : []);
-    await loadScheduledMessages();
-    return Array.isArray(data.recipients) ? data.recipients : [];
   };
 
   const addBroadcastGroupMember = async (groupKey, recipient) => {
@@ -96,21 +88,16 @@ export function useScheduleManagement(baseURL) {
 
   const loadScheduledMessages = async () => {
     try {
-      const res = await fetch(`${baseURL}/scheduled-messages`, {
-        headers: { ...getAuthHeaders() }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        broadcastGroups.value = data.broadcastGroups && typeof data.broadcastGroups === 'object'
-          ? data.broadcastGroups
-          : {};
-        scheduledMessages.value = Array.isArray(data.messages)
-          ? data.messages.map(task => ({
-              ...task,
-              resolvedRecipients: resolveRecipients(task, broadcastGroups.value)
-            }))
-          : [];
-      }
+      const { data } = await api.get('/scheduled-messages');
+      broadcastGroups.value = data?.broadcastGroups && typeof data.broadcastGroups === 'object'
+        ? data.broadcastGroups
+        : {};
+      scheduledMessages.value = Array.isArray(data?.messages)
+        ? data.messages.map(task => ({
+            ...task,
+            resolvedRecipients: resolveRecipients(task, broadcastGroups.value)
+          }))
+        : [];
     } catch (e) {
       console.error('加载定时任务失败:', e);
     }
@@ -177,115 +164,75 @@ export function useScheduleManagement(baseURL) {
 
   const saveSchedule = async () => {
     if (!scheduleForm.value.name.trim()) {
-      alert('请填写任务名称');
+      feedback.error('请填写任务名称');
       return;
     }
 
     try {
-      const method = editingScheduleId.value ? 'PUT' : 'POST';
-      const url = editingScheduleId.value
-        ? `${baseURL}/scheduled-messages?id=${editingScheduleId.value}`
-        : `${baseURL}/scheduled-messages`;
-
-      const resp = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders()
-        },
-        body: JSON.stringify(buildSchedulePayload(scheduleForm.value))
-      });
-
-      if (!resp.ok) throw new Error(`保存失败: ${resp.status}`);
-
-      alert(editingScheduleId.value ? '✅ 任务更新成功' : '✅ 任务创建成功');
+      const payload = buildSchedulePayload(scheduleForm.value);
+      if (editingScheduleId.value) {
+        await api.put('/scheduled-messages', payload, { params: { id: editingScheduleId.value } });
+      } else {
+        await api.post('/scheduled-messages', payload);
+      }
+      feedback.success(editingScheduleId.value ? '任务更新成功' : '任务创建成功');
       showScheduleModal.value = false;
       await loadScheduledMessages();
     } catch (error) {
       console.error('保存任务失败:', error);
-      alert(`❌ 保存失败: ${error.message}`);
+      feedback.error(`保存失败: ${extractError(error, '未知错误')}`);
     }
   };
 
   const deleteSchedule = async (id) => {
-    if (!confirm('确定要删除这个任务吗？')) return;
+    if (!(await feedback.confirm('确定要删除这个任务吗？', { variant: 'danger', confirmText: '删除' }))) return;
 
     try {
-      const resp = await fetch(`${baseURL}/scheduled-messages?id=${id}`, {
-        method: 'DELETE',
-        headers: { ...getAuthHeaders() }
-      });
-
-      if (!resp.ok) throw new Error(`删除失败: ${resp.status}`);
-
-      alert('✅ 任务删除成功');
+      await api.delete('/scheduled-messages', { params: { id } });
+      feedback.success('任务删除成功');
       await loadScheduledMessages();
     } catch (error) {
       console.error('删除任务失败:', error);
-      alert(`❌ 删除失败: ${error.message}`);
+      feedback.error(`删除失败: ${extractError(error, '未知错误')}`);
     }
   };
 
   const toggleSchedule = async (task) => {
     try {
-      const resp = await fetch(`${baseURL}/scheduled-messages?id=${task.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders()
-        },
-        body: JSON.stringify(buildSchedulePayload({ ...task, enabled: !task.enabled }))
+      await api.put('/scheduled-messages', buildSchedulePayload({ ...task, enabled: !task.enabled }), {
+        params: { id: task.id }
       });
-
-      if (!resp.ok) throw new Error(`更新失败: ${resp.status}`);
-
       await loadScheduledMessages();
     } catch (error) {
       console.error('切换任务状态失败:', error);
-      alert(`❌ 操作失败: ${error.message}`);
+      feedback.error(`操作失败: ${extractError(error, '未知错误')}`);
     }
   };
 
   const triggerSchedule = async (id) => {
-    if (!confirm('确定要立即执行这个任务吗？')) return;
+    if (!(await feedback.confirm('确定要立即执行这个任务吗？', { confirmText: '执行' }))) return;
 
     try {
-      const resp = await fetch(`${baseURL}/scheduled-messages?action=trigger&id=${id}`, {
-        method: 'POST',
-        headers: { ...getAuthHeaders() }
-      });
-
-      if (!resp.ok) throw new Error(`触发失败: ${resp.status}`);
-
-      alert('✅ 任务已触发');
+      await api.post('/scheduled-messages', null, { params: { action: 'trigger', id } });
+      feedback.success('任务已触发');
     } catch (error) {
       console.error('触发任务失败:', error);
-      alert(`❌ 触发失败: ${error.message}`);
+      feedback.error(`触发失败: ${extractError(error, '未知错误')}`);
     }
   };
 
   const sendInstantMessage = async (content, recipients) => {
     if (!content.trim() || !recipients.length) {
-      alert('请填写消息内容并选择接收者');
+      feedback.error('请填写消息内容并选择接收者');
       return;
     }
 
     try {
-      const resp = await fetch(`${baseURL}/instant-message/send-instant-message`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...getAuthHeaders()
-        },
-        body: JSON.stringify({ content, recipients })
-      });
-
-      if (!resp.ok) throw new Error(`发送失败: ${resp.status}`);
-
-      alert('✅ 消息发送成功');
+      await api.post('/instant-message/send-instant-message', { content, recipients });
+      feedback.success('消息发送成功');
     } catch (error) {
       console.error('即时发送失败:', error);
-      alert(`❌ 发送失败: ${error.message}`);
+      feedback.error(`发送失败: ${extractError(error, '未知错误')}`);
     }
   };
 

@@ -31,25 +31,27 @@
 
 <script setup>
 import { ref, onMounted } from 'vue';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
+import { useFeedback } from '../composables/use-feedback';
 
-const baseURL = import.meta.env.VITE_API_BASE || '/api';
+const feedback = useFeedback();
 const devices = ref([]);
 const loading = ref(false);
 const error = ref('');
+
+function extractError(err, fallback) {
+  const payload = err?.response?.data;
+  return payload?.error || payload?.message || err?.message || fallback;
+}
 
 async function loadDevices() {
   loading.value = true;
   error.value = '';
   try {
-    const res = await fetch(`${baseURL}/auth/devices`, {
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('加载失败');
-    const data = await res.json();
-    devices.value = data.devices || [];
+    const { data } = await api.get('/auth/devices');
+    devices.value = data?.devices || [];
   } catch (err) {
-    error.value = err.message;
+    error.value = extractError(err, '加载失败');
   } finally {
     loading.value = false;
   }
@@ -57,42 +59,30 @@ async function loadDevices() {
 
 async function trustDevice(id) {
   try {
-    const res = await fetch(`${baseURL}/auth/devices/${id}/trust`, {
-      method: 'POST',
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('操作失败');
+    await api.post(`/auth/devices/${id}/trust`);
     await loadDevices();
   } catch (err) {
-    alert('信任设备失败: ' + err.message);
+    feedback.error('信任设备失败: ' + extractError(err, '操作失败'));
   }
 }
 
 async function revokeDevice(id) {
-  if (!confirm('确定要撤销此设备的信任吗？')) return;
+  if (!(await feedback.confirm('确定要撤销此设备的信任吗？', { variant: 'danger', confirmText: '撤销' }))) return;
   try {
-    const res = await fetch(`${baseURL}/auth/devices/${id}/revoke`, {
-      method: 'POST',
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('操作失败');
+    await api.post(`/auth/devices/${id}/revoke`);
     await loadDevices();
   } catch (err) {
-    alert('撤销失败: ' + err.message);
+    feedback.error('撤销失败: ' + extractError(err, '操作失败'));
   }
 }
 
 async function deleteDevice(id) {
-  if (!confirm('确定要删除此设备吗？')) return;
+  if (!(await feedback.confirm('确定要删除此设备吗？', { variant: 'danger', confirmText: '删除' }))) return;
   try {
-    const res = await fetch(`${baseURL}/auth/devices/${id}`, {
-      method: 'DELETE',
-      headers: getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('操作失败');
+    await api.delete(`/auth/devices/${id}`);
     await loadDevices();
   } catch (err) {
-    alert('删除失败: ' + err.message);
+    feedback.error('删除失败: ' + extractError(err, '操作失败'));
   }
 }
 

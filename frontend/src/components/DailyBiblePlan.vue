@@ -20,7 +20,7 @@
 
 <script>
 import { ref, onMounted, computed, onUnmounted } from 'vue'
-import { getAuthHeaders } from '../services/api'
+import api from '../services/http-client'
 
 export default {
   name: 'DailyBiblePlan',
@@ -87,25 +87,16 @@ export default {
         const dateStr = getBeijingDateStr()
         currentDate.value = dateStr
 
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 30000);
-
         try {
-          const baseURL = import.meta.env.VITE_API_BASE || '/api';
-          const planResponse = await fetch(`${baseURL}/daily-plan?date=${dateStr}&type=reading`, {
-            signal: controller.signal,
-            headers: getAuthHeaders()
+          const { data } = await api.get('/daily-plan', {
+            params: { date: dateStr, type: 'reading' },
+            timeout: 30000
           });
-
-          clearTimeout(timeoutId);
-
-          if (planResponse.ok) {
-            readingPlan.value = await planResponse.json()
-            console.log('读经计划已更新:', dateStr)
-          }
+          readingPlan.value = data
+          console.log('读经计划已更新:', dateStr)
         } catch (error) {
-          if (error.name !== 'AbortError') {
-            console.error('获取读经计划失败:', error.message)
+          if (error?.code !== 'ERR_CANCELED') {
+            console.error('获取读经计划失败:', error?.message)
           }
         } finally {
           loading.value = false

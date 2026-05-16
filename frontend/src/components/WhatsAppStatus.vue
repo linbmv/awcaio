@@ -52,7 +52,7 @@
 <script setup>
 import { ref, onMounted, onUnmounted, computed, nextTick, watch } from 'vue';
 import QRCode from 'qrcode';
-import { getAuthHeaders } from '../services/api';
+import api from '../services/http-client';
 
 const showQRModal = ref(false);
 const qrCodeDataURL = ref('');
@@ -91,16 +91,13 @@ const statusText = computed(() => {
 
 async function checkStatus() {
   try {
-    const response = await fetch(`${baseURL}/whatsapp/status`, {
-      headers: getAuthHeaders()
-    });
-    const result = await response.json();
+    const { data: result } = await api.get('/whatsapp/status');
 
     status.value = {
-      connected: !!result.connected,
-      phase: result.phase || 'disconnected',
-      hasQR: !!result.hasQR,
-      isConnecting: !!result.isConnecting
+      connected: !!result?.connected,
+      phase: result?.phase || 'disconnected',
+      hasQR: !!result?.hasQR,
+      isConnecting: !!result?.isConnecting
     };
 
     if (status.value.connected && showQRModal.value) {
@@ -113,18 +110,15 @@ async function checkStatus() {
 
 async function loadQRCode() {
   try {
-    const response = await fetch(`${baseURL}/whatsapp/qr`, {
-      headers: getAuthHeaders()
-    });
-    const result = await response.json();
+    const { data: result } = await api.get('/whatsapp/qr');
 
-    if (result.connected) {
+    if (result?.connected) {
       status.value.connected = true;
       closeQRModal();
       return;
     }
 
-    if (result.hasQR && result.qrCode && result.qrCode !== lastQRString) {
+    if (result?.hasQR && result?.qrCode && result.qrCode !== lastQRString) {
       lastQRString = result.qrCode;
       qrCodeDataURL.value = await QRCode.toDataURL(result.qrCode, {
         width: 340,
@@ -162,10 +156,7 @@ async function handleIconClick() {
   qrCodeDataURL.value = '';
   lastQRString = '';
 
-  fetch(`${baseURL}/whatsapp/connect`, {
-    method: 'POST',
-    headers: getAuthHeaders()
-  }).catch(() => {});
+  api.post('/whatsapp/connect').catch(() => {});
 
   await nextTick();
   dialogRef.value?.focus();
@@ -182,18 +173,12 @@ function closeQRModal() {
 
 async function resetAndReconnect() {
   try {
-    await fetch(`${baseURL}/whatsapp/reset`, {
-      method: 'POST',
-      headers: getAuthHeaders()
-    });
+    await api.post('/whatsapp/reset');
 
     qrCodeDataURL.value = '';
     lastQRString = '';
 
-    fetch(`${baseURL}/whatsapp/connect`, {
-      method: 'POST',
-      headers: getAuthHeaders()
-    }).catch(() => {});
+    api.post('/whatsapp/connect').catch(() => {});
 
     await checkStatus();
     await loadQRCode();
