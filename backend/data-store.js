@@ -146,6 +146,54 @@ export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAUL
   }
 }
 
+// 原子读-改-写：mutator 串行执行，文件读取与写入合并为单步骤
+// - 同一文件的 updateJSON / writeJSON 共用 writeQueues，串行不竞态
+// - mutator 抛错时不写文件，队列保持可用
+// - mutator 可同步或异步返回下一份值
+export async function updateJSON(relPath, mutator, {
+  defaultValue = null,
+  useCache = true,
+  ttlMs = DEFAULT_TTL_MS
+} = {}) {
+  const filePath = resolvePath(relPath);
+  const dir = path.dirname(filePath);
+
+  const task = async () => {
+    let current;
+    try {
+      const raw = await fs.readFile(filePath, 'utf8');
+      current = JSON.parse(raw);
+    } catch (err) {
+      if (!isMissingFileError(err)) throw err;
+      current = defaultValue;
+    }
+
+    const nextValue = await mutator(current);
+
+    const tempFile = buildTempFilePath(filePath);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(tempFile, JSON.stringify(nextValue, null, 2), 'utf8');
+    try {
+      await renameWithRetry(tempFile, filePath);
+    } catch (error) {
+      await cleanupTempFile(tempFile, error);
+      throw error;
+    }
+    if (useCache) setCache(filePath, nextValue, ttlMs);
+    return nextValue;
+  };
+
+  const prev = writeQueues.get(filePath) || Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  writeQueues.set(filePath, next);
+
+  try {
+    return await next;
+  } finally {
+    if (writeQueues.get(filePath) === next) writeQueues.delete(filePath);
+  }
+}
+
 // 清理缓存（可选，用于测试或手动刷新）
 export function clearCache(relPath) {
   if (relPath) {
@@ -176,6 +224,7 @@ export default {
   readJSONStrict,
   readJSONIfMissing,
   writeJSON,
+  updateJSON,
   clearCache,
   get db() { throw new Error('Use: import localDb from "./local-db.js" directly to avoid circular dep'); },
 };
