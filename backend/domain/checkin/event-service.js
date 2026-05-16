@@ -110,11 +110,9 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     const date = event?.date;
     const content = event?.line;
     if (messageId && date && content && typeof db.getCheckinRecords === 'function') {
-      const filters = event?.user?.id
-        ? { userId: event.user.id, date }
-        : { whatsappId: event.senderJid, date };
-
-      const existing = await db.getCheckinRecords(filters);
+      // 只按消息维度查重，避免“待审核未关联记录”在管理员确认后
+      // 因 userId 改变而被同一 messageId 再次入账，造成追溯统计。
+      const existing = await db.getCheckinRecords({ date, messageId });
       const duplicateRecord = Array.isArray(existing) && existing.find(r => {
         if (!r) return false;
         if (r.messageId !== messageId) return false;

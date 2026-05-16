@@ -1,12 +1,13 @@
 <template>
   <!-- 登录模态框 -->
   <LoginModal
-    :show="!isAuthenticated"
+    :show="!canAccessAdmin"
+    hint="请使用管理员或助理账号登录"
     @login="handleLogin"
   />
 
   <!-- 管理面板内容 - 仅在认证后显示 -->
-  <div v-if="isAuthenticated" class="admin-page">
+  <div v-if="canAccessAdmin" class="admin-page">
     <!-- 跳过链接：便于键盘用户快速进入主要内容 -->
     <a href="#admin-main" class="skip-link">跳到主要内容</a>
 
@@ -290,6 +291,7 @@ const route = useRoute()
 const router = useRouter()
 
 const isAuthenticated = computed(() => authStore.isAuthenticated)
+const canAccessAdmin = computed(() => isAuthenticated.value && ['admin', 'assistant'].includes(authStore.role))
 const panelHeadingRef = ref(null)
 
 const activeSection = ref(resolveInitialSection(route.query?.[ADMIN_SECTION_QUERY_KEY]))

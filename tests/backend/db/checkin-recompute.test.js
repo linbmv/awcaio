@@ -288,6 +288,63 @@ describe('checkin recompute service', () => {
     }));
   });
 
+  test('待审核未关联记录确认后同一消息不会追溯入账', async () => {
+    const whatsappId = '8613811111222@s.whatsapp.net';
+    await db.saveCheckinRecord({
+      userId: null,
+      userName: '待确认成员',
+      whatsappId,
+      chatId: 'group@g.us',
+      date: '2026-03-08',
+      messageId: 'pending-msg-1',
+      content: '读经完成',
+      days: 1,
+      timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+      autoDetected: true,
+      source: 'whatsapp-auto-pending-activation',
+      locked: true,
+    });
+    const user = await db.addUser({
+      name: '待确认成员',
+      isRead: false,
+      unreadDays: 3,
+      frozen: false,
+      whatsapp_contact_id: whatsappId,
+      isDevotionalUser: true,
+    });
+
+    const ingestResult = await ingestWhatsAppCheckinEvent({
+      db,
+      config: { maxUnreadDays: 7 },
+      event: {
+        user: await db.getUserById(user.id),
+        mode: 'self',
+        line: '读经完成',
+        date: '2026-03-08',
+        days: 1,
+        parsedUserName: user.name,
+        needsAdminReview: false,
+        senderJid: whatsappId,
+        senderName: user.name,
+        messageId: 'pending-msg-1',
+        chatId: 'group@g.us',
+        timestamp: Date.parse('2026-03-08T14:00:00.000Z'),
+        source: 'whatsapp-auto',
+      },
+    });
+
+    expect(ingestResult).toEqual(expect.objectContaining({
+      success: true,
+      saved: false,
+      userUpdated: false,
+      reason: 'duplicate_message_event',
+    }));
+    await expect(db.getUserById(user.id)).resolves.toEqual(expect.objectContaining({
+      isRead: false,
+      unreadDays: 3,
+    }));
+  });
+
   test('锁定记录后按未锁定记录重新计算用户状态与 reading-status', async () => {
     const user = await db.addUser({ name: '回算用户', isRead: true, unreadDays: 0, frozen: false });
     const config = { maxUnreadDays: 7, resetHour: 4 };

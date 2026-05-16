@@ -104,6 +104,7 @@ class EnhancedWhatsAppService {
     this._hasConnectedBefore = false; // 是否曾经成功连接过（区分首次连接与重连）
     this._disconnectedAt = null; // 上次断连时间戳（用于重连补拉决策）
     this._reconnectBackfillTimer = null; // 重连补拉延时定时器
+    this._authAutoResetAttempted = false; // 每次启动最多自动重置 auth 一次
   }
 
   // 从 Baileys auth 目录加载 LID ↔ 手机号映射数据
@@ -137,6 +138,38 @@ class EnhancedWhatsAppService {
   get userMapping() { return this._mappingManager.userMapping; }
   get usernameToJidMap() { return this._mappingManager.usernameToJidMap; }
   get jidToUserIdMap() { return this._mappingManager.jidToUserIdMap; }
+
+  async _hasExistingAuth() {
+    try {
+      await fs.access(path.join(this.authDir, 'creds.json'));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async _backupAndClearAuth() {
+    const authDir = this.authDir;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const backupDir = path.join('data', 'backups', `whatsapp-auth-auto-reset-${timestamp}`);
+    try {
+      await fs.mkdir(backupDir, { recursive: true });
+      const files = await fs.readdir(authDir);
+      for (const file of files) {
+        await fs.copyFile(path.join(authDir, file), path.join(backupDir, file));
+      }
+      console.log(`✅ 旧认证已备份到 ${backupDir}`);
+    } catch (err) {
+      console.warn('⚠️ 备份旧认证失败:', err.message);
+    }
+    try {
+      await fs.rm(authDir, { recursive: true, force: true });
+      await fs.mkdir(authDir, { recursive: true });
+      console.log('✅ 认证目录已重置，将生成新二维码');
+    } catch (err) {
+      console.warn('⚠️ 清空认证目录失败:', err.message);
+    }
+  }
 
   // 初始化连接 - 添加连接禁用检查
   async connect() {
@@ -234,8 +267,21 @@ class EnhancedWhatsAppService {
 
     console.log('WhatsApp增强版服务初始化完成');
     } catch (error) {
-      console.error('❌ WhatsApp连接失败:', error);
       this.connectionPhase = 'disconnected';
+      this._connecting = false;
+
+      const hadAuth = await this._hasExistingAuth();
+      const noQrGenerated = !this.qrCode;
+      const isTimeout = error?.message?.includes('连接超时');
+
+      if (hadAuth && noQrGenerated && isTimeout && !this._authAutoResetAttempted) {
+        this._authAutoResetAttempted = true;
+        console.warn('⚠️ 检测到旧登录凭据疑似失效（有 creds 但无法生成二维码），自动备份并重置...');
+        await this._backupAndClearAuth();
+        return this.connect();
+      }
+
+      console.error('❌ WhatsApp连接失败:', error);
       throw error;
     } finally {
       this._connecting = false;

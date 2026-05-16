@@ -11,7 +11,13 @@ import {
 import { getRuntimeDb } from '../runtime-db.js';
 
 const USER_JIDS_FILE = path.join(DATA_DIR, 'user-jids.json');
+const UNGROUPED_GROUP_FILTER = '__ungrouped__';
+const DEFAULT_CONTACT_PAGE = 1;
+const DEFAULT_CONTACT_PAGE_SIZE = 50;
+const MAX_CONTACT_PAGE_SIZE = 200;
 
+const ARCHIVE_STATUSES = new Set(['active', 'archived']);
+const DIRECTORY_VISIBILITIES = new Set(['hidden', 'public', 'full']);
 const writeQueues = new Map();
 
 function runSerialized(queueKey, task) {
@@ -48,6 +54,79 @@ function runSqliteTransaction(runtimeDb, task) {
   }
 }
 
+function normalizeText(value, maxLength = 200) {
+  const normalized = String(value ?? '').trim();
+  if (normalized.length > maxLength) {
+    throw new Error(`字段长度不能超过 ${maxLength} 个字符`);
+  }
+  return normalized;
+}
+
+function normalizeStringList(values = [], maxLength = 60) {
+  return [...new Set(
+    (Array.isArray(values) ? values : [])
+      .map(value => normalizeText(value, maxLength))
+      .filter(Boolean)
+  )];
+}
+
+function normalizeEntityId(value) {
+  return String(value ?? '').trim();
+}
+
+function normalizeEntityIdList(values = []) {
+  return [...new Set(
+    (Array.isArray(values) ? values : [])
+      .map(normalizeEntityId)
+      .filter(Boolean)
+  )];
+}
+
+function normalizeChoice(value, allowed, fallback, fieldName) {
+  const normalized = String(value || fallback).trim() || fallback;
+  if (!allowed.has(normalized)) {
+    throw new Error(`${fieldName} 不是有效值`);
+  }
+  return normalized;
+}
+
+function normalizeDirectoryFields(contact = {}) {
+  return {
+    archiveStatus: normalizeChoice(contact.archiveStatus, ARCHIVE_STATUSES, 'active', 'archiveStatus'),
+    directoryVisibility: normalizeChoice(contact.directoryVisibility, DIRECTORY_VISIBILITIES, 'full', 'directoryVisibility'),
+    directoryGroupIds: normalizeStringList(contact.directoryGroupIds || []),
+    directorySortName: normalizeText(contact.directorySortName || '', 120),
+    directoryNote: normalizeText(contact.directoryNote || '', 500),
+  };
+}
+
+function withContactDefaults(contact = {}) {
+  return {
+    ...contact,
+    ...normalizeDirectoryFields(contact),
+  };
+}
+
+function normalizeContactUpdates(updates = {}) {
+  const normalized = { ...updates };
+  if (Object.prototype.hasOwnProperty.call(updates, 'archiveStatus')) {
+    normalized.archiveStatus = normalizeChoice(updates.archiveStatus, ARCHIVE_STATUSES, 'active', 'archiveStatus');
+  }
+  if (Object.prototype.hasOwnProperty.call(updates, 'directoryVisibility')) {
+    normalized.directoryVisibility = normalizeChoice(updates.directoryVisibility, DIRECTORY_VISIBILITIES, 'full', 'directoryVisibility');
+  }
+  if (Object.prototype.hasOwnProperty.call(updates, 'directoryGroupIds')) {
+    normalized.directoryGroupIds = normalizeStringList(updates.directoryGroupIds || []);
+  }
+  if (Object.prototype.hasOwnProperty.call(updates, 'directorySortName')) {
+    normalized.directorySortName = normalizeText(updates.directorySortName || '', 120);
+  }
+  if (Object.prototype.hasOwnProperty.call(updates, 'directoryNote')) {
+    normalized.directoryNote = normalizeText(updates.directoryNote || '', 500);
+  }
+  return normalized;
+}
+
 async function openRuntimeDb() {
   try {
     return await getRuntimeDb();
@@ -57,7 +136,7 @@ async function openRuntimeDb() {
 }
 
 function mapRuntimeContact(row = {}) {
-  return {
+  return withContactDefaults({
     id: row.id,
     displayName: row.display_name || '',
     pushName: row.push_name || '',
@@ -66,17 +145,24 @@ function mapRuntimeContact(row = {}) {
     tags: row.tags_json ? JSON.parse(row.tags_json) : [],
     note: row.note || '',
     linkedUserIds: row.linked_user_ids_json ? JSON.parse(row.linked_user_ids_json) : [],
+    archiveStatus: row.archive_status || 'active',
+    directoryVisibility: row.directory_visibility || 'full',
+    directoryGroupIds: row.directory_group_ids_json ? JSON.parse(row.directory_group_ids_json) : [],
+    directorySortName: row.directory_sort_name || '',
+    directoryNote: row.directory_note || '',
     source: row.source || 'manual',
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null,
-  };
+  });
 }
 
 async function readContactsFromRuntimeDb() {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) return null;
   const rows = runtimeDb.prepare(`
-    SELECT id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
+    SELECT id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json,
+      archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
+      source, created_at, updated_at
     FROM contacts
     ORDER BY COALESCE(updated_at, created_at, '') DESC
   `).all();
@@ -96,23 +182,31 @@ async function writeContactsToRuntimeDb(data = {}) {
     runtimeDb.exec('DELETE FROM contacts');
     const insert = runtimeDb.prepare(`
       INSERT OR REPLACE INTO contacts(
-        id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json, source, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json,
+        archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
+        source, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const contact of (data.contacts || [])) {
+      const normalized = withContactDefaults(contact);
       insert.run(
-        contact.id,
-        contact.displayName || '',
-        contact.pushName || '',
-        JSON.stringify(contact.phones || []),
-        JSON.stringify(contact.whatsappJids || []),
-        JSON.stringify(contact.tags || []),
-        contact.note || '',
-        JSON.stringify(contact.linkedUserIds || []),
-        contact.source || 'manual',
-        contact.createdAt || new Date().toISOString(),
-        contact.updatedAt || new Date().toISOString(),
+        normalized.id,
+        normalized.displayName || '',
+        normalized.pushName || '',
+        JSON.stringify(normalized.phones || []),
+        JSON.stringify(normalized.whatsappJids || []),
+        JSON.stringify(normalized.tags || []),
+        normalized.note || '',
+        JSON.stringify(normalized.linkedUserIds || []),
+        normalized.archiveStatus,
+        normalized.directoryVisibility,
+        JSON.stringify(normalized.directoryGroupIds || []),
+        normalized.directorySortName || '',
+        normalized.directoryNote || '',
+        normalized.source || 'manual',
+        normalized.createdAt || new Date().toISOString(),
+        normalized.updatedAt || new Date().toISOString(),
       );
     }
 
@@ -172,7 +266,7 @@ async function readUserJids() {
   try {
     const content = await fs.readFile(USER_JIDS_FILE, 'utf8');
     return JSON.parse(content);
-  } catch (error) {
+  } catch {
     return [];
   }
 }
@@ -196,14 +290,7 @@ async function upsertUserJid(jid, payload) {
         updatedAt: now
       };
     } else {
-      jids.push({
-        jid,
-        displayName: payload.displayName || null,
-        lastSeenAt: payload.lastSeenAt || now,
-        lastMessageId: payload.lastMessageId || null,
-        createdAt: now,
-        updatedAt: now
-      });
+      jids.push({ jid, displayName: payload.displayName || null, lastSeenAt: payload.lastSeenAt || now, lastMessageId: payload.lastMessageId || null, createdAt: now, updatedAt: now });
     }
     await writeUserJidsUnlocked(jids);
     return jids[idx >= 0 ? idx : jids.length - 1];
@@ -222,12 +309,19 @@ async function readContacts() {
     return runtimeData;
   }
   const data = await readJSON(CONTACTS_FILE, { defaultValue: { contacts: [], tags: [], lastSyncAt: null } });
-  return data;
+  return {
+    ...data,
+    contacts: (data.contacts || []).map(withContactDefaults),
+  };
 }
 
 async function writeContactsUnlocked(data) {
-  await writeContactsToRuntimeDb(data);
-  await writeJSON(CONTACTS_FILE, data);
+  const normalized = {
+    ...data,
+    contacts: (data.contacts || []).map(withContactDefaults),
+  };
+  await writeContactsToRuntimeDb(normalized);
+  await writeJSON(CONTACTS_FILE, normalized);
 }
 
 async function writeContacts(data) {
@@ -246,27 +340,62 @@ async function updateContactsStore(mutator) {
   });
 }
 
-async function getContacts({ q, tag, linked, groupId, page = 1, pageSize = 50 } = {}, listGroupMemberSnapshotsFn) {
+function buildGroupMemberIndex(snapshots = []) {
+  const membersByGroupId = new Map();
+  const allMembers = new Set();
+  for (const snapshot of snapshots || []) {
+    const groupId = String(snapshot?.groupId || '').trim();
+    if (!groupId) continue;
+    const members = new Set(
+      (snapshot.members || [])
+        .map(member => normalizeJid(member?.jid) || String(member?.jid || '').trim())
+        .filter(Boolean)
+    );
+    membersByGroupId.set(groupId, members);
+    for (const jid of members) allMembers.add(jid);
+  }
+  return { membersByGroupId, allMembers };
+}
+
+function contactJids(contact = {}) {
+  return (contact.whatsappJids || [])
+    .map(item => normalizeJid(item?.jid) || String(item?.jid || '').trim())
+    .filter(Boolean);
+}
+
+function filterContactsByGroup(list = [], groupId = '', snapshots = []) {
+  const { membersByGroupId, allMembers } = buildGroupMemberIndex(snapshots);
+  if (groupId === UNGROUPED_GROUP_FILTER) {
+    return list.filter(contact => !contactJids(contact).some(jid => allMembers.has(jid)));
+  }
+  const members = membersByGroupId.get(groupId) || new Set();
+  return list.filter(contact => contactJids(contact).some(jid => members.has(jid)));
+}
+
+function normalizePositiveInteger(value, fallback) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 1) return fallback;
+  return number;
+}
+
+function normalizeContactsPagination(page, pageSize) {
+  const normalizedPage = normalizePositiveInteger(page, DEFAULT_CONTACT_PAGE);
+  const normalizedPageSize = Math.min(
+    normalizePositiveInteger(pageSize, DEFAULT_CONTACT_PAGE_SIZE),
+    MAX_CONTACT_PAGE_SIZE,
+  );
+  return { page: normalizedPage, pageSize: normalizedPageSize };
+}
+
+async function getContacts({ q, tag, linked, groupId, page = DEFAULT_CONTACT_PAGE, pageSize = DEFAULT_CONTACT_PAGE_SIZE } = {}, listGroupMemberSnapshotsFn) {
   const data = await readContacts();
   let list = data.contacts || [];
+  const pagination = normalizeContactsPagination(page, pageSize);
 
   const normalizedGroupId = typeof groupId === 'string' ? groupId.trim() : '';
   if (normalizedGroupId && listGroupMemberSnapshotsFn) {
     const snapshots = await listGroupMemberSnapshotsFn();
-    const membersByGroupId = new Map(
-      snapshots
-        .filter(g => g?.groupId)
-        .map(g => [
-          g.groupId,
-          new Set((g.members || []).map(m => m?.jid).filter(Boolean))
-        ])
-    );
-
-    const members = membersByGroupId.get(normalizedGroupId) || new Set();
-    list = list.filter(contact => {
-      const jids = (contact.whatsappJids || []).map(j => j?.jid).filter(Boolean);
-      return jids.some(jid => members.has(jid));
-    });
+    list = filterContactsByGroup(list, normalizedGroupId, snapshots);
   }
 
   if (q) {
@@ -291,21 +420,22 @@ async function getContacts({ q, tag, linked, groupId, page = 1, pageSize = 50 } 
   }
 
   const total = list.length;
-  const start = (page - 1) * pageSize;
-  const items = list.slice(start, start + pageSize);
+  const start = (pagination.page - 1) * pagination.pageSize;
+  const items = list.slice(start, start + pagination.pageSize);
 
-  return { contacts: items, total, page, pageSize };
+  return { contacts: items, total, ...pagination };
 }
 
 async function getContactById(id) {
   const data = await readContacts();
-  return (data.contacts || []).find(c => c.id === id) || null;
+  const contact = (data.contacts || []).find(c => c.id === id) || null;
+  return contact ? withContactDefaults(contact) : null;
 }
 
 async function addContact(contactData) {
   return updateContactsStore(async (data) => {
     const now = new Date().toISOString();
-    const newContact = {
+    const newContact = withContactDefaults({
       id: `ct_${Date.now()}`,
       displayName: '',
       pushName: '',
@@ -318,72 +448,137 @@ async function addContact(contactData) {
       createdAt: now,
       updatedAt: now,
       ...contactData,
-    };
+    });
     data.contacts.push(newContact);
     return { data, value: newContact };
   });
 }
 
-function uniqueBy(items = [], keyFn = item => item) {
+function uniqueBy(values = [], keyFn = item => item) {
   const seen = new Set();
-  return items.filter(item => {
+  const result = [];
+  for (const item of values) {
     const key = keyFn(item);
-    if (!key || seen.has(key)) return false;
+    if (!key || seen.has(key)) continue;
     seen.add(key);
-    return true;
+    result.push(item);
+  }
+  return result;
+}
+
+function contactNameFromUser(user = {}) {
+  return String(user.name || user.username || user.displayName || '').trim();
+}
+
+function buildUserPhones(user = {}) {
+  return uniqueBy([
+    normalizePhoneValue(user.whatsapp_phone || user.phone),
+    normalizePhoneValue(phoneFromJid(user.whatsapp_contact_id)),
+  ]).map(number => ({ number, label: '手机', isPrimary: true }));
+}
+
+function buildUserWhatsappJids(user = {}, now = new Date().toISOString()) {
+  return uniqueBy([
+    normalizeJid(user.whatsapp_contact_id) || String(user.whatsapp_contact_id || '').trim(),
+    normalizeJid(user.whatsapp_lid) || String(user.whatsapp_lid || '').trim(),
+  ]).map(jid => ({ jid, source: 'user_import', addedAt: now }));
+}
+
+function contactMatchesUser(contact = {}, user = {}) {
+  const userId = normalizeEntityId(user.id);
+  if (userId && normalizeEntityIdList(contact.linkedUserIds || []).includes(userId)) return true;
+
+  const contactJids = new Set((contact.whatsappJids || []).map(item => normalizeJid(item?.jid) || String(item?.jid || '').trim()).filter(Boolean));
+  const userJids = buildUserWhatsappJids(user).map(item => item.jid);
+  if (userJids.some(jid => contactJids.has(jid))) return true;
+
+  const contactPhones = new Set((contact.phones || []).map(item => normalizePhoneValue(item?.number)).filter(Boolean));
+  return buildUserPhones(user).some(phone => contactPhones.has(phone.number));
+}
+
+function mergeContactFromUser(contact = {}, user = {}, now = new Date().toISOString()) {
+  const linkedUserIds = normalizeEntityIdList([...(contact.linkedUserIds || []), user.id]);
+  const nextPhones = uniqueBy([...(contact.phones || []), ...buildUserPhones(user)], item => normalizePhoneValue(item?.number));
+  const nextJids = uniqueBy([...(contact.whatsappJids || []), ...buildUserWhatsappJids(user, now)], item => normalizeJid(item?.jid) || String(item?.jid || '').trim());
+  const userName = contactNameFromUser(user);
+  return withContactDefaults({
+    ...contact,
+    displayName: contact.displayName || userName,
+    pushName: contact.pushName || userName,
+    phones: nextPhones,
+    whatsappJids: nextJids,
+    linkedUserIds,
+    source: contact.source || 'user_import',
+    updatedAt: now,
+  });
+}
+
+function buildContactFromUser(user = {}, now = new Date().toISOString()) {
+  const userId = normalizeEntityId(user.id);
+  const name = contactNameFromUser(user) || userId || '未命名联系人';
+  return withContactDefaults({
+    id: `ct_user_${userId || Date.now()}`,
+    displayName: name,
+    pushName: name,
+    phones: buildUserPhones(user),
+    whatsappJids: buildUserWhatsappJids(user, now),
+    tags: [],
+    note: '',
+    linkedUserIds: userId ? [userId] : [],
+    source: 'user_import',
+    createdAt: now,
+    updatedAt: now,
   });
 }
 
 function buildSenderPhones(phone) {
   const normalizedPhone = normalizePhoneValue(phone);
-  return normalizedPhone ? [{ number: normalizedPhone, label: 'whatsapp' }] : [];
+  return normalizedPhone ? [{ number: normalizedPhone, label: '手机', isPrimary: true }] : [];
 }
 
-function buildSenderWhatsappJids(jid, now) {
-  const normalized = normalizeJid(jid);
-  return normalized ? [{ jid: normalized, label: 'whatsapp', lastSeenAt: now }] : [];
+function buildSenderWhatsappJids(jid, now = new Date().toISOString()) {
+  const normalizedJidVal = normalizeJid(jid) || String(jid || '').trim();
+  return normalizedJidVal ? [{ jid: normalizedJidVal, source: 'checkin_pending', addedAt: now }] : [];
 }
 
-function findContactIndexBySender(contacts = [], { jid, phone }) {
-  const normalizedJidVal = normalizeJid(jid);
+function findContactIndexBySender(contacts = [], { jid, phone } = {}) {
+  const normalizedJidVal = normalizeJid(jid) || String(jid || '').trim();
   const normalizedPhone = normalizePhoneValue(phone);
   return contacts.findIndex(contact => {
-    const jidMatched = normalizedJidVal && (contact.whatsappJids || [])
-      .some(item => (normalizeJid(item?.jid) || item?.jid) === normalizedJidVal);
-    const phoneMatched = normalizedPhone && (contact.phones || [])
-      .some(item => normalizePhoneValue(item?.number) === normalizedPhone);
-    return jidMatched || phoneMatched;
+    const jids = (contact.whatsappJids || [])
+      .map(item => normalizeJid(item?.jid) || String(item?.jid || '').trim());
+    const phones = (contact.phones || []).map(item => normalizePhoneValue(item?.number));
+    return (normalizedJidVal && jids.includes(normalizedJidVal))
+      || (normalizedPhone && phones.includes(normalizedPhone));
   });
 }
 
 function buildSenderContactId(jid, contacts = []) {
-  const base = String(normalizeJid(jid) || jid || 'contact').split('@')[0].replace(/[^a-zA-Z0-9_-]/g, '') || 'contact';
-  let candidate = `wa_${base}`;
-  let suffix = 1;
-  const ids = new Set(contacts.map(contact => contact.id));
-  while (ids.has(candidate)) {
-    suffix += 1;
-    candidate = `wa_${base}_${suffix}`;
-  }
-  return candidate;
+  const normalizedJidVal = normalizeJid(jid) || String(jid || '').trim();
+  const key = normalizedJidVal.replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 80);
+  const baseId = `ct_wa_${key || Date.now()}`;
+  if (!contacts.some(contact => contact.id === baseId)) return baseId;
+  return `${baseId}_${Date.now()}`;
 }
 
 function mergeContactFromWhatsAppSender(contact = {}, payload = {}, now = new Date().toISOString()) {
   const displayName = String(payload.name || '').trim();
-  return {
+  const nextPhones = uniqueBy([...(contact.phones || []), ...buildSenderPhones(payload.phone)], item => normalizePhoneValue(item?.number));
+  const nextJids = uniqueBy([...(contact.whatsappJids || []), ...buildSenderWhatsappJids(payload.jid, now)], item => normalizeJid(item?.jid) || String(item?.jid || '').trim());
+  return withContactDefaults({
     ...contact,
     displayName: contact.displayName || displayName,
     pushName: contact.pushName || displayName,
-    phones: uniqueBy([...(contact.phones || []), ...buildSenderPhones(payload.phone)], item => normalizePhoneValue(item?.number)),
-    whatsappJids: uniqueBy([...(contact.whatsappJids || []), ...buildSenderWhatsappJids(payload.jid, now)], item => normalizeJid(item?.jid) || item?.jid),
+    phones: nextPhones,
+    whatsappJids: nextJids,
     source: contact.source || payload.source || 'checkin_pending',
     updatedAt: now,
-  };
+  });
 }
 
 function buildContactFromWhatsAppSender(payload = {}, contacts = [], now = new Date().toISOString()) {
-  const displayName = String(payload.name || '').trim() || String(payload.jid || '').split('@')[0] || 'Unnamed contact';
-  return {
+  const displayName = String(payload.name || '').trim() || String(payload.jid || '').split('@')[0] || '未命名联系人';
+  return withContactDefaults({
     id: buildSenderContactId(payload.jid, contacts),
     displayName,
     pushName: displayName,
@@ -395,18 +590,19 @@ function buildContactFromWhatsAppSender(payload = {}, contacts = [], now = new D
     source: payload.source || 'checkin_pending',
     createdAt: now,
     updatedAt: now,
-  };
+  });
 }
 
 async function ensureContactFromWhatsAppSender(payload = {}) {
   const normalizedJidVal = normalizeJid(payload.jid);
   if (!normalizedJidVal) {
-    throw new Error('Missing valid WhatsApp JID');
+    throw new Error('缺少有效的 WhatsApp JID');
   }
+
   const isLid = normalizedJidVal.endsWith('@lid');
   const normalizedPhone = normalizePhoneValue(payload.phone || (!isLid ? phoneFromJid(normalizedJidVal) : null));
   return updateContactsStore(async (data) => {
-    const contacts = data.contacts || [];
+    const contacts = data.contacts.map(withContactDefaults);
     const now = new Date().toISOString();
     const index = findContactIndexBySender(contacts, { jid: normalizedJidVal, phone: normalizedPhone });
     if (index >= 0) {
@@ -419,11 +615,40 @@ async function ensureContactFromWhatsAppSender(payload = {}) {
   });
 }
 
+async function importContactsFromUsers(users = []) {
+  return updateContactsStore(async (data) => {
+    const contacts = data.contacts.map(withContactDefaults);
+    const now = new Date().toISOString();
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    for (const user of users || []) {
+      const userId = normalizeEntityId(user?.id);
+      if (!userId && !contactNameFromUser(user)) { skipped++; continue; }
+      const index = contacts.findIndex(contact => contactMatchesUser(contact, user));
+      if (index >= 0) {
+        const before = JSON.stringify(contacts[index]);
+        contacts[index] = mergeContactFromUser(contacts[index], user, now);
+        if (JSON.stringify(contacts[index]) !== before) updated++;
+        else skipped++;
+        continue;
+      }
+      contacts.push(buildContactFromUser(user, now));
+      created++;
+    }
+    return { data: { ...data, contacts }, value: { created, updated, skipped, total: Array.isArray(users) ? users.length : 0 } };
+  });
+}
+
 async function updateContact(id, updates) {
   return updateContactsStore(async (data) => {
     const idx = data.contacts.findIndex(c => c.id === id);
     if (idx === -1) return { data, value: null };
-    data.contacts[idx] = { ...data.contacts[idx], ...updates, updatedAt: new Date().toISOString() };
+    data.contacts[idx] = withContactDefaults({
+      ...data.contacts[idx],
+      ...normalizeContactUpdates(updates),
+      updatedAt: new Date().toISOString()
+    });
     return { data, value: data.contacts[idx] };
   });
 }
@@ -518,7 +743,14 @@ async function createOrPromoteDevotionalUser(params, { getUserByWhatsappContactI
 }
 
 async function markUserAsDevotional(userId, options, { getUserByIdFn, updateUserFn }) {
-  const { source = 'manual', markedBy = null, evidence = null, whatsappContactId = null, whatsappPhone = null } = options || {};
+  const {
+    source = 'manual',
+    markedBy = null,
+    evidence = null,
+    whatsappContactId = null,
+    whatsappPhone = null,
+    primaryGroupId = null,
+  } = options || {};
   const existing = await getUserByIdFn(userId);
   if (!existing) return null;
 
@@ -546,6 +778,9 @@ async function markUserAsDevotional(userId, options, { getUserByIdFn, updateUser
     if (!updates.whatsapp_contact_id) {
       updates.whatsapp_contact_id = `${normalizedPhone}@s.whatsapp.net`;
     }
+  }
+  if (primaryGroupId && !existing.primaryGroupId) {
+    updates.primaryGroupId = primaryGroupId;
   }
 
   return await updateUserFn(userId, updates);
@@ -579,6 +814,7 @@ export {
   getContactById,
   addContact,
   ensureContactFromWhatsAppSender,
+  importContactsFromUsers,
   updateContact,
   deleteContact,
   findContactByJid,

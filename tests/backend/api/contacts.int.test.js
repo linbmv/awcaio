@@ -1,14 +1,28 @@
 import { jest } from '@jest/globals';
+import fs from 'node:fs/promises';
 import request from 'supertest';
 import express from 'express';
 import cors from 'cors';
 
 import { buildContactsRouter } from '../../../backend/routes/contacts.js';
+import { buildContactProfilesRouter } from '../../../backend/routes/contact-profiles.js';
+import { buildDirectoryRouter } from '../../../backend/routes/directory.js';
 import { signTokens } from '../../../backend/auth/jwt.js';
+import { CONTACT_PROFILES_FILE, CONTACT_PHOTOS_DIR, readProfiles } from '../../../backend/repositories/contact-profiles-repository.js';
+import { getRuntimeDb } from '../../../backend/runtime-db.js';
+import { MAX_CONTACT_IMPORT_ROWS } from '../../../backend/services/contacts/contact-spreadsheet.js';
+import { buildZip, readZipEntries } from '../../../backend/utils/simple-zip.js';
+import { readFirstSheetRows, writeWorkbookRows } from '../../../backend/utils/simple-xlsx.js';
 
 function createToken(role = 'assistant') {
   const { accessToken } = signTokens({ role, method: 'test', issuedAt: Date.now() });
   return accessToken;
+}
+
+function parseBinaryResponse(res, callback) {
+  const chunks = [];
+  res.on('data', chunk => chunks.push(chunk));
+  res.on('end', () => callback(null, Buffer.concat(chunks)));
 }
 
 function createApp(dbOverrides = {}, routerOverrides = {}) {
@@ -21,6 +35,7 @@ function createApp(dbOverrides = {}, routerOverrides = {}) {
     getContactTags: jest.fn(async () => []),
     getUsers: jest.fn(async () => []),
     getUserById: jest.fn(async () => null),
+    getContactById: jest.fn(async (id) => ({ id, displayName: `联系人${id}` })),
     readContacts: jest.fn(async () => ({ contacts: [] })),
     getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [] })),
     listGroupMemberSnapshots: jest.fn(async () => []),
@@ -28,14 +43,16 @@ function createApp(dbOverrides = {}, routerOverrides = {}) {
     ...dbOverrides
   };
 
+  app.use('/api/contacts', buildContactProfilesRouter({ db }));
   app.use('/api/contacts', buildContactsRouter({
     db,
     getWhatsAppContacts: jest.fn(async () => []),
     getPushNameCache: jest.fn(async () => new Map()),
     ...routerOverrides
   }));
+  app.use('/api/directory', buildDirectoryRouter({ db }));
 
-  app.use((error, req, res, next) => {
+  app.use((error, req, res, _next) => {
     res.status(error?.statusCode || 500).json({
       error: error?.message || '内部错误',
       code: error?.code
@@ -43,6 +60,17 @@ function createApp(dbOverrides = {}, routerOverrides = {}) {
   });
 
   return { app, db };
+}
+
+async function resetContactProfileStore() {
+  await fs.rm(CONTACT_PROFILES_FILE, { force: true });
+  await fs.rm(CONTACT_PHOTOS_DIR, { recursive: true, force: true });
+  const runtimeDb = await getRuntimeDb();
+  runtimeDb?.exec?.(`
+    DELETE FROM contact_relationships;
+    DELETE FROM contact_profiles;
+    DELETE FROM __migrations WHERE id = 'json->sqlite:contact-profiles:v1';
+  `);
 }
 
 describe('GET /api/contacts', () => {
@@ -87,6 +115,87 @@ describe('GET /api/contacts', () => {
       id: 'c-grace',
       linkedUserIds: ['u-grace']
     }));
+  });
+
+  it('联系人列表群组筛选按 WhatsApp 群下传，不按读经统计群组过滤', async () => {
+    const { app, db } = createApp({
+      getContacts: jest.fn(async () => ({
+        contacts: [
+          { id: 'c-assigned', displayName: '张彦泽', linkedUserIds: ['u-assigned'], whatsappJids: [] },
+        ],
+        total: 1,
+      })),
+      getUsers: jest.fn(async () => [
+        { id: 'u-assigned', name: '张彦泽', primaryGroupId: 'meaningless@g.us' },
+      ]),
+    });
+
+    const res = await request(app)
+      .get('/api/contacts?groupId=__ungrouped__')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.contacts.map(contact => contact.id)).toEqual(['c-assigned']);
+    expect(db.getContacts).toHaveBeenCalledWith(expect.objectContaining({
+      groupId: '__ungrouped__',
+      page: 1,
+      pageSize: 50,
+    }));
+  });
+
+  it('异常分页参数会被限制到安全范围', async () => {
+    const { app, db } = createApp();
+
+    const res = await request(app)
+      .get('/api/contacts?page=-7&pageSize=9999')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(db.getContacts).toHaveBeenCalledWith(expect.objectContaining({
+      page: 1,
+      pageSize: 200,
+    }));
+  });
+
+  it('联系人所在群按 WhatsApp 群快照装配，和读经统计归属分开', async () => {
+    const { app } = createApp({
+      getContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'c-1',
+            displayName: '张三',
+            whatsappJids: [{ jid: '8613800000000:17@s.whatsapp.net' }],
+            linkedUserIds: ['u-1']
+          }
+        ],
+        total: 1
+      })),
+      getUsers: jest.fn(async () => [
+        {
+          id: 'u-1',
+          name: '张三',
+          whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+          primaryGroupId: 'other@g.us'
+        }
+      ]),
+      listGroupMemberSnapshots: jest.fn(async () => [
+        {
+          groupId: 'read@g.us',
+          groupName: '读经',
+          members: [{ jid: '8613800000000@s.whatsapp.net' }]
+        }
+      ])
+    });
+
+    const res = await request(app)
+      .get('/api/contacts')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.contacts[0].groups).toEqual([
+      { id: 'read@g.us', name: '读经' }
+    ]);
+    expect(res.body.contacts[0].linkedUserIds).toEqual(['u-1']);
   });
 });
 
@@ -155,6 +264,11 @@ describe('GET /api/contacts/linkable-users', () => {
       monitoredGroups: [
         { groupId: 'g3@g.us', groupName: 'g3@g.us' },
         { groupId: 'g1@g.us', groupName: '晨读一群' }
+      ],
+      whatsappGroups: [
+        { groupId: 'g1@g.us', groupName: '晨读一群' },
+        { groupId: 'g2@g.us', groupName: '无关群组' },
+        { groupId: 'g3@g.us', groupName: 'g3@g.us' }
       ]
     });
   });
@@ -303,6 +417,98 @@ describe('POST /api/contacts/sync', () => {
   });
 });
 
+describe('POST /api/contacts/import-users', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('从读经用户幂等初始化联系人并合并已有联系人', async () => {
+    let contacts = [
+      {
+        id: 'c-existing',
+        displayName: '已有联系人',
+        phones: [],
+        whatsappJids: [{ jid: 'alice@lid', source: 'sync' }],
+        linkedUserIds: [],
+        tags: [],
+        source: 'whatsapp_sync'
+      }
+    ];
+    const users = [
+      { id: 'u-alice', name: 'Alice', whatsapp_contact_id: 'alice@lid', whatsapp_phone: '6590000001' },
+      { id: 'u-bob', name: 'Bob', whatsapp_contact_id: 'bob@lid', whatsapp_phone: '6590000002' }
+    ];
+    const db = {
+      getContacts: jest.fn(async () => ({ contacts, total: contacts.length })),
+      getContactTags: jest.fn(async () => []),
+      getUsers: jest.fn(async () => users),
+      getUserById: jest.fn(async () => null),
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+      readContacts: jest.fn(async () => ({ contacts, tags: [] })),
+      writeContacts: jest.fn(async (data) => { contacts = data.contacts; }),
+      getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [] })),
+      listGroupMemberSnapshots: jest.fn(async () => []),
+      findContactByPhone: jest.fn(async () => null),
+    };
+    db.importContactsFromUsers = jest.fn(async (inputUsers) => {
+      const now = new Date().toISOString();
+      let created = 0;
+      let updated = 0;
+      for (const user of inputUsers) {
+        const existing = contacts.find(contact => (contact.whatsappJids || []).some(jid => jid.jid === user.whatsapp_contact_id));
+        if (existing) {
+          existing.linkedUserIds = [...new Set([...(existing.linkedUserIds || []), user.id])];
+          existing.phones = [{ number: user.whatsapp_phone, label: '手机', isPrimary: true }];
+          existing.updatedAt = now;
+          updated++;
+          continue;
+        }
+        contacts.push({
+          id: `ct_user_${user.id}`,
+          displayName: user.name,
+          phones: [{ number: user.whatsapp_phone, label: '手机', isPrimary: true }],
+          whatsappJids: [{ jid: user.whatsapp_contact_id, source: 'user_import', addedAt: now }],
+          linkedUserIds: [user.id],
+          archiveStatus: 'active',
+          directoryVisibility: 'full',
+          directoryGroupIds: [],
+          tags: [],
+          source: 'user_import',
+          createdAt: now,
+          updatedAt: now,
+        });
+        created++;
+      }
+      return { created, updated, skipped: 0, total: inputUsers.length };
+    });
+
+    const app = express();
+    app.use(cors());
+    app.use(express.json());
+    app.use('/api/contacts', buildContactsRouter({
+      db,
+      getWhatsAppContacts: jest.fn(async () => []),
+      getPushNameCache: jest.fn(async () => new Map())
+    }));
+    app.use((error, req, res, _next) => res.status(error?.statusCode || 500).json({ error: error?.message }));
+
+    const res = await request(app)
+      .post('/api/contacts/import-users')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({ success: true, created: 1, updated: 1, total: 2 }));
+    expect(contacts).toHaveLength(2);
+    expect(contacts.find(item => item.id === 'c-existing')).toEqual(expect.objectContaining({ linkedUserIds: ['u-alice'] }));
+    expect(contacts.find(item => item.id === 'ct_user_u-bob')).toEqual(expect.objectContaining({
+      displayName: 'Bob',
+      directoryVisibility: 'full'
+    }));
+  });
+});
+
 describe('POST /api/contacts/:id/link-user', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
@@ -350,6 +556,97 @@ describe('POST /api/contacts/:id/link-user', () => {
     });
     expect(res.body.replacedUserIds).toEqual(['101']);
   });
+
+  it('关联读经用户时，联系人若只在一个受监控 WhatsApp 群内则自动设置统计归属群', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-1',
+      displayName: '联系人甲',
+      pushName: '联系人甲',
+      whatsappJids: [{ jid: '8613800000000:17@s.whatsapp.net' }],
+      linkedUserIds: []
+    }));
+    const getUserById = jest.fn(async () => ({
+      id: 'u-1',
+      name: '读经用户甲',
+      whatsapp_contact_id: null,
+      primaryGroupId: null
+    }));
+    const updateContact = jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      getUserById,
+      updateContact,
+      updateUser,
+      getAutoCheckinConfig: jest.fn(async () => ({
+        monitoredGroups: ['read@g.us', 'other@g.us']
+      })),
+      listGroupMemberSnapshots: jest.fn(async () => [
+        {
+          groupId: 'read@g.us',
+          groupName: '读经',
+          members: [{ jid: '8613800000000@s.whatsapp.net' }]
+        },
+        {
+          groupId: 'other@g.us',
+          groupName: '其他',
+          members: []
+        }
+      ])
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(res.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', expect.objectContaining({
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      name: '联系人甲',
+      primaryGroupId: 'read@g.us'
+    }));
+  });
+
+  it('关联读经用户时，多群联系人可按报告来源 WhatsApp 群设置统计归属', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-1',
+      displayName: '联系人甲',
+      whatsappJids: [{ jid: '8613800000000@s.whatsapp.net' }],
+      linkedUserIds: []
+    }));
+    const getUserById = jest.fn(async () => ({
+      id: 'u-1',
+      name: '读经用户甲',
+      primaryGroupId: null
+    }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      getUserById,
+      updateContact: jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates })),
+      updateUser,
+      getAutoCheckinConfig: jest.fn(async () => ({
+        monitoredGroups: ['morning@g.us', 'evening@g.us']
+      })),
+      listGroupMemberSnapshots: jest.fn(async () => [
+        { groupId: 'morning@g.us', groupName: '早晨群', members: [{ jid: '8613800000000@s.whatsapp.net' }] },
+        { groupId: 'evening@g.us', groupName: '晚上群', members: [{ jid: '8613800000000@s.whatsapp.net' }] }
+      ])
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1', defaultGroupId: 'evening@g.us' });
+
+    expect(res.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', expect.objectContaining({
+      primaryGroupId: 'evening@g.us'
+    }));
+  });
 });
 
 describe('DELETE /api/contacts/:id/link-user', () => {
@@ -384,5 +681,717 @@ describe('DELETE /api/contacts/:id/link-user', () => {
       whatsapp_contact_id: null,
       whatsapp_phone: null
     });
+  });
+});
+
+describe('POST /api/contacts/:id/merge', () => {
+  beforeEach(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    await resetContactProfileStore();
+  });
+
+  afterEach(async () => {
+    await resetContactProfileStore();
+  });
+
+  it('合并同名联系人时保留读经绑定并迁移详情资料', async () => {
+    let contacts = [
+      {
+        id: 'c-linked',
+        displayName: '75600081461475',
+        pushName: '林宏',
+        phones: [{ number: '75600081461475', label: 'WhatsApp ID', isPrimary: true }],
+        whatsappJids: [{ jid: '75600081461475@lid' }],
+        linkedUserIds: ['u-lin'],
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: [],
+      },
+      {
+        id: 'c-sheet',
+        displayName: '林宏',
+        phones: [{ number: '96119621', label: '手机', isPrimary: true }],
+        whatsappJids: [],
+        tags: ['announcement_group'],
+        linkedUserIds: [],
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: ['Bukit Merah'],
+      }
+    ];
+    const { app } = createApp({
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+      readContacts: jest.fn(async () => ({ contacts })),
+      updateContact: jest.fn(async (id, updates) => {
+        const index = contacts.findIndex(item => item.id === id);
+        contacts[index] = { ...contacts[index], ...updates };
+        return contacts[index];
+      }),
+      deleteContact: jest.fn(async (id) => {
+        contacts = contacts.filter(item => item.id !== id);
+        return { success: true };
+      }),
+    });
+    const token = createToken('assistant');
+    await request(app)
+      .put('/api/contacts/c-sheet/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ englishName: 'Lin Hong', email: 'sgcnlin@gmail.com', homeAddress: '129 Bukit Merah View' });
+
+    const res = await request(app)
+      .post('/api/contacts/c-linked/merge')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ sourceId: 'c-sheet' });
+
+    expect(res.status).toBe(200);
+    expect(contacts).toHaveLength(1);
+    expect(contacts[0]).toEqual(expect.objectContaining({
+      id: 'c-linked',
+      displayName: '林宏',
+      linkedUserIds: ['u-lin'],
+      directoryGroupIds: ['Bukit Merah'],
+    }));
+    expect(contacts[0].phones.map(item => item.number)).toEqual(['75600081461475', '96119621']);
+
+    const profiles = await readProfiles();
+    expect(profiles.profiles['c-linked']).toEqual(expect.objectContaining({
+      englishName: 'Lin Hong',
+      email: 'sgcnlin@gmail.com',
+      homeAddress: '129 Bukit Merah View',
+    }));
+    expect(profiles.profiles['c-sheet']).toBeUndefined();
+  });
+});
+
+describe('联系人详情 API', () => {
+  beforeEach(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    await resetContactProfileStore();
+  });
+
+  afterEach(async () => {
+    await resetContactProfileStore();
+  });
+
+  it('保存并读取联系人详情', async () => {
+    const { app } = createApp({
+      getContactById: jest.fn(async (id) => ({ id, displayName: '林宏' })),
+      readContacts: jest.fn(async () => ({ contacts: [{ id: 'lin-hong', displayName: '林宏' }] }))
+    });
+
+    const saveRes = await request(app)
+      .put('/api/contacts/lin-hong/profile')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({
+        gender: 'male',
+        homeAddress: '新加坡示例地址',
+        email: 'linhong@example.com',
+        baptized: true,
+        baptizedLocation: '新加坡聚会所',
+        faithCategory: 'believer',
+        churchMinistry: '服事协调',
+        churchStatus: 'in_church',
+        birthDate: '1980-02-03',
+        attendanceStartDate: '2024-01-15'
+      });
+
+    expect(saveRes.status).toBe(200);
+    expect(saveRes.body.profile).toEqual(expect.objectContaining({
+      contactId: 'lin-hong',
+      gender: 'male',
+      birthDate: '1980-02-03',
+      email: 'linhong@example.com',
+      churchStatus: 'in_church'
+    }));
+
+    const getRes = await request(app)
+      .get('/api/contacts/lin-hong/profile')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(getRes.status).toBe(200);
+    expect(getRes.body.profile.email).toBe('linhong@example.com');
+  });
+
+  it('新增关系并返回派生母子关系', async () => {
+    const contacts = [
+      { id: 'lin-hong', displayName: '林宏' },
+      { id: 'lin-fang', displayName: '林芳' },
+      { id: 'lin-aojie', displayName: '林傲杰' }
+    ];
+    const { app } = createApp({
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+      readContacts: jest.fn(async () => ({ contacts }))
+    });
+    const token = createToken('assistant');
+
+    await request(app).put('/api/contacts/lin-hong/profile').set('Authorization', `Bearer ${token}`).send({ gender: 'male' });
+    await request(app).put('/api/contacts/lin-fang/profile').set('Authorization', `Bearer ${token}`).send({ gender: 'female' });
+    await request(app).put('/api/contacts/lin-aojie/profile').set('Authorization', `Bearer ${token}`).send({ gender: 'male' });
+
+    const spouseRes = await request(app)
+      .post('/api/contacts/lin-hong/relationships')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ type: 'spouse', relatedContactId: 'lin-fang' });
+    expect(spouseRes.status).toBe(201);
+
+    const parentRes = await request(app)
+      .post('/api/contacts/lin-hong/relationships')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ type: 'parent', relatedContactId: 'lin-aojie' });
+    expect(parentRes.status).toBe(201);
+
+    const linFang = await request(app)
+      .get('/api/contacts/lin-fang/profile')
+      .set('Authorization', `Bearer ${token}`);
+    expect(linFang.body.relationships).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        relatedContactId: 'lin-hong',
+        label: '配偶',
+        derived: false
+      }),
+      expect.objectContaining({
+        relatedContactId: 'lin-aojie',
+        label: '儿子',
+        derived: true,
+        source: 'spouse_of_parent'
+      })
+    ]));
+  });
+
+  it('上传、读取和删除联系人照片', async () => {
+    const { app } = createApp({
+      getContactById: jest.fn(async (id) => ({ id, displayName: '林宏' })),
+      readContacts: jest.fn(async () => ({ contacts: [{ id: 'lin-hong', displayName: '林宏' }] }))
+    });
+    const token = createToken('assistant');
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+
+    const uploadRes = await request(app)
+      .post('/api/contacts/lin-hong/photo')
+      .set('Authorization', `Bearer ${token}`)
+      .set('Content-Type', 'image/png')
+      .send(png);
+    expect(uploadRes.status).toBe(200);
+    expect(uploadRes.body.photo).toEqual(expect.objectContaining({ fileName: 'lin-hong.png', mimeType: 'image/png' }));
+
+    const getRes = await request(app)
+      .get('/api/contacts/lin-hong/photo')
+      .set('Authorization', `Bearer ${token}`);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers['content-type']).toContain('image/png');
+
+    const deleteRes = await request(app)
+      .delete('/api/contacts/lin-hong/photo')
+      .set('Authorization', `Bearer ${token}`);
+    expect(deleteRes.status).toBe(200);
+    expect(deleteRes.body.photo.fileName).toBeNull();
+  });
+});
+
+describe('联系人 Excel 导入导出 API', () => {
+  beforeEach(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    await resetContactProfileStore();
+  });
+
+  afterEach(async () => {
+    await resetContactProfileStore();
+  });
+
+  it('导入 Asiawide 表格格式并按手机号合并联系人与详情', async () => {
+    const store = { contacts: [], tags: [] };
+    const { app } = createApp({
+      readContacts: jest.fn(async () => store),
+      writeContacts: jest.fn(async (next) => {
+        store.contacts = next.contacts;
+        store.tags = next.tags || [];
+      }),
+      getContactById: jest.fn(async (id) => store.contacts.find(item => item.id === id) || null),
+    });
+    const workbook = writeWorkbookRows([
+      ['', 'Name', '姓名', 'Birth Year', 'Phone Number', 'Announcement Group', 'Chat Group', 'Email', 'District', 'Address'],
+      ['A', 'Ang, James', '洪雅各', '1980', '9.6352645E7', 'Y', 'Y', 'james@example.com', 'Simei', 'Blk 1'],
+      ['x', 'Old Friend (stopped attending)', '旧友', '', '8.1234567E7', '', '', '', 'NUS', ''],
+    ]);
+
+    const res = await request(app)
+      .post('/api/contacts/spreadsheet/import')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .send(workbook);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({ created: 2, updated: 0, total: 2 }));
+    expect(store.contacts).toHaveLength(2);
+    expect(store.contacts[0]).toEqual(expect.objectContaining({
+      displayName: '洪雅各',
+      archiveStatus: 'active',
+      directoryGroupIds: ['Simei'],
+      phones: [{ number: '96352645', label: '手机', isPrimary: true }],
+      tags: ['announcement_group', 'chat_group'],
+    }));
+    expect(store.contacts[1]).toEqual(expect.objectContaining({
+      displayName: '旧友',
+      archiveStatus: 'archived',
+    }));
+
+    const profiles = await readProfiles();
+    expect(profiles.profiles[store.contacts[0].id]).toEqual(expect.objectContaining({
+      englishName: 'Ang, James',
+      email: 'james@example.com',
+      homeAddress: 'Blk 1',
+    }));
+  });
+
+  it('导入时按已有联系人 pushName 合并，并补齐 email、区域和地址', async () => {
+    const store = {
+      contacts: [{
+        id: 'c-linked',
+        displayName: '75600081461475',
+        pushName: '林宏',
+        phones: [{ number: '75600081461475', label: 'WhatsApp ID', isPrimary: true }],
+        whatsappJids: [{ jid: '75600081461475@lid' }],
+        linkedUserIds: ['u-lin'],
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: [],
+      }],
+      tags: []
+    };
+    const { app } = createApp({
+      readContacts: jest.fn(async () => store),
+      writeContacts: jest.fn(async (next) => {
+        store.contacts = next.contacts;
+        store.tags = next.tags || [];
+      }),
+      getContactById: jest.fn(async (id) => store.contacts.find(item => item.id === id) || null),
+    });
+    const workbook = writeWorkbookRows([
+      ['', 'Name', '姓名', 'Birth Year', 'Phone Number', 'Announcement Group', 'Chat Group', 'Email', 'District', 'Address'],
+      ['', 'Lin Hong', '林宏', '', '96119621', 'Y', 'Y', 'sgcnlin@gmail.com', 'Bukit Merah', '129 Bukit Merah View'],
+    ]);
+
+    const res = await request(app)
+      .post('/api/contacts/spreadsheet/import')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .send(workbook);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(expect.objectContaining({ created: 0, updated: 1, total: 1 }));
+    expect(store.contacts).toHaveLength(1);
+    expect(store.contacts[0]).toEqual(expect.objectContaining({
+      id: 'c-linked',
+      displayName: '林宏',
+      linkedUserIds: ['u-lin'],
+      directoryGroupIds: ['Bukit Merah'],
+    }));
+    expect(store.contacts[0].phones.map(item => item.number)).toEqual(['75600081461475', '96119621']);
+
+    const profiles = await readProfiles();
+    expect(profiles.profiles['c-linked']).toEqual(expect.objectContaining({
+      englishName: 'Lin Hong',
+      email: 'sgcnlin@gmail.com',
+      homeAddress: '129 Bukit Merah View',
+    }));
+  });
+
+  it('导入联系人写入失败时回滚详情资料', async () => {
+    const store = { contacts: [], tags: [] };
+    const { app } = createApp({
+      readContacts: jest.fn(async () => store),
+      writeContacts: jest.fn(async () => {
+        throw new Error('contacts write failed');
+      }),
+    });
+    const workbook = writeWorkbookRows([
+      ['', 'Name', '姓名', 'Phone Number', 'Email'],
+      ['', 'Grace Tan', '陈恩', '91234567', 'grace@example.com'],
+    ]);
+
+    const res = await request(app)
+      .post('/api/contacts/spreadsheet/import')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .send(workbook);
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain('contacts write failed');
+    const profiles = await readProfiles();
+    expect(profiles.profiles).toEqual({});
+  });
+
+  it('拒绝超过单次上限的联系人表格', async () => {
+    const store = { contacts: [], tags: [] };
+    const writeContacts = jest.fn(async (next) => {
+      store.contacts = next.contacts;
+    });
+    const { app } = createApp({
+      readContacts: jest.fn(async () => store),
+      writeContacts,
+    });
+    const rows = [
+      ['', 'Name', 'Phone Number'],
+      ...Array.from({ length: MAX_CONTACT_IMPORT_ROWS + 1 }, (_item, index) => [
+        '',
+        `Person ${index}`,
+        `9${String(index).padStart(7, '0')}`,
+      ]),
+    ];
+    const workbook = writeWorkbookRows(rows);
+
+    const res = await request(app)
+      .post('/api/contacts/spreadsheet/import')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .send(workbook);
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain(`不能超过 ${MAX_CONTACT_IMPORT_ROWS}`);
+    expect(writeContacts).not.toHaveBeenCalled();
+  });
+
+  it('导出当前联系人为可再次读取的 XLSX', async () => {
+    const contacts = [{
+      id: 'c-1',
+      displayName: '林弟兄',
+      phones: [
+        { number: '6590000000', label: '手机', isPrimary: true },
+        { number: '6561234567', label: '住宅', isPrimary: false },
+      ],
+      tags: ['announcement_group'],
+      note: '出生年份：1988',
+      archiveStatus: 'active',
+      directoryGroupIds: ['东区'],
+    }];
+    const { app } = createApp({
+      readContacts: jest.fn(async () => ({ contacts, tags: [] })),
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+    });
+    await request(app)
+      .put('/api/contacts/c-1/profile')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ englishName: 'Andrew Lin', email: 'andrew@example.com', homeAddress: 'Tampines' });
+
+    const res = await request(app)
+      .get('/api/contacts/spreadsheet/export')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .buffer(true)
+      .parse(parseBinaryResponse);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('spreadsheetml.sheet');
+    const rows = readFirstSheetRows(res.body);
+    expect(rows[0]).toContain('Phone Number');
+    expect(rows[1]).toEqual(expect.arrayContaining([
+      'Andrew Lin',
+      '林弟兄',
+      '1988',
+      '6590000000',
+      '6561234567',
+      'andrew@example.com',
+      '东区',
+      'Tampines',
+    ]));
+  });
+});
+
+describe('simple ZIP 边界保护', () => {
+  it('拒绝超过 entry 数上限的 ZIP', () => {
+    const zip = buildZip({
+      'one.txt': '1',
+      'two.txt': '2',
+      'three.txt': '3',
+    });
+
+    expect(() => readZipEntries(zip, { limits: { maxEntries: 2 } })).toThrow(/entry 数/);
+  });
+
+  it('拒绝异常压缩比的 entry', () => {
+    const zip = buildZip({ 'bomb.txt': 'a'.repeat(20 * 1024) });
+
+    expect(() => readZipEntries(zip, {
+      limits: {
+        maxEntries: 4,
+        maxCompressedBytes: 1024 * 1024,
+        maxEntryBytes: 1024 * 1024,
+        maxTotalBytes: 1024 * 1024,
+        maxCompressionRatio: 1,
+      },
+    })).toThrow(/压缩比/);
+  });
+});
+
+describe('联系人名册只读 API', () => {
+  beforeEach(async () => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+    await resetContactProfileStore();
+  });
+
+  afterEach(async () => {
+    await resetContactProfileStore();
+  });
+
+  it('directory_public 可读联系人详情投影且不能调用联系人写接口', async () => {
+    const contacts = [
+      {
+        id: 'c-public',
+        displayName: '公开联系人',
+        phones: [
+          { number: '6590000000', label: '手机', isPrimary: true },
+          { number: '6561234567', label: '住宅电话' }
+        ],
+        whatsappJids: [{ jid: '222299051569235@g.us' }],
+        linkedUserIds: ['u-1'],
+        archiveStatus: 'active',
+        directoryVisibility: 'public',
+        directoryGroupIds: ['小组A'],
+        directoryNote: '内部备注'
+      },
+      {
+        id: 'c-full-only',
+        displayName: '完整权限联系人',
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: ['小组A']
+      },
+      {
+        id: 'c-hidden',
+        displayName: '隐藏联系人',
+        archiveStatus: 'active',
+        directoryVisibility: 'hidden',
+        directoryGroupIds: []
+      }
+    ];
+    const { app } = createApp({
+      readContacts: jest.fn(async () => ({ contacts })),
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+      updateContact: jest.fn(async () => ({ id: 'c-public' }))
+    });
+    const assistantToken = createToken('assistant');
+    await request(app)
+      .put('/api/contacts/c-public/profile')
+      .set('Authorization', `Bearer ${assistantToken}`)
+      .send({
+        faithCategory: 'believer',
+        churchStatus: 'in_church',
+        homeAddress: '敏感地址',
+        englishName: 'Public Contact',
+        birthDate: '1980-02-03',
+        email: 'public@example.com',
+        churchMinistry: '服事'
+      });
+
+    const token = createToken('directory_public');
+    const res = await request(app)
+      .get('/api/directory/contacts')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.access).toBe('public');
+    expect(res.body.contacts).toHaveLength(1);
+    expect(res.body.contacts[0]).toEqual(expect.objectContaining({
+      id: 'c-public',
+      displayName: '公开联系人',
+      faithCategory: 'believer',
+      churchStatus: 'in_church',
+      directoryGroupIds: ['小组A'],
+    }));
+    expect(res.body.contacts[0]).not.toHaveProperty('whatsapp');
+    expect(res.body.contacts[0]).not.toHaveProperty('homePhone');
+    expect(res.body.contacts[0]).not.toHaveProperty('homeAddress');
+    expect(res.body.contacts[0]).not.toHaveProperty('englishName');
+    expect(res.body.contacts[0]).not.toHaveProperty('birthDate');
+    expect(res.body.contacts[0]).not.toHaveProperty('email');
+    expect(res.body.contacts[0]).not.toHaveProperty('churchMinistry');
+    expect(res.body.contacts[0]).not.toHaveProperty('relationships');
+    expect(res.body.contacts[0]).not.toHaveProperty('phones');
+    expect(res.body.contacts[0]).not.toHaveProperty('whatsappJids');
+    expect(res.body.contacts[0]).not.toHaveProperty('linkedUserIds');
+    expect(res.body.contacts[0]).not.toHaveProperty('directoryNote');
+
+    const detailRes = await request(app)
+      .get('/api/directory/contacts/c-public')
+      .set('Authorization', `Bearer ${token}`);
+    expect(detailRes.status).toBe(200);
+    expect(detailRes.body.contact).not.toHaveProperty('email');
+    expect(detailRes.body.contact).not.toHaveProperty('homeAddress');
+    expect(detailRes.body.contact).not.toHaveProperty('birthDate');
+    expect(detailRes.body.contact).not.toHaveProperty('relationships');
+
+    const fullOnlyRes = await request(app)
+      .get('/api/directory/contacts/c-full-only')
+      .set('Authorization', `Bearer ${token}`);
+    expect(fullOnlyRes.status).toBe(404);
+
+    const writeRes = await request(app)
+      .put('/api/contacts/c-public')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ displayName: '不应成功' });
+    expect(writeRes.status).toBe(403);
+
+    const directoryWriteRes = await request(app)
+      .put('/api/directory/contacts/c-public')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ profile: { email: 'public-edit@example.com' } });
+    expect(directoryWriteRes.status).toBe(403);
+
+    const relationshipWriteRes = await request(app)
+      .post('/api/directory/contacts/c-public/relationships')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ type: 'spouse', relatedContactId: 'c-hidden' });
+    expect(relationshipWriteRes.status).toBe(403);
+  });
+
+  it('directory_full 可编辑联系人名册字段但仍只限联系人模块', async () => {
+    let contacts = [
+      {
+        id: 'c-edit',
+        displayName: '可编辑联系人',
+        phones: [{ number: '222299051569235', label: 'WhatsApp ID', isPrimary: true }],
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: []
+      },
+      {
+        id: 'c-spouse',
+        displayName: '配偶联系人',
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: []
+      }
+    ];
+    const { app } = createApp({
+      readContacts: jest.fn(async () => ({ contacts })),
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null),
+      updateContact: jest.fn(async (id, updates) => {
+        const index = contacts.findIndex(item => item.id === id);
+        contacts[index] = { ...contacts[index], ...updates };
+        return contacts[index];
+      })
+    });
+    const token = createToken('directory_full');
+
+    const res = await request(app)
+      .put('/api/directory/contacts/c-edit')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        whatsapp: '96119621',
+        homePhone: '6561234567',
+        directoryGroupIds: 'Bukit Merah, 同工',
+        profile: {
+          englishName: 'Lin Hong',
+          birthDate: '1980-02-03',
+          email: 'sgcnlin@gmail.com',
+          homeAddress: '129 Bukit Merah View',
+          faithCategory: 'believer',
+          churchStatus: 'in_church'
+        }
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.access).toBe('editor');
+    expect(res.body.contact).toEqual(expect.objectContaining({
+      whatsapp: '96119621',
+      homePhone: '6561234567',
+      englishName: 'Lin Hong',
+      birthDate: '1980-02-03',
+      email: 'sgcnlin@gmail.com',
+      homeAddress: '129 Bukit Merah View',
+      faithCategory: 'believer',
+      churchStatus: 'in_church',
+      directoryGroupIds: ['Bukit Merah', '同工']
+    }));
+    expect(contacts[0].phones).toEqual([
+      { number: '222299051569235', label: 'WhatsApp ID', isPrimary: true },
+      { number: '96119621', label: '手机', isPrimary: true },
+      { number: '6561234567', label: '住宅', isPrimary: false }
+    ]);
+
+    const relationshipRes = await request(app)
+      .post('/api/directory/contacts/c-edit/relationships')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ type: 'spouse', relatedContactId: 'c-spouse' });
+    expect(relationshipRes.status).toBe(201);
+
+    const detailRes = await request(app)
+      .get('/api/directory/contacts/c-edit')
+      .set('Authorization', `Bearer ${token}`);
+    expect(detailRes.body.contact.relationships).toEqual([
+      expect.objectContaining({
+        relatedContactId: 'c-spouse',
+        relatedContactName: '配偶联系人',
+        label: '配偶'
+      })
+    ]);
+  });
+
+  it('directory_full 可读完整投影但归档和隐藏联系人不可见', async () => {
+    const contacts = [
+      {
+        id: 'c-full',
+        displayName: '完整联系人',
+        archiveStatus: 'active',
+        directoryVisibility: 'full',
+        directoryGroupIds: ['同工']
+      },
+      {
+        id: 'c-archived',
+        displayName: '归档联系人',
+        archiveStatus: 'archived',
+        directoryVisibility: 'full',
+        directoryGroupIds: ['同工']
+      },
+      {
+        id: 'c-hidden',
+        displayName: '隐藏联系人',
+        archiveStatus: 'active',
+        directoryVisibility: 'hidden',
+        directoryGroupIds: ['同工']
+      }
+    ];
+    const { app } = createApp({
+      readContacts: jest.fn(async () => ({ contacts })),
+      getContactById: jest.fn(async (id) => contacts.find(item => item.id === id) || null)
+    });
+    const assistantToken = createToken('assistant');
+    await request(app)
+      .put('/api/contacts/c-full/profile')
+      .set('Authorization', `Bearer ${assistantToken}`)
+      .send({ email: 'full@example.com', homeAddress: '完整地址', churchMinistry: '探访' });
+
+    const token = createToken('directory_full');
+    const res = await request(app)
+      .get('/api/directory/contacts?groupId=%E5%90%8C%E5%B7%A5')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.access).toBe('editor');
+    expect(res.body.contacts).toHaveLength(1);
+    expect(res.body.contacts[0]).toEqual(expect.objectContaining({
+      id: 'c-full',
+      email: 'full@example.com',
+      homeAddress: '完整地址',
+      churchMinistry: '探访'
+    }));
+    expect(res.body.contacts[0]).not.toHaveProperty('whatsappJids');
+
+    const archivedRes = await request(app)
+      .get('/api/directory/contacts/c-archived')
+      .set('Authorization', `Bearer ${token}`);
+    expect(archivedRes.status).toBe(404);
+
+    const hiddenRes = await request(app)
+      .get('/api/directory/contacts/c-hidden')
+      .set('Authorization', `Bearer ${token}`);
+    expect(hiddenRes.status).toBe(404);
   });
 });

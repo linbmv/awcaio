@@ -1,6 +1,12 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { requireAssistantAuth } from '../middleware/auth.js';
 import { normalizeJid, normalizePhoneValue, phoneFromJid } from '../repositories/_shared.js';
+import { readProfiles, writeProfiles } from '../repositories/contact-profiles-repository.js';
+import { exportContactSpreadsheet, importContactSpreadsheet } from '../services/contacts/contact-spreadsheet.js';
+
+const DEFAULT_CONTACT_PAGE = 1;
+const DEFAULT_CONTACT_PAGE_SIZE = 50;
+const MAX_CONTACT_PAGE_SIZE = 200;
 
 function buildBindingAudit(users = []) {
   const items = users.map(user => {
@@ -42,6 +48,22 @@ function normalizeEntityId(value) {
   return String(value ?? '').trim();
 }
 
+function normalizePositiveInteger(value, fallback) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 1) return fallback;
+  return number;
+}
+
+function normalizeContactsPagination(query = {}) {
+  return {
+    page: normalizePositiveInteger(query.page, DEFAULT_CONTACT_PAGE),
+    pageSize: Math.min(
+      normalizePositiveInteger(query.pageSize, DEFAULT_CONTACT_PAGE_SIZE),
+      MAX_CONTACT_PAGE_SIZE,
+    ),
+  };
+}
+
 function normalizeEntityIdList(values = []) {
   return [...new Set(
     (Array.isArray(values) ? values : [])
@@ -51,7 +73,7 @@ function normalizeEntityIdList(values = []) {
 }
 
 function resolvePrimaryContactJid(contact = {}) {
-  return String(contact?.whatsappJids?.[0]?.jid || '').trim();
+  return normalizeIdentityJid(contact?.whatsappJids?.[0]?.jid);
 }
 
 function uniqueNormalized(values = []) {
@@ -132,30 +154,137 @@ function resolveLinkedJid(user = {}) {
   return collectUserJids(user)[0] || null;
 }
 
+function collectContactGroupIds(contact = {}, snapshots = [], monitoredGroupIds = []) {
+  const contactJids = new Set(collectContactJids(contact));
+  const monitoredSet = new Set(monitoredGroupIds.map(groupId => String(groupId || '').trim()).filter(Boolean));
+  const groupIds = [];
+
+  for (const snapshot of snapshots || []) {
+    const groupId = String(snapshot?.groupId || '').trim();
+    if (!groupId) continue;
+    if (monitoredSet.size > 0 && !monitoredSet.has(groupId)) continue;
+    const matched = (snapshot.members || []).some(member => contactJids.has(normalizeIdentityJid(member?.jid)));
+    if (matched) groupIds.push(groupId);
+  }
+  return [...new Set(groupIds)];
+}
+
+function buildGroupNameMap(snapshots = []) {
+  return new Map(
+    (snapshots || [])
+      .filter(snapshot => snapshot?.groupId)
+      .map(snapshot => {
+        const groupId = String(snapshot.groupId || '').trim();
+        return [groupId, snapshot.groupName || snapshot.subject || groupId];
+      })
+  );
+}
+
+function buildWhatsAppGroupOptions(snapshots = [], fallbackGroupIds = []) {
+  const groupNameMap = buildGroupNameMap(snapshots);
+  const options = [];
+  const seen = new Set();
+
+  const append = (groupId, groupName = '') => {
+    const normalizedGroupId = String(groupId || '').trim();
+    if (!normalizedGroupId || seen.has(normalizedGroupId)) return;
+    seen.add(normalizedGroupId);
+    options.push({
+      groupId: normalizedGroupId,
+      groupName: groupName || groupNameMap.get(normalizedGroupId) || normalizedGroupId,
+    });
+  };
+
+  for (const snapshot of snapshots || []) {
+    append(snapshot?.groupId, snapshot?.groupName || snapshot?.subject);
+  }
+  for (const groupId of fallbackGroupIds || []) append(groupId);
+  return options;
+}
+
+function canReplaceDisplayName(contact = {}) {
+  const name = String(contact.displayName || '').trim();
+  return !name || /^\d+$/.test(name);
+}
+
+function mergeDirectoryGroups(target = {}, source = {}) {
+  return [...new Set([...(target.directoryGroupIds || []), ...(source.directoryGroupIds || [])])];
+}
+
+async function mergeContactProfile(targetId, sourceId) {
+  const store = await readProfiles();
+  const target = store.profiles?.[targetId] || null;
+  const source = store.profiles?.[sourceId] || null;
+  if (!source) return;
+
+  const next = { ...(target || {}), contactId: targetId };
+  for (const [key, value] of Object.entries(source)) {
+    if (key === 'contactId' || key === 'createdAt') continue;
+    if (next[key] === '' || next[key] === null || next[key] === undefined) next[key] = value;
+  }
+  next.updatedAt = new Date().toISOString();
+  store.profiles[targetId] = next;
+  delete store.profiles[sourceId];
+  store.relationships = (store.relationships || []).map(item => ({
+    ...item,
+    contactIdA: item.contactIdA === sourceId ? targetId : item.contactIdA,
+    contactIdB: item.contactIdB === sourceId ? targetId : item.contactIdB,
+    parentId: item.parentId === sourceId ? targetId : item.parentId,
+    childId: item.childId === sourceId ? targetId : item.childId,
+  }));
+  await writeProfiles(store);
+}
+
+function buildContactGroups(contact = {}, snapshots = [], groupNameMap = new Map()) {
+  return collectContactGroupIds(contact, snapshots)
+    .map(groupId => ({ id: groupId, name: groupNameMap.get(groupId) || groupId }));
+}
+
+async function inferDefaultReadingGroupId(db, contact = {}, preferredGroupId = '') {
+  if (typeof db.getAutoCheckinConfig !== 'function' || typeof db.listGroupMemberSnapshots !== 'function') {
+    return null;
+  }
+  const [config, snapshots] = await Promise.all([
+    db.getAutoCheckinConfig(),
+    db.listGroupMemberSnapshots(),
+  ]);
+  const groupIds = collectContactGroupIds(contact, snapshots, config?.monitoredGroups || []);
+  const normalizedPreferred = String(preferredGroupId || '').trim();
+  if (normalizedPreferred && groupIds.includes(normalizedPreferred)) {
+    return normalizedPreferred;
+  }
+  return groupIds.length === 1 ? groupIds[0] : null;
+}
+
 /**
  * 联系人通讯录路由
  * 依赖注入：db（数据层）、getWhatsAppContacts（WhatsApp 联系人同步源）
  */
 export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache }) {
   const router = Router();
+  const spreadsheetParser = express.raw({
+    type: [
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/octet-stream',
+    ],
+    limit: '5mb',
+  });
 
   // 列表查询（搜索 q、标签 tag、关联 linked、分页）+ 装配群组归属
   router.get('/', requireAssistantAuth, async (req, res) => {
     try {
-      const { q, tag, linked, groupId, page = 1, pageSize = 50 } = req.query;
+      const { q, tag, linked, groupId } = req.query;
+      const pagination = normalizeContactsPagination(req.query);
       const result = await db.getContacts({
         q, tag, linked, groupId,
-        page: Number(page),
-        pageSize: Number(pageSize)
+        ...pagination,
       });
 
-      // 装配群组归属：为每个联系人匹配所属群组
+      // 装配联系人所在 WhatsApp 群；读经统计归属另由用户 primaryGroupId 指向其中一个 WhatsApp 群。
       const groupSnapshots = await db.listGroupMemberSnapshots();
+      const groupNameMap = buildGroupNameMap(groupSnapshots);
       for (const contact of result.contacts) {
-        const jids = new Set((contact.whatsappJids || []).map(j => j.jid));
-        contact.groups = groupSnapshots
-          .filter(g => (g.members || []).some(m => jids.has(m.jid)))
-          .map(g => ({ id: g.groupId, name: g.groupName }));
+        contact.groups = buildContactGroups(contact, groupSnapshots, groupNameMap);
       }
 
       // 装配关联用户：根据用户 whatsapp_contact_id 反向推断联系人的关联用户
@@ -168,6 +297,40 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       res.json(result);
     } catch (error) {
       res.status(500).json({ error: '获取联系人列表失败', message: error.message });
+    }
+  });
+
+  router.post('/import-users', requireAssistantAuth, async (_req, res) => {
+    try {
+      const users = typeof db.getUsers === 'function' ? await db.getUsers() : [];
+      const result = await db.importContactsFromUsers(users);
+      res.json({ success: true, ...result });
+    } catch (error) {
+      res.status(500).json({ error: '从读经用户初始化联系人失败', message: error.message });
+    }
+  });
+
+  router.post('/spreadsheet/import', requireAssistantAuth, spreadsheetParser, async (req, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({ error: '请上传 XLSX 表格文件' });
+      }
+      const result = await importContactSpreadsheet(req.body, db);
+      res.json({ success: true, ...result });
+    } catch (error) {
+      res.status(400).json({ error: '导入联系人表格失败', message: error.message });
+    }
+  });
+
+  router.get('/spreadsheet/export', requireAssistantAuth, async (_req, res) => {
+    try {
+      const buffer = await exportContactSpreadsheet(db);
+      const fileName = `contacts-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.send(buffer);
+    } catch (error) {
+      res.status(500).json({ error: '导出联系人表格失败', message: error.message });
     }
   });
 
@@ -209,20 +372,14 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       const monitoredGroupIds = [...new Set(
         (config?.monitoredGroups || []).map(g => String(g || '').trim()).filter(Boolean)
       )];
-      const snapshotNameMap = new Map(
-        (snapshots || [])
-          .filter(snapshot => snapshot?.groupId)
-          .map(snapshot => [
-            String(snapshot.groupId || '').trim(),
-            snapshot.groupName || snapshot.subject || snapshot.groupId
-          ])
-      );
+      const whatsappGroups = buildWhatsAppGroupOptions(snapshots, monitoredGroupIds);
+      const groupNameMap = new Map(whatsappGroups.map(group => [group.groupId, group.groupName]));
       const monitoredGroups = monitoredGroupIds.map(groupId => ({
         groupId,
-        groupName: snapshotNameMap.get(groupId) || groupId
+        groupName: groupNameMap.get(groupId) || groupId
       }));
 
-      res.json({ users: linkable, monitoredGroups });
+      res.json({ users: linkable, monitoredGroups, whatsappGroups });
     } catch (error) {
       res.status(500).json({ error: '获取可关联用户失败', message: error.message });
     }
@@ -438,6 +595,12 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       if (contactName) {
         userUpdates.name = contactName;
       }
+      if (!targetUser?.primaryGroupId) {
+        const inferredGroupId = await inferDefaultReadingGroupId(db, contact, req.body?.defaultGroupId);
+        if (inferredGroupId) {
+          userUpdates.primaryGroupId = inferredGroupId;
+        }
+      }
       if (Object.keys(userUpdates).length) {
         await db.updateUser(normalizedUserId, userUpdates);
       }
@@ -507,7 +670,7 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       if (!target) return res.status(404).json({ error: '目标联系人不存在' });
       if (!source) return res.status(404).json({ error: '源联系人不存在' });
 
-      // 合并字段：phones、whatsappJids、tags、linkedUserIds 取并集，note 拼接
+      // 合并字段：保留目标身份，补齐源联系人的电话、目录和详情资料。
       const existingJids = new Set((target.whatsappJids || []).map(j => j.jid));
       const mergedJids = [
         ...(target.whatsappJids || []),
@@ -526,14 +689,21 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       const mergedNote = [target.note, source.note].filter(Boolean).join('\n');
 
       const updated = await db.updateContact(req.params.id, {
+        displayName: canReplaceDisplayName(target) ? (source.displayName || target.displayName) : target.displayName,
+        pushName: target.pushName || source.pushName || '',
         whatsappJids: mergedJids,
         phones: mergedPhones,
         tags: mergedTags,
         linkedUserIds: mergedLinkedUserIds,
         note: mergedNote,
+        archiveStatus: target.archiveStatus === 'archived' ? source.archiveStatus || 'active' : target.archiveStatus,
+        directoryVisibility: target.directoryVisibility || source.directoryVisibility || 'full',
+        directoryGroupIds: mergeDirectoryGroups(target, source),
+        directorySortName: target.directorySortName || source.directorySortName || '',
+        directoryNote: [target.directoryNote, source.directoryNote].filter(Boolean).join('\n'),
       });
 
-      // 删除源联系人
+      await mergeContactProfile(req.params.id, sourceId);
       await db.deleteContact(sourceId);
 
       res.json({ success: true, contact: updated, mergedFrom: sourceId });

@@ -407,6 +407,7 @@ router.post('/groups/:groupId/members/:jid/mark-devotional', requireAdminAuth, a
         evidence,
         whatsappContactId: normalizedJid,
         whatsappPhone: member.phone,
+        primaryGroupId: groupId,
       });
       if (!user) {
         return res.status(404).json({ success: false, error: '目标读经用户不存在' });
@@ -416,6 +417,7 @@ router.post('/groups/:groupId/members/:jid/mark-devotional', requireAdminAuth, a
         jid: normalizedJid,
         name: String(displayName || member.displayName || member.notify || member.pushName || '').trim() || normalizedJid.split('@')[0],
         phone: member.phone,
+        primaryGroupId: groupId,
         source: 'manual',
         evidence,
         markedBy,

@@ -48,6 +48,9 @@ data/reading-status_*.json
 auto-checkin-diagnostics-*.json
 .claude/
 
+# Codex 本地回滚检查点（保留在本机，不进入发布提交）
+.codex/checkpoint-*
+
 # 日志审计文件（运行时生成）
 logs/*-audit.json
 logs/

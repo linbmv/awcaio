@@ -1,11 +1,4 @@
-import axios from 'axios'
-
-const ACCESS_TOKEN_KEY = 'appAccessToken'
-const REFRESH_TOKEN_KEY = 'appRefreshToken'
-const ROLE_STORAGE_KEY = 'appRole'
-const LEGACY_ACCESS_KEYS = ['adminAccessToken']
-const LEGACY_REFRESH_KEYS = ['adminRefreshToken']
-// 移除简单header回退，强制使用JWT认证
+import api, { AUTH_STORAGE_KEYS, getAuthHeaders } from './http-client'
 
 export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
   const monitoredGroups = Array.isArray(config?.monitoredGroups)
@@ -89,53 +82,6 @@ export function buildDevotionalImportPayload(payload = {}) {
 
   return requestBody
 }
-
-// 创建axios实例
-// 使用环境变量中的API基础URL
-const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE || '/api',
-  timeout: 65000, // 增加到65秒，匹配后端60秒超时
-  headers: {
-    'Content-Type': 'application/json'
-  }
-});
-
-function resolveAccessToken() {
-  const keys = [ACCESS_TOKEN_KEY, ...LEGACY_ACCESS_KEYS];
-  for (const key of keys) {
-    const value = localStorage.getItem(key);
-    if (value) {
-      return value;
-    }
-  }
-  return null;
-}
-
-// 请求拦截器
-api.interceptors.request.use(
-  config => {
-    // 自动添加认证token
-    const token = resolveAccessToken();
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
-    return config
-  },
-  error => {
-    return Promise.reject(error)
-  }
-);
-
-// 响应拦截器
-api.interceptors.response.use(
-  response => {
-    return response
-  },
-  error => {
-    console.error('API请求错误:', error)
-    return Promise.reject(error)
-  }
-);
 
 // API方法
 export const apiService = {
@@ -333,23 +279,6 @@ export const apiService = {
   }
 }
 
-// 统一获取鉴权头
-export function getAuthHeaders() {
-  try {
-    const token = resolveAccessToken();
-    if (!token) return {};
-    return { Authorization: `Bearer ${token}` };
-  } catch {
-    return {};
-  }
-}
-
-export const AUTH_STORAGE_KEYS = {
-  access: ACCESS_TOKEN_KEY,
-  refresh: REFRESH_TOKEN_KEY,
-  role: ROLE_STORAGE_KEY,
-  legacyAccess: LEGACY_ACCESS_KEYS,
-  legacyRefresh: LEGACY_REFRESH_KEYS
-}
+export { AUTH_STORAGE_KEYS, getAuthHeaders }
 
 export default apiService

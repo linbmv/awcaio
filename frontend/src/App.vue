@@ -3,13 +3,13 @@
   <router-view v-if="isStandaloneRoute" />
 
   <LoginModal
-    v-if="!isStandaloneRoute"
+    v-if="!isStandaloneRoute && !isDirectoryRole"
     :show="!isAuthenticated"
     @login="handleLogin"
   />
 
   <!-- Main app - always shown for non-standalone routes -->
-  <div v-if="!isStandaloneRoute && isAuthenticated" class="container">
+  <div v-if="canAccessMainApp" class="container">
     <!-- 头部 -->
     <header>
       <h1>泛亚中文读经</h1>
@@ -134,7 +134,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
@@ -150,15 +150,20 @@ const userStore = useUserStore()
 const authStore = useAuthStore()
 const checkinLiveStore = useCheckinLiveStore()
 
+const DIRECTORY_ROLES = new Set(['directory_full', 'directory_public'])
+
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const userRole = computed(() => authStore.role)
+const isDirectoryRole = computed(() => DIRECTORY_ROLES.has(authStore.role))
 const canManageUsers = computed(() => authStore.role === 'admin')
 const canSendStatistics = computed(() => ['admin', 'assistant'].includes(authStore.role))
 const canRunUpdate = computed(() => ['admin', 'assistant'].includes(authStore.role))
 
 // Route state
 const route = useRoute()
-const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
+const router = useRouter()
+const isStandaloneRoute = computed(() => ['admin', 'directory'].includes(route.name))
+const canAccessMainApp = computed(() => !isStandaloneRoute.value && isAuthenticated.value && !isDirectoryRole.value)
 
 // 鐘舵€?
 const showAddUserModal = ref(false)
@@ -177,7 +182,7 @@ function clearAppLiveSyncTimer() {
 }
 
 async function refreshMainPageLiveData(event = null) {
-  if (!authStore.isAuthenticated || isStandaloneRoute.value) return
+  if (!authStore.isAuthenticated || isStandaloneRoute.value || isDirectoryRole.value) return
   try {
     const eventUserId = event?.userId ? String(event.userId).trim() : ''
     const shouldPatchSingleUser = ['reading_state_command_applied', 'user_state_recomputed'].includes(String(event?.type || ''))
@@ -205,7 +210,7 @@ function scheduleMainPageLiveRefresh(event = null, delay = 200) {
 watch(
   () => authStore.isAuthenticated,
   async (loggedIn) => {
-    if (loggedIn) {
+    if (loggedIn && !isDirectoryRole.value && !isStandaloneRoute.value) {
       await userStore.fetchUsers()
     } else {
       userStore.users = []
@@ -216,7 +221,7 @@ watch(
 watch(
   () => [authStore.isAuthenticated, isStandaloneRoute.value],
   ([loggedIn, standalone]) => {
-    if (loggedIn && !standalone) {
+    if (loggedIn && !standalone && !isDirectoryRole.value) {
       checkinLiveStore.retain()
       return
     }
@@ -231,7 +236,7 @@ watch(
     lastEvent: checkinLiveStore.lastEvent,
   }),
   ({ version, lastEvent }, previousValue) => {
-    if (!authStore.isAuthenticated || isStandaloneRoute.value) return
+    if (!authStore.isAuthenticated || isStandaloneRoute.value || isDirectoryRole.value) return
     if (version === previousValue?.version) return
     scheduleMainPageLiveRefresh(lastEvent, checkinLiveStore.connectionStatus === 'connected' ? 0 : 200)
   }
@@ -243,10 +248,23 @@ watch(canManageUsers, (allowed) => {
   }
 })
 
+watch(
+  () => [authStore.isAuthenticated, authStore.role, route.name],
+  async ([loggedIn, role, routeName]) => {
+    if (loggedIn && DIRECTORY_ROLES.has(role) && routeName !== 'directory') {
+      await router.replace('/directory')
+    }
+  }
+)
+
 // 鍔犺浇鐢ㄦ埛鏁版嵁
 onMounted(async () => {
   const restored = await authStore.restoreSession()
-  if (restored) {
+  if (restored && isDirectoryRole.value && route.name !== 'directory') {
+    await router.replace('/directory')
+    return
+  }
+  if (restored && !isStandaloneRoute.value) {
     await userStore.fetchUsers()
   }
 })
@@ -259,6 +277,10 @@ onUnmounted(() => {
 const handleLogin = async (inputPassword) => {
   try {
     await authStore.login(inputPassword)
+    if (isDirectoryRole.value) {
+      await router.replace('/directory')
+      return
+    }
     await userStore.fetchUsers()
   } catch (error) {
     showError(error?.response?.data?.error || '登录失败，请稍后再试')

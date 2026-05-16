@@ -305,7 +305,7 @@ function createDbStub() {
         return true;
       }).map(record => ({ ...record }));
     }),
-    async createOrPromoteDevotionalUser({ jid, name, phone, source = 'manual', evidence = null, markedBy = null } = {}) {
+    async createOrPromoteDevotionalUser({ jid, name, phone, primaryGroupId = null, source = 'manual', evidence = null, markedBy = null } = {}) {
       const existing = users.find(user => user.whatsapp_contact_id === jid);
       if (existing) {
         Object.assign(existing, {
@@ -315,6 +315,7 @@ function createDbStub() {
           devotionalMarkedBy: existing.devotionalMarkedBy || markedBy,
           devotionalEvidence: existing.devotionalEvidence || evidence,
           whatsapp_phone: existing.whatsapp_phone || phone || null,
+          primaryGroupId: existing.primaryGroupId || primaryGroupId || null,
         });
         return existing;
       }
@@ -326,6 +327,7 @@ function createDbStub() {
         frozen: false,
         whatsapp_contact_id: jid,
         whatsapp_phone: phone || null,
+        primaryGroupId: primaryGroupId || null,
         isDevotionalUser: true,
         devotionalSource: source,
         devotionalMarkedAt: '2026-03-10T00:00:00.000Z',
@@ -335,7 +337,7 @@ function createDbStub() {
       users.push(created);
       return created;
     },
-    async markUserAsDevotional(userId, { source = 'manual', markedBy = null, evidence = null, whatsappContactId = null, whatsappPhone = null } = {}) {
+    async markUserAsDevotional(userId, { source = 'manual', markedBy = null, evidence = null, whatsappContactId = null, whatsappPhone = null, primaryGroupId = null } = {}) {
       const user = users.find(item => String(item.id) === String(userId));
       if (!user) {
         return null;
@@ -348,6 +350,7 @@ function createDbStub() {
         devotionalEvidence: evidence,
         whatsapp_contact_id: whatsappContactId || user.whatsapp_contact_id || null,
         whatsapp_phone: whatsappPhone || user.whatsapp_phone || null,
+        primaryGroupId: user.primaryGroupId || primaryGroupId || null,
       });
       return user;
     },
@@ -1231,6 +1234,7 @@ describe('checkin routes integrations', () => {
         name: '李四',
         isDevotionalUser: true,
         whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+        primaryGroupId: 'group@g.us',
       }),
       member: expect.objectContaining({
         jid: '8613900000000@s.whatsapp.net',
@@ -1280,6 +1284,7 @@ describe('checkin routes integrations', () => {
         id: 'u1',
         isDevotionalUser: true,
         whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+        primaryGroupId: 'group@g.us',
       }),
       member: expect.objectContaining({
         jid: '8613900000000@s.whatsapp.net',

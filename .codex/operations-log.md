@@ -149,3 +149,836 @@
 - 现象：GitHub Actions validate 输出 Node.js 20 actions deprecation 警告并以 exit code 1 结束。该警告本身不是业务测试失败日志，但 validate 使用的 actions/checkout@v4 与 actions/setup-node@v4 会触发 Node 20 action runtime 警告。
 - 变更：.github/workflows/docker.yml 将 validate/build checkout 升级到 actions/checkout@v6，setup-node 升级到 actions/setup-node@v6，并将验证 Node 版本改为 24；同时显式启用 FORCE_JAVASCRIPT_ACTIONS_TO_NODE24 与 corepack prepare pnpm@10.20.0 --activate。
 - 本地复现：validate 两个业务步骤本地通过；首次沙箱内 Jest/Vite 子进程 spawn EPERM，已提权复跑。
+# 2026-05-13 联系人只读名册实施
+
+- 范围约束：仅推进联系人/名册能力；未修改每日读经、圣徒日历、消息发送 pipeline 的受保护文件。
+- 认证边界：新增 `directory_full` / `directory_public` 角色识别；后台管理守卫仍只允许 `admin` / `assistant`；session 校验允许目录角色恢复登录态。
+- 目录 API：新增 `/api/directory/contacts`、`/api/directory/contacts/:id`、`/api/directory/contacts/:id/photo`、`/api/directory/groups`，所有响应使用字段白名单投影，不复用后台联系人原始响应。
+- 联系人整理字段：新增 `archiveStatus`、`directoryVisibility`、`directoryGroupIds`、`directorySortName`、`directoryNote`，默认 `active` + `hidden`，确保 WhatsApp 新同步联系人不会自动公开。
+- 前端：新增独立 `/directory` 只读名册页；后台联系人管理新增目录整理控件；目录账号不能进入 `/lh` 后台壳。
+- 权限补强：`directory_full` / `directory_public` 仅用于联系人名册；目录账号访问 `/` 会被重定向到 `/directory`，不会加载主应用读经、统计、用户卡片等其它模块数据。
+- 规则调整：联系人默认显示在名册中，管理员仅手动设置“隐藏/归档”；`directory_full` / `directory_public` 仅决定字段完整度，不再由联系人级别区分公开/完整。
+- 用户初始化：新增从现有读经用户导入/合并联系人主档的幂等流程；后台提供 `/api/contacts/import-users`，服务启动也会执行一次。当前本地已导入，联系人主档从 4 条补齐到 67 条。
+- 验证：联系人/认证相关后端测试通过；冻结模块守卫通过；前端构建在普通沙箱中因 esbuild `spawn EPERM` 失败，提升权限后通过。
+
+## 2026-05-13 新联系人读经首报待审核门禁
+
+- 授权：延续用户“同意，继续”，并明确新流程为“新联系人有效报告先 pending，管理员确认后才进入读经卡片和统计”。
+- 决策：该流程取代此前“明确完成自动升级为读经用户”的策略；避免 WhatsApp 群普通新成员因发出格式正确文本而直接进入正式统计。
+- 后端变更：
+  - `backend/checkin-detector.js`：未知或非 active 读经成员的 self-report 首报不再调用 `createOrPromoteDevotionalUser()`；改为标记 `needsAdminReview`、保存 locked 打卡证据，并返回 `pendingActivation`。
+  - `backend/domain/checkin/event-service.js`：同一 `messageId/date/content` 只按消息维度做幂等，避免 pending 记录在管理员确认后因 userId 改变被同一旧消息重复入账。
+  - `backend/repositories/contacts-repository.js` / `backend/local-db.js`：新增 `ensureContactFromWhatsAppSender()`，只确保联系人主档存在，不创建读经用户、不写读经状态。
+  - `backend/runtime-db.js`：补齐 `user_jids` runtime 表，保证测试/新库环境下 JID 观测表可用。
+- 行为边界：
+  - active 读经成员仍走原自动打卡入账。
+  - 非 active / 未知联系人即使格式明确，也只创建联系人与 locked 记录，不进入统计。
+  - 管理员后续仍通过现有手动确认/标记读经成员入口启用，从确认日开始进入读经卡片和统计。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 联系人管理筛选与初始化文案调整
+
+- 背景：联系人主档已经成为维护入口，“从读经用户初始化”不应被理解为日常流程。
+- 决策：保留该入口作为旧数据修复/补齐工具，文案改为“补齐历史读经用户”，提示日常以联系人为主。
+- 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：群组筛选新增“未分组”；初始化菜单文案降级为历史补齐。
+  - `backend/repositories/contacts-repository.js`：支持 `groupId=__ungrouped__`，返回未出现在任何群组快照中的联系人。
+  - `tests/backend/db/local-db.test.js`：补充未分组筛选回归测试。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 修复联系人“未分组”统计群组语义
+
+- 注意：该方案随后被“联系人分组语义重新澄清”覆盖；最终口径以后一节为准。
+- 现象：张彦泽已设置“无意义”统计群组，但联系人管理筛选“未分组”仍显示该联系人。
+- 根因：上一版“未分组”按 WhatsApp 群成员快照判断；而该下拉与卡片里的“统计群组”同属读经用户 `primaryGroupId` 语义。张彦泽没有 WhatsApp 群快照归属，因此被误判为未分组。
+- 修复：
+  - `backend/routes/contacts.js`：联系人列表在装配/推断 `linkedUserIds` 后，按关联读经用户 `primaryGroupId` 做群组筛选；`__ungrouped__` 只表示没有任何关联读经用户统计群组。
+  - `backend/repositories/contacts-repository.js`：新增 `paginate=false` 支持，允许路由先取筛选基础集合，再按统计群组过滤后分页。
+  - `tests/backend/api/contacts.int.test.js`：新增回归，确认已设置 primaryGroupId 的联系人不会出现在“未分组”。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 联系人分组语义重新澄清
+
+- 背景：页面同时出现 WhatsApp 群徽章和读经统计群组，上一版把顶部筛选改成统计群组后，导致“卡片显示读经群，但筛选读经无数据”的反向困惑。
+- 最终口径：
+  - 顶部筛选和卡片徽章 = WhatsApp 群归属，来自群成员快照。
+  - 卡片下方选择框 = 读经统计群组，来自关联读经用户 `primaryGroupId`。
+  - 两者不混用；如需以后按读经统计群组筛选，应新增独立筛选器，而不是复用 WhatsApp 群筛选。
+- 修复：
+  - `frontend/src/components/ContactsManagementPanel.vue`：顶部下拉文案改为“全部 WhatsApp 群 / 未加入 WhatsApp 群”，卡片群组行标明“WhatsApp群”，下方字段改为“读经统计群组”。
+  - `backend/routes/contacts.js`：移除顶部 groupId 对 `primaryGroupId` 的二次过滤，恢复按联系人仓库的 WhatsApp 群筛选。
+  - `backend/repositories/contacts-repository.js`：`__ungrouped__` 恢复为“未加入任何 WhatsApp 群”。
+  - `tests/backend/api/contacts.int.test.js`、`tests/backend/db/local-db.test.js`：更新/补充对应回归。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 统一 WhatsApp 群组来源与读经统计归属
+
+- 背景：用户明确说明所有分组都基于 WhatsApp 群组，包括读经用户的分组。
+- 最终口径补强：
+  - 联系人“所在群”= WhatsApp 群成员快照中的实际成员关系，可一人多群。
+  - 读经用户“统计归属群”= 从同一批 WhatsApp 群中选择一个，写入用户 `primaryGroupId`，用于读经卡片与统计归属。
+  - 两者同源但含义不同：前者是成员事实，后者是统计归属选择。
+- 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：文案改为“全部联系人 / 未加入任何 WhatsApp 群 / 所在 WhatsApp 群 / 读经统计归属群”，避免误解为另一套分组。
+  - `backend/routes/contacts.js`：联系人列表使用 WhatsApp 群成员快照装配 `contact.groups`；关联读经用户时，如联系人只属于一个受监控 WhatsApp 群且用户尚无 `primaryGroupId`，自动设置该群为统计归属。
+  - `backend/repositories/contacts-repository.js`：群成员筛选统一规范化 JID，避免多设备后缀导致“已在群中但被判为未分组”。
+  - `tests/backend/api/contacts.int.test.js`：覆盖联系人所在群装配与单群自动设置读经统计归属。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 WhatsApp 群事实与统计归属防混淆
+
+- 背景：用户确认“WhatsApp 同步所得所在群是事实，不可改；读经统计归属才是可配置项”。
+- 规则落实：
+  - 联系人所在 WhatsApp 群继续由群成员快照自动装配，不提供手动编辑入口。
+  - 关联读经用户时：若联系人只属于一个受监控 WhatsApp 群，自动填充 `primaryGroupId`。
+  - 多受监控群联系人：若传入报告来源群 `defaultGroupId`，默认使用该 WhatsApp 群作为统计归属；管理员仍可通过下拉重设。
+  - active 读经用户首次在受监控群报告且尚无 `primaryGroupId` 时，自动以消息来源 WhatsApp 群补齐统计归属。
+  - pending activation 记录写入 `semanticHints.defaultPrimaryGroupId`，保留管理员确认时的默认来源群证据。
+- UI 调整：
+  - 读经统计归属下拉改为按“联系人所在 WhatsApp 群 / 其他 WhatsApp 群”分类。
+  - 下拉旁提示“所在 WhatsApp 群自动同步且不可手动修改；这里仅设置读经统计归属”。
+  - 后端 `/api/contacts/linkable-users` 增加 `whatsappGroups`，用于前端按 WhatsApp 群分类展示，避免再引入“读经群组”这套表述。
+- 相关文件：
+  - `frontend/src/components/ContactsManagementPanel.vue`
+  - `backend/routes/contacts.js`
+  - `backend/checkin-detector.js`
+  - `backend/repositories/contacts-repository.js`
+  - `api/whatsapp-api.js`
+  - `tests/backend/api/contacts.int.test.js`
+  - `tests/backend/db/checkin-detector.test.js`
+  - `tests/backend/api/checkin-routes.int.test.js`
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 名册页标题与目录分组文案调整
+
+- 背景：用户要求去除名册页“完整只读”标记，并改标题/说明文案；同时询问“全部分组”的来源。
+- 说明：名册页分组来自联系人 `directoryGroupIds`，是管理员手动设置的目录分组，不是 WhatsApp 所在群，也不是读经统计归属群。
+- 变更：
+  - `frontend/src/views/DirectoryPage.vue`：移除 access pill，不再显示“完整只读/公开只读”。
+  - 标题改为“泛亚基督徒聚会”。
+  - 说明改为“看哪，弟兄和睦同居，是何等的善，何等的美！”。
+  - 分组下拉改为仅在存在目录分组时显示，默认项改为“全部目录分组”，并加 title 说明“按管理员设置的目录分组筛选”。
+  - 联系人详情中仅在联系人实际有目录分组时显示“目录分组”，不再显示“未分组”占位。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 名册公开/完整详情字段调整
+
+- 背景：用户要求去除 “Church Directory” 眉标；简化版详情仅显示 `WhatsApp`、`住宅电话`、`住址`；完整版显示全部信息。
+- 变更：
+  - `frontend/src/views/DirectoryPage.vue`：移除 `Church Directory` 行；详情基础字段固定为 `WhatsApp / 住宅电话 / 住址`。
+  - `frontend/src/views/DirectoryPage.vue`：完整权限继续额外显示性别、Email、受浸、教会职事、目录分组、家庭关系等扩展信息。
+  - `backend/routes/directory.js`：公开投影增加字段白名单 `whatsapp`、`homePhone`、`homeAddress`，仍不暴露原始 `phones`、`whatsappJids`、`linkedUserIds`。
+  - `tests/backend/api/contacts.int.test.js`：更新 directory_public 投影断言。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 联系人卡片再次精简
+
+- 背景：用户要求后台联系人卡片去掉说明文字，目录设置不折叠，并把状态下拉改为简单选择框。
+- 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：去掉卡片内“所在 WhatsApp 群”“读经统计归属群”和读经归属说明文字；群组仅显示标签；读经归属仅保留选择框。
+  - `frontend/src/components/ContactsManagementPanel.vue`：目录设置改为始终展开，不再显示折叠标题和箭头。
+  - `frontend/src/components/contacts/ContactDirectoryControls.vue`：去掉“名册”选择项；状态改为“归档”复选框，未勾选即常用；保存时仍保持 `directoryVisibility: full`。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-13 联系人卡片极简化
+
+- 背景：用户要求卡片列表不再显示电话号码，并把目录设置移入详情页。
+- 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：移除卡片中的电话号码行；卡片列表只保留姓名、WhatsApp 群标签和读经用户绑定/归属操作。
+  - `frontend/src/components/ContactsManagementPanel.vue`：移除卡片底部目录设置区；详情弹层接收目录保存事件并复用原保存接口。
+  - `frontend/src/components/contacts/ContactDetailPanel.vue`：新增“目录设置”区，承载归档与目录分组设置。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 联系人 Excel 导入导出
+
+- 背景：用户提供 `Asiawide Contact List - 2025.xlsx`，要求导入联系人管理，并希望之后可互相导入导出。
+- 表格识别：
+  - 工作表列：`Name / 姓名 / Birth Year / Phone Number / Announcement Group / Chat Group / Email / District / Address`。
+  - 当前文件可解析为 297 条联系人记录；跳过 2 条章节标题行。
+- 导入规则：
+  - 按手机号优先合并；无手机号时按中文名/英文名匹配。
+  - `姓名` 写入联系人显示名；`Name` 写入详情 `englishName`。
+  - `Phone Number` 写入手机；科学计数法手机号会还原为整数。
+  - `Email`、`Address` 写入联系人详情。
+  - `District` 写入目录分组。
+  - `Announcement Group` / `Chat Group` 写入联系人 tags。
+  - `x` 标记或姓名备注包含 stopped/back/move 等离开语义时写入 `archiveStatus: archived`。
+  - 不创建或修改读经用户，不修改读经状态。
+- 变更：
+  - `backend/utils/simple-zip.js`、`backend/utils/simple-xlsx.js`：新增无第三方依赖的 XLSX 读写能力。
+  - `backend/services/contacts/contact-spreadsheet.js`：新增联系人表格映射、导入、导出逻辑。
+  - `backend/routes/contacts.js`：新增 `POST /api/contacts/spreadsheet/import` 与 `GET /api/contacts/spreadsheet/export`。
+  - `frontend/src/components/ContactsManagementPanel.vue`：同步菜单新增“从 Excel 导入”和“导出 Excel”。
+  - `tests/backend/api/contacts.int.test.js`：补充导入/导出回归测试。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 家庭关系搜索与 WhatsApp 显示修正
+
+- 背景：用户反馈详情页家庭关系选择联系人难搜索，并确认配偶关系应双向更新；名册 WhatsApp 字段不应显示群 ID。
+- 变更：
+  - `frontend/src/components/contacts/ContactRelationshipEditor.vue`：联系人选择从下拉改为搜索框，支持按当前列表和后端联系人搜索结果选择。
+  - `frontend/src/components/contacts/ContactRelationshipEditor.vue`：文案明确“配偶关系会双向显示；父母/子女关系会自动推导”。
+  - `backend/routes/directory.js`：名册 WhatsApp 字段优先显示联系人手机号；仅在没有手机号时从 `@s.whatsapp.net` / `@c.us` JID 提取号码；不再显示 `@g.us` 群 ID 或 `@lid` 非手机号。
+  - `tests/backend/api/contacts.int.test.js`：补充配偶双向展示断言；补充 WhatsApp 使用手机号且忽略群 JID 的断言。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 Excel 导入重复联系人与详情补齐修正
+
+- 背景：用户指出 `林宏` 出现两条联系人；Excel 中有 Email、District、Address，但详情页未补齐。
+- 根因：
+  - 旧导入匹配只看手机号、`displayName` 和详情英文名，未把 WhatsApp 同步来的 `pushName` 纳入中文名匹配。
+  - WhatsApp 同步联系人可能 `displayName` 是 LID 数字、`pushName` 才是真名，因此 Excel 的 `姓名=林宏` 创建了第二条联系人。
+  - 既有重复数据需要显式合并；否则打开“已关联读经用户”的那条联系人时，看不到 Excel 详情字段。
+- 变更：
+  - `backend/services/contacts/contact-spreadsheet.js`：导入匹配增加 `pushName`，同名 Excel 行会合并到已有关联联系人。
+  - `backend/routes/contacts.js`：合并联系人时补齐显示名、电话、tags、目录分组、目录备注，并迁移联系人详情 profile 与关系引用。
+  - `frontend/src/components/ContactsManagementPanel.vue`：卡片菜单在存在同名联系人时显示“合并同名联系人”。
+  - `backend/routes/directory.js`：名册 WhatsApp 手机号显示排除 `WhatsApp ID/JID/LID` 内部身份号。
+  - `tests/backend/api/contacts.int.test.js`：补充同名导入合并、详情补齐、手动合并迁移 profile 的回归测试。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 名册出生日期与目录编辑权限调整
+
+- 背景：用户要求详情页补“出生日期”；解释并弱化“身份未知/状态未知”；目录普通密码可查看截图内完整信息，另一个密码可编辑联系人目录字段。
+- 变更：
+  - `backend/runtime-db.js`、`backend/repositories/contact-profiles-repository.js`：联系人详情增加 `birthDate / birth_date` 持久化、读取、校验。
+  - `backend/services/contacts/contact-spreadsheet.js`：Excel 导入导出支持 `Birth Date / Birthday / 出生日期`；仅有 `Birth Year` 时继续写备注，不伪造日期。
+  - `backend/routes/directory.js`：`directory_public` 返回联系人详情白名单完整字段；`directory_full`、`admin`、`assistant` 返回 `access: editor` 并允许 `PUT /api/directory/contacts/:id` 编辑目录联系人字段。
+  - `frontend/src/views/DirectoryPage.vue`：名册详情显示并可编辑出生日期；“身份未知/状态未知”改为“身份未填写/状态未填写”；编辑按钮仅在 `access=editor` 时出现。
+  - `frontend/src/components/contacts/ContactDetailPanel.vue`：后台详情页加入出生日期；状态选项补“未知”，用于清空未填写状态。
+  - `tests/backend/api/contacts.int.test.js`：补充普通目录密码可读详情、不可写；编辑目录密码可写联系人目录字段的回归测试。
+- 权限边界：目录密码仍不进入后台 `/api/contacts`、读经、消息等接口；编辑能力仅在 `/api/directory/*` 联系人目录范围内生效。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 名册编辑界面统一与家庭关系编辑
+
+- 背景：用户要求 `/directory` 编辑按钮不要显眼；前端目录编辑界面与后台详情页保持一致，不使用下拉样式，并补上“家庭关系”。
+- 变更：
+  - `frontend/src/views/DirectoryPage.vue`：编辑入口改为右上角低显眼度铅笔图标；编辑态保留小号保存/取消按钮。
+  - `frontend/src/views/DirectoryPage.vue`：目录编辑表单改为后台详情页同类的分区 + chip 按钮样式，替换身份、状态、性别、决志、受浸下拉框。
+  - `frontend/src/views/DirectoryPage.vue`：编辑态加入 `ContactRelationshipEditor`，通过目录专用 API 管理家庭关系。
+  - `frontend/src/components/contacts/ContactRelationshipEditor.vue`：关系类型从下拉改为 chip；支持通过 `apiBasePath/searchBasePath` 在后台联系人接口与目录联系人接口间复用。
+  - `backend/routes/directory.js`：新增 `POST/DELETE /api/directory/contacts/:id/relationships`，仅 `directory_full/admin/assistant` 可用；`directory_public` 仍只读。
+  - `tests/backend/api/contacts.int.test.js`：补充目录普通密码禁止写关系、目录编辑密码可新增关系的回归断言。
+- 权限边界：关系编辑仍只在联系人目录 API 范围内，不开放其它后台模块。
+- 冻结模块：未修改 AGENTS.md 冻结清单内文件。
+
+## 2026-05-14 项目完整审查报告落盘
+
+- 用户要求：将完整审查报告落盘，并生成整改方案。
+- 产物：
+  - `.codex/review-report.md`
+  - `.codex/remediation-plan.md`
+- 关键结论：当前变更需退回整改；阻塞项包括未认证消息/WhatsApp 接口、PII/运行时数据入库与入镜像风险、Docker Node 与 `node:sqlite` 运行基线不一致、联系人写入非事务、目录角色字段投影不清。
+- 验证摘要：已记录此前审查期间执行的 `guard:frozen-modules`、`lint`、`git diff --check`、`test:backend` 结果；本次仅写入报告和方案，未修改业务代码。
+- 工具说明：`.codex` 目录在默认沙箱下写入返回 Access denied，已按用户落盘要求使用提升权限写入项目内 `.codex/`。
+
+## 2026-05-14 合并可执行修复方案
+
+- 用户要求：合并 `.codex/remediation-plan.md` 与 `.claude/review-remediation-plan.md`，重新整理为可执行修复方案，并逐项向用户解释。
+- 产物：`.codex/executable-remediation-plan.md`
+- 合并策略：
+  - `.codex` 的 P0/P1 安全阻塞项作为主线：API 认证、PII/Docker context、目录权限、Node/SQLite、联系人事务、CI。
+  - `.claude` 的 A/B/C 清单作为 P1/P2/P3 工程债和冻结项补充。
+  - 对联系人 CRUD 采用“需确认”策略，兼容 AGENTS 当前冻结清单与 `.claude` memory 的更严格口径。
+- 本次未修改业务代码，仅写入计划文件与操作日志。
+
+## 2026-05-14 R1 高风险 API 认证加固
+
+- 授权：用户明确要求“执行r1”。
+- 目标：只加固高风险 HTTP API，不改内部定时发送服务，避免影响每日读经计划、圣徒日历、每周定时消息和每日统计发送链路。
+- 变更：
+  - `server.js`：`/api/instant-message/**` 挂载层增加 `requireAdminAuth`。
+  - `api/notification.js`：POST 通知发送前执行管理员认证；OPTIONS 仍用于预检；CORS 不再在该 handler 内无条件写 `*`。
+  - `api/whatsapp-api.js`：`/qr`、`/qr/debug`、`/stats-report` 改为管理员认证；消息读取、增量、last-read、message-history 改为助手及以上认证。
+  - `tests/backend/api/r1-sensitive-routes-auth.int.test.js`：新增敏感接口权限回归测试。
+  - `tests/backend/api/checkin-routes.int.test.js`：QR 用例改为管理员认证访问。
+- 验证：
+  - `npm run test:backend -- tests/backend/api/r1-sensitive-routes-auth.int.test.js`：通过。
+  - `npm run test:backend -- tests/backend/api/checkin-routes.int.test.js tests/backend/api/r1-sensitive-routes-auth.int.test.js`：通过。
+  - `npm run lint:backend -- api/notification.js api/whatsapp-api.js server.js tests/backend/api/r1-sensitive-routes-auth.int.test.js`：通过，0 errors，既有 warnings 保留。
+  - `npm run guard:frozen-modules`：通过。
+  - `npm run test:backend`：通过，29 suites / 271 tests / 3 snapshots。
+  - `git diff --check -- .`：通过，无空白错误，仅 LF→CRLF 警告。
+- 影响边界：未改 `backend/scheduler.js`、`api/scheduled-messages-routes.js`、`backend/services/whatsapp/messaging.js`、`backend/services/whatsapp/tasks.js`、`backend/routes/statistics.js` 的内部发送路径。
+
+## 2026-05-14 R2 PII / 运行时数据入库与 Docker context 隔离
+
+- 授权：用户确认继续 R2。
+- 目标：防止真实联系人、运行时 DB、备份、日志、Excel、设备/群成员快照等进入 git 或 Docker build context。
+- 变更：
+  - `.gitignore`：补充 `data/contacts.json`、`data/runtime.db*`、`data/*.db*`、`data/backups/`、`*.xlsx`、`logs/`、`backup/whatsapp_backups/`、`tests/data-local-db/` 等忽略规则。
+  - `.dockerignore`：补充对应 Docker context 排除规则，并排除 `.codex` 文档目录。
+  - `scripts/precommit-pollution-scan.js`：新增 blocked path 规则，避免 tracked 敏感文件被手动 staged 后绕过 `.gitignore`。
+  - `tests/backend/scripts/pollution-scan.test.js`：新增路径规则与扫描阻断测试。
+- 边界：未删除、移动或清空任何真实数据；未清理 git 历史；未改读经计划、圣徒日历或消息发送逻辑。
+- 验证：R2 targeted tests、check-ignore、precommit blocked-path smoke、lint backend、guard、diff check 均通过。
+
+## 2026-05-14 R3 目录 public/full 最小权限字段投影
+
+- 授权：用户确认继续执行 R3。
+- 目标：后端强制最小权限字段投影，避免 `directory_public` 因前端隐藏不足或接口直连而读取完整联系人隐私字段。
+- 变更：
+  - `backend/routes/directory.js`：新增按角色选择投影的 `profileProjectionForRole()`；`directory_public` 使用 `publicProfileProjection()`；`directory_full`、`admin`、`assistant` 使用 `fullProfileProjection()`。
+  - `backend/routes/directory.js`：`directoryVisibility` 改为参与联系人可见性判断；`public` 对目录角色可见，`full` 只对完整/编辑角色可见，`hidden` 与 `archived` 不可见。
+  - `backend/routes/directory.js`：公开投影移除 WhatsApp、住宅电话、住址等联系字段；完整投影保留这些字段。
+  - `tests/backend/api/contacts.int.test.js`：补充 public 列表/详情均不返回隐私字段、public 不能读取 full-only 联系人、full 仍能读取完整字段的回归断言。
+- 验证：
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js`：通过，1 suite / 22 tests。
+  - `npm run guard:frozen-modules`：通过。
+  - `npm run lint:backend -- backend/routes/directory.js tests/backend/api/contacts.int.test.js`：通过，0 errors，保留项目既有 warnings。
+  - `git diff --check -- backend/routes/directory.js tests/backend/api/contacts.int.test.js`：通过，仅有既有 LF→CRLF 警告。
+- 提交边界：R3 暂未单独本地提交，因为 `backend/routes/directory.js` 当前仍是未跟踪的新目录功能文件；直接提交会把目录功能基线一并纳入。建议待目录功能基线整理后统一提交，或由用户明确授权创建“目录功能基线 + R3”合并提交。
+
+## 2026-05-14 R4 P0 权限测试与 CI 安全门禁
+
+- 授权：用户同意继续，在 R3 后进入 R4。
+- 目标：把 R1/R2/R3 的人工审查结论固化到 CI，防止后续路由绕过认证、敏感运行时文件进入 PR、以及前后端测试不在合并前运行。
+- 变更：
+  - `.github/workflows/docker.yml`：`validate` job 增加 `pull_request` 触发；checkout 使用 `fetch-depth: 0`；新增冻结模块守卫、敏感文件变更扫描、lint、权限回归、全量后端测试、前端测试、前端构建步骤。
+  - `scripts/precommit-pollution-scan.js`：新增 `--changed <base> <head>` 模式，供 CI 对 PR/push 变更文件做 PII/运行时路径扫描。
+  - `tests/backend/scripts/pollution-scan.test.js`：补充 git changedRefs 模式回归，确认新增 `data/contacts.json` 会被阻断。
+  - `package.json` / `package-lock.json`：新增 `scan:pollution:staged`、`scan:pollution:changed`、`test:permissions`；`test:ci` 串入 guard、扫描、lint、权限回归、全量测试与构建；补齐 `eslint` devDependency 以便 CI 干净安装后可运行 lint。
+  - `scripts/run-eslint.cjs`：优先使用 npm 布局下的 `node_modules/eslint/bin/eslint.js`，本地仍兼容 pnpm `.pnpm` 布局。
+  - `frontend/src/views/AdminPage.test.js`：补齐认证 mock 的 `role=admin`，修复前端全量测试中管理壳层不渲染的问题。
+- 验证：
+  - `npm run test:backend -- tests/backend/scripts/pollution-scan.test.js`：通过，1 suite / 7 tests。
+  - `npm run scan:pollution:changed -- HEAD HEAD`：沙箱内 git EPERM；提升权限后通过。
+  - `node scripts/precommit-pollution-scan.js ...`：通过，未发现提交污染文本。
+  - `npm run lint`：通过，0 errors；保留既有 warnings。
+  - `npm run test:permissions`：沙箱内 Jest spawn EPERM；提升权限后通过，3 suites / 38 tests。
+  - `npm --prefix frontend run test`：首次发现 `AdminPage.test.js` 3 个失败；修复 mock 后通过，15 files / 58 tests。
+  - `npm run test:backend`：通过，29 suites / 274 tests / 3 snapshots。
+  - `npm run test:ci`：沙箱内 guard git EPERM；提升权限后完整通过。
+  - `git diff --check -- .`：通过，仅有既有 LF→CRLF 警告。
+- 边界：未修改每日读经计划、圣徒日历/属灵书籍、消息发送受保护路径。`data/contacts.json` 仍是历史已跟踪文件；R4 阻断未来变更进入 PR，但历史清理需单独授权。
+
+## 2026-05-14 R5 Node / SQLite / Docker 运行基线统一
+
+- 授权：用户同意继续，在 R4 后进入 R5。
+- 目标：消除 Docker Node 20 与 `node:sqlite` 之间的不确定性，避免本地/CI 能跑但容器启动后 runtime DB 不可用并静默回退。
+- 变更：
+  - `Dockerfile`：前端构建阶段和运行时阶段均从 `node:20-alpine` 升级为 `node:24-alpine`。
+  - `Dockerfile`：生产依赖安装后执行 `node scripts/check-runtime-sqlite.mjs`，基础镜像不支持 `node:sqlite` 时直接构建失败。
+  - `scripts/check-runtime-sqlite.mjs`：新增 runtime SQLite smoke check，实际导入 `node:sqlite`、打开 `:memory:`、建表、写入并读取探针行。
+  - `.github/workflows/docker.yml`：validate job 增加 `npm run check:runtime-sqlite`。
+  - `package.json`：新增 `check:runtime-sqlite`，并纳入 `test:ci`。
+  - `backend/runtime-db.js`：`getRuntimeDb()` 在无法导入 `node:sqlite`、缺少 `DatabaseSync` 或打不开 DB 文件时抛出 `RUNTIME_DB_UNAVAILABLE`，启动关键初始化会明确失败，不再把运行时基线问题伪装成可继续运行。
+- 验证：
+  - `node -e "import('node:sqlite').then(()=>console.log('sqlite ok'))"`：通过。
+  - `npm run check:runtime-sqlite`：通过，本机 Node v23.11.0 可用但输出 ExperimentalWarning。
+  - `npm run lint:backend -- backend/runtime-db.js scripts/check-runtime-sqlite.mjs`：通过，0 errors。
+  - `npm run test:backend`：通过，29 suites / 274 tests / 3 snapshots。
+  - `npm run test:ci`：提升权限后通过。
+  - `git diff --check -- Dockerfile .github/workflows/docker.yml backend/runtime-db.js package.json scripts/check-runtime-sqlite.mjs`：通过，仅有 LF→CRLF 警告。
+  - `docker --version`：失败，本机未安装/未暴露 docker 命令，因此无法本地执行 `docker build -t awcaio:sqlite-check .`。
+- 边界：未触碰每日读经计划、圣徒日历/属灵书籍、消息发送受保护路径。未改业务数据读写语义，只把 runtime DB 环境不满足从“警告/回退”提升为“启动失败/构建失败”。
+
+## 2026-05-14 R6 联系人写入事务化与 JSON RMW 加锁
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R6 触及联系人仓库与群成员仓库，不在 AGENTS 冻结路径清单内。
+- 目标：避免联系人/群成员导入或同步过程中的 SQLite 半写入，以及 JSON read-modify-write 并发覆盖。
+- 变更：
+  - `backend/repositories/contacts-repository.js`：新增仓库级串行队列，联系人写入与 user-jids 写入分别串行化。
+  - `backend/repositories/contacts-repository.js`：`writeContactsToRuntimeDb()` 与 `writeUserJidsToRuntimeDb()` 使用 SQLite `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` 包裹 `DELETE + INSERT` 全量替换。
+  - `backend/repositories/contacts-repository.js`：`addContact()`、`updateContact()`、`deleteContact()`、`ensureContactFromWhatsAppSender()`、`importContactsFromUsers()`、`updateContactTags()`、`setContactsSyncTime()` 改为在联系人写锁内读取最新快照并写回。
+  - `backend/repositories/group-repository.js`：群成员快照 runtime DB 全量替换进入事务；`saveGroupMemberSnapshot()` 在群成员写锁内执行读改写。
+- 验证：
+  - `npm run lint:backend -- backend/repositories/contacts-repository.js backend/repositories/group-repository.js`：通过，0 errors。
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js tests/backend/db/local-db.test.js tests/backend/services/whatsapp/group-members.test.js`：通过，3 suites / 44 tests。
+  - `npm run test:backend`：通过，29 suites / 274 tests / 3 snapshots。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- backend/repositories/contacts-repository.js backend/repositories/group-repository.js`：通过，仅有 LF→CRLF 警告。
+- 提交边界：已隔离暂存并本地提交为 `4419dbb Make contact writes transactional`；工作区仍保留未提交的目录/联系人功能基线改动。
+
+## 2026-05-14 R7 导入、分页、ZIP/XLSX 边界加固
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R7 触及联系人导入/分页，不在 AGENTS 冻结路径清单内。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 401 Unauthorized；随后改用本地文件读取与精确命令定位。
+- 目标：避免坏 XLSX/ZIP 造成资源耗尽，避免异常分页参数放大查询，避免联系人导入在失败时留下半更新 profile。
+- 变更：
+  - `backend/utils/simple-zip.js`：增加 ZIP 读取资源边界、CRC 校验、ZIP64 拒绝和越界校验。
+  - `backend/utils/simple-xlsx.js`：读取 XLSX 时透传 ZIP 限制参数。
+  - `backend/services/contacts/contact-spreadsheet.js`：单次导入限制 5000 行；导入先完整解析/校验，再构建联系人与 profile 下一版本；联系人写入失败时回滚 profile。
+  - `backend/repositories/contact-profiles-repository.js`：新增 `buildProfilesWithUpdates()` 与 `upsertProfilesBulk()`，支持批量 profile 更新构建/写入。
+  - `backend/repositories/contacts-repository.js` / `backend/routes/contacts.js`：`page` 非法回落为 1，`pageSize` 最大 200。
+  - `tests/backend/api/contacts.int.test.js`：新增分页、导入失败回滚、超行数、ZIP 边界回归测试。
+- 验证：
+  - `node --check ...`：相关 6 个后端文件语法检查通过。
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js`：通过，1 suite / 27 tests。
+  - `npm run test:backend -- tests/backend/db/local-db.test.js tests/backend/repositories/contact-profiles-repository.test.js`：通过，2 suites / 29 tests。
+  - `npm run lint:backend -- ...`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- ...`：通过，仅有 LF→CRLF 警告。
+- 提交边界：R7 修改依赖当前未跟踪的联系人导入/目录功能基线文件，暂未单独提交，避免将较大功能基线混入修复提交。
+
+## 2026-05-14 R8 备份/恢复一致性
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R8 修改备份管理器，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 调用被拒绝；随后改用本地文件读取与精确搜索。
+- 目标：修复 SQLite WAL 模式下备份主库可能缺最新数据、恢复时旧 WAL/SHM 可能污染恢复结果的问题。
+- 变更：
+  - `backend/backup-manager.js`：备份前对 `runtime.db` 执行 `PRAGMA wal_checkpoint(TRUNCATE)`。
+  - `backend/backup-manager.js`：备份清单补齐 runtime DB 与 contact profile 运行时文件。
+  - `backend/backup-manager.js`：恢复 runtime DB 前关闭运行时 DB 连接；备份缺少 WAL/SHM 时删除目标端旧 WAL/SHM。
+  - `backend/backup-manager.js`：恢复仅复制白名单中的重要文件，忽略备份目录里的非预期文件。
+  - `tests/backend/backup-manager.test.js`：新增 WAL checkpoint、旧 WAL/SHM 清理、白名单恢复测试。
+- 验证：
+  - `npm run test:backend -- tests/backend/backup-manager.test.js`：通过，1 suite / 3 tests。
+  - `npm run lint:backend -- backend/backup-manager.js tests/backend/backup-manager.test.js`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- backend/backup-manager.js tests/backend/backup-manager.test.js`：通过，仅有 LF→CRLF 警告。
+- 提交：`77f8b77 Harden runtime backup restore consistency`。
+
+## 2026-05-14 R9 消息仓库双写语义与 runtime DB 索引
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R9 修改消息存储仓库与 runtime DB schema，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 401 Unauthorized；随后改用本地文件读取与精确搜索。
+- 目标：明确 WhatsApp 消息主存储，避免 JSON/runtime DB 双写结果含义不清；补齐按时间清理/查询索引。
+- 变更：
+  - `backend/repositories/message-repository.js`：runtime DB 成为主存储；runtime 失败不再静默回退 JSON 或返回空数组。
+  - `backend/repositories/message-repository.js`：JSON 文件写入/清理改为 best-effort 兼容副本，失败会 `console.warn`，不覆盖 runtime 主写结果。
+  - `backend/repositories/message-repository.js`：批量 runtime 写入使用 SQLite `BEGIN IMMEDIATE` 事务。
+  - `backend/runtime-db.js`：新增 `idx_whatsapp_messages_ts`；`resolveDbPath()` 支持运行时读取 `AWCAIO_RUNTIME_DB`。
+  - `tests/backend/repositories/message-repository.test.js`：新增 runtime 主存储、JSON 失败不阻断、索引存在测试。
+- 验证：
+  - `npm run test:backend -- tests/backend/repositories/message-repository.test.js`：通过，1 suite / 3 tests。
+  - `npm run test:backend -- tests/backend/repositories/message-repository.test.js tests/backend/db/local-db.test.js tests/backend/api/whatsapp-overview-simplified.int.test.js`：通过，3 suites / 23 tests。
+  - `npm run lint:backend -- backend/repositories/message-repository.js backend/runtime-db.js tests/backend/repositories/message-repository.test.js`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --cached --check -- backend/repositories/message-repository.js backend/runtime-db.js tests/backend/repositories/message-repository.test.js`：通过。
+- 提交：`d71d369 Clarify message runtime storage semantics`。
+
+## 2026-05-14 R10 助理/目录密码强度与会话策略
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R10 修改认证模块，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 401 Unauthorized；随后改用本地文件读取与精确搜索。
+- 目标：避免 assistant/directory 入口使用弱口令绕过后台保护，并让目录角色会话 TTL 可单独收敛。
+- 变更：
+  - `backend/routes/auth-login.js`：所有可登录角色统一调用 `checkPasswordStrength()`；`ASSISTANT_PASSWORDS`、`DIRECTORY_FULL_PASSWORDS`、`DIRECTORY_PUBLIC_PASSWORDS` 弱口令会抛错。
+  - `backend/routes/auth-login.js`：模块加载时执行 `validateConfiguredLoginPasswords()`，实现启动期 fail fast；登录解析时也会再次校验。
+  - `backend/routes/auth-login.js`：目录角色支持 `DIRECTORY_JWT_ACCESS_TTL` / `DIRECTORY_JWT_REFRESH_TTL`，未配置时继承全局 JWT TTL。
+  - `backend/auth/jwt.js`：`signTokens()` 支持调用级 TTL options。
+  - `tests/backend/api/auth-login.test.js`：新增弱口令拒绝、目录角色 TTL 断言。
+- 验证：
+  - `npm run test:backend -- tests/backend/api/auth-login.test.js`：通过，1 suite / 13 tests。
+  - `npm run test:permissions`：通过，3 suites / 44 tests。
+  - `npm run lint:backend -- backend/auth/jwt.js backend/routes/auth-login.js tests/backend/api/auth-login.test.js`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- backend/auth/jwt.js backend/routes/auth-login.js tests/backend/api/auth-login.test.js`：通过，仅有 LF→CRLF 警告。
+- 提交：`1bd0547 Harden role login password policy`。
+
+## 2026-05-14 R11 WhatsApp 连接并发半就绪修复
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R11 修改 WhatsApp 连接服务，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 401 Unauthorized；随后改用本地文件读取与精确搜索。
+- 目标：避免多个请求同时 `ensureConnected()` 时，后到请求因 `reconnecting=true` 直接拿到尚未连接完成的 service。
+- 变更：
+  - `backend/services/whatsapp/connection-enhanced.js`：新增模块级 `connectPromise`，并发连接复用同一个 promise。
+  - `backend/services/whatsapp/connection-enhanced.js`：将原重试主体拆为 `runConnectWithRetry()`，连接完成或失败后清理 `connectPromise`。
+  - `backend/services/whatsapp/connection-enhanced.js`：删除 `reconnecting` 布尔哨兵，避免“半就绪 service”返回路径。
+  - `tests/backend/whatsapp/connection-enhanced.test.js`：新增并发连接回归测试。
+- 验证：
+  - `npm run test:backend -- tests/backend/whatsapp/connection-enhanced.test.js`：通过，1 suite / 1 test。
+  - `npm run test:backend -- tests/backend/whatsapp/connection-enhanced.test.js tests/backend/whatsapp/send-text.test.js tests/backend/whatsapp/messaging.test.js`：通过，3 suites / 13 tests。
+  - `npm run lint:backend -- backend/services/whatsapp/connection-enhanced.js tests/backend/whatsapp/connection-enhanced.test.js`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- backend/services/whatsapp/connection-enhanced.js tests/backend/whatsapp/connection-enhanced.test.js`：通过，仅有 LF→CRLF 警告。
+- 提交：`7cadeb5 Serialize WhatsApp connection attempts`。
+
+## 2026-05-14 R12 Baileys `fromMe` 字段修复
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R12 修改 WhatsApp 收消息过滤，不触碰 AGENTS 冻结路径，未修改发送函数。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 401 Unauthorized；随后改用本地文件读取与精确搜索。
+- 目标：修复 Baileys 原始消息的 `fromMe` 位于 `message.key.fromMe`，旧代码读取顶层 `message.fromMe` 导致自己发送的消息被误处理。
+- 变更：
+  - `api/whatsapp-enhanced.js`：`handleIncomingMessage()` 使用 `message.key.fromMe` 过滤自己消息。
+  - `api/whatsapp-enhanced.js`：缺失 `key`、`remoteJid`、群消息 `participant` 时显式跳过。
+  - `api/whatsapp-enhanced.js`：编辑消息路径 `update.key` 缺失时不抛异常。
+  - `tests/backend/whatsapp/from-me.test.js`：新增 Baileys key.fromMe 回归测试。
+- 验证：
+  - `npm run test:backend -- tests/backend/whatsapp/from-me.test.js`：沙箱内 Jest worker `spawn EPERM`；提权后通过，1 suite / 2 tests。
+  - `npm run test:backend -- tests/backend/whatsapp/from-me.test.js tests/backend/whatsapp/connection-enhanced.test.js tests/backend/whatsapp/send-text.test.js tests/backend/whatsapp/messaging.test.js`：通过，4 suites / 15 tests。
+  - `npm run lint:backend -- api/whatsapp-enhanced.js tests/backend/whatsapp/from-me.test.js`：通过，0 errors，保留既有 34 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- api/whatsapp-enhanced.js tests/backend/whatsapp/from-me.test.js`：通过，仅有 LF→CRLF 警告。
+- 提交：`4f3bef8 Fix Baileys fromMe message filtering`。
+
+## 2026-05-14 R13 动态 import smoke 与死分支清理
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R13 修改健康检查、兼容导出与 CI smoke，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 未返回可用结果；随后改用本地文件读取与精确搜索。
+- 目标：避免生产运行到冷门动态 import 分支时，才发现目标模块不存在或导入路径失效。
+- 变更：
+  - `api/health.js`：改为静态导入 `node:fs`，健康检查中直接调用 `fs.promises.stat()`。
+  - `backend/db.js`：新增对 `local-db.js` 的兼容重导出，覆盖历史动态 import `../backend/db.js`。
+  - `scripts/import-smoke.mjs`：新增动态 import 字面量目标扫描，覆盖 `api/`、`backend/`、`server.js`。
+  - `package.json`：新增 `smoke:imports`，并纳入 `test:ci`。
+- 验证：
+  - `npm run smoke:imports`：通过，输出 `dynamic import smoke passed (api, backend, server.js)`。
+  - `node --check api/health.js backend/db.js scripts/import-smoke.mjs`：通过。
+  - `npm run lint:backend -- api/health.js backend/db.js scripts/import-smoke.mjs`：通过，0 errors，保留既有 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- api/health.js backend/db.js scripts/import-smoke.mjs package.json`：通过，仅有 LF→CRLF 警告。
+- 提交：`474a920 Add dynamic import smoke guard`。
+
+## 2026-05-14 R14 请求级 traceId
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R14 修改服务入口、请求 trace 中间件与 logger，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地文件读取与精确搜索。
+- 目标：把同一 HTTP 请求内的异步日志、错误响应和响应头绑定到同一个 traceId，避免并发请求用全局变量串 trace。
+- 变更：
+  - `backend/middleware/request-trace.js`：新增请求 trace 中间件，解析 `X-Trace-Id` / `X-Request-Id`，无效或缺失时生成 UUID，并写回响应头。
+  - `backend/observability/logger/enhanced.js`：用 `AsyncLocalStorage` 保存请求 trace 上下文；`traceFormat` 从当前异步上下文注入 traceId。
+  - `backend/observability/logger/index.js`：导出 `runWithTraceId()`，供请求中间件绑定上下文。
+  - `server.js`：替换原内联 traceId 中间件，避免继续依赖进程级 `global.__traceId`。
+  - `tests/backend/middleware/request-trace.test.js`：新增异步上下文、并发隔离、无效 header 和 logger format 回归测试。
+- 验证：
+  - `node --check backend/observability/logger/enhanced.js backend/observability/logger/index.js backend/middleware/request-trace.js server.js tests/backend/middleware/request-trace.test.js`：通过。
+  - `npm run test:backend -- tests/backend/middleware/request-trace.test.js`：通过，1 suite / 4 tests。
+  - `npm run lint:backend -- backend/observability/logger/enhanced.js backend/observability/logger/index.js backend/middleware/request-trace.js server.js tests/backend/middleware/request-trace.test.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- server.js backend/observability/logger/enhanced.js backend/observability/logger/index.js backend/middleware/request-trace.js tests/backend/middleware/request-trace.test.js .codex/executable-remediation-plan.md .codex/operations-log.md .codex/testing.md`：通过，仅有 LF→CRLF 警告。
+  - `node scripts/precommit-pollution-scan.js --staged`：通过。
+- 提交：`d3b5b70 Add request trace context`。
+
+## 2026-05-14 R15 服务启动 readiness gate
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R15 修改服务入口与通用 middleware，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地文件读取与精确搜索。
+- 目标：避免端口已开放但关键初始化尚未完成时，API 请求进入半就绪服务。
+- 变更：
+  - `backend/middleware/readiness.js`：新增 readiness state、`/api/ready` endpoint handler 和 API readiness gate。
+  - `server.js`：挂载 `/api/ready`，并在 API 路由前挂载 readiness gate。
+  - `server.js`：`initializeComponents()` 成功后标记 ready；失败时标记 failed 后继续走原 fail-fast 退出。
+  - `server.js`：测试环境显式标记 ready，避免既有集成测试被启动态拦截。
+  - `tests/backend/middleware/readiness.test.js`：覆盖 starting、ready、failed、非 API 放行和 API 阻断行为。
+- 验证：
+  - `node --check backend/middleware/readiness.js tests/backend/middleware/readiness.test.js server.js`：通过。
+  - `npm run test:backend -- tests/backend/middleware/readiness.test.js tests/backend/middleware/request-trace.test.js`：通过，2 suites / 9 tests。
+  - `npm run test:backend -- tests/backend/api/r1-sensitive-routes-auth.int.test.js`：通过，1 suite / 4 tests。
+  - `npm run lint:backend -- backend/middleware/readiness.js tests/backend/middleware/readiness.test.js server.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- server.js backend/middleware/readiness.js tests/backend/middleware/readiness.test.js`：通过，仅有 LF→CRLF 警告。
+  - `node scripts/precommit-pollution-scan.js --staged`：通过。
+- 提交：`a04c4f1 Add startup readiness gate`。
+
+## 2026-05-14 R16 data-store 写队列与 Windows rename 原子性
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R16 修改通用 JSON data-store，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地文件读取与精确搜索。
+- 目标：避免 JSON 写队列在失败后被 rejected promise 永久毒化，并避免 Windows rename 失败时先删除目标文件造成数据损坏窗口。
+- 变更：
+  - `backend/data-store.js`：`writeQueues` 保存真实 `next` promise，并在 `finally` 中按当前队列身份清理。
+  - `backend/data-store.js`：前序写失败后，后续同文件写入会继续排队执行，同时原始失败仍向调用方抛出。
+  - `backend/data-store.js`：临时文件使用同目录隐藏文件 + `randomUUID()`，降低碰撞风险。
+  - `backend/data-store.js`：`EPERM/EACCES/EBUSY` rename 改为退避重试；重试失败只清理 temp，不删除目标文件。
+  - `tests/backend/data-store.test.js`：覆盖失败写入后队列可恢复。
+  - `tests/backend/data-store-rename.test.js`：覆盖 Windows rename 重试与失败时不删除目标文件。
+- 验证：
+  - `node --check backend/data-store.js tests/backend/data-store.test.js tests/backend/data-store-rename.test.js`：通过。
+  - `npm run test:backend -- tests/backend/data-store.test.js tests/backend/data-store-rename.test.js`：通过，2 suites / 3 tests。
+  - `npm run test:backend -- tests/backend/db/local-db.test.js`：通过，1 suite / 19 tests。
+  - `npm run lint:backend -- backend/data-store.js tests/backend/data-store.test.js tests/backend/data-store-rename.test.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：通过。
+  - `git diff --check -- backend/data-store.js tests/backend/data-store.test.js tests/backend/data-store-rename.test.js`：通过，仅有 LF→CRLF 警告。
+  - `node scripts/precommit-pollution-scan.js --staged`：沙箱内 `spawnSync git EPERM`；提权后通过。
+- 提交：`4947993 Harden JSON data store writes`。
+
+## 2026-05-15 R17 检测异常上下文补齐
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R17 修改打卡检测器错误日志，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地文件读取与精确搜索。
+- 目标：打卡检测出现异常时，不只返回 `exception`，还要在日志里能定位到是哪条消息、哪个群、哪个发送者和哪个 trace。
+- 变更：
+  - `backend/checkin-detector.js`：新增 `buildDetectionErrorContext()`，收集 `traceId/messageId/groupJid/senderJid/senderName/error/stack`。
+  - `backend/checkin-detector.js`：`detectAndSave()` 捕获异常时调用 `logDetectionError()` 输出结构化上下文。
+  - `tests/backend/checkin-detector-error-context.test.js`：新增异常上下文日志回归测试。
+- 验证：
+  - `node --check backend/checkin-detector.js tests/backend/checkin-detector-error-context.test.js`：通过。
+  - `npm run test:backend -- tests/backend/checkin-detector-error-context.test.js`：通过，1 suite / 1 test。
+  - `npm run test:backend -- tests/backend/checkin-detector-error-context.test.js tests/backend/db/checkin-detector.test.js`：通过，2 suites / 57 tests。
+  - `npm run lint:backend -- backend/checkin-detector.js tests/backend/checkin-detector-error-context.test.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：沙箱内 `spawnSync git EPERM`；提权后通过。
+  - `git diff --cached --check`：通过。
+  - `node scripts/precommit-pollution-scan.js --staged`：沙箱内 `spawnSync git EPERM`；提权后通过。
+- 提交：`822a74e Add checkin detector error context`。
+
+## 2026-05-15 R18 前端 UTF-8 与文本复制体验
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R18 仅修改通用全局样式，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地文件读取与精确搜索。
+- 目标：避免全局/过宽 `user-select: none` 导致读经内容、统计文本、用户姓名等无法复制。
+- 变更：
+  - `frontend/src/styles/main.css`：将禁用选中范围收敛到按钮、模态按钮、角标、WhatsApp 状态图标、折叠头等明确控件。
+  - `frontend/src/styles/main.css`：对 `.reading-plan`、`.live-statistics`、`.stats-content`、`.tips`、`.modal-content`、`.message`、`.user-name`、输入框/文本域显式允许选择。
+  - `frontend/src/styles/main.css`：移除移动端 `.user-card` 的 `user-select: none`。
+  - 确认 `frontend/src/styles/main.css` 可按 UTF-8 解码且无 BOM。
+- 验证：
+  - Python UTF-8 no BOM 检查：通过。
+  - `npm run lint:frontend`：通过，0 errors，保留既有 2 warnings。
+  - `npm --prefix frontend run test -- src/components/UserCard.test.js`：通过，1 file / 3 tests。
+  - `npm --prefix frontend run build`：通过；保留 Vite CJS API deprecation warning。
+  - `npm run guard:frozen-modules`：沙箱内 `spawnSync git EPERM`；提权后通过。
+  - `git diff --check -- frontend/src/styles/main.css`：通过，仅有 LF→CRLF 警告。
+  - `node scripts/precommit-pollution-scan.js --staged`：通过。
+- 提交：`d68735c Improve frontend text selection`。
+
+## 2026-05-15 R19 业务日边界复核
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R19 仅做验证复核，未触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 502 Bad Gateway；随后改用本地精确搜索与测试。
+- 目标：确认 04:05 业务日边界、打卡检测日期归属、每日 cron 重置语义没有回归；若测试失败再改代码。
+- 结果：
+  - 未修改代码。
+  - 现有回归已覆盖：
+    - `resolveOperationalDate()` 在 04:04:59 与 04:05:00 的边界。
+    - `checkin-detector` 在 00:02/04:05 边界下的打卡日期归属。
+    - `server-cron` 04:05 只重置用户状态，不触发内容/消息副作用。
+- 验证：
+  - `npm run test:backend -- tests/backend/db/checkin-recompute.test.js tests/backend/db/checkin-detector.test.js tests/backend/server-cron.test.js`：通过，3 suites / 73 tests；输出包含既有预期 console.warn/console.log。
+- 提交：无代码变更，无提交。
+
+## 2026-05-15 R20 自动打卡多存储原子化
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R20 修改打卡事件服务与新增测试，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 500 Internal Server Error；随后改用本地文件读取与精确搜索。
+- 目标：自动打卡保存记录后，如果用户状态/一致性后置写入失败，不能留下“记录已保存但状态未更新”的静默半成功。
+- 变更：
+  - `backend/domain/checkin/event-service.js`：新增 `applySavedCheckinToUserState()`，统一自动/手动打卡的后置状态应用与一致性检查。
+  - `backend/domain/checkin/event-service.js`：新增 `rollbackSavedCheckinRecord()`，后置状态写失败时删除刚保存的 checkin record。
+  - `backend/domain/checkin/event-service.js`：新增 `buildPostSaveFailure()`，返回 `post_save_state_update_failed`、`rollback` 与 `partial`，显式暴露补偿结果。
+  - `tests/backend/checkin-event-service-atomicity.test.js`：新增“后置状态写失败时回滚已保存记录”的回归测试。
+- 验证：
+  - `node --check backend/domain/checkin/event-service.js tests/backend/checkin-event-service-atomicity.test.js`：通过。
+  - `npm run test:backend -- tests/backend/checkin-event-service-atomicity.test.js tests/backend/db/checkin-recompute.test.js tests/backend/db/checkin-detector.test.js`：通过，3 suites / 73 tests。
+  - `npm run lint:backend -- backend/domain/checkin/event-service.js tests/backend/checkin-event-service-atomicity.test.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：沙箱内 `spawnSync git EPERM`；提权后通过。
+  - `git show :backend/domain/checkin/event-service.js | node --check --input-type=module`：通过。
+  - `git diff --cached --check`：通过。
+  - `node scripts/precommit-pollution-scan.js --staged`：通过。
+- 提交：`66d7a26 Rollback failed checkin state updates`。
+
+## 2026-05-15 R21 自动提升用户死代码处理
+
+- 授权：用户要求“继续直到触碰到冻结模块，需要用户确认”；R21 修改打卡检测、联系人候选和测试，不触碰 AGENTS 冻结路径。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 500 Internal Server Error；随后改用本地文件读取与精确搜索。
+- 目标：避免陌生人/非 active 成员通过“本人首报”被自动提升为正式读经用户，绕过管理员确认。
+- 变更：
+  - `backend/checkin-detector.js`：将 `maybeAutoPromoteSelfCheckin()` 路径替换为 `maybeQueueSelfCheckinActivation()`。
+  - `backend/checkin-detector.js`：陌生本人首报、同名自报、非 active 既有用户只进入 locked/pending activation，不再补写正式 userMap。
+  - `backend/checkin-detector.js`：移除 `autoPromotedUser` / `onAutoPromote` 实际调用路径；兼容返回 `autoPromoted: false` / `autoPromotedUser: null`。
+  - `backend/repositories/contacts-repository.js`：新增最小 `ensureContactFromWhatsAppSender()`，用于创建/更新待激活联系人候选。
+  - `backend/local-db.js`：导出 `ensureContactFromWhatsAppSender()` 给打卡检测链路使用。
+  - `tests/backend/db/checkin-detector.test.js`：新增/更新陌生本人首报、同名自报、非 active、proxy 代报、userMap 不污染等回归。
+- 验证：
+  - `node --check backend/checkin-detector.js`：通过。
+  - `npm run test:backend -- tests/backend/db/checkin-detector.test.js`：沙箱内 Jest worker `spawn EPERM`；提权后通过，1 suite / 56 tests。
+  - `npm run test:backend -- tests/backend/db/checkin-detector.test.js tests/backend/db/local-db.test.js`：通过，2 suites / 75 tests。
+  - `npm run lint:backend -- backend/checkin-detector.js backend/local-db.js backend/repositories/contacts-repository.js tests/backend/db/checkin-detector.test.js`：通过，0 errors，保留既有 33 warnings。
+  - `npm run guard:frozen-modules`：沙箱内 `spawnSync git EPERM`；提权后通过。
+  - `git diff --cached --check`：通过。
+  - `node scripts/precommit-pollution-scan.js --staged`：沙箱内 `spawnSync git EPERM`；提权后通过。
+- 提交：`05d98fc Queue unknown checkin users for activation`。
+
+## 2026-05-15 R22-R24 冻结项暂停与 R27 文档运行手册更新
+
+- 背景：用户明确说明“每日读经计划 / 圣徒日历、定时消息、每日统计”当前均正常，后续整改的核心目标是保证三项继续正常。
+- 决策：
+  - R22“调度器假成功修复”会触碰调度/发送链路并可能改变失败语义，进入冻结模块边界，暂不执行代码修改。
+  - R23“发送超时重复发送风险”直接触碰消息发送冻结域，暂不执行。
+  - R24“BaileysAdapter 签名与统计字段不匹配”触及统计/发送链路，暂不执行。
+  - 转入 R27 文档与运行手册更新；该项仅改文档和 `.env.example`，不改运行逻辑。
+- 工具情况：按规则优先调用 `codebase-retrieval`，但 MCP 返回 500 Internal Server Error；随后使用本地文件读取核对当前代码与配置。
+- 变更：
+  - `.env.example`：补齐 `ADMIN_SECRET`、`ASSISTANT_PASSWORDS`、目录角色口令、JWT TTL、容器资源变量；移除真实群组 ID 示例，改为占位符；示例口令改为满足当前强度校验的格式。
+  - `README.md`：重写为当前 Docker/私有部署、Node 24、runtime SQLite、JWT/角色权限、运行时数据边界和验证命令。
+  - `PROJECT_STRUCTURE.md`：更新当前目录结构、数据文件、分层、关键数据流和固定调度。
+  - `DEPLOY_GUIDE.md`：更新首次部署、备份恢复、升级流程、验收清单和故障排查。
+  - `SCHEDULED_MESSAGES_README.md`：更新定时消息配置、JWT 认证、推荐触发接口和自动打卡说明。
+  - `FINAL_SCHEDULE.md`：更新当前固定调度，不再保留过时连接窗口描述。
+- 验证：
+  - Node 文档 UTF-8 / no BOM 检查：通过。
+  - `git diff --check -- .env.example README.md PROJECT_STRUCTURE.md DEPLOY_GUIDE.md SCHEDULED_MESSAGES_README.md FINAL_SCHEDULE.md`：通过，仅有 Git LF→CRLF 工作区提示。
+  - `npm run guard:frozen-modules`：沙箱内 `spawnSync git EPERM`；提权后通过。
+  - `git diff --cached --check`：通过。
+  - `node scripts/precommit-pollution-scan.js --staged`：沙箱内 `spawnSync git EPERM`；提权后通过。
+- 提交：`6bfcf15 Update deployment and operations docs`。
+
+## 2026-05-15 核心生产链路回归验证
+
+- 背景：用户再次强调当前“每日读经计划 / 圣徒日历、定时消息、每日统计”均正常，继续工作的目标是保证三项不被破坏。
+- 决策：
+  - 不执行 R25/R26 重构，不修改冻结链路代码。
+  - 先对三项核心生产链路做自动化回归验证。
+- 工具情况：按规则优先调用 `codebase-retrieval` 定位相关测试，但 MCP 返回 500 Internal Server Error；随后使用本地测试文件列表与精确读取。
+- 核心功能定向验证：
+  - `tests/backend/daily-content-warmup.test.js`
+  - `tests/backend/scheduler/message-scheduler.test.js`
+  - `tests/backend/api/scheduled-messages-routes.test.js`
+  - `tests/backend/domain/reporting/statistics-service.test.js`
+  - `tests/backend/api/statistics-to-channel.int.test.js`
+  - `tests/backend/server-cron.test.js`
+  - `frontend/src/services/api.test.js`
+  - `frontend/src/components/StatisticsPanel.test.js`
+  - `frontend/src/composables/use-message-sender.test.js`
+  - `frontend/src/e2e/devotional-live-sync.e2e.test.js`
+- 验证结果：
+  - 核心后端定向测试：6 suites / 42 tests / 3 snapshots，通过。
+  - 核心前端定向测试：4 files / 22 tests，通过。
+  - 完整 `npm run test:ci`：通过。
+    - 冻结模块检查：通过。
+    - runtime SQLite 检查：通过（本机 Node v23.11.0，仍有 experimental warning）。
+    - dynamic import smoke：通过。
+    - staged 污染扫描：通过。
+    - backend lint：0 errors，保留既有 33 warnings。
+    - frontend lint：0 errors，保留既有 2 warnings。
+    - permission tests：3 suites / 44 tests，通过。
+    - backend full tests：39 suites / 303 tests / 3 snapshots，通过。
+    - frontend full tests：15 files / 58 tests，通过。
+    - frontend build：通过。
+- 结论：截至本次验证，三项核心功能相关自动化回归与完整 CI 均通过；未修改任何运行逻辑。
+
+## 2026-05-15 真实 WhatsApp 烟测
+
+- 背景：用户要求“全部测试并保证通过”，并指出本机已登录 WhatsApp，因此执行真实链路烟测。
+- 自动化验证：
+  - 重新运行 `npm run test:ci`：通过。
+  - 结果保持：backend full tests 39 suites / 303 tests；frontend full tests 15 files / 58 tests；build 通过。
+- 只读生产链路检查：
+  - `/api/whatsapp/status`：`connected=true`，`phase=ready_for_send`。
+  - `/api/daily-plan`：每日读经计划存在，圣徒日历/属灵书籍内容存在。
+  - `/api/scheduled-messages`：3 条消息，3 条启用。
+  - `/api/statistics`：统计文本可生成，长度 324，summary 可返回。
+- 真实发送烟测：
+  - 向当前 WhatsApp 账号可访问的一个群组发送基础测试消息：通过。
+  - 向同一可访问群组调用 `/api/statistics-to-channel` 真实发送统计：通过。
+- 阻塞发现：
+  - 当前 `.env` 中 `WHATSAPP_GROUP_1/2/3` 解析出的 3 个配置收件群组均不在当前 WhatsApp 账号可访问群组列表中。
+  - 对这 3 个配置收件群组逐个调用 `/api/whatsapp/send` 均失败：HTTP 500，error=`forbidden`。
+  - 因此：发送机制本身可用，但当前生产配置收件人不可达；不能声明定时消息/每日读经/圣徒日历对配置群组“已真实通过”。
+- 结论：
+  - 代码自动化门禁：通过。
+  - WhatsApp 登录与基础发送：通过。
+  - 统计真实发送到可访问群：通过。
+  - 当前配置群组真实发送：失败，需用户确认正确群组映射后再改 `.env` / 运行配置并复测。
+
+## 2026-05-15 群组配置修正后复测
+
+- 背景：用户说明已重新设置群组，要求再次测试。
+- 自动化状态：本轮未改代码；上一轮 `npm run test:ci` 已通过。本轮重点复测运行配置和真实 WhatsApp 发送链路。
+- 只读检查：
+  - `/api/whatsapp/status`：`connected=true`，`phase=ready_for_send`。
+  - 当前 WhatsApp 可访问群组：3 个。
+  - 启用定时消息解析出的配置收件群组：3 个。
+  - 配置收件群组与当前账号可访问群组完全匹配。
+  - `/api/daily-plan`：每日读经计划存在，圣徒日历/属灵书籍存在。
+  - `/api/statistics`：统计文本可生成，长度 324。
+- 真实发送复测：
+  - `/api/whatsapp/send`：向 3 个配置群组逐个发送基础连通性烟测，全部成功。
+  - `/api/scheduled-messages?action=trigger&id=daily-reading-plan`：触发成功。
+  - `/api/scheduled-messages?action=trigger&id=daily-saint-calendar`：触发成功。
+  - `/api/scheduled-messages?action=trigger&id=weekly-meeting`：触发成功。
+  - `/api/statistics-to-channels`：向 3 个配置群组发送统计，summary 为 total=3、success=3、failed=0。
+- 日志复核：
+  - retest 时间段 `logs/app-2026-05-15.log` 出现多条 `send-text-success`。
+  - `logs/error-2026-05-15.log` 中最新 `forbidden` 为配置修正前的失败记录；复测时间段未新增 forbidden。
+- 结论：
+  - 配置群组已修正。
+  - 每日读经计划 / 圣徒日历、定时消息、每日统计真实发送链路本轮复测通过。
+
+## 2026-05-15 R25/R26 重构检查点与第一批拆分
+
+- 背景：用户要求“保存当前状态（进度），进行 R25/R26 重构，保证可随时回滚”。
+- 回滚点：
+  - 当前分支：`release/unified`。
+  - 当前 HEAD：`6bfcf15633f770cc9edf0cf54bb367b6aeed75a8`。
+  - 本地 tag：`checkpoint/pre-r25-r26-20260515-233156`。
+  - 检查点文件写入 `.codex/checkpoint-pre-r25-r26-20260515-233156-*`。
+  - 安全补丁排除了 `data/**`、`logs/**`、`whatsapp_auth/**` 等运行时/敏感目录。
+- R26 变更：
+  - `frontend/src/services/http-client.js`：抽离 axios 实例、认证头、token storage key。
+  - `frontend/src/services/api.js`：改为复用 `http-client`，保留对外 API 与兼容 re-export。
+  - `frontend/src/services/contacts-api.js`：抽离联系人管理 HTTP/fetch 调用。
+- R25 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：移除本地 fetch 与联系人展示 helper。
+  - `frontend/src/utils/contact-display.js`：抽离联系人名称与头像展示纯函数。
+  - `frontend/src/utils/contact-display.test.js`：新增展示 helper 单测。
+- 冻结模块：
+  - 未修改 AGENTS.md 冻结清单内文件。
+  - `npm run guard:frozen-modules` 通过。
+- 验证：
+  - 前端定向 Vitest：6 files / 29 tests 通过。
+  - `npm run lint:frontend`：0 errors，保留既有 2 warnings。
+  - `npm --prefix frontend run build`：通过。
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js`：1 suite / 27 tests 通过。
+  - `git diff --check`：通过，仅既有 LF→CRLF 警告。
+- 回滚说明：见 `.codex/r25-r26-progress.md`。
+- 追加进度快照：
+  - `.codex/checkpoint-r25-r26-progress-20260515-105000-*` 保存“R25/R26 第一批拆分已完成并验证通过”的当前工作区快照。
+  - 该快照用于后续继续重构时回到当前进度点；仍排除运行时/敏感数据。
+
+## 2026-05-15 R25/R26 联系人 UI 子组件拆分
+
+- 背景：继续推进 R25 超长组件拆分，同时保持冻结模块不变。
+- 变更：
+  - `frontend/src/components/contacts/ContactSyncMenu.vue`：抽出联系人页顶部同步/初始化菜单。
+  - `frontend/src/components/contacts/ContactBindingAuditCard.vue`：抽出绑定审计折叠卡。
+  - `frontend/src/components/contacts/ContactToastStack.vue`：抽出 Toast 展示栈。
+  - `frontend/src/components/ContactsManagementPanel.vue`：改为组合上述子组件并删除对应 scoped CSS。
+- 结果：
+  - `ContactsManagementPanel.vue` 从 1358 行继续降到 1119 行。
+  - 新增子组件均控制在 150 行以内。
+- 冻结模块：
+  - 未修改 AGENTS.md 冻结清单内文件。
+  - `npm run guard:frozen-modules` 通过。
+- 验证：
+  - 前端定向 Vitest：6 files / 29 tests 通过。
+  - `npm run lint:frontend`：0 errors，保留既有 2 warnings。
+  - `npm --prefix frontend run build`：通过。
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js`：1 suite / 27 tests 通过。
+  - 完整 `npm run test:ci`：通过（backend 39 suites / 303 tests；frontend 16 files / 61 tests；build 通过）。
+  - `git diff --check`：通过，仅既有 LF→CRLF 警告。
+- 最新进度快照：
+  - `.codex/checkpoint-r25-r26-progress-20260515-110500-*` 保存当前已验证工作区快照。
+
+## 2026-05-16 R25/R26 联系人与名册前端拆分完成段
+
+- 背景：用户要求继续直到 R25/R26 完成；本段继续处理非冻结的联系人/名册前端超长文件与 API 分层。
+- R25 变更：
+  - `frontend/src/components/ContactsManagementPanel.vue`：拆出 Toolbar、Pager、Card、UserSelect，并把页面逻辑迁入 composables；文件降至 300 行内。
+  - `frontend/src/components/contacts/ContactDetailPanel.vue`：拆出 `ContactProfileForm.vue` 与 scoped CSS；文件降至 300 行内。
+  - `frontend/src/components/contacts/ContactRelationshipEditor.vue`：拆出 scoped CSS；文件降至 300 行内。
+  - `frontend/src/views/DirectoryPage.vue`：拆出页面 composable、显示 helper、API service、CSS；文件降至 300 行内。
+- R26 变更：
+  - `frontend/src/services/directory-api.js`：目录页 API 从视图中抽离。
+  - `frontend/src/composables/use-directory-page.js`：目录页状态与动作从视图中抽离。
+  - `frontend/src/composables/use-contacts-management.js` 拆分出 loader/actions/toast helper。
+- 冻结模块：
+  - 未修改 AGENTS.md 冻结清单内路径。
+  - `npm run guard:frozen-modules` 通过。
+- 验证：
+  - 前端定向 Vitest：6 files / 29 tests 通过。
+  - `npm run lint:frontend`：0 errors，保留既有 2 warnings。
+  - `npm --prefix frontend run build`：通过。
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js`：1 suite / 27 tests 通过。
+  - 完整 `npm run test:ci`：通过（backend 39 suites / 303 tests；frontend 16 files / 61 tests；build 通过）。
+- 最新进度快照：
+  - `.codex/checkpoint-r25-r26-progress-20260516-114000-*`。
+- 当前边界：
+  - 剩余超长文件中包含冻结模块：`MessageSenderPanel.vue`、`ScheduledMessagesPanel.vue`、`DevotionalBookImportPanel.vue`、`use-schedule-management.js` 等。
+  - 继续推进这些文件会触碰“消息发送 / 圣徒日历或属灵书籍”冻结域，需用户明确授权。
+## 2026-05-16 R25/R26 最终完成检查点
+
+- 状态：R25/R26 本轮联系人/名册前端拆分与前端 API/service 分层完成。
+- 完成边界：仅覆盖非冻结的联系人管理、联系人详情、家庭关系编辑与名册页；剩余消息发送、定时消息、圣徒日历/属灵书籍相关超长文件仍按冻结模块处理，未继续触碰。
+- 验证：`npm run test:ci` 完整通过；`git diff --check -- .` 通过，仅有 LF→CRLF 工作区提示；非冻结前端目标文件均低于 300 行。
+- 最终回滚检查点：`.codex/checkpoint-r25-r26-final-20260516-122000-*`。
+- 回滚说明：见 `.codex/r25-r26-progress.md`。
+## 2026-05-16 投产封版准备
+
+- 目标：将当前已验证整改整理为可追踪的本地发布点，避免从脏工作区直接投产。
+- 暂存范围：代码、测试、`.codex` 审计文档与 `.gitignore`；明确排除 `data/**`、`logs/**`、`whatsapp_auth/**`、`backup/**`、Excel、zip 与 `.codex/checkpoint-*` 本地回滚包。
+- 发布保护：`.gitignore` 新增 `.codex/checkpoint-*`，避免本地回滚包误入发布提交。
+- 验证：`node scripts/precommit-pollution-scan.js --staged`、`npm run guard:frozen-modules`、`git diff --cached --check`、`npm run test:ci` 均通过。
+- 备注：`data/contacts.json`、`data/saint-calendar.json`、`data/scheduled-messages.json` 仍为本地运行时数据改动，未纳入暂存/发布提交。

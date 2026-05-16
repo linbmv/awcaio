@@ -20,6 +20,70 @@ function resolveDbPath() {
     : path.join(process.cwd(), configuredPath)
 }
 
+function columnExists(runtimeDb, tableName, columnName) {
+  return runtimeDb.prepare(`PRAGMA table_info(${tableName})`).all()
+    .some(column => column.name === columnName)
+}
+
+function addColumnIfMissing(runtimeDb, tableName, columnName, definition) {
+  if (columnExists(runtimeDb, tableName, columnName)) return
+  runtimeDb.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`)
+}
+
+function ensureRuntimeColumns(runtimeDb) {
+  const contactColumns = [
+    ['archive_status', "TEXT DEFAULT 'active'"],
+    ['directory_visibility', "TEXT DEFAULT 'full'"],
+    ['directory_group_ids_json', "TEXT DEFAULT '[]'"],
+    ['directory_sort_name', 'TEXT'],
+    ['directory_note', 'TEXT']
+  ]
+  for (const [columnName, definition] of contactColumns) {
+    addColumnIfMissing(runtimeDb, 'contacts', columnName, definition)
+  }
+
+  const profileColumns = [
+    ['baptized_location', 'TEXT'],
+    ['attendance_start_date', 'TEXT'],
+    ['birth_date', 'TEXT'],
+    ['english_name', 'TEXT'],
+    ['decided', 'INTEGER'],
+    ['decided_location', 'TEXT']
+  ]
+  for (const [columnName, definition] of profileColumns) {
+    addColumnIfMissing(runtimeDb, 'contact_profiles', columnName, definition)
+  }
+}
+
+function migrateFaithCategoryToBelieverIfNeeded(runtimeDb) {
+  const migrationId = 'contact_profiles:faith-category-believer:v1'
+  const applied = runtimeDb.prepare('SELECT 1 as ok FROM __migrations WHERE id = ?').get(migrationId)
+  if (applied?.ok) return
+
+  runtimeDb.prepare(`
+    UPDATE contact_profiles
+    SET faith_category = 'believer'
+    WHERE faith_category IN ('brother', 'sister')
+  `).run()
+  runtimeDb.prepare('INSERT OR REPLACE INTO __migrations(id, applied_at) VALUES (?, ?)')
+    .run(migrationId, new Date().toISOString())
+}
+
+function migrateDefaultDirectoryVisibilityIfNeeded(runtimeDb) {
+  const migrationId = 'contacts:directory-default-visible:v1'
+  const applied = runtimeDb.prepare('SELECT 1 as ok FROM __migrations WHERE id = ?').get(migrationId)
+  if (applied?.ok) return
+
+  runtimeDb.prepare(`
+    UPDATE contacts
+    SET directory_visibility = 'full'
+    WHERE COALESCE(directory_visibility, 'hidden') = 'hidden'
+      AND COALESCE(archive_status, 'active') = 'active'
+  `).run()
+  runtimeDb.prepare('INSERT OR REPLACE INTO __migrations(id, applied_at) VALUES (?, ?)')
+    .run(migrationId, new Date().toISOString())
+}
+
 export async function getRuntimeDb() {
   if (db) return db
 
@@ -58,6 +122,15 @@ export async function getRuntimeDb() {
     CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_chat_ts ON whatsapp_messages(chat_id, ts);
     CREATE INDEX IF NOT EXISTS idx_whatsapp_messages_ts ON whatsapp_messages(ts);
 
+    CREATE TABLE IF NOT EXISTS user_jids (
+      jid TEXT PRIMARY KEY,
+      display_name TEXT,
+      last_seen_at INTEGER,
+      last_message_id TEXT,
+      created_at INTEGER,
+      updated_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS contacts (
       id TEXT PRIMARY KEY,
       display_name TEXT,
@@ -72,6 +145,44 @@ export async function getRuntimeDb() {
       updated_at TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS contact_tags (
+      id INTEGER PRIMARY KEY,
+      tags_json TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS contact_profiles (
+      contact_id TEXT PRIMARY KEY,
+      gender TEXT,
+      home_address TEXT,
+      email TEXT,
+      baptized INTEGER,
+      faith_category TEXT,
+      church_ministry TEXT,
+      church_status TEXT,
+      birth_date TEXT,
+      photo_file_name TEXT,
+      photo_mime_type TEXT,
+      photo_size INTEGER,
+      photo_updated_at TEXT,
+      created_at TEXT,
+      updated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS contact_relationships (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      contact_id_a TEXT,
+      contact_id_b TEXT,
+      parent_id TEXT,
+      child_id TEXT,
+      created_at TEXT,
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_contact_relationships_spouse_a ON contact_relationships(contact_id_a);
+    CREATE INDEX IF NOT EXISTS idx_contact_relationships_spouse_b ON contact_relationships(contact_id_b);
+    CREATE INDEX IF NOT EXISTS idx_contact_relationships_parent ON contact_relationships(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_contact_relationships_child ON contact_relationships(child_id);
+
     CREATE TABLE IF NOT EXISTS group_snapshots (
       group_id TEXT PRIMARY KEY,
       group_name TEXT,
@@ -85,6 +196,10 @@ export async function getRuntimeDb() {
       applied_at TEXT
     );
   `)
+
+  ensureRuntimeColumns(db)
+  migrateDefaultDirectoryVisibilityIfNeeded(db)
+  migrateFaithCategoryToBelieverIfNeeded(db)
 
   await migrateMessagesFromJsonIfNeeded(db)
   return db

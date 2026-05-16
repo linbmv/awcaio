@@ -2,6 +2,23 @@
 import { verifyToken } from '../auth/jwt.js';
 import { AppError } from '../observability/errors/error-types.js';
 
+export const AUTH_ROLES = Object.freeze({
+  ADMIN: 'admin',
+  ASSISTANT: 'assistant',
+  DIRECTORY_FULL: 'directory_full',
+  DIRECTORY_PUBLIC: 'directory_public'
+});
+
+const ADMIN_ROLES = [AUTH_ROLES.ADMIN];
+const ASSISTANT_ROLES = [AUTH_ROLES.ADMIN, AUTH_ROLES.ASSISTANT];
+const DIRECTORY_ROLES = [
+  AUTH_ROLES.ADMIN,
+  AUTH_ROLES.ASSISTANT,
+  AUTH_ROLES.DIRECTORY_FULL,
+  AUTH_ROLES.DIRECTORY_PUBLIC
+];
+const KNOWN_ROLES = [...new Set([...ASSISTANT_ROLES, ...DIRECTORY_ROLES])];
+
 const UNAUTHENTICATED_ERROR = new AppError({
   message: '未登录',
   statusCode: 401,
@@ -62,7 +79,7 @@ async function authenticateToken(token) {
   try {
     const payload = verifyToken(token);
     return normalizePayload(payload);
-  } catch (err) {
+  } catch {
     throw new AppError({
       message: '认证失效或未登录',
       statusCode: 401,
@@ -96,11 +113,13 @@ function createRoleGuard(allowedRoles, { allowCookieFallback = true } = {}) {
   };
 }
 
-export const requireAdminAuth = createRoleGuard(['admin']);
-export const requireAssistantAuth = createRoleGuard(['admin', 'assistant']);
+export const requireAdminAuth = createRoleGuard(ADMIN_ROLES);
+export const requireAssistantAuth = createRoleGuard(ASSISTANT_ROLES);
+export const requireDirectoryAuth = createRoleGuard(DIRECTORY_ROLES);
+export const requireKnownAuth = createRoleGuard(KNOWN_ROLES);
 
 export function requireAuthBearer(req, res, next) {
-  const guard = createRoleGuard(['admin', 'assistant'], {
+  const guard = createRoleGuard(ASSISTANT_ROLES, {
     allowCookieFallback: false
   });
   return guard(req, res, next);

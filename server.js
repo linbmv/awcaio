@@ -47,7 +47,7 @@ import {
     releaseConnection
 } from './backend/services/whatsapp/connection-enhanced.js';
 import { scheduleAuthBackup, scheduleConnectionWarmup } from './backend/services/whatsapp/tasks.js';
-import { requireAdminAuth, requireAssistantAuth } from './backend/middleware/auth.js';
+import { requireAdminAuth, requireKnownAuth } from './backend/middleware/auth.js';
 import { loginHandler } from './backend/routes/auth-login.js';
 import { prometheusHttpMetrics } from './backend/observability/metrics/http-middleware.js';
 import {
@@ -62,6 +62,8 @@ import { buildWhatsAppOpsRouter } from './backend/routes/whatsapp-ops.js';
 import { buildStatisticsRouter } from './backend/routes/statistics.js';
 import { buildContentRouter } from './backend/routes/content.js';
 import { buildContactsRouter } from './backend/routes/contacts.js';
+import { buildContactProfilesRouter } from './backend/routes/contact-profiles.js';
+import { buildDirectoryRouter } from './backend/routes/directory.js';
 import { buildReadingStateRouter } from './backend/routes/reading-state.js';
 import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
 import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
@@ -104,7 +106,6 @@ async function gracefulShutdown(reason, exitCode = 0) {
 const app = express();
 app.use(cors());
 app.use(express.json({ encoding: 'utf-8' }));
-
 app.use(requestTraceMiddleware);
 app.use(prometheusHttpMetrics);
 app.get('/api/ready', readinessEndpoint(readinessState));
@@ -123,6 +124,7 @@ app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api/reading-state', buildReadingStateRouter({ db: dbModule }));
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
+app.use('/api/contacts', buildContactProfilesRouter({ db: dbModule }));
 app.use('/api/contacts', buildContactsRouter({
   db: dbModule,
   getWhatsAppContacts: async () => {
@@ -135,11 +137,12 @@ app.use('/api/contacts', buildContactsRouter({
     return svc?.pushNameCache || new Map();
   }
 }));
+app.use('/api/directory', buildDirectoryRouter({ db: dbModule }));
 
 // Token 认证登录
 const loginRateLimiter = (await import('./backend/middleware/rate-limit.js')).buildLoginRateLimiter(configDefault.rateLimit?.login);
 app.post('/api/auth/login', loginRateLimiter, loginHandler);
-app.get('/api/auth/session', requireAssistantAuth, (req, res) => {
+app.get('/api/auth/session', requireKnownAuth, (req, res) => {
     res.json({ authenticated: true, admin: req.admin });
 });
 app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
@@ -263,6 +266,12 @@ async function initializeComponents() {
 
     await runCritical('runtimeDb', async () => {
         await getRuntimeDb();
+    });
+
+    await runCritical('contactUserImport', async () => {
+        const users = await dbModule.getUsers();
+        const result = await dbModule.importContactsFromUsers(users);
+        console.log(`联系人初始化完成：新增 ${result.created}，更新 ${result.updated}，跳过 ${result.skipped}`);
     });
 
     await runCritical('readingReportParser', async () => {

@@ -4,8 +4,10 @@ import { DEFAULT_CHECKIN_KEYWORDS } from '../../../backend/domain/checkin/defaul
 
 const tempDir = path.join(process.cwd(), 'tests', 'data-local-db');
 process.env.DATA_DIR = tempDir;
+process.env.AWCAIO_RUNTIME_DB = path.join(tempDir, 'runtime.db');
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
+const { getRuntimeDb } = await import('../../../backend/runtime-db.js');
 
 beforeAll(async () => {
   await fs.mkdir(tempDir, { recursive: true });
@@ -14,12 +16,28 @@ beforeAll(async () => {
 beforeEach(async () => {
   await fs.mkdir(tempDir, { recursive: true });
   const files = await fs.readdir(tempDir);
-  await Promise.all(files.map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true })));
+  const runtimeFiles = new Set(['runtime.db', 'runtime.db-shm', 'runtime.db-wal']);
+  await Promise.all(
+    files
+      .filter(file => !runtimeFiles.has(file))
+      .map(file => fs.rm(path.join(tempDir, file), { force: true, recursive: true }))
+  );
+  const runtimeDb = await getRuntimeDb();
+  runtimeDb?.exec?.(`
+    DELETE FROM contacts;
+    DELETE FROM contact_tags;
+    DELETE FROM user_jids;
+    DELETE FROM group_snapshots;
+  `);
 });
 
 afterAll(async () => {
   stopLocalDbTasks();
-  await fs.rm(tempDir, { recursive: true, force: true });
+  try {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  } catch (error) {
+    if (error?.code !== 'EBUSY') throw error;
+  }
 });
 
 describe('Local Database', () => {
@@ -436,6 +454,38 @@ describe('Local Database', () => {
     }));
   });
 
+  test('getContacts 支持按 WhatsApp 群筛选未加入群组联系人', async () => {
+    await db.writeContacts({
+      contacts: [
+        {
+          id: 'c-grouped',
+          displayName: '已入群',
+          whatsappJids: [{ jid: '8613900000201@s.whatsapp.net' }],
+        },
+        {
+          id: 'c-ungrouped',
+          displayName: '未入群',
+          whatsappJids: [{ jid: '8613900000202@s.whatsapp.net' }],
+        },
+        {
+          id: 'c-no-jid',
+          displayName: '无 WhatsApp',
+          whatsappJids: [],
+        },
+      ],
+      tags: [],
+    });
+    await db.saveGroupMemberSnapshot({
+      groupId: 'group@g.us',
+      groupName: '读经群',
+      members: [{ jid: '8613900000201@s.whatsapp.net', displayName: '已入群' }],
+    });
+
+    const result = await db.getContacts({ groupId: '__ungrouped__', pageSize: 10 });
+
+    expect(result.contacts.map(contact => contact.id).sort()).toEqual(['c-no-jid', 'c-ungrouped']);
+  });
+
   test('createOrPromoteDevotionalUser 为新 JID 建立读经用户', async () => {
     const user = await db.createOrPromoteDevotionalUser({
       jid: '8613900000000@s.whatsapp.net',
@@ -458,6 +508,28 @@ describe('Local Database', () => {
 
     const byJid = await db.getUserByWhatsappContactId('8613900000000@s.whatsapp.net');
     expect(byJid).toEqual(expect.objectContaining({ id: user.id }));
+  });
+
+  test('ensureContactFromWhatsAppSender 只创建联系人，不创建读经用户', async () => {
+    const result = await db.ensureContactFromWhatsAppSender({
+      jid: '8613900000111@s.whatsapp.net',
+      name: '新群友',
+      phone: '8613900000111',
+      source: 'checkin_pending_activation',
+    });
+
+    expect(result.created).toBe(true);
+    expect(result.contact).toEqual(expect.objectContaining({
+      displayName: '新群友',
+      linkedUserIds: [],
+      source: 'checkin_pending_activation',
+    }));
+
+    const contacts = await db.readContacts();
+    expect(contacts.contacts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: result.contact.id, displayName: '新群友' })
+    ]));
+    expect(await db.getUserByWhatsappContactId('8613900000111@s.whatsapp.net')).toBeNull();
   });
 
   test('markUserAsDevotional 更新现有用户并写入 WhatsApp 标识', async () => {
