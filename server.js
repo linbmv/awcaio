@@ -179,7 +179,7 @@ app.use('/api/scheduled-messages', scheduledMessagesRoutes.default);
 const instantMessageHandler = await import('./api/instant-message.js');
 app.use('/api/instant-message', requireAdminAuth, instantMessageHandler.default);
 const triggerMessageHandler = await import('./api/trigger-message.js');
-app.post('/api/trigger-message', triggerMessageHandler.default);
+app.post('/api/trigger-message', requireAdminAuth, triggerMessageHandler.default);
 const readingReportConfigHandler = await import('./api/reading-report-config.js');
 app.get('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
 app.put('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);

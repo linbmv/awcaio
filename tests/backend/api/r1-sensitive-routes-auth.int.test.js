@@ -57,9 +57,17 @@ jest.unstable_mockModule('../../../backend/local-db.js', () => ({
   },
 }));
 
+const mockTriggerJob = jest.fn(async () => undefined);
+jest.unstable_mockModule('../../../backend/service-registry.js', () => ({
+  registry: {
+    get: (key) => (key === 'messageScheduler' ? { triggerJob: mockTriggerJob } : null),
+  },
+}));
+
 const { default: instantMessageRouter } = await import('../../../api/instant-message.js');
 const { default: notificationHandler } = await import('../../../api/notification.js');
 const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');
+const { default: triggerMessageHandler } = await import('../../../api/trigger-message.js');
 
 function createToken(role = 'admin') {
   return signTokens({ role, method: 'test', issuedAt: Date.now() }).accessToken;
@@ -71,6 +79,7 @@ function createApp() {
   app.use('/api/instant-message', requireAdminAuth, instantMessageRouter);
   app.use('/api/notification', notificationHandler);
   app.use('/api/whatsapp', whatsappRouter);
+  app.post('/api/trigger-message', requireAdminAuth, triggerMessageHandler);
   app.use((error, _req, res, _next) => {
     res.status(error.statusCode || 500).json({
       error: error.message,
@@ -86,6 +95,7 @@ describe('R1 sensitive route authentication', () => {
   beforeEach(() => {
     app = createApp();
     mockSendText.mockReset();
+    mockTriggerJob.mockClear();
   });
 
   it('requires admin auth before sending instant messages', async () => {
@@ -147,5 +157,24 @@ describe('R1 sensitive route authentication', () => {
 
     expect(assistant.status).toBe(200);
     expect(assistant.body.success).toBe(true);
+  });
+
+  it('requires admin auth before triggering scheduled messages', async () => {
+    const unauthenticated = await request(app)
+      .post('/api/trigger-message?id=job-1');
+    expect(unauthenticated.status).toBe(401);
+    expect(mockTriggerJob).not.toHaveBeenCalled();
+
+    const assistant = await request(app)
+      .post('/api/trigger-message?id=job-1')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+    expect(assistant.status).toBe(403);
+    expect(mockTriggerJob).not.toHaveBeenCalled();
+
+    const admin = await request(app)
+      .post('/api/trigger-message?id=job-1')
+      .set('Authorization', `Bearer ${createToken('admin')}`);
+    expect(admin.status).toBe(200);
+    expect(mockTriggerJob).toHaveBeenCalledWith('job-1');
   });
 });
