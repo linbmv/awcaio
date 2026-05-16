@@ -982,3 +982,15 @@
 - 发布保护：`.gitignore` 新增 `.codex/checkpoint-*`，避免本地回滚包误入发布提交。
 - 验证：`node scripts/precommit-pollution-scan.js --staged`、`npm run guard:frozen-modules`、`git diff --cached --check`、`npm run test:ci` 均通过。
 - 备注：`data/contacts.json`、`data/saint-calendar.json`、`data/scheduled-messages.json` 仍为本地运行时数据改动，未纳入暂存/发布提交。
+## 2026-05-16 本地生产烟测与真实发送验证
+
+- 背景：用户指出发布前必须先本地测试；已停止旧本地 3001 服务，改用当前 release commit `58ca940` 以 `NODE_ENV=production` 启动本地服务。
+- 启动验证：`/api/ready` 返回 `ready`；管理员登录成功；WhatsApp 状态为 `connected=true`、`phase=ready_for_send`；服务加载 3 条定时消息，自动打卡监控 3 个群组。
+- 只读链路：每日读经计划可生成（文本长度 60）；圣徒日历可生成（文本长度 366）；每日统计可生成（文本长度 300）；定时消息实际收件 3 个群组均存在于当前 WhatsApp 可见群组中。
+- 配置观察：`.env` 中 `WHATSAPP_GROUP_1/2/3` 为旧群，不匹配当前可见群；当前定时消息实际使用 `data/scheduled-messages.json` 的 `broadcastGroups.daily`，该配置匹配当前 3 个群。
+- 用户授权：用户多次确认“允许发送测试消息”。
+- 真实发送烟测：
+  - 基础连通性消息：3/3 成功。
+  - 手动触发 `daily-reading-plan`、`daily-saint-calendar`、`weekly-meeting`：3/3 成功，每个任务发送到 3 个目标群。
+  - `/api/statistics-to-channels`：total=3，success=3，failed=0。
+- 清理：真实发送验证完成后已停止本地烟测服务 PID 11976，避免本地调度继续运行。

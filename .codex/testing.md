@@ -1614,3 +1614,32 @@ git diff --cached --check
 npm run test:ci
 ```
 结果：通过。包含冻结模块守卫、runtime sqlite、dynamic import smoke、staged 污染扫描、lint、权限测试、后端全量测试、前端全量测试与前端构建。后端 39 suites / 303 tests 通过，前端 16 files / 61 tests 通过，build 通过。
+## 2026-05-16 本地生产烟测与真实发送验证
+
+验证目标：在 push / 发布前，用当前 release commit `58ca940` 按生产方式启动本地服务，并验证核心生产链路。
+
+启动：
+- 停止占用 3001 的旧本地 Node 服务 PID 8464。
+- 使用 `NODE_ENV=production`、`PORT=3001` 启动 `node server.js`。
+- `/api/ready` 返回 `ready`。
+
+只读烟测结果：
+- 管理员登录成功，角色 `admin`。
+- WhatsApp：`connected=true`，`phase=ready_for_send`。
+- 当前 WhatsApp 可见群组：3 个。
+- 启用定时消息：`daily-reading-plan`、`daily-saint-calendar`、`weekly-meeting`。
+- 定时消息实际收件群：3 个，均匹配当前 WhatsApp 可见群组。
+- 每日读经计划：存在，文本长度 60。
+- 圣徒日历：存在，文本长度 366。
+- 每日统计：可生成，文本长度 300。
+
+真实发送烟测结果：
+- 基础连通性测试消息：3/3 成功。
+- 手动触发定时消息：3/3 成功。
+- 每日统计批量发送：total=3，success=3，failed=0。
+
+清理：
+- 已停止本地烟测服务 PID 11976，避免本地调度继续运行。
+
+备注：
+- `.env` 中 `WHATSAPP_GROUP_1/2/3` 为旧群，不匹配当前可见群；当前定时消息实际使用 `data/scheduled-messages.json` 的 `broadcastGroups.daily`，该配置匹配当前 3 个群。
