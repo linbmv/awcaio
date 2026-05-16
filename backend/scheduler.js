@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { schedulerRegistry } from './scheduler/registry.js';
 import { sendAlert } from './observability/alerts/notifier.js';
+import { updateJSON, writeJSON } from './data-store.js';
 
 // 单例实例
 let instance = null;
@@ -152,18 +153,47 @@ class MessageScheduler {
     return normalizedMessage;
   }
 
-  // 保存配置
+  // 保存配置：通过 data-store.writeJSON 共享写入队列，避免与路由层并发覆盖
   async saveConfig(config) {
     try {
       if (!this.configPath) {
         throw new Error('配置文件路径未设置');
       }
-      await fs.writeFile(this.configPath, JSON.stringify(config, null, 2), 'utf8');
+      await writeJSON(this.configPath, config);
       return true;
     } catch (error) {
       console.error('❌ 保存定期消息配置失败:', error.message);
       return false;
     }
+  }
+
+  // 仅原子地递增指定任务的 sentCount，避免与路由层并发新增消息时互相覆盖
+  async incrementSentCount(messageId) {
+    if (!this.configPath) {
+      throw new Error('配置文件路径未设置');
+    }
+    let nextCount = null;
+    await updateJSON(this.configPath, (current) => {
+      if (!current || !Array.isArray(current.messages)) return current;
+      const idx = current.messages.findIndex(m => m.id === messageId);
+      if (idx === -1) return current;
+      const message = current.messages[idx];
+      const variables = { ...(message.variables || {}) };
+      variables.sentCount = (variables.sentCount || 0) + 1;
+      nextCount = variables.sentCount;
+      const next = { ...current };
+      next.messages = current.messages.slice();
+      next.messages[idx] = { ...message, variables };
+      return next;
+    }, { defaultValue: { messages: [], broadcastGroups: {} } });
+
+    if (nextCount !== null) {
+      const inMemoryMsg = this.config.messages.find(m => m.id === messageId);
+      if (inMemoryMsg) {
+        inMemoryMsg.variables = { ...(inMemoryMsg.variables || {}), sentCount: nextCount };
+      }
+    }
+    return nextCount;
   }
 
   // 计算下一次发送日期
@@ -441,9 +471,10 @@ class MessageScheduler {
       }
 
       if (variables.startChapter !== undefined) {
-        variables.sentCount = (variables.sentCount || 0) + 1;
-        await this.saveConfig(this.config);
-        console.log(`📊 已更新发送次数: ${variables.sentCount}`);
+        const updated = await this.incrementSentCount(message.id);
+        if (updated !== null) {
+          console.log(`📊 已更新发送次数: ${updated}`);
+        }
       }
     } catch (error) {
       console.error(`❌ 执行定时任务失败 (${message.id}):`, error.message);
