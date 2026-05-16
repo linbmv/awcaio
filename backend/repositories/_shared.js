@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
 import { fileURLToPath } from 'url';
-import { readJSON, readJSONIfMissing, readJSONStrict, writeJSON } from '../data-store.js';
+import { readJSON, readJSONIfMissing, readJSONStrict, updateJSON, writeJSON } from '../data-store.js';
 import { normalizeJid } from '../../api/_lib/user-mapping.js';
 import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
 
@@ -76,6 +76,18 @@ async function writeCheckinRecords(records) {
   await writeJSON(CHECKINS_FILE, records);
 }
 
+async function updateCheckinRecords(mutator) {
+  return updateJSON(CHECKINS_FILE, async (current) => {
+    const list = Array.isArray(current) ? current : [];
+    const next = await mutator(list);
+    if (next === undefined) return list;
+    if (!Array.isArray(next)) {
+      throw new Error('updateCheckinRecords mutator must return an array');
+    }
+    return next;
+  }, { defaultValue: [] });
+}
+
 // 电话号码规范化
 function normalizePhoneValue(value) {
   if (value === null || value === undefined) return '';
@@ -145,6 +157,7 @@ export {
   writeData,
   readCheckinRecords,
   writeCheckinRecords,
+  updateCheckinRecords,
   normalizePhoneValue,
   phoneFromJid,
   extractArrayData,

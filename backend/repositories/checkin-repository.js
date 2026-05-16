@@ -5,7 +5,7 @@ import {
   readJSONIfMissing, writeJSON,
   normalizeTimestamp,
   DATA_DIR,
-  readCheckinRecords, writeCheckinRecords,
+  readCheckinRecords, updateCheckinRecords,
 } from './_shared.js';
 import {
   resolveOperationalDayWindow,
@@ -206,11 +206,9 @@ async function resolveRecentBusinessDateRange(days = 2) {
 
 async function saveCheckinRecord(record) {
   try {
-    let checkins = await readCheckinRecords();
-
     const checkinId = record.id || randomUUID();
     const nowIso = new Date().toISOString();
-    checkins.push({
+    const entry = {
       id: checkinId,
       userId: record.userId,
       userName: record.userName || null,
@@ -227,9 +225,9 @@ async function saveCheckinRecord(record) {
       autoDetected: record.autoDetected || false,
       source: record.source || (record.autoDetected ? 'whatsapp-auto' : 'manual'),
       locked: record.locked || false
-    });
+    };
 
-    await writeCheckinRecords(checkins);
+    await updateCheckinRecords((checkins) => [...checkins, entry]);
     return { success: true, checkinId };
   } catch (error) {
     console.error('保存打卡记录失败:', error);
@@ -284,13 +282,13 @@ async function getCheckinRecords(filters = {}) {
 
 async function deleteCheckinRecord(recordId) {
   try {
-    const checkins = await readCheckinRecords();
-    const originalLength = checkins.length;
-    const filtered = checkins.filter(c => c.id !== recordId);
+    let deletedCount = 0;
+    await updateCheckinRecords((checkins) => {
+      const filtered = checkins.filter(c => c.id !== recordId);
+      deletedCount = checkins.length - filtered.length;
+      return filtered;
+    });
 
-    await writeCheckinRecords(filtered);
-
-    const deletedCount = originalLength - filtered.length;
     console.log(`✅ 删除打卡记录: ${deletedCount} 条 (ID: ${recordId})`);
     return { success: true, deletedCount };
   } catch (error) {
@@ -301,23 +299,26 @@ async function deleteCheckinRecord(recordId) {
 
 async function deduplicateCheckins(userId, date) {
   try {
-    const checkins = await readCheckinRecords();
-    const targetRecords = checkins.filter(c => c.userId === userId && c.date === date);
+    let deletedCount = 0;
+    let keptRecordId = null;
 
-    if (targetRecords.length <= 1) {
-      return { success: true, deletedCount: 0 };
+    await updateCheckinRecords((checkins) => {
+      const targetRecords = checkins.filter(c => c.userId === userId && c.date === date);
+      if (targetRecords.length <= 1) {
+        return checkins;
+      }
+      targetRecords.sort((a, b) => a.timestamp - b.timestamp);
+      const keepRecord = targetRecords[0];
+      const deleteIds = new Set(targetRecords.slice(1).map(r => r.id));
+      keptRecordId = keepRecord.id;
+      deletedCount = deleteIds.size;
+      return checkins.filter(c => !deleteIds.has(c.id));
+    });
+
+    if (deletedCount > 0) {
+      console.log(`✅ 去重打卡记录: 用户 ${userId} 日期 ${date}，删除 ${deletedCount} 条重复记录`);
     }
-
-    targetRecords.sort((a, b) => a.timestamp - b.timestamp);
-    const keepRecord = targetRecords[0];
-    const deleteIds = targetRecords.slice(1).map(r => r.id);
-    const filtered = checkins.filter(c => !deleteIds.includes(c.id));
-
-    await writeCheckinRecords(filtered);
-
-    console.log(`✅ 去重打卡记录: 用户 ${userId} 日期 ${date}，删除 ${deleteIds.length} 条重复记录`);
-
-    return { success: true, deletedCount: deleteIds.length, keptRecordId: keepRecord.id };
+    return { success: true, deletedCount, keptRecordId };
   } catch (error) {
     console.error('去重打卡记录失败:', error);
     return { success: false, error: error.message };
@@ -352,25 +353,21 @@ async function getCheckinRecordById(recordId) {
 
 async function clearCheckinRecordLocks() {
   try {
-    const checkins = await readCheckinRecords();
-    if (checkins.length === 0) {
-      return { success: true, cleared: 0 };
-    }
-
-    let updatedCount = 0;
-    const updatedCheckins = checkins.map(checkin => {
-      if (checkin.locked) {
-        updatedCount++;
-        return { ...checkin, locked: false };
-      }
-      return checkin;
+    let cleared = 0;
+    await updateCheckinRecords((checkins) => {
+      if (checkins.length === 0) return checkins;
+      let touched = 0;
+      const next = checkins.map(checkin => {
+        if (checkin.locked) {
+          touched++;
+          return { ...checkin, locked: false };
+        }
+        return checkin;
+      });
+      cleared = touched;
+      return touched > 0 ? next : checkins;
     });
-
-    if (updatedCount > 0) {
-      await writeCheckinRecords(updatedCheckins);
-    }
-
-    return { success: true, cleared: updatedCount };
+    return { success: true, cleared };
   } catch (error) {
     console.error('清除打卡记录锁定状态失败:', error);
     return { success: false, error: error.message };
@@ -379,39 +376,45 @@ async function clearCheckinRecordLocks() {
 
 async function updateCheckinRecordLockById(recordId, locked) {
   try {
-    const checkins = await readCheckinRecords();
-    if (checkins.length === 0) {
-      return { success: false, error: 'no_records' };
-    }
+    let outcome = null;
 
-    const index = checkins.findIndex(c => c.id === recordId);
-    if (index === -1) {
-      return { success: false, error: 'not_found' };
-    }
-
-    const previousRecord = { ...checkins[index] };
-    const prevLocked = Boolean(previousRecord.locked);
-    const nextLocked = Boolean(locked);
-    if (prevLocked === nextLocked) {
-      return {
+    await updateCheckinRecords((checkins) => {
+      if (checkins.length === 0) {
+        outcome = { success: false, error: 'no_records' };
+        return checkins;
+      }
+      const index = checkins.findIndex(c => c.id === recordId);
+      if (index === -1) {
+        outcome = { success: false, error: 'not_found' };
+        return checkins;
+      }
+      const previousRecord = { ...checkins[index] };
+      const prevLocked = Boolean(previousRecord.locked);
+      const nextLocked = Boolean(locked);
+      if (prevLocked === nextLocked) {
+        outcome = {
+          success: true,
+          updated: 0,
+          record: { ...previousRecord },
+          previousRecord,
+          previousLocked: prevLocked,
+        };
+        return checkins;
+      }
+      const updatedRecord = { ...previousRecord, locked: nextLocked };
+      const next = checkins.slice();
+      next[index] = updatedRecord;
+      outcome = {
         success: true,
-        updated: 0,
-        record: { ...previousRecord },
+        updated: 1,
+        record: updatedRecord,
         previousRecord,
         previousLocked: prevLocked,
       };
-    }
+      return next;
+    });
 
-    const updatedRecord = { ...previousRecord, locked: nextLocked };
-    checkins[index] = updatedRecord;
-    await writeCheckinRecords(checkins);
-    return {
-      success: true,
-      updated: 1,
-      record: updatedRecord,
-      previousRecord,
-      previousLocked: prevLocked,
-    };
+    return outcome;
   } catch (error) {
     console.error('按ID更新打卡记录锁定状态失败:', error);
     return { success: false, error: error.message };
@@ -420,25 +423,26 @@ async function updateCheckinRecordLockById(recordId, locked) {
 
 async function updateCheckinRecordLock(whatsappId, date, locked) {
   try {
-    const checkins = await readCheckinRecords();
-    if (checkins.length === 0) {
-      return { success: false, error: 'no_records' };
-    }
+    let outcome = null;
 
-    let updated = 0;
-    const updatedCheckins = checkins.map(c => {
-      if (c.whatsappId === whatsappId && c.date === date) {
-        updated++;
-        return { ...c, locked };
+    await updateCheckinRecords((checkins) => {
+      if (checkins.length === 0) {
+        outcome = { success: false, error: 'no_records' };
+        return checkins;
       }
-      return c;
+      let touched = 0;
+      const next = checkins.map(c => {
+        if (c.whatsappId === whatsappId && c.date === date) {
+          touched++;
+          return { ...c, locked };
+        }
+        return c;
+      });
+      outcome = { success: true, updated: touched };
+      return touched > 0 ? next : checkins;
     });
 
-    if (updated > 0) {
-      await writeCheckinRecords(updatedCheckins);
-    }
-
-    return { success: true, updated };
+    return outcome;
   } catch (error) {
     console.error('更新打卡记录锁定状态失败:', error);
     return { success: false, error: error.message };
