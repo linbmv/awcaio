@@ -7,8 +7,10 @@ import { randomUUID } from 'node:crypto';
 const writeQueues = new Map();           // filePath -> Promise 链，确保串行
 const cache = new Map();                 // filePath -> { expireAt, value }
 const DEFAULT_TTL_MS = 5_000;            // 复用 local-db 的 5s 缓存策略
-const RENAME_RETRY_DELAY_MS = 25;
-const RENAME_MAX_ATTEMPTS = 5;
+// rename 退避：Windows + 杀毒/索引服务在高并发下可能短暂持有文件句柄，
+// 线性退避累计 ~1.4s 覆盖绝大多数文件锁释放窗口。
+const RENAME_RETRY_DELAY_MS = 50;
+const RENAME_MAX_ATTEMPTS = 8;
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
 const resolvePath = (p) => path.isAbsolute(p) ? p : path.join(process.cwd(), p);
