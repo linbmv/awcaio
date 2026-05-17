@@ -53,8 +53,8 @@
 
     <!-- 卡片网格 -->
     <!-- Contact cards -->
-    <div v-if="loading" class="contacts-empty">????</div>
-    <div v-else-if="!sortedContacts.length" class="contacts-empty">???????</div>
+    <div v-if="loading" class="contacts-empty">加载中…</div>
+    <div v-else-if="!sortedContacts.length" class="contacts-empty">暂无联系人</div>
     <div v-else class="contacts-grid">
       <ContactCard
         v-for="contact in sortedContacts"
@@ -93,7 +93,7 @@
     />
 
     <!-- Contact detail modal -->
-    <div v-if="selectedContact" class="modal-backdrop" @click.self="selectedContactId = null">
+    <div v-if="selectedContact" class="modal-backdrop" @click.self="closeSelectedContact">
       <div class="modal-shell">
         <ContactDetailPanel
           :contact="selectedContact"
