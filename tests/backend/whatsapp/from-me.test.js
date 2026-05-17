@@ -45,9 +45,12 @@ jest.unstable_mockModule('../../../backend/messaging/message-bus.js', () => ({
   BusEvents: {
     MESSAGE_RECEIVED: 'message.received',
     MESSAGE_EDITED: 'message.edited',
+    CHECKIN_DETECTED: 'checkin.detected',
   },
   messageBus: {
     emit: messageBusEmit,
+    on: jest.fn(),
+    off: jest.fn(),
   },
 }));
 
@@ -74,7 +77,7 @@ function textMessage(id, fromMe = false) {
       participant: 'user@s.whatsapp.net',
     },
     pushName: 'User',
-    messageTimestamp: '1770000000',
+    messageTimestamp: String(Math.floor(Date.now() / 1000)),
     message: { conversation: `message ${id}` },
   };
 }

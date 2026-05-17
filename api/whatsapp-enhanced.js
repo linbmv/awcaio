@@ -16,6 +16,10 @@ import { refreshConnectionActivity } from '../backend/services/whatsapp/connecti
 import { resolvePreferredGroupMemberSnapshot } from '../backend/services/whatsapp/group-members.js';
 import { registry } from '../backend/service-registry.js';
 import { messageBus, BusEvents } from '../backend/messaging/message-bus.js';
+import {
+  resolveOperationalDayWindow,
+  shiftOperationalDate,
+} from '../backend/domain/checkin/recompute-service.js';
 
 // 内存缓存限制配置
 const MAX_HISTORY_MESSAGES = parseInt(process.env.MAX_HISTORY_MESSAGES ?? '5000', 10);
@@ -505,9 +509,30 @@ class EnhancedWhatsAppService {
 
   // 处理接收到的消息
   async handleIncomingMessage(messageUpsert) {
+    // M9: 业务日窗口过滤 — Baileys 同步时会经 messages.upsert 投递大量历史消息，
+    // 保留 yesterday + today 之内的消息，把更早的丢弃以避免污染统计窗口
+    const filterEnabled = process.env.BAILEYS_HISTORY_FILTER !== 'off';
+    let filterFloor = null;
+    if (filterEnabled) {
+      const todayWindow = resolveOperationalDayWindow(Date.now(), {});
+      if (todayWindow.businessDate) {
+        const yesterdayDate = shiftOperationalDate(todayWindow.businessDate, -1);
+        filterFloor = resolveOperationalDayWindow(yesterdayDate, {}).windowStart;
+      }
+    }
+    let filteredHistoryCount = 0;
+
     for (const message of messageUpsert.messages) {
       const messageKey = message.key || {};
       if (messageKey.fromMe || message.isStatus) continue;
+
+      if (filterFloor !== null && message.messageTimestamp) {
+        const tsMs = parseInt(message.messageTimestamp) * 1000;
+        if (Number.isFinite(tsMs) && tsMs < filterFloor) {
+          filteredHistoryCount++;
+          continue;
+        }
+      }
 
       try {
         const jid = messageKey.remoteJid;
