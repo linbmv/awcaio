@@ -158,11 +158,6 @@ export const useUserStore = defineStore('user', () => {
     return response.data
   }
 
-  async function sendStatistics(stats) {
-    const response = await apiService.sendStatistics(stats)
-    return response.data
-  }
-
   async function markUserAsReadToday(userId) {
     return executeReadingStateCommand({
       userId: normalizeUserId(userId),
@@ -212,7 +207,6 @@ export const useUserStore = defineStore('user', () => {
     executeReadingStateCommand,
     executeReadingStateBatch,
     deleteUser,
-    sendStatistics,
     markUserAsReadToday,
     setUserUnreadDays,
     freezeUser,

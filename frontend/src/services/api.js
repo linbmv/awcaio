@@ -125,11 +125,6 @@ export const apiService = {
     return await api.delete(`/users/${userId}`);
   },
 
-  // 发送统计
-  async sendStatistics(stats, channel = 'notification') {  // 添加渠道参数，默认为notification
-    return await api.post('/send-statistics', { stats, channel });
-  },
-
   // 发送 WhatsApp 统计：前端只触发群组，统计正文由后端统一生成。
   async sendStatisticsToChannel(groupId = null) {
     const finalGroupId = groupId || import.meta.env.VITE_STATS_GROUP_ID || import.meta.env.VITE_WHATSAPP_STATS_GROUP_ID || '';

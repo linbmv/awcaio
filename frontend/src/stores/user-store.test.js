@@ -12,8 +12,7 @@ const { apiServiceMock, authStoreMock } = vi.hoisted(() => ({
     updateUser: vi.fn(),
     executeReadingStateCommand: vi.fn(),
     executeReadingStateBatch: vi.fn(),
-    deleteUser: vi.fn(),
-    sendStatistics: vi.fn()
+    deleteUser: vi.fn()
   },
   authStoreMock: {
     role: 'admin'
