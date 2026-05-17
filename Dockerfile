@@ -1,6 +1,7 @@
 # 阶段1: 构建前端
 FROM node:24-alpine AS frontend-builder
-RUN npm install -g pnpm
+# 与 .github/workflows/docker.yml validate job 对齐，使用 corepack 锁定 pnpm 版本
+RUN corepack enable && corepack prepare pnpm@10.20.0 --activate
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
