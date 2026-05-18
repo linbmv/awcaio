@@ -1,4 +1,4 @@
-import { applyCheckinEvent } from './state-reducer.js';
+import { applyCheckinRecordToCard } from './checkin-state-engine.js';
 import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 import { normalizeReadingStateSnapshot } from './reading-state-event-model.js';
@@ -345,7 +345,7 @@ function simulateUserState({
     for (const entry of dayEntries) {
       if (entry.kind === 'record') {
         state = normalizeStateCandidate(
-          applyCheckinEvent(state, { days: entry.payload?.days }, { maxUnreadDays: normalizeMaxUnreadDays(config) }),
+          applyCheckinRecordToCard(state, { days: entry.payload?.days }, { maxUnreadDays: normalizeMaxUnreadDays(config) }),
           config,
         );
         continue;

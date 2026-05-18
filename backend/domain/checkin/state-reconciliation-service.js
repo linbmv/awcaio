@@ -1,3 +1,13 @@
+/**
+ * @diagnostic-only
+ *
+ * 本模块仅作为人工诊断工具使用，**不参与发送统计、不修复用户卡片、不写状态**。
+ * 历史曾被发送统计前路径调用，已于 2026 年 03 月废弃业务参与，仅保留只读诊断能力。
+ *
+ * 生产路径下严禁从领域代码调用本模块；运行时业务写状态请走
+ * `reading-state-write-service.js#applyMutation`。后续可考虑物理迁移到
+ * `scripts/diagnose-*.js`，本次（W1-T4）暂保留原位以兼容现有诊断测试。
+ */
 import {
   expandRecordCoverageDates,
   normalizeOperationalDateString,
