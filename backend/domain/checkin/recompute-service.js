@@ -627,41 +627,40 @@ export async function recomputeUserStateFromRecordChange({
   if (!user) {
     return { success: false, reason: 'user_not_found' };
   }
-  const latestStateEvents = typeof db.listReadingStateEvents === 'function'
-    ? await db.listReadingStateEvents({ userId, final: true })
-    : [];
 
-  const result = deriveUserStateFromRecordChange({
-    currentUser: user,
-    userId,
-    beforeRecords,
-    afterRecords,
-    affectedRecords,
-    stateEvents: latestStateEvents,
-    config,
-    referenceTime,
-  });
-
-  if (typeof db.applyDerivedReadingState === 'function') {
-    await db.applyDerivedReadingState(userId, result.updates);
-  } else {
-    await db.updateUser(userId, result.updates);
-  }
-  await syncReadingStatusFiles({ db, userId, records: afterRecords, affectedRecords, config });
-  publishCheckinLiveSync({
-    type: 'user_state_recomputed',
-    scope: 'devotional_checkin',
-    reason: 'record_recomputed',
-    userId,
-    recordId: affectedRecords[0]?.id || null,
+  const { applyMutation, MUTATION_TYPES } = await import('./reading-state-write-service.js');
+  const result = await applyMutation({
+    db,
+    type: MUTATION_TYPES.RECORD_RECOMPUTED,
+    payload: {
+      userId,
+      currentUser: user,
+      beforeRecords,
+      afterRecords,
+      affectedRecords,
+    },
     source: affectedRecords[0]?.source || null,
-    businessDate: resolveOperationalDayWindow(referenceTime, config).businessDate,
-    groupIds: affectedRecords.map(record => record?.chatId).filter(Boolean),
+    auditContext: {
+      reason: 'record_recomputed',
+      recordId: affectedRecords[0]?.id || null,
+    },
+    referenceTime,
+    config,
   });
+  if (!result.success) return result;
 
   return {
     success: true,
-    ...result,
+    updates: result.nextState,
+    baselineMatched: result.derived?.baselineMatched,
+    window: result.derived?.window,
+    user: result.user,
+    previousState: result.previousState,
+    nextState: result.nextState,
+    changed: result.changed,
+    event: result.event,
+    audit: result.audit,
+    affectedDates: result.affectedDates,
   };
 }
 

@@ -37,6 +37,15 @@ function createDbStub() {
       Object.assign(user, updates);
       return { ...user };
     },
+    async modifyUser(userId, transformFn) {
+      const user = users.find(item => String(item.id) === String(userId));
+      if (!user) return null;
+      const config = await this.getConfig();
+      const updates = transformFn({ ...user }, config);
+      if (!updates) return { ...user };
+      Object.assign(user, updates);
+      return { ...user };
+    },
     async applyDerivedReadingState(userId, updates) {
       return this.updateUser(userId, updates);
     },

@@ -1,11 +1,5 @@
+import { applyMutation, MUTATION_TYPES } from './reading-state-write-service.js';
 import { publishCheckinLiveSync } from './live-sync-service.js';
-import { deriveUserStateFromRecordChange } from './recompute-service.js';
-
-function hasSameReadingState(currentUser = {}, nextState = {}) {
-  return Boolean(currentUser?.isRead) === Boolean(nextState?.isRead)
-    && Boolean(currentUser?.frozen) === Boolean(nextState?.frozen)
-    && Number(currentUser?.unreadDays) === Number(nextState?.unreadDays);
-}
 
 export async function reconcileDevotionalUserStates({
   db,
@@ -27,51 +21,35 @@ export async function reconcileDevotionalUserStates({
     const stateEvents = typeof db.listReadingStateEvents === 'function'
       ? await db.listReadingStateEvents({ userId: user.id, final: true })
       : [];
-    const derived = deriveUserStateFromRecordChange({
-      currentUser: user,
-      userId: user.id,
-      beforeRecords: records,
-      afterRecords: records,
-      affectedRecords: records,
-      stateEvents,
-      config,
+
+    const mutation = await applyMutation({
+      db,
+      type: MUTATION_TYPES.RECORD_RECOMPUTED,
+      payload: {
+        userId: user.id,
+        currentUser: user,
+        beforeRecords: records,
+        afterRecords: records,
+        affectedRecords: records,
+        stateEvents,
+        suppressLiveSync: true,
+      },
+      source,
+      auditContext: { reason: 'reconcile_snapshot' },
       referenceTime,
+      config,
     });
 
-    if (hasSameReadingState(user, derived.updates)) {
+    if (!mutation.success || !mutation.changed) {
       continue;
-    }
-
-    const updatedUser = typeof db.applyDerivedReadingState === 'function'
-      ? await db.applyDerivedReadingState(user.id, derived.updates)
-      : await db.updateUser(user.id, derived.updates);
-
-    if (typeof db.appendReadingStateAuditEntry === 'function') {
-      await db.appendReadingStateAuditEntry({
-        userId: user.id,
-        action: 'reconcile_snapshot',
-        source,
-        timestamp: referenceTime,
-        businessDate: derived?.window?.endDate || null,
-        previousState: {
-          isRead: user.isRead,
-          unreadDays: user.unreadDays,
-          frozen: user.frozen,
-        },
-        nextState: derived.updates,
-      });
     }
 
     fixes.push({
       userId: user.id,
       userName: user.name || null,
-      previousState: {
-        isRead: user.isRead,
-        unreadDays: user.unreadDays,
-        frozen: user.frozen,
-      },
-      nextState: derived.updates,
-      updatedUser,
+      previousState: mutation.previousState,
+      nextState: mutation.nextState,
+      updatedUser: mutation.user,
     });
   }
 

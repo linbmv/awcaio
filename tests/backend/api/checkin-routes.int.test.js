@@ -257,6 +257,15 @@ function createDbStub() {
       users[index] = { ...users[index], ...updates };
       return users[index];
     },
+    async modifyUser(userId, transformFn) {
+      const index = users.findIndex(user => String(user.id) === String(userId));
+      if (index === -1) return null;
+      const config = await this.getConfig?.() || {};
+      const updates = transformFn({ ...users[index] }, config);
+      if (!updates) return { ...users[index] };
+      users[index] = { ...users[index], ...updates };
+      return users[index];
+    },
     async applyDerivedReadingState(userId, updates) {
       return this.updateUser(userId, updates);
     },

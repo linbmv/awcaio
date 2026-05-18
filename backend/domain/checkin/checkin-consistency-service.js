@@ -1,8 +1,7 @@
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js';
-import { publishCheckinLiveSync } from './live-sync-service.js';
 import { expandRecordCoverageDates } from './recompute-service.js';
-import { READING_STATE_ACTIONS } from './reading-state-event-model.js';
-import { applyCheckinEvent } from './state-reducer.js';
+import { applyMutation, MUTATION_TYPES } from './reading-state-write-service.js';
+import { normalizeReadingStateSnapshot } from './reading-state-event-model.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 
 export const CHECKIN_CONSISTENCY_REPAIR_ACTION = 'auto_checkin_consistency_repair';
@@ -11,19 +10,13 @@ export const CHECKIN_CONSISTENCY_REPAIR_SOURCE = 'auto_checkin_consistency';
 const ADMIN_DECISION_SOURCES = new Set(['admin_card', 'audit_panel']);
 
 function normalizeState(state = {}) {
-  return {
-    isRead: Boolean(state?.isRead) && !Boolean(state?.frozen),
-    unreadDays: Number.isFinite(Number(state?.unreadDays)) ? Number(state.unreadDays) : 0,
-    frozen: Boolean(state?.frozen),
-  };
+  return normalizeReadingStateSnapshot(state);
 }
 
 function statesEqual(left = {}, right = {}) {
-  const normalizedLeft = normalizeState(left);
-  const normalizedRight = normalizeState(right);
-  return normalizedLeft.isRead === normalizedRight.isRead
-    && normalizedLeft.frozen === normalizedRight.frozen
-    && normalizedLeft.unreadDays === normalizedRight.unreadDays;
+  const a = normalizeState(left);
+  const b = normalizeState(right);
+  return a.isRead === b.isRead && a.frozen === b.frozen && a.unreadDays === b.unreadDays;
 }
 
 function isReadStatus(status = {}) {
@@ -80,81 +73,6 @@ async function findPersistedRecord({ db, userId, record }) {
   return Array.isArray(records) ? records.find(item => isSameRecord(item, record)) || null : null;
 }
 
-function buildAppliedState(user = {}, record = {}, config = {}) {
-  return normalizeState(applyCheckinEvent(user, { days: record?.days }, config));
-}
-
-async function appendRecordStateEvent({ db, userId, record, previousState, nextState, referenceTime }) {
-  if (typeof db?.appendReadingStateEvent !== 'function') return null;
-  const source = record?.source || 'checkin_record';
-  const event = await db.appendReadingStateEvent({
-    userId,
-    action: READING_STATE_ACTIONS.APPLY_RECORD_STATE,
-    state: nextState,
-    payload: {
-      state: nextState,
-      recordId: record?.id || null,
-      messageId: record?.messageId || null,
-    },
-    source,
-    businessDate: record?.date || null,
-    timestamp: referenceTime,
-    recordId: record?.id || null,
-    final: true,
-  });
-
-  if (typeof db?.appendReadingStateAuditEntry === 'function') {
-    await db.appendReadingStateAuditEntry({
-      userId,
-      action: READING_STATE_ACTIONS.APPLY_RECORD_STATE,
-      source,
-      businessDate: record?.date || null,
-      eventId: event?.id || null,
-      recordId: record?.id || null,
-      previousState,
-      nextState,
-      reason: 'checkin_record_applied',
-    });
-  }
-  return event;
-}
-
-async function appendRepairAudit({ db, userId, record, previousState, nextState, referenceTime, reason }) {
-  const payload = {
-    state: nextState,
-    reason,
-    recordId: record?.id || null,
-    messageId: record?.messageId || null,
-  };
-  const event = typeof db?.appendReadingStateEvent === 'function'
-    ? await db.appendReadingStateEvent({
-      userId,
-      action: CHECKIN_CONSISTENCY_REPAIR_ACTION,
-      state: nextState,
-      payload,
-      source: CHECKIN_CONSISTENCY_REPAIR_SOURCE,
-      businessDate: record?.date || null,
-      timestamp: referenceTime,
-      recordId: record?.id || null,
-      final: true,
-    })
-    : null;
-
-  if (typeof db?.appendReadingStateAuditEntry !== 'function') return event;
-  await db.appendReadingStateAuditEntry({
-    userId,
-    action: CHECKIN_CONSISTENCY_REPAIR_ACTION,
-    source: CHECKIN_CONSISTENCY_REPAIR_SOURCE,
-    businessDate: record?.date || null,
-    eventId: event?.id || null,
-    recordId: record?.id || null,
-    previousState,
-    nextState,
-    reason,
-  });
-  return event;
-}
-
 async function appendConsistencyLog({ record, userId, userName, result, reason, details = {} }) {
   await appendAutoCheckinAuditLog({
     type: 'reading_state_consistency',
@@ -183,32 +101,30 @@ export async function applyCheckinRecordToUserState({
   if (!userId || !record || typeof db?.modifyUser !== 'function') {
     return { changed: false, reason: 'modify_user_unavailable' };
   }
-  if (hasAdminDecisionAfterRecord(stateEvents, record)) {
-    return { changed: false, skipped: true, reason: 'admin_final_after_record' };
-  }
 
-  let previousState = null;
-  let nextState = null;
-  let changed = false;
-  const updatedUser = await db.modifyUser(userId, (freshUser, currentConfig) => {
-    previousState = normalizeState(freshUser);
-    nextState = buildAppliedState(freshUser, record, currentConfig || config);
-    if (statesEqual(previousState, nextState)) return null;
-    changed = true;
-    return nextState;
+  const mutation = await applyMutation({
+    db,
+    type: MUTATION_TYPES.CHECKIN_RECORD_SAVED,
+    payload: { userId, record, stateEvents },
+    source: record?.source || 'checkin_record',
+    referenceTime,
+    config,
   });
-  if (changed) {
-    await appendRecordStateEvent({ db, userId, record, previousState, nextState, referenceTime });
+
+  if (!mutation.success) {
+    return { changed: false, reason: mutation.reason || 'modify_user_unavailable' };
   }
 
-  return {
-    changed,
-    user: updatedUser,
-    previousState,
-    nextState,
-    reason: changed ? 'state_updated' : 'state_already_current',
+  const result = {
+    changed: Boolean(mutation.changed),
+    user: mutation.user,
+    previousState: mutation.previousState,
+    nextState: mutation.nextState,
+    reason: mutation.reason,
     referenceTime,
   };
+  if (mutation.skipped) result.skipped = true;
+  return result;
 }
 
 async function readConsistencySources({ db, userId, record, config = {} }) {
@@ -228,55 +144,6 @@ async function logMissingConsistencySources({ record, userId, persistedRecord, s
     result: 'inconsistent',
     reason: 'missing_consistency_source',
     details: { hasRecord: Boolean(persistedRecord), hasReadStatus: isReadStatus(status) },
-  });
-}
-
-async function repairUserCardState({
-  db,
-  userId,
-  record,
-  currentUser,
-  previousState,
-  expectedState,
-  referenceTime,
-}) {
-  const repairPreviousState = previousState || normalizeState(currentUser);
-  const reason = buildMismatchReason(expectedState);
-  const repairedUser = typeof db?.applyDerivedReadingState === 'function'
-    ? await db.applyDerivedReadingState(userId, expectedState)
-    : await db.updateUser?.(userId, expectedState);
-
-  await appendRepairAudit({
-    db,
-    userId,
-    record,
-    previousState: repairPreviousState,
-    nextState: expectedState,
-    referenceTime,
-    reason,
-  });
-  await appendConsistencyLog({
-    record,
-    userId,
-    userName: currentUser?.name,
-    result: 'repaired',
-    reason,
-    details: { previousState: repairPreviousState, nextState: expectedState },
-  });
-  return { repairedUser, repairPreviousState };
-}
-
-function publishRepairEvent({ userId, currentUser, record, reason }) {
-  publishCheckinLiveSync({
-    type: 'reading_state_consistency_repaired',
-    scope: 'devotional_checkin',
-    reason,
-    userId,
-    userName: currentUser?.name || null,
-    recordId: record?.id || null,
-    groupId: record?.chatId || null,
-    businessDate: record?.date || null,
-    source: CHECKIN_CONSISTENCY_REPAIR_SOURCE,
   });
 }
 
@@ -310,23 +177,40 @@ export async function ensureCheckinStateConsistency({
   }
 
   const reason = buildMismatchReason(expectedState);
-  const { repairedUser, repairPreviousState } = await repairUserCardState({
+  const repairPreviousState = previousState || normalizeState(currentUser);
+  const mutation = await applyMutation({
     db,
-    userId,
-    record,
-    currentUser,
-    previousState,
-    expectedState,
+    type: MUTATION_TYPES.CONSISTENCY_REPAIR,
+    payload: {
+      userId,
+      record,
+      expectedState,
+      previousState: repairPreviousState,
+    },
+    source: CHECKIN_CONSISTENCY_REPAIR_SOURCE,
+    auditContext: { reason, recordId: record?.id || null },
     referenceTime,
+    config,
   });
-  publishRepairEvent({ userId, currentUser, record, reason });
+
+  await appendConsistencyLog({
+    record,
+    userId,
+    userName: currentUser?.name,
+    result: mutation.changed ? 'repaired' : 'consistent',
+    reason,
+    details: {
+      previousState: mutation.previousState || repairPreviousState,
+      nextState: mutation.nextState || expectedState,
+    },
+  });
 
   return {
     checked: true,
-    repaired: true,
+    repaired: Boolean(mutation.changed),
     reason,
-    user: repairedUser,
-    previousState: repairPreviousState,
-    nextState: expectedState,
+    user: mutation.user,
+    previousState: mutation.previousState || repairPreviousState,
+    nextState: mutation.nextState || expectedState,
   };
 }
