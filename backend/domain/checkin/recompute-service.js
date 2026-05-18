@@ -1,4 +1,4 @@
-import { applyCheckinRecordToCard } from './checkin-state-engine.js';
+import { applyCheckinRecordToCard, applyDailyUnreadProgress, normalizeMaxUnreadDays as engineNormalizeMaxUnreadDays } from './checkin-state-engine.js';
 import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 import { normalizeReadingStateSnapshot } from './reading-state-event-model.js';
@@ -26,9 +26,7 @@ export function normalizeOperationalDateString(value) {
 }
 
 function normalizeMaxUnreadDays(config = {}) {
-  const value = Number(config?.maxUnreadDays);
-  if (Number.isInteger(value) && value > 0) return value;
-  return 7;
+  return engineNormalizeMaxUnreadDays(config);
 }
 
 function normalizeResetHour(config = {}) {
@@ -163,52 +161,17 @@ function listDateRange(startDate, endDate) {
 }
 
 function normalizeStateCandidate(candidate = {}, config = {}) {
-  const maxUnreadDays = normalizeMaxUnreadDays(config);
-  const frozen = Boolean(candidate?.frozen);
-  let unreadDays = Number(candidate?.unreadDays);
-  unreadDays = Number.isFinite(unreadDays) ? Math.max(0, Math.floor(unreadDays)) : 0;
-  unreadDays = Math.min(unreadDays, maxUnreadDays);
-
-  if (frozen) {
-    unreadDays = maxUnreadDays;
-  }
-
-  return {
-    unreadDays,
-    isRead: frozen ? false : Boolean(candidate?.isRead),
-    frozen,
-    maxUnreadDays,
-  };
+  const snapshot = normalizeReadingStateSnapshot(candidate, config);
+  return { ...snapshot, maxUnreadDays: normalizeMaxUnreadDays(config) };
 }
 
 function applyDailyReset(state, config = {}) {
-  const current = normalizeStateCandidate(state, config);
-  const maxUnreadDays = normalizeMaxUnreadDays(config);
-
-  if (current.frozen) {
-    return {
-      unreadDays: maxUnreadDays,
-      isRead: false,
-      frozen: true,
-      maxUnreadDays,
-    };
-  }
-
-  if (!current.isRead) {
-    const nextUnreadDays = Math.min(maxUnreadDays, current.unreadDays + 1);
-    return {
-      unreadDays: nextUnreadDays,
-      isRead: false,
-      frozen: nextUnreadDays >= maxUnreadDays,
-      maxUnreadDays,
-    };
-  }
-
+  const next = applyDailyUnreadProgress(state, config);
   return {
-    unreadDays: 1,
-    isRead: false,
-    frozen: false,
-    maxUnreadDays,
+    unreadDays: next.unreadDays,
+    isRead: next.isRead,
+    frozen: next.frozen,
+    maxUnreadDays: normalizeMaxUnreadDays(config),
   };
 }
 
