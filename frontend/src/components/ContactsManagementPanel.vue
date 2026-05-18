@@ -119,10 +119,10 @@
 
     <!-- 编辑回溯模态框 -->
     <div v-if="showSnapshotsModal" class="modal-backdrop" @click.self="closeSnapshotsModal">
-      <div class="snapshot-modal">
+      <div class="snapshot-modal" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
         <header class="snapshot-modal__header">
-          <h3>编辑回溯</h3>
-          <button type="button" class="snapshot-modal__close" @click="closeSnapshotsModal">×</button>
+          <h3 id="snapshot-modal-title">编辑回溯</h3>
+          <button type="button" class="snapshot-modal__close" aria-label="关闭编辑回溯" @click="closeSnapshotsModal">×</button>
         </header>
         <p class="snapshot-modal__hint">点击"回溯"会将当前联系人详情数据覆盖为该快照；当前数据会自动另存为 pre-restore 快照，可再次回溯撤销。</p>
         <div class="snapshot-modal__toolbar">

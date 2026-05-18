@@ -10,6 +10,7 @@
         type="text"
         class="search-box__input"
         placeholder="按姓名或手机号搜索联系人…"
+        aria-label="按姓名或手机号搜索联系人"
         @input="handleSearchInput"
       />
     </div>
@@ -17,6 +18,7 @@
       :value="filterGroupId"
       class="filter-select"
       title="按联系人所在 WhatsApp 群筛选"
+      aria-label="按联系人所在 WhatsApp 群筛选"
       @change="handleFilterChange"
     >
       <option value="">全部联系人</option>

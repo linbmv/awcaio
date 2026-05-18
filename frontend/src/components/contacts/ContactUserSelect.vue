@@ -1,5 +1,10 @@
 <template>
-  <select class="link-select link-select--full" :class="{ 'link-select--cta': cta }" @change="handleChange">
+  <select
+    class="link-select link-select--full"
+    :class="{ 'link-select--cta': cta }"
+    :aria-label="label"
+    @change="handleChange"
+  >
     <option value="">{{ label }}</option>
     <option v-for="user in users" :key="user.id" :value="user.id" :disabled="user.disabled">
       {{ user.name }}{{ user.linkedContactName ? `（已关联：${user.linkedContactName}）` : '' }}{{ user._matchHint ? ' ★' : '' }}
