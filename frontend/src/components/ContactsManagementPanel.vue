@@ -185,6 +185,9 @@ import ContactSyncMenu from './contacts/ContactSyncMenu.vue'
 import ContactToastStack from './contacts/ContactToastStack.vue'
 import ContactToolbar from './contacts/ContactToolbar.vue'
 import { useContactsManagement } from '../composables/use-contacts-management'
+import { useFeedback } from '../composables/use-feedback'
+
+const feedback = useFeedback()
 
 const {
   contacts,
@@ -263,9 +266,13 @@ const {
   loadSnapshots,
 } = useContactsManagement()
 
-function confirmRestoreSnapshot(item) {
+async function confirmRestoreSnapshot(item) {
   if (!item?.fileName) return
-  if (!window.confirm(`确认回溯到该快照？\n\n${item.fileName}\n\n当前数据会自动另存为 pre-restore 快照，可再次回溯撤销。`)) return
+  const confirmed = await feedback.confirm(
+    `确认回溯到该快照？\n\n${item.fileName}\n\n当前数据会自动另存为 pre-restore 快照，可再次回溯撤销。`,
+    { confirmText: '回溯' }
+  )
+  if (!confirmed) return
   restoreSnapshot(item)
 }
 </script>
