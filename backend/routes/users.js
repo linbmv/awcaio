@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { validateBodyCollect, validators as v } from '../middleware/validation.js';
 import { decorateUserReadingStateMeta } from '../domain/checkin/reading-state-presentation-service.js';
+import { NEW_DEVOTIONAL_USER_DEFAULT_STATE } from '../domain/checkin/reading-state-defaults.js';
 
 const ASSISTANT_ALLOWED_USER_FIELDS = ['primaryGroupId'];
 
@@ -194,9 +195,7 @@ export function buildUsersRouter({ db, validateUser }) {
         pendingNameKeys.add(nameKey);
         const user = await db.addUser({
           name,
-          isRead: false,
-          unreadDays: 1,
-          frozen: false,
+          ...NEW_DEVOTIONAL_USER_DEFAULT_STATE,
           createdAt: new Date().toISOString(),
         });
         createdUsers.push(user);
