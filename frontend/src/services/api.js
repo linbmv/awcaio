@@ -1,4 +1,5 @@
 import api, { AUTH_STORAGE_KEYS, getAuthHeaders } from './http-client'
+import { listContacts as contactsListContacts } from './contacts-api'
 
 export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
   const monitoredGroups = Array.isArray(config?.monitoredGroups)
@@ -174,7 +175,7 @@ export const apiService = {
   },
 
   async getContacts(params = {}) {
-    return await api.get('/contacts', { params })
+    return contactsListContacts(params)
   },
 
   // 手动刷新单群：自动连接 + 增量拉消息 + 自动识别
