@@ -114,9 +114,6 @@
       </div>
     </div>
 
-    <!-- Toast 区域 -->
-    <ContactToastStack :toasts="toasts" @dismiss="dismissToast" />
-
     <!-- 编辑回溯模态框 -->
     <div v-if="showSnapshotsModal" class="modal-backdrop" @click.self="closeSnapshotsModal">
       <div class="snapshot-modal" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
@@ -182,7 +179,6 @@ import ContactCard from './contacts/ContactCard.vue'
 import ContactDetailPanel from './contacts/ContactDetailPanel.vue'
 import ContactPager from './contacts/ContactPager.vue'
 import ContactSyncMenu from './contacts/ContactSyncMenu.vue'
-import ContactToastStack from './contacts/ContactToastStack.vue'
 import ContactToolbar from './contacts/ContactToolbar.vue'
 import { useContactsManagement } from '../composables/use-contacts-management'
 import { useFeedback } from '../composables/use-feedback'
@@ -210,11 +206,9 @@ const {
   isAuditExpanded,
   syncMenuOpen,
   openMenuId,
-  toasts,
   totalPages,
   selectedContact,
   sortedContacts,
-  dismissToast,
   cardLinkedUsers,
   cardLinkableUsers,
   primaryGroupOptions,

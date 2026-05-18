@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useContactActions } from './use-contact-actions'
 import { useContactLoaders } from './use-contact-loaders'
-import { useContactToasts } from './use-contact-toasts'
+import { useFeedback } from './use-feedback'
 import { useUserStore } from '../stores/user-store'
 import { useAuthStore } from '../stores/auth-store'
 import { listEditSnapshots, restoreEditSnapshot } from '../services/contacts-api'
@@ -45,7 +45,9 @@ export function useContactsManagement() {
   const isAuditExpanded = ref(false)
   const syncMenuOpen = ref(false)
   const openMenuId = ref(null)
-  const { toasts, dismissToast, setError, setSuccess } = useContactToasts()
+  const feedback = useFeedback()
+  const setError = (message) => feedback.error(message || '操作失败')
+  const setSuccess = (message) => feedback.success(message || '操作成功')
 
   const monitoredGroupNameMap = computed(() => new Map(
     [...whatsappGroups.value, ...monitoredGroups.value]
@@ -347,8 +349,8 @@ export function useContactsManagement() {
     contacts, total, page, search, loading, filterGroupId, monitoredGroups, bindingAudit,
     syncing, importingUsers, importingSpreadsheet, exportingSpreadsheet, relinkingContactId,
     savingDirectoryContactId, spreadsheetInput, editingId, editForm, isAuditExpanded,
-    syncMenuOpen, openMenuId, toasts, totalPages, selectedContact, sortedContacts,
-    dismissToast, cardLinkedUsers, cardLinkableUsers, primaryGroupOptions,
+    syncMenuOpen, openMenuId, totalPages, selectedContact, sortedContacts,
+    cardLinkedUsers, cardLinkableUsers, primaryGroupOptions,
     resolveLinkedUserPrimaryGroupId, hasAuditIssue, auditIssueText, toggleRelink,
     toggleCardMenu, handleCardMenuAction, refreshUserMappings, loadBindingAudit,
     setPrimaryGroup, loadContacts, debouncedLoadContacts, runSync, runImportUsers,
