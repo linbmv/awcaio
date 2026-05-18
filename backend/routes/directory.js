@@ -1,12 +1,14 @@
 import { Router } from 'express';
-import { AUTH_ROLES, requireDirectoryAuth } from '../middleware/auth.js';
+import { AUTH_ROLES, requireDirectoryAuth, requireAssistantAuth } from '../middleware/auth.js';
 import {
   addRelationship,
   deleteRelationship,
   getContactPhoto,
   getContactProfileBundle,
   upsertProfile,
+  restoreProfilesFromSnapshot,
 } from '../repositories/contact-profiles-repository.js';
+import { listDirectoryEditSnapshots } from '../backup-manager.js';
 
 function canEditDirectory(role) {
   return [AUTH_ROLES.ADMIN, AUTH_ROLES.ASSISTANT, AUTH_ROLES.DIRECTORY_FULL].includes(role);
@@ -317,7 +319,9 @@ export function buildDirectoryRouter({ db }) {
       if (Object.keys(contactUpdates).length > 0) {
         await db.updateContact(req.params.id, contactUpdates);
       }
-      await upsertProfile(req.params.id, body.profile || {});
+      await upsertProfile(req.params.id, body.profile || {}, {
+        editMeta: { role: req.admin?.role, contactId: req.params.id, action: 'put-contact' }
+      });
       const contactsData = await db.readContacts();
       const contacts = Array.isArray(contactsData?.contacts) ? contactsData.contacts : [];
       const updated = contacts.find(item => item.id === req.params.id) || await db.getContactById(req.params.id);
@@ -338,7 +342,9 @@ export function buildDirectoryRouter({ db }) {
       }
       const contacts = await listDirectoryContacts(db);
       const visibleContacts = contacts.filter(item => isDirectoryVisible(item, req.admin?.role));
-      const relationship = await addRelationship(req.params.id, req.body || {}, visibleContacts);
+      const relationship = await addRelationship(req.params.id, req.body || {}, visibleContacts, {
+        editMeta: { role: req.admin?.role, contactId: req.params.id, action: 'add-relationship' }
+      });
       const bundle = await getContactProfileBundle(req.params.id, visibleContacts);
       res.status(201).json({ relationship, relationships: bundle.relationships });
     } catch (error) {
@@ -354,7 +360,9 @@ export function buildDirectoryRouter({ db }) {
       if (!contact || !isDirectoryVisible(contact, req.admin?.role)) {
         return res.status(404).json({ error: '联系人不存在' });
       }
-      const result = await deleteRelationship(req.params.id, req.params.relationshipId);
+      const result = await deleteRelationship(req.params.id, req.params.relationshipId, {
+        editMeta: { role: req.admin?.role, contactId: req.params.id, action: 'delete-relationship' }
+      });
       if (!result) return res.status(404).json({ error: '联系人关系不存在' });
       res.json(result);
     } catch (error) {
@@ -386,6 +394,39 @@ export function buildDirectoryRouter({ db }) {
       res.json({ groups: groupIds.map(id => ({ id, name: id })) });
     } catch (error) {
       res.status(500).json({ error: '获取名册分组失败', message: error.message });
+    }
+  });
+
+  router.get('/edit-snapshots', requireAssistantAuth, async (req, res) => {
+    try {
+      const result = await listDirectoryEditSnapshots({
+        page: req.query.page,
+        pageSize: req.query.pageSize,
+        search: req.query.search,
+      });
+      res.json(result);
+    } catch (error) {
+      res.status(500).json({ error: '获取编辑快照失败', message: error.message });
+    }
+  });
+
+  router.post('/edit-snapshots/restore', requireAssistantAuth, async (req, res) => {
+    try {
+      const fileName = String(req.body?.fileName || '').trim();
+      if (!fileName) {
+        return res.status(400).json({ error: '缺少 fileName' });
+      }
+      const { readDirectoryEditSnapshot } = await import('../backup-manager.js');
+      const snapshotData = await readDirectoryEditSnapshot(fileName);
+      const summary = await restoreProfilesFromSnapshot(snapshotData, {
+        role: req.admin?.role,
+        contactId: 'pre-restore',
+        action: `pre-restore__${fileName.replace(/\.json$/, '')}`,
+      });
+      res.json({ success: true, fileName, ...summary });
+    } catch (error) {
+      const status = Number(error?.statusCode || error?.status || 500);
+      res.status(status).json({ error: status >= 500 ? '回溯失败' : error.message, message: error.message });
     }
   });
 

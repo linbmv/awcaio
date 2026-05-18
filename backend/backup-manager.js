@@ -13,6 +13,8 @@ const DATA_DIR = process.env.ABREAD_DATA_DIR
   ? path.resolve(process.env.ABREAD_DATA_DIR)
   : path.join(__dirname, '..', 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DIRECTORY_EDIT_SNAPSHOT_DIR = path.join(BACKUP_DIR, 'directory-edits');
+const DIRECTORY_EDIT_SNAPSHOT_KEEP_DAYS = 30;
 const RUNTIME_DB_FILES = new Set(['runtime.db', 'runtime.db-wal', 'runtime.db-shm']);
 
 // 需要备份的重要文件
@@ -153,7 +155,7 @@ async function performBackup() {
 /**
  * 清理旧备份（保留最近 N 天）
  */
-async function cleanupOldBackups(keepDays = 7) {
+async function cleanupOldBackups(keepDays = 30) {
   try {
     const backups = await fs.readdir(BACKUP_DIR);
     const today = new Date();
@@ -175,9 +177,139 @@ async function cleanupOldBackups(keepDays = 7) {
     if (deletedCount > 0) {
       console.log(`🗑️ 清理了 ${deletedCount} 个旧备份`);
     }
+    await cleanupOldDirectoryEditSnapshots();
   } catch (error) {
     console.error('清理旧备份失败:', error);
   }
+}
+
+async function cleanupOldDirectoryEditSnapshots() {
+  if (!await fileExists(DIRECTORY_EDIT_SNAPSHOT_DIR)) return;
+  const cutoff = Date.now() - DIRECTORY_EDIT_SNAPSHOT_KEEP_DAYS * 86400000;
+  const entries = await fs.readdir(DIRECTORY_EDIT_SNAPSHOT_DIR);
+  let deleted = 0;
+  for (const entry of entries) {
+    const entryPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, entry);
+    try {
+      const stat = await fs.stat(entryPath);
+      if (stat.mtimeMs < cutoff) {
+        await fs.rm(entryPath, { force: true });
+        deleted++;
+      }
+    } catch {
+      // 单个条目读取失败不应中断整体清理
+    }
+  }
+  if (deleted > 0) {
+    console.log(`🗑️ 清理了 ${deleted} 个 directory-edit 快照`);
+  }
+}
+
+function sanitizeForFileName(value) {
+  return String(value || '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80);
+}
+
+function isSafeSnapshotFileName(fileName) {
+  if (typeof fileName !== 'string' || !fileName) return false;
+  if (!fileName.endsWith('.json')) return false;
+  if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) return false;
+  if (fileName.length > 256) return false;
+  return true;
+}
+
+function parseSnapshotFileName(fileName) {
+  const baseName = fileName.replace(/\.json$/, '');
+  const parts = baseName.split('__');
+  return {
+    timestamp: parts[0] || '',
+    role: parts[1] || 'unknown',
+    action: parts[2] || 'edit',
+    contactId: parts.slice(3).join('__') || 'unknown',
+  };
+}
+
+async function snapshotContactProfilesForEdit({ role, contactId, action, data }) {
+  try {
+    if (!data || typeof data !== 'object') return null;
+    await fs.mkdir(DIRECTORY_EDIT_SNAPSHOT_DIR, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fileName = [
+      stamp,
+      sanitizeForFileName(role || 'unknown'),
+      sanitizeForFileName(action || 'edit'),
+      sanitizeForFileName(contactId || 'unknown'),
+    ].join('__') + '.json';
+    const destPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, fileName);
+    await fs.writeFile(destPath, JSON.stringify(data, null, 2), 'utf8');
+    return { fileName, path: destPath };
+  } catch (error) {
+    console.warn('directory-edit 快照失败（不阻断写入）:', error?.message || error);
+    return null;
+  }
+}
+
+async function listDirectoryEditSnapshots({ page = 1, pageSize = 100, search = '' } = {}) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safePageSize = Math.min(Math.max(1, Number(pageSize) || 100), 500);
+
+  if (!await fileExists(DIRECTORY_EDIT_SNAPSHOT_DIR)) {
+    return { items: [], total: 0, page: safePage, pageSize: safePageSize };
+  }
+
+  const entries = await fs.readdir(DIRECTORY_EDIT_SNAPSHOT_DIR);
+  const all = [];
+  for (const entry of entries) {
+    if (!entry.endsWith('.json')) continue;
+    const fullPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, entry);
+    try {
+      const stat = await fs.stat(fullPath);
+      if (!stat.isFile()) continue;
+      all.push({
+        fileName: entry,
+        ...parseSnapshotFileName(entry),
+        size: stat.size,
+        mtime: stat.mtimeMs,
+      });
+    } catch {
+      // 单个条目读取失败不阻断整体
+    }
+  }
+
+  all.sort((a, b) => b.mtime - a.mtime);
+
+  const q = String(search || '').trim().toLowerCase();
+  const filtered = q
+    ? all.filter(item =>
+      item.fileName.toLowerCase().includes(q)
+      || item.role.toLowerCase().includes(q)
+      || item.action.toLowerCase().includes(q)
+      || item.contactId.toLowerCase().includes(q))
+    : all;
+
+  const total = filtered.length;
+  const start = (safePage - 1) * safePageSize;
+  return {
+    items: filtered.slice(start, start + safePageSize),
+    total,
+    page: safePage,
+    pageSize: safePageSize,
+  };
+}
+
+async function readDirectoryEditSnapshot(fileName) {
+  if (!isSafeSnapshotFileName(fileName)) {
+    const error = new Error('快照文件名无效');
+    error.statusCode = 400;
+    throw error;
+  }
+  const snapshotPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, fileName);
+  if (!await fileExists(snapshotPath)) {
+    const error = new Error('快照文件不存在');
+    error.statusCode = 404;
+    throw error;
+  }
+  const content = await fs.readFile(snapshotPath, 'utf8');
+  return JSON.parse(content);
 }
 
 /**
@@ -280,5 +412,9 @@ export {
   restoreBackup,
   listBackups,
   startScheduler,
-  stopScheduler
+  stopScheduler,
+  snapshotContactProfilesForEdit,
+  listDirectoryEditSnapshots,
+  readDirectoryEditSnapshot,
+  isSafeSnapshotFileName
 };

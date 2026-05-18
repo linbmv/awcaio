@@ -3,6 +3,8 @@ import { useContactActions } from './use-contact-actions'
 import { useContactLoaders } from './use-contact-loaders'
 import { useContactToasts } from './use-contact-toasts'
 import { useUserStore } from '../stores/user-store'
+import { useAuthStore } from '../stores/auth-store'
+import { listEditSnapshots, restoreEditSnapshot } from '../services/contacts-api'
 import {
   buildCardLinkableUsers,
   buildPrimaryGroupOptions,
@@ -15,6 +17,7 @@ import {
 
 export function useContactsManagement() {
   const userStore = useUserStore()
+  const authStore = useAuthStore()
 
   const contacts = ref([])
   const total = ref(0)
@@ -244,6 +247,88 @@ export function useContactsManagement() {
     selectedContactId.value = null
   }
 
+  const canManageSnapshots = computed(() => ['admin', 'assistant'].includes(authStore.role))
+  const showSnapshotsModal = ref(false)
+  const snapshotsLoading = ref(false)
+  const snapshotsItems = ref([])
+  const snapshotsTotal = ref(0)
+  const snapshotsPage = ref(1)
+  const snapshotsPageSize = ref(100)
+  const snapshotsSearch = ref('')
+  const snapshotRestoringFile = ref(null)
+  let snapshotSearchTimer = null
+
+  const snapshotsTotalPages = computed(() => {
+    const pages = Math.ceil((snapshotsTotal.value || 0) / snapshotsPageSize.value)
+    return pages > 0 ? pages : 1
+  })
+
+  async function loadSnapshots() {
+    if (!canManageSnapshots.value) return
+    snapshotsLoading.value = true
+    try {
+      const payload = await listEditSnapshots({
+        page: snapshotsPage.value,
+        pageSize: snapshotsPageSize.value,
+        search: snapshotsSearch.value
+      })
+      snapshotsItems.value = Array.isArray(payload.items) ? payload.items : []
+      snapshotsTotal.value = Number(payload.total || 0)
+    } catch (error) {
+      snapshotsItems.value = []
+      snapshotsTotal.value = 0
+      setError(error.message || '加载编辑快照失败')
+    } finally {
+      snapshotsLoading.value = false
+    }
+  }
+
+  async function openSnapshotsModal() {
+    if (!canManageSnapshots.value) return
+    showSnapshotsModal.value = true
+    snapshotsPage.value = 1
+    snapshotsSearch.value = ''
+    await loadSnapshots()
+  }
+
+  function closeSnapshotsModal() {
+    showSnapshotsModal.value = false
+  }
+
+  function setSnapshotsSearch(value) {
+    snapshotsSearch.value = value
+    snapshotsPage.value = 1
+    if (snapshotSearchTimer) clearTimeout(snapshotSearchTimer)
+    snapshotSearchTimer = setTimeout(() => loadSnapshots(), 300)
+  }
+
+  async function snapshotsPrevPage() {
+    if (snapshotsPage.value <= 1) return
+    snapshotsPage.value -= 1
+    await loadSnapshots()
+  }
+
+  async function snapshotsNextPage() {
+    if (snapshotsPage.value >= snapshotsTotalPages.value) return
+    snapshotsPage.value += 1
+    await loadSnapshots()
+  }
+
+  async function restoreSnapshot(item) {
+    if (!canManageSnapshots.value || !item?.fileName) return
+    snapshotRestoringFile.value = item.fileName
+    try {
+      await restoreEditSnapshot(item.fileName)
+      setSuccess(`已回溯到 ${item.fileName}`)
+      await loadContacts()
+      await loadSnapshots()
+    } catch (error) {
+      setError(error.message || '回溯失败')
+    } finally {
+      snapshotRestoringFile.value = null
+    }
+  }
+
   onMounted(async () => {
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleEscape)
@@ -269,7 +354,10 @@ export function useContactsManagement() {
     setPrimaryGroup, loadContacts, debouncedLoadContacts, runSync, runImportUsers,
     openSpreadsheetPicker, importSpreadsheet, exportSpreadsheet, mergeCandidate, cancelEdit,
     saveEdit, saveDirectorySettings, unlinkUser, linkUser, prevPage, nextPage, setSearch,
-    setFilterGroupId, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact
+    setFilterGroupId, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact,
+    canManageSnapshots, showSnapshotsModal, snapshotsLoading, snapshotsItems, snapshotsTotal,
+    snapshotsPage, snapshotsPageSize, snapshotsSearch, snapshotsTotalPages, snapshotRestoringFile,
+    openSnapshotsModal, closeSnapshotsModal, setSnapshotsSearch, snapshotsPrevPage,
+    snapshotsNextPage, restoreSnapshot, loadSnapshots
   }
-
 }

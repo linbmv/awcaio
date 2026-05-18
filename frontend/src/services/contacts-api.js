@@ -134,3 +134,20 @@ export function unlinkContactUser(contactId, userId) {
     errorMessage: '取消关联失败'
   })
 }
+
+export function listEditSnapshots(params = {}) {
+  const searchParams = new URLSearchParams({
+    page: String(params.page || 1),
+    pageSize: String(params.pageSize || 100)
+  })
+  if (params.search) searchParams.set('search', params.search)
+  return request(`/directory/edit-snapshots?${searchParams.toString()}`, { errorMessage: '加载编辑快照失败' })
+}
+
+export function restoreEditSnapshot(fileName) {
+  return request('/directory/edit-snapshots/restore', {
+    method: 'POST',
+    body: { fileName },
+    errorMessage: '回溯失败'
+  })
+}

@@ -19,6 +19,14 @@
         @import-spreadsheet="openSpreadsheetPicker"
         @export-spreadsheet="exportSpreadsheet"
       />
+      <button
+        v-if="canManageSnapshots"
+        type="button"
+        class="snapshot-button"
+        @click="openSnapshotsModal"
+      >
+        编辑回溯
+      </button>
       <input
         ref="spreadsheetInput"
         class="file-input-hidden"
@@ -108,6 +116,63 @@
 
     <!-- Toast 区域 -->
     <ContactToastStack :toasts="toasts" @dismiss="dismissToast" />
+
+    <!-- 编辑回溯模态框 -->
+    <div v-if="showSnapshotsModal" class="modal-backdrop" @click.self="closeSnapshotsModal">
+      <div class="snapshot-modal">
+        <header class="snapshot-modal__header">
+          <h3>编辑回溯</h3>
+          <button type="button" class="snapshot-modal__close" @click="closeSnapshotsModal">×</button>
+        </header>
+        <p class="snapshot-modal__hint">点击"回溯"会将当前联系人详情数据覆盖为该快照；当前数据会自动另存为 pre-restore 快照，可再次回溯撤销。</p>
+        <div class="snapshot-modal__toolbar">
+          <input
+            type="search"
+            placeholder="搜索文件名 / 角色 / 操作 / 联系人ID"
+            :value="snapshotsSearch"
+            @input="setSnapshotsSearch($event.target.value)"
+          />
+          <button type="button" :disabled="snapshotsLoading" @click="loadSnapshots">刷新</button>
+        </div>
+        <div v-if="snapshotsLoading" class="snapshot-modal__empty">加载中…</div>
+        <div v-else-if="!snapshotsItems.length" class="snapshot-modal__empty">没有匹配的快照</div>
+        <table v-else class="snapshot-table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>角色</th>
+              <th>操作</th>
+              <th>联系人 ID</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in snapshotsItems" :key="item.fileName">
+              <td>{{ item.timestamp }}</td>
+              <td>{{ item.role }}</td>
+              <td>{{ item.action }}</td>
+              <td class="snapshot-table__id">{{ item.contactId }}</td>
+              <td>
+                <button
+                  type="button"
+                  :disabled="snapshotRestoringFile === item.fileName"
+                  @click="confirmRestoreSnapshot(item)"
+                >
+                  {{ snapshotRestoringFile === item.fileName ? '回溯中…' : '回溯' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <footer class="snapshot-modal__footer">
+          <span>共 {{ snapshotsTotal }} 条 · 第 {{ snapshotsPage }} / {{ snapshotsTotalPages }} 页</span>
+          <div>
+            <button type="button" :disabled="snapshotsPage <= 1 || snapshotsLoading" @click="snapshotsPrevPage">上一页</button>
+            <button type="button" :disabled="snapshotsPage >= snapshotsTotalPages || snapshotsLoading" @click="snapshotsNextPage">下一页</button>
+          </div>
+        </footer>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -180,7 +245,29 @@ const {
   toggleAuditExpanded,
   toggleSyncMenu,
   closeSelectedContact,
+  canManageSnapshots,
+  showSnapshotsModal,
+  snapshotsLoading,
+  snapshotsItems,
+  snapshotsTotal,
+  snapshotsPage,
+  snapshotsTotalPages,
+  snapshotsSearch,
+  snapshotRestoringFile,
+  openSnapshotsModal,
+  closeSnapshotsModal,
+  setSnapshotsSearch,
+  snapshotsPrevPage,
+  snapshotsNextPage,
+  restoreSnapshot,
+  loadSnapshots,
 } = useContactsManagement()
+
+function confirmRestoreSnapshot(item) {
+  if (!item?.fileName) return
+  if (!window.confirm(`确认回溯到该快照？\n\n${item.fileName}\n\n当前数据会自动另存为 pre-restore 快照，可再次回溯撤销。`)) return
+  restoreSnapshot(item)
+}
 </script>
 
 <style scoped>
@@ -252,6 +339,160 @@ const {
 
 .modal-shell {
   width: min(720px, 100%);
+}
+
+.snapshot-button {
+  align-self: flex-start;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+
+.snapshot-button:hover {
+  background: #f1f5f9;
+}
+
+.snapshot-modal {
+  width: min(900px, 100%);
+  max-height: 80vh;
+  background: #ffffff;
+  border-radius: 0.75rem;
+  padding: 1.25rem 1.25rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+}
+
+.snapshot-modal__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.snapshot-modal__header h3 {
+  margin: 0;
+  font-size: 1.125rem;
+  color: #0f172a;
+}
+
+.snapshot-modal__close {
+  border: none;
+  background: transparent;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+  color: #64748b;
+}
+
+.snapshot-modal__hint {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.snapshot-modal__toolbar {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.snapshot-modal__toolbar input {
+  flex: 1;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.snapshot-modal__toolbar button {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+
+.snapshot-modal__empty {
+  padding: 2rem 1rem;
+  text-align: center;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 0.5rem;
+}
+
+.snapshot-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  overflow-y: auto;
+}
+
+.snapshot-table th,
+.snapshot-table td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.snapshot-table th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+
+.snapshot-table__id {
+  font-family: monospace;
+  word-break: break-all;
+  max-width: 220px;
+}
+
+.snapshot-table button {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 0.4rem;
+  cursor: pointer;
+  font-size: 0.8125rem;
+}
+
+.snapshot-table button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.snapshot-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8125rem;
+  color: #64748b;
+}
+
+.snapshot-modal__footer button {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  border-radius: 0.4rem;
+  cursor: pointer;
+  margin-left: 0.5rem;
+}
+
+.snapshot-modal__footer button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 @media (max-width: 768px) {

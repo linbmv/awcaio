@@ -7,6 +7,7 @@ import {
   writeJSON,
 } from './_shared.js';
 import { getRuntimeDb } from '../runtime-db.js';
+import { snapshotContactProfilesForEdit } from '../backup-manager.js';
 
 const CONTACT_PROFILES_FILE = path.join(DATA_DIR, 'contact-profiles.json');
 const CONTACT_PHOTOS_DIR = path.join(DATA_DIR, 'contact-photos');
@@ -361,7 +362,7 @@ async function getProfile(contactId) {
   return data.profiles[id] || buildDefaultProfile(id);
 }
 
-async function upsertProfile(contactId, payload = {}) {
+async function upsertProfile(contactId, payload = {}, options = {}) {
   const id = String(contactId || '').trim();
   if (!id) {
     const error = new Error('缺少联系人 ID');
@@ -370,6 +371,7 @@ async function upsertProfile(contactId, payload = {}) {
   }
 
   const data = await readProfiles();
+  await maybeSnapshot(data, options.editMeta);
   const now = new Date().toISOString();
   const existing = data.profiles[id] || buildDefaultProfile(id, now);
   const normalized = normalizeProfilePayload(payload);
@@ -638,7 +640,7 @@ function wouldCreateParentCycle(relationships, next) {
   return visit(next.childId, next.parentId);
 }
 
-async function addRelationship(contactId, payload = {}, contacts = []) {
+async function addRelationship(contactId, payload = {}, contacts = [], options = {}) {
   const id = String(contactId || '').trim();
   const next = normalizeRelationshipPayload(id, payload);
   const relatedId = next.type === 'spouse'
@@ -667,6 +669,7 @@ async function addRelationship(contactId, payload = {}, contacts = []) {
     throw error;
   }
 
+  await maybeSnapshot(data, options.editMeta);
   const now = new Date().toISOString();
   const relationship = { id: `rel_${crypto.randomUUID()}`, ...next, createdAt: now, updatedAt: now };
   data.relationships.push(relationship);
@@ -674,13 +677,41 @@ async function addRelationship(contactId, payload = {}, contacts = []) {
   return relationship;
 }
 
-async function deleteRelationship(contactId, relationshipId) {
+async function deleteRelationship(contactId, relationshipId, options = {}) {
   const data = await readProfiles();
   const before = data.relationships.length;
-  data.relationships = data.relationships.filter(relationship => !(relationship.id === relationshipId && relationshipTouchesContact(relationship, contactId)));
-  if (data.relationships.length === before) return null;
+  const next = data.relationships.filter(relationship => !(relationship.id === relationshipId && relationshipTouchesContact(relationship, contactId)));
+  if (next.length === before) return null;
+  await maybeSnapshot(data, options.editMeta);
+  data.relationships = next;
   await writeProfiles(data);
   return { success: true };
+}
+
+async function maybeSnapshot(data, editMeta) {
+  if (!editMeta) return;
+  await snapshotContactProfilesForEdit({
+    role: editMeta.role,
+    contactId: editMeta.contactId,
+    action: editMeta.action,
+    data,
+  });
+}
+
+async function restoreProfilesFromSnapshot(snapshotData, editMeta) {
+  const before = await readProfiles();
+  await snapshotContactProfilesForEdit({
+    role: editMeta?.role,
+    contactId: editMeta?.contactId || 'pre-restore',
+    action: editMeta?.action || 'pre-restore',
+    data: before,
+  });
+  const normalized = normalizeProfileStore(snapshotData);
+  await writeProfiles(normalized);
+  return {
+    profileCount: Object.keys(normalized.profiles).length,
+    relationshipCount: normalized.relationships.length,
+  };
 }
 
 function photoExtension(mimeType) {
@@ -792,4 +823,5 @@ export {
   saveContactPhoto,
   getContactPhoto,
   deleteContactPhoto,
+  restoreProfilesFromSnapshot,
 };
