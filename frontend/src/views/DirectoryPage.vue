@@ -28,14 +28,17 @@
         <p v-if="!loading && contacts.length === 0" class="empty-list">
           暂无可显示的联系人。请管理员确认后台联系人未被归档或隐藏。
         </p>
-        <button
+        <div
           v-for="contact in sortedContacts"
           :key="contact.id"
-          type="button"
+          role="button"
+          tabindex="0"
           class="contact-card"
           :class="[`contact-card--${cardColor(contact)}`, { active: selectedContact?.id === contact.id }]"
           :title="cardColorLabel(cardColor(contact))"
           @click="selectContact(contact)"
+          @keydown.enter.prevent="selectContact(contact)"
+          @keydown.space.prevent="selectContact(contact)"
         >
           <span class="contact-card__rail" aria-hidden="true"></span>
           <span class="avatar">
@@ -52,7 +55,13 @@
                 <path d="M3.5 2.5h2.2l1.4 3.4-1.6 1.2c.9 1.9 2.4 3.4 4.3 4.3l1.2-1.6 3.4 1.4v2.2c0 .8-.7 1.4-1.5 1.3C7.4 14 2 8.6 1.4 2.5c-.1-.8.5-1.5 1.3-1.5z"
                       fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
               </svg>
-              <span>{{ formatPhone(contact) || '电话未填写' }}</span>
+              <a
+                v-if="phoneHref(formatPhone(contact))"
+                :href="phoneHref(formatPhone(contact))"
+                class="contact-card__link"
+                @click.stop
+              >{{ formatPhone(contact) }}</a>
+              <span v-else class="contact-card__placeholder">电话未填写</span>
             </span>
             <span class="contact-card__line contact-card__line--address">
               <svg class="contact-card__icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -60,10 +69,18 @@
                       fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
                 <circle cx="8" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3" />
               </svg>
-              <span>{{ contact.homeAddress || '住址未填写' }}</span>
+              <a
+                v-if="mapHref(contact.homeAddress)"
+                :href="mapHref(contact.homeAddress)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="contact-card__link"
+                @click.stop
+              >{{ contact.homeAddress }}</a>
+              <span v-else class="contact-card__placeholder">住址未填写</span>
             </span>
           </span>
-        </button>
+        </div>
       </div>
 
       <aside
@@ -215,11 +232,31 @@
 
           <dl v-else class="detail-list">
             <dt>WhatsApp</dt>
-            <dd>{{ displayValue(selectedContact.whatsapp) }}</dd>
+            <dd>
+              <a v-if="phoneHref(selectedContact.whatsapp)" :href="phoneHref(selectedContact.whatsapp)">
+                {{ selectedContact.whatsapp }}
+              </a>
+              <span v-else>{{ displayValue(selectedContact.whatsapp) }}</span>
+            </dd>
             <dt>住宅电话</dt>
-            <dd>{{ displayValue(selectedContact.homePhone) }}</dd>
+            <dd>
+              <a v-if="phoneHref(selectedContact.homePhone)" :href="phoneHref(selectedContact.homePhone)">
+                {{ selectedContact.homePhone }}
+              </a>
+              <span v-else>{{ displayValue(selectedContact.homePhone) }}</span>
+            </dd>
             <dt>住址</dt>
-            <dd>{{ displayValue(selectedContact.homeAddress) }}</dd>
+            <dd>
+              <a
+                v-if="mapHref(selectedContact.homeAddress)"
+                :href="mapHref(selectedContact.homeAddress)"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {{ selectedContact.homeAddress }}
+              </a>
+              <span v-else>{{ displayValue(selectedContact.homeAddress) }}</span>
+            </dd>
             <dt>英文名</dt>
             <dd>{{ selectedContact.englishName || '未填写' }}</dd>
             <dt>出生日期</dt>
@@ -298,6 +335,7 @@ import {
   directoryCardColorLabel,
   sortContactsByDirectoryColor
 } from '../utils/directory-card-color'
+import { phoneHref, mapHref } from '../utils/directory-link'
 
 const {
   contacts, groups, selectedContact, total, page, search, groupId, loading,

@@ -197,6 +197,18 @@
   color: #0f172a;
 }
 
+.detail-list dd a {
+  color: #0f172a;
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.detail-list dd a:hover,
+.detail-list dd a:focus-visible {
+  color: #0f766e;
+  text-decoration: underline;
+}
+
 .relationship-list {
   margin-top: 1.2rem;
   border-top: 1px solid #e2e8f0;

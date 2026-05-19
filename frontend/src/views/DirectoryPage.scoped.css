@@ -143,6 +143,25 @@
   line-height: 1.35;
 }
 
+.contact-card__link {
+  color: #0f172a;
+  text-decoration: none;
+  word-break: break-word;
+  flex: 1;
+  min-width: 0;
+}
+
+.contact-card__link:hover,
+.contact-card__link:focus-visible {
+  color: #0f766e;
+  text-decoration: underline;
+}
+
+.contact-card__placeholder {
+  color: #94a3b8;
+  font-style: italic;
+}
+
 .contact-card__icon {
   width: 13px;
   height: 13px;
