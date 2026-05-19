@@ -97,7 +97,7 @@ async function reloadSchedulerIfNeeded() {
   }
 }
 
-// 注意:前端和数据使用 template 字段,但保持向后兼容 content
+// 定时消息 template 字段为唯一权威；W2-T9 后下线了 content 兼容字段
 
 // GET - 获取所有定时消息和模板（需要助手权限）
 router.get('/', requireAssistantAuth, async (req, res) => {
@@ -202,9 +202,10 @@ router.put('/', requireAdminAuth, async (req, res) => {
 
     const updates = { ...req.body };
 
-    if (updates.content && !updates.template) {
-      updates.template = updates.content;
-      delete updates.content;
+    if ('content' in updates) {
+      return res.status(400).json({
+        error: 'content 字段已下线，请改用 template',
+      });
     }
 
     const mergedMessage = normalizeMessageForSave({ ...config.messages[index], ...updates });
@@ -246,7 +247,13 @@ router.post('/', requireAdminAuth, async (req, res) => {
       return res.status(503).json({ error: '调度器未初始化' });
     }
 
-    const { name, weekday, time, recipients, template, content } = req.body;
+    const { name, weekday, time, recipients, template } = req.body;
+
+    if ('content' in (req.body || {})) {
+      return res.status(400).json({
+        error: 'content 字段已下线，请改用 template',
+      });
+    }
 
     if (!name || typeof name !== 'string') {
       return res.status(400).json({ error: '输入校验失败', details: ['name 必填且必须是字符串'] });
@@ -258,19 +265,13 @@ router.post('/', requireAdminAuth, async (req, res) => {
       return res.status(400).json({ error: '输入校验失败', details: ['time 必填且必须是 HH:MM 格式'] });
     }
 
-    const messageContent = template || content;
-    if (!messageContent || typeof messageContent !== 'string') {
-      return res.status(400).json({ error: '输入校验失败', details: ['template 或 content 必填且必须是字符串'] });
+    if (!template || typeof template !== 'string') {
+      return res.status(400).json({ error: '输入校验失败', details: ['template 必填且必须是字符串'] });
     }
 
     const config = await loadConfig();
     const newMessage = { ...req.body };
     newMessage.id = newMessage.id || `msg-${Date.now()}`;
-
-    if (content && !template) {
-      newMessage.template = content;
-      delete newMessage.content;
-    }
 
     const usesSharedGroup = typeof newMessage.broadcastGroup === 'string' && newMessage.broadcastGroup.trim();
     if (!usesSharedGroup && !Array.isArray(recipients)) {
