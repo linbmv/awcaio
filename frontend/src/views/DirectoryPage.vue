@@ -29,19 +29,40 @@
           暂无可显示的联系人。请管理员确认后台联系人未被归档或隐藏。
         </p>
         <button
-          v-for="contact in contacts"
+          v-for="contact in sortedContacts"
           :key="contact.id"
           type="button"
           class="contact-card"
-          :class="{ active: selectedContact?.id === contact.id }"
+          :class="[`contact-card--${cardColor(contact)}`, { active: selectedContact?.id === contact.id }]"
+          :title="cardColorLabel(cardColor(contact))"
           @click="selectContact(contact)"
         >
+          <span class="contact-card__rail" aria-hidden="true"></span>
           <span class="avatar">
             <img v-if="contact.photo?.url" :src="contact.photo.url" alt="" />
             <span v-else>{{ initials(contact.displayName) }}</span>
           </span>
-          <span class="contact-name">{{ contact.displayName }}</span>
-          <span class="contact-meta">{{ faithLabel(contact.faithCategory) }} · {{ statusLabel(contact.churchStatus) }}</span>
+          <span class="contact-card__body">
+            <span class="contact-card__name-row">
+              <span class="contact-name">{{ contact.displayName }}</span>
+              <span class="contact-card__badge" :aria-label="cardColorLabel(cardColor(contact))"></span>
+            </span>
+            <span class="contact-card__line">
+              <svg class="contact-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 2.5h2.2l1.4 3.4-1.6 1.2c.9 1.9 2.4 3.4 4.3 4.3l1.2-1.6 3.4 1.4v2.2c0 .8-.7 1.4-1.5 1.3C7.4 14 2 8.6 1.4 2.5c-.1-.8.5-1.5 1.3-1.5z"
+                      fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+              </svg>
+              <span>{{ formatPhone(contact) || '电话未填写' }}</span>
+            </span>
+            <span class="contact-card__line contact-card__line--address">
+              <svg class="contact-card__icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 1.5c2.5 0 4.5 2 4.5 4.5 0 3.4-4.5 8.5-4.5 8.5S3.5 9.4 3.5 6c0-2.5 2-4.5 4.5-4.5z"
+                      fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" />
+                <circle cx="8" cy="6" r="1.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+              </svg>
+              <span>{{ contact.homeAddress || '住址未填写' }}</span>
+            </span>
+          </span>
         </button>
       </div>
 
@@ -254,6 +275,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import ContactRelationshipEditor from '../components/contacts/ContactRelationshipEditor.vue'
 import LoginModal from '../components/LoginModal.vue'
 import { useDirectoryPage } from '../composables/use-directory-page'
@@ -271,6 +293,11 @@ import {
   statusLabel,
   statusOptions
 } from '../utils/directory-display'
+import {
+  resolveDirectoryCardColor,
+  directoryCardColorLabel,
+  sortContactsByDirectoryColor
+} from '../utils/directory-card-color'
 
 const {
   contacts, groups, selectedContact, total, page, search, groupId, loading,
@@ -279,6 +306,20 @@ const {
   cancelEditContact, saveDirectoryContact, scheduleLoad, handleGroupChange,
   refreshSelectedContactDetail, selectContact, prevPage, nextPage, handleLogin
 } = useDirectoryPage()
+
+const sortedContacts = computed(() => sortContactsByDirectoryColor(contacts.value))
+
+function cardColor(contact) {
+  return resolveDirectoryCardColor(contact)
+}
+
+function cardColorLabel(color) {
+  return directoryCardColorLabel(color)
+}
+
+function formatPhone(contact) {
+  return String(contact?.whatsapp || contact?.homePhone || '').trim()
+}
 </script>
 
 <style scoped src="./DirectoryPage.scoped.css"></style>
