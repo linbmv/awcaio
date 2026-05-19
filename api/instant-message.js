@@ -1,6 +1,7 @@
 import express from 'express';
 import { sendText } from './_lib/message-sender.js';
 import logger from '../backend/observability/logger/enhanced.js';
+import { extractPlaceholders } from '../backend/domain/scheduling/template-placeholders.js';
 
 const router = express.Router();
 
@@ -12,6 +13,16 @@ router.post('/send-instant-message', async (req, res) => {
     if (!content || !recipients || !Array.isArray(recipients) || recipients.length === 0) {
       return res.status(400).json({
         error: '缺少必需参数：content（消息内容）和recipients（接收者列表）'
+      });
+    }
+
+    // W2-T1：即时消息路径不做模板渲染，调用方必须传预渲染后的最终文本。
+    // 若 content 仍含 {DATE}/{READING}/{YEAR} 等未替换占位符，拒绝以防止原始占位符流入群组。
+    const unrenderedPlaceholders = extractPlaceholders(content);
+    if (unrenderedPlaceholders.length > 0) {
+      return res.status(400).json({
+        error: `消息内容包含未渲染的模板占位符：${unrenderedPlaceholders.join('、')}。请调用方先渲染后再发送。`,
+        unrenderedPlaceholders,
       });
     }
 

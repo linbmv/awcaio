@@ -439,13 +439,7 @@ class MessageScheduler {
         return;
       }
 
-      let content = await this.replaceTemplateVariables(template, variables, message.id);
-      const currentYear = String(new Date().getFullYear());
-      content = String(content)
-        .replace(/\{YEAR\}/g, currentYear)
-        .replace(/\{year\}/g, currentYear)
-        .replace(/\{Year\}/g, currentYear)
-        .replace(/\$\{YEAR\}/g, currentYear);
+      const content = await this.replaceTemplateVariables(template, variables, message.id);
 
       if (!content.trim()) {
         console.warn('⚠️ 消息内容为空，跳过发送');

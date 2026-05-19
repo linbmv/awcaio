@@ -2,6 +2,11 @@
 import { useTemplateManagement, normalizeTemplatePlaceholders } from './use-template-management';
 import { useScheduleManagement } from './use-schedule-management';
 import { useSendWorkflow } from './use-send-workflow';
+import {
+  TEMPLATE_PLACEHOLDERS,
+  findUnknownPlaceholders,
+  requiresDailyPlan as templateRequiresDailyPlan,
+} from '../utils/template-placeholders';
 
 export { normalizeTemplatePlaceholders };
 
@@ -21,23 +26,8 @@ export function resolveMessageRecipients(task = {}, groupsMap = {}) {
   return resolveBroadcastGroupRecipients(task.broadcastGroup, groupsMap);
 }
 
-const TEMPLATE_PLACEHOLDER_REGEX = /\{[A-Za-z][A-Za-z0-9_]*\}|\$\{[A-Za-z][A-Za-z0-9_]*\}/g
-const FRONTEND_ALLOWED_PLACEHOLDERS = new Set([
-  '{DATE}',
-  '{WEEKDAY}',
-  '{CHAPTER}',
-  '{YEAR}',
-  '{year}',
-  '{Year}',
-  '${YEAR}',
-  '{READING}',
-  '{SAINT}',
-])
-
 export function validateScheduleTemplate(template = '', variables = {}) {
-  const normalizedTemplate = String(template || '')
-  const placeholders = [...new Set(normalizedTemplate.match(TEMPLATE_PLACEHOLDER_REGEX) || [])]
-  const unknownPlaceholders = placeholders.filter(placeholder => !FRONTEND_ALLOWED_PLACEHOLDERS.has(placeholder))
+  const unknownPlaceholders = findUnknownPlaceholders(template);
 
   if (unknownPlaceholders.length > 0) {
     return {
@@ -46,11 +36,10 @@ export function validateScheduleTemplate(template = '', variables = {}) {
     }
   }
 
-  const requiresDailyPlan = normalizedTemplate.includes('{READING}') || normalizedTemplate.includes('{SAINT}')
-  if (requiresDailyPlan && variables?.includeDailyPlan !== true) {
+  if (templateRequiresDailyPlan(template) && variables?.includeDailyPlan !== true) {
     return {
       valid: false,
-      reason: '模板使用了 {READING} 或 {SAINT}，请启用 includeDailyPlan'
+      reason: `模板使用了 ${TEMPLATE_PLACEHOLDERS.READING} 或 ${TEMPLATE_PLACEHOLDERS.SAINT}，请启用 includeDailyPlan`
     }
   }
 
