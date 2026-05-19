@@ -123,9 +123,11 @@ export function useTemplateManagement(_baseURL) {
       showTemplateModal.value = false;
     } catch (error) {
       console.error('保存模板失败:', error);
-      feedback.error(`保存失败: ${extractError(error, '未知错误')}（模板已保存到本地缓存）`);
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
-      showTemplateModal.value = false;
+      feedback.error(
+        `保存到服务器失败：${extractError(error, '未知错误')}。已离线缓存，但未同步到后端 — 定时发送实际使用的模板可能与此处显示不一致，请稍后重试。`,
+        { duration: 0 }
+      );
     }
   };
 
@@ -151,8 +153,11 @@ export function useTemplateManagement(_baseURL) {
       feedback.success('模板删除成功');
     } catch (error) {
       console.error('删除模板失败:', error);
-      feedback.error(`删除失败: ${extractError(error, '未知错误')}（已从本地缓存中删除）`);
       localStorage.setItem('whatsapp_templates', JSON.stringify(templates.value));
+      feedback.error(
+        `删除模板失败：${extractError(error, '未知错误')}。已从本地缓存中删除，但未同步到后端 — 定时发送实际使用的模板可能与此处显示不一致，请稍后重试。`,
+        { duration: 0 }
+      );
     }
   };
 
