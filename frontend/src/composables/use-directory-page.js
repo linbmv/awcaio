@@ -43,8 +43,8 @@ export function useDirectoryPage() {
       email: contact.email || '',
       faithCategory: contact.faithCategory || 'unknown',
       churchStatus: contact.churchStatus || 'unknown',
-      decided: boolToSelect(contact.decided),
-      baptized: boolToSelect(contact.baptized),
+      decided: contact.decided ?? null,
+      baptized: contact.baptized ?? null,
       attendanceStartDate: contact.attendanceStartDate || '',
       churchMinistry: contact.churchMinistry || '',
       directoryGroupIdsText: Array.isArray(contact.directoryGroupIds) ? contact.directoryGroupIds.join(', ') : ''
@@ -210,18 +210,6 @@ function createEditForm() {
   }
 }
 
-function boolToSelect(value) {
-  if (value === true) return 'true'
-  if (value === false) return 'false'
-  return ''
-}
-
-function selectToBool(value) {
-  if (value === 'true') return true
-  if (value === 'false') return false
-  return null
-}
-
 function buildUpdatePayload(editForm) {
   return {
     whatsapp: editForm.whatsapp,
@@ -235,8 +223,8 @@ function buildUpdatePayload(editForm) {
       email: editForm.email,
       faithCategory: editForm.faithCategory,
       churchStatus: editForm.churchStatus,
-      decided: selectToBool(editForm.decided),
-      baptized: selectToBool(editForm.baptized),
+      decided: editForm.decided ?? null,
+      baptized: editForm.baptized ?? null,
       attendanceStartDate: editForm.attendanceStartDate,
       churchMinistry: editForm.churchMinistry
     }

@@ -171,7 +171,7 @@
                 <div class="edit-chips">
                   <button
                     v-for="opt in decidedOptions"
-                    :key="opt.value"
+                    :key="opt.label"
                     type="button"
                     class="edit-chip"
                     :class="{ active: editForm.decided === opt.value }"
@@ -185,7 +185,7 @@
                 <div class="edit-chips">
                   <button
                     v-for="opt in baptizedOptions"
-                    :key="opt.value"
+                    :key="opt.label"
                     type="button"
                     class="edit-chip"
                     :class="{ active: editForm.baptized === opt.value }"
