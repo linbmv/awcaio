@@ -140,11 +140,6 @@ describe('R1 sensitive route authentication', () => {
 
     const debugQr = await request(app).get('/api/whatsapp/qr/debug');
     expect(debugQr.status).toBe(401);
-
-    const statsReport = await request(app)
-      .post('/api/whatsapp/stats-report')
-      .send({ enabled: true, groupId: 'group@g.us' });
-    expect(statsReport.status).toBe(401);
   });
 
   it('allows assistants to read message history while rejecting anonymous access', async () => {

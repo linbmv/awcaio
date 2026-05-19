@@ -216,6 +216,30 @@ export function buildStatistics(users = [], options = {}) {
   };
 }
 
+/**
+ * 按群组成员名单过滤用户：
+ * - 若 user.primaryGroupId 存在，仅当与 groupId 一致才纳入
+ * - 否则按 whatsapp_contact_id 是否落在群成员 JID 集合内纳入
+ *
+ * 抽出以便 routes/statistics.js#/statistics-preview 与
+ * api/whatsapp-enhanced.js#generateAndSendStatistic 共用同一份用户过滤逻辑，
+ * 避免预览人数与实际发送 mention 不一致。
+ */
+export function filterUsersByGroupMembership({ users = [], groupId, groupMembers = [], normalizeJid }) {
+  if (!groupId || typeof normalizeJid !== 'function') return [];
+  const memberJids = new Set();
+  for (const member of groupMembers) {
+    const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
+    if (jid) memberJids.add(jid);
+  }
+  return users.filter(user => {
+    if (user?.primaryGroupId) return user.primaryGroupId === groupId;
+    const jid = normalizeJid(user?.whatsapp_contact_id);
+    return Boolean(jid) && memberJids.has(jid);
+  });
+}
+
 export default {
   buildStatistics,
+  filterUsersByGroupMembership,
 };

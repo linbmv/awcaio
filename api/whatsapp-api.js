@@ -596,60 +596,6 @@ router.get('/contacts', requireAdminAuth, async (req, res) => {
   }
 });
 
-// 配置统计报告发送（使用短连接服务）
-router.post('/stats-report', requireAdminAuth, async (req, res) => {
-  try {
-    const { enabled, groupId } = req.body;
-
-    if (!groupId) {
-      return res.status(400).json({
-        success: false,
-        error: '必须指定群组ID'
-      });
-    }
-
-    // 如果启用统计报告，立即发送一次统计作为测试
-    if (enabled) {
-      try {
-        console.log(`📊 开始发送统计报告到群组 ${groupId}（短连接模式）...`);
-
-        // 生成简单的统计消息
-        const now = new Date();
-        const statsMessage = `📊 群组统计报告\n\n📅 时间: ${now.toLocaleString('zh-CN')}\n👥 群组: ${groupId}\n📱 模式: 短连接模式\n\n此为统计功能测试消息。`;
-
-        // 使用短连接服务发送消息
-        await whatsappShortService.sendMessage(groupId, statsMessage, 3, 60000);
-
-        logger.info(' 统计报告已成功发送到群组');
-      } catch (statsError) {
-        logger.error('发送统计报告失败:', statsError);
-        return res.status(500).json({
-          success: false,
-          error: `启用统计报告失败: ${statsError.message}`,
-          details: '请检查WhatsApp连接状态和群组ID是否正确'
-        });
-      }
-    }
-
-    res.json({
-      success: true,
-      message: `统计报告已${enabled ? '启用并发送测试消息' : '禁用'}`,
-      mode: 'short-connection',
-      config: {
-        enabled: enabled || false,
-        groupId: groupId || null
-      }
-    });
-  } catch (error) {
-    logger.error('配置统计报告失败:', { error: error.message });
-    res.status(500).json({
-      success: false,
-      error: error.message,
-      mode: 'short-connection'
-    });
-  }
-});
-
 // 获取聊天记录
 router.get('/messages/:jid', requireAssistantAuth, async (req, res) => {
   try {

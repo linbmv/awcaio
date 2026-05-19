@@ -56,7 +56,7 @@ if (isVercel) {
 
 // 导入统一打卡检测引擎
 const { detectAndSave } = await import('../backend/checkin-detector.js');
-const { buildStatistics } = await import('../backend/domain/reporting/statistics-service.js');
+const { buildStatistics, filterUsersByGroupMembership } = await import('../backend/domain/reporting/statistics-service.js');
 const { appendAutoCheckinAuditLog } = await import('../backend/domain/checkin/auto-checkin-audit-log-service.js');
 
 // 解构导入的函数
@@ -1051,16 +1051,13 @@ class EnhancedWhatsAppService {
         service: this
       });
 
-      // 按群组过滤用户：primaryGroupId 匹配或 JID 在群组成员中
-      const memberJids = new Set();
-      for (const m of groupMembers) {
-        const jid = normalizeJid(m?.jid || m?.id || m?.whatsappId);
-        if (jid) memberJids.add(jid);
-      }
-      const users = allUsers.filter(u => {
-        if (u.primaryGroupId) return u.primaryGroupId === groupId;
-        const jid = normalizeJid(u.whatsapp_contact_id);
-        return jid && memberJids.has(jid);
+      // 按群组过滤用户：与 routes/statistics.js#/statistics-preview 共用
+      // filterUsersByGroupMembership，避免预览人数与实际发送 mention 不一致。
+      const users = filterUsersByGroupMembership({
+        users: allUsers,
+        groupId,
+        groupMembers,
+        normalizeJid,
       });
 
       const statistics = buildStatistics(users, { groupMembers });
