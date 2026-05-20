@@ -109,6 +109,24 @@ function phoneFromJid(jid) {
   return null;
 }
 
+/**
+ * 判断给定的电话号码是否实际上是某个 @lid JID 的本地标识符。
+ *
+ * 场景：WhatsApp 在社区/隐藏号码场景下传来的 sender 是 `<15位随机数字>@lid`，
+ * 历史代码把该数字段当成手机号写入 user.whatsapp_phone / contact.phones，
+ * 导致名册显示形似电话的 LID 字串。新写入路径必须用此函数兜底，
+ * 凡是和当前 JID 本地段相同的电话值都视为脏数据，返回 true 让调用方丢弃。
+ */
+function isLidLocalNumber(value, jid) {
+  if (value === null || value === undefined) return false;
+  const jidStr = String(jid || '').trim();
+  if (!jidStr.endsWith('@lid')) return false;
+  const lidLocal = jidStr.split('@')[0].split(':')[0].replace(/\D/g, '');
+  if (!lidLocal) return false;
+  const valueDigits = String(value).trim().replace(/\D/g, '');
+  return Boolean(valueDigits) && valueDigits === lidLocal;
+}
+
 // 数组数据提取
 function extractArrayData(raw) {
   if (Array.isArray(raw)) {
@@ -160,6 +178,7 @@ export {
   updateCheckinRecords,
   normalizePhoneValue,
   phoneFromJid,
+  isLidLocalNumber,
   extractArrayData,
   buildDateFormats,
 };

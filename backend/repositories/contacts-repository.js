@@ -7,6 +7,7 @@ import {
   CONTACTS_FILE,
   normalizePhoneValue,
   phoneFromJid,
+  isLidLocalNumber,
 } from './_shared.js';
 import { getRuntimeDb } from '../runtime-db.js';
 
@@ -471,8 +472,12 @@ function contactNameFromUser(user = {}) {
 }
 
 function buildUserPhones(user = {}) {
+  const lidJid = normalizeJid(user.whatsapp_lid) || user.whatsapp_lid;
+  const candidate = isLidLocalNumber(user.whatsapp_phone || user.phone, lidJid)
+    ? null
+    : user.whatsapp_phone || user.phone;
   return uniqueBy([
-    normalizePhoneValue(user.whatsapp_phone || user.phone),
+    normalizePhoneValue(candidate),
     normalizePhoneValue(phoneFromJid(user.whatsapp_contact_id)),
   ]).map(number => ({ number, label: '手机', isPrimary: true }));
 }
@@ -600,7 +605,10 @@ async function ensureContactFromWhatsAppSender(payload = {}) {
   }
 
   const isLid = normalizedJidVal.endsWith('@lid');
-  const normalizedPhone = normalizePhoneValue(payload.phone || (!isLid ? phoneFromJid(normalizedJidVal) : null));
+  const rawPhoneInput = payload.phone || (!isLid ? phoneFromJid(normalizedJidVal) : null);
+  const normalizedPhone = isLidLocalNumber(rawPhoneInput, normalizedJidVal)
+    ? ''
+    : normalizePhoneValue(rawPhoneInput);
   return updateContactsStore(async (data) => {
     const contacts = data.contacts.map(withContactDefaults);
     const now = new Date().toISOString();
@@ -696,7 +704,10 @@ async function createOrPromoteDevotionalUser(params, { getUserByWhatsappContactI
   }
 
   const isLid = normalizedJidVal.endsWith('@lid');
-  const normalizedPhone = normalizePhoneValue(phone || (!isLid ? phoneFromJid(normalizedJidVal) : null)) || null;
+  const rawPhoneInput = phone || (!isLid ? phoneFromJid(normalizedJidVal) : null);
+  const normalizedPhone = (isLidLocalNumber(rawPhoneInput, normalizedJidVal)
+    ? null
+    : normalizePhoneValue(rawPhoneInput)) || null;
   const nowIso = new Date().toISOString();
   const existingByJid = await getUserByWhatsappContactIdFn(normalizedJidVal);
   const existingByPhone = !existingByJid && normalizedPhone ? await getUserByPhoneFn(normalizedPhone) : null;
@@ -772,7 +783,11 @@ async function markUserAsDevotional(userId, options, { getUserByIdFn, updateUser
       updates.whatsapp_contact_id = normalizedContactJid;
     }
   }
-  const normalizedPhone = normalizePhoneValue(whatsappPhone || (!((normalizeJid(whatsappContactId) || whatsappContactId || '').endsWith('@lid')) ? phoneFromJid(whatsappContactId) : null));
+  const contactJidForPhone = normalizeJid(whatsappContactId) || whatsappContactId || '';
+  const rawPhoneInput = whatsappPhone || (!contactJidForPhone.endsWith('@lid') ? phoneFromJid(whatsappContactId) : null);
+  const normalizedPhone = isLidLocalNumber(rawPhoneInput, contactJidForPhone)
+    ? ''
+    : normalizePhoneValue(rawPhoneInput);
   if (normalizedPhone) {
     updates.whatsapp_phone = normalizedPhone;
     if (!updates.whatsapp_contact_id) {
