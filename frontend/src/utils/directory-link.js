@@ -61,22 +61,24 @@ export function mapHref(address, options = {}) {
  * - WhatsApp 字段：E.164 不带 + 的紧凑数字（如 "6583388520"），传 assumeE164: true；
  * - 住宅电话：可能是本地号或带 +，若无 + 不应强加（11 位国内手机会被误判 +1 NANP）。
  *
- * 解析失败时原样返回原始字符串，避免吞没数据。
+ * 选项：
+ * - strict: true → 解析失败返回空串（调用方据此回退或隐藏字段，避免显示
+ *   形似 LID 的 15 位长数字等噪声）；默认 false → 原样返回原始字符串。
  */
 export function formatInternationalPhone(value, options = {}) {
   const raw = String(value ?? '').trim()
   if (!raw) return ''
-  const { assumeE164 = false } = options
+  const { assumeE164 = false, strict = false } = options
   const hasPlus = raw.startsWith('+')
   const digits = raw.replace(/\D+/g, '')
-  if (!digits) return raw
+  if (!digits) return strict ? '' : raw
   let candidate = null
   if (hasPlus) candidate = `+${digits}`
   else if (assumeE164) candidate = `+${digits}`
-  if (!candidate) return raw
+  if (!candidate) return strict ? '' : raw
   const parsed = parsePhoneNumberFromString(candidate)
   if (parsed && parsed.isValid()) return parsed.formatInternational()
-  return raw
+  return strict ? '' : raw
 }
 
 export default { phoneHref, mapHref, isIosPlatform, formatInternationalPhone }

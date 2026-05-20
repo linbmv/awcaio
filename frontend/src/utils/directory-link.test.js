@@ -108,6 +108,18 @@ describe('formatInternationalPhone', () => {
     expect(formatInternationalPhone('abc')).toBe('abc')
   })
 
+  test('strict: 解析失败返回空串（用于 LID 残留兜底）', () => {
+    expect(formatInternationalPhone('166210989748453', { assumeE164: true, strict: true })).toBe('')
+    expect(formatInternationalPhone('240870607556751', { assumeE164: true, strict: true })).toBe('')
+    expect(formatInternationalPhone('abc', { strict: true })).toBe('')
+    expect(formatInternationalPhone('+123', { strict: true })).toBe('')
+  })
+
+  test('strict: 有效号码仍正常返回', () => {
+    expect(formatInternationalPhone('6583388520', { assumeE164: true, strict: true })).toBe('+65 8338 8520')
+    expect(formatInternationalPhone('+8613812345678', { strict: true })).toBe('+86 138 1234 5678')
+  })
+
   test('空值返回空串', () => {
     expect(formatInternationalPhone('')).toBe('')
     expect(formatInternationalPhone('   ')).toBe('')

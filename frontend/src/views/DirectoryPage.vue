@@ -242,10 +242,13 @@
           <dl v-else class="detail-list">
             <dt>WhatsApp</dt>
             <dd>
-              <a v-if="phoneHref(selectedContact.whatsapp)" :href="phoneHref(selectedContact.whatsapp)">
-                {{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}
-              </a>
-              <span v-else>{{ displayValue(selectedContact.whatsapp) }}</span>
+              <template v-if="formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true, strict: true })">
+                <a v-if="phoneHref(selectedContact.whatsapp)" :href="phoneHref(selectedContact.whatsapp)">
+                  {{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}
+                </a>
+                <span v-else>{{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}</span>
+              </template>
+              <span v-else class="detail-placeholder">{{ selectedContact.whatsapp ? '号码未关联（仅有 WhatsApp LID）' : displayValue(selectedContact.whatsapp) }}</span>
             </dd>
             <dt>住宅电话</dt>
             <dd>
@@ -401,8 +404,12 @@ function cardColorLabel(color) {
 
 function formatPhone(contact) {
   const whatsapp = String(contact?.whatsapp || '').trim()
-  if (whatsapp) return formatInternationalPhone(whatsapp, { assumeE164: true })
-  return formatInternationalPhone(String(contact?.homePhone || '').trim())
+  if (whatsapp) {
+    const fmt = formatInternationalPhone(whatsapp, { assumeE164: true, strict: true })
+    if (fmt) return fmt
+  }
+  const home = String(contact?.homePhone || '').trim()
+  return formatInternationalPhone(home)
 }
 </script>
 
