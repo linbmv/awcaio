@@ -63,9 +63,10 @@ export function mapHref(address, options = {}) {
  *
  * 解析优先级：
  * 1. 带 + → 直接按国际号解析；
- * 2. assumeE164 → 先试加 + 解析（处理 E.164 不带 + 的紧凑数字）；
- * 3. defaultCountry → 仍解析不出时按本地号码归到指定国家
- *    （例如此项目部署在新加坡，传 'SG' 让 "98999895" 解析为 "+65 9899 9895"）。
+ * 2. defaultCountry → 优先按本地号码解析。必须先于 E.164，否则 8 位 SG 号
+ *    "98318641" 会被 assumeE164 强行解读成 "+98 318641"（libphonenumber 对短
+ *    Iran 号 isValid 偏宽，结果错配为伊朗），失去走 SG 兜底的机会；
+ * 3. assumeE164 → 仍解析不出时按 E.164 尝试 +<digits>（10+ 位带国家码的号码）。
  *
  * 选项：
  * - strict: true → 解析失败返回空串（调用方据此回退或隐藏字段，避免显示
@@ -85,13 +86,13 @@ export function formatInternationalPhone(value, options = {}) {
     return strict ? '' : raw
   }
 
-  if (assumeE164) {
-    const parsed = parsePhoneNumberFromString(`+${digits}`)
+  if (defaultCountry) {
+    const parsed = parsePhoneNumberFromString(digits, defaultCountry)
     if (parsed && parsed.isValid()) return parsed.formatInternational()
   }
 
-  if (defaultCountry) {
-    const parsed = parsePhoneNumberFromString(digits, defaultCountry)
+  if (assumeE164) {
+    const parsed = parsePhoneNumberFromString(`+${digits}`)
     if (parsed && parsed.isValid()) return parsed.formatInternational()
   }
 

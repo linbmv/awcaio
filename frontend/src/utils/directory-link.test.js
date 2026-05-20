@@ -126,6 +126,13 @@ describe('formatInternationalPhone', () => {
     expect(formatInternationalPhone('98999895', { assumeE164: true, defaultCountry: 'SG', strict: true })).toBe('+65 9899 9895')
   })
 
+  test('defaultCountry 必须优先于 assumeE164，避免短号被误判为 Iran 等区号', () => {
+    // 8 位 SG 号 98318641 若先走 assumeE164 → +98318641 会被 libphonenumber 错配为伊朗
+    expect(formatInternationalPhone('98318641', { assumeE164: true, defaultCountry: 'SG' })).toBe('+65 9831 8641')
+    expect(formatInternationalPhone('98180545', { assumeE164: true, defaultCountry: 'SG', strict: true })).toBe('+65 9818 0545')
+    expect(formatInternationalPhone('98269232', { assumeE164: true, defaultCountry: 'SG' })).toBe('+65 9826 9232')
+  })
+
   test('defaultCountry: 带国家码的号码仍按 E.164 解析（不被 defaultCountry 干扰）', () => {
     expect(formatInternationalPhone('6598999895', { assumeE164: true, defaultCountry: 'SG' })).toBe('+65 9899 9895')
     expect(formatInternationalPhone('+8613812345678', { defaultCountry: 'SG' })).toBe('+86 138 1234 5678')

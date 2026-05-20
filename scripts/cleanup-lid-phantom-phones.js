@@ -9,37 +9,20 @@
  * 形似电话的随机数字。写入侧已修复（_shared.js: isLidLocalNumber），本脚本
  * 用于清理存量数据。
  *
+ * 关键：必须通过 backend 的 db.writeContacts() 提交，它会原子地同步
+ * data/contacts.json 与 data/runtime.db（SQLite 镜像）。仅改 JSON 文件
+ * 会让 API 仍读到 SQLite 中的旧数据。
+ *
  * 安全策略：
  * - 默认 dry-run，仅打印改动；加 --apply 才真正落盘。
- * - 落盘前对原文件做 .bak.<时间戳> 备份。
- * - 合并联系人时只在「显示名严格相等或一者是另一者后缀（如 "爱钦" ⊂ "李爱钦"）」
+ * - 落盘前自动让 db.writeContacts 触发的备份机制接管，本脚本不再额外备份。
+ * - 合并联系人仅在「显示名严格相等或一者是另一者后缀（如 "爱钦" ⊂ "李爱钦"）」
  *   且目标 sheet 联系人有有效手机号时执行；否则只清洗不合并。
  */
 
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PROJECT_ROOT = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(PROJECT_ROOT, 'data');
-const USERS_FILE = path.join(DATA_DIR, 'local-data.json');
-const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
+import { db, stopLocalDbTasks } from '../backend/local-db.js';
 
 const APPLY = process.argv.includes('--apply');
-
-function readJson(file) {
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
-}
-
-function backupAndWrite(file, value) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const bak = `${file}.bak.${stamp}`;
-  fs.copyFileSync(file, bak);
-  fs.writeFileSync(file, JSON.stringify(value, null, 2), 'utf8');
-  return bak;
-}
 
 function lidLocalDigits(jid) {
   const s = String(jid || '').trim();
@@ -54,25 +37,26 @@ function isLidPhantomPhone(phoneValue, lidJids = []) {
   return lidJids.some(jid => lidLocalDigits(jid) === valueDigits);
 }
 
-function cleanupUsers(userData) {
-  const users = userData.users || [];
-  const cleaned = [];
-  let touched = 0;
-  for (let i = 0; i < users.length; i += 1) {
-    const user = users[i];
+async function cleanupUsers() {
+  const users = await db.getUsers();
+  const targets = [];
+  for (const user of users) {
     const lidJids = [user.whatsapp_lid, user.whatsapp_contact_id].filter(j => String(j || '').endsWith('@lid'));
     if (lidJids.length === 0) continue;
     if (!isLidPhantomPhone(user.whatsapp_phone, lidJids)) continue;
-    const next = { ...user };
-    delete next.whatsapp_phone;
-    users[i] = next;
-    cleaned.push({ id: user.id, name: user.name, removedPhone: user.whatsapp_phone });
-    touched += 1;
+    targets.push({ id: user.id, name: user.name, removedPhone: user.whatsapp_phone });
   }
-  return { users, touched, cleaned };
+  console.log(`[用户] 清洗 LID 幻影电话 ${targets.length} 条`);
+  for (const t of targets) console.log('  ·', t);
+  if (APPLY && targets.length > 0) {
+    for (const t of targets) {
+      await db.updateUser(t.id, { whatsapp_phone: null });
+    }
+    console.log(`  → 已通过 db.updateUser 清除 ${targets.length} 条 whatsapp_phone`);
+  }
 }
 
-function cleanupContacts(contactsData) {
+function cleanupContactsInPlace(contactsData) {
   const contacts = contactsData.contacts || [];
   const changes = [];
   for (const contact of contacts) {
@@ -80,50 +64,48 @@ function cleanupContacts(contactsData) {
       .map(item => item?.jid)
       .filter(j => String(j || '').endsWith('@lid'));
     if (lidJids.length === 0) continue;
-    const nextPhones = (contact.phones || []).filter(p => !isLidPhantomPhone(p?.number, lidJids));
-    if (nextPhones.length !== (contact.phones || []).length) {
+    const before = contact.phones || [];
+    const nextPhones = before.filter(p => !isLidPhantomPhone(p?.number, lidJids));
+    if (nextPhones.length !== before.length) {
       changes.push({
         id: contact.id,
         name: contact.displayName,
-        removed: (contact.phones || []).filter(p => isLidPhantomPhone(p?.number, lidJids)).map(p => p.number),
+        removed: before.filter(p => isLidPhantomPhone(p?.number, lidJids)).map(p => p.number),
       });
       contact.phones = nextPhones;
     }
   }
-  return { contacts, changes };
+  return changes;
 }
 
-function mergeDuplicateContacts(contactsData) {
+function mergeDuplicateContactsInPlace(contactsData) {
   const contacts = contactsData.contacts || [];
   const merges = [];
-  const byName = new Map();
-  for (const c of contacts) {
-    const name = String(c.displayName || '').trim();
-    if (!name) continue;
-    if (!byName.has(name)) byName.set(name, []);
-    byName.get(name).push(c);
-  }
   const toRemove = new Set();
   for (const c of contacts) {
     if (toRemove.has(c.id)) continue;
-    if (!c.id?.startsWith('ct_user_')) continue;
-    const onlyLidJids = (c.whatsappJids || []).every(j => String(j?.jid || '').endsWith('@lid'));
-    if (!onlyLidJids || (c.whatsappJids || []).length === 0) continue;
-    const hasRealPhone = (c.phones || []).some(p => /^\d{7,15}$/.test(String(p?.number || '').replace(/\D/g, '')) && !isLidPhantomPhone(p?.number, c.whatsappJids.map(j => j.jid)));
+    if (!String(c.id || '').startsWith('ct_user_')) continue;
+    const jids = c.whatsappJids || [];
+    if (jids.length === 0) continue;
+    const onlyLid = jids.every(j => String(j?.jid || '').endsWith('@lid'));
+    if (!onlyLid) continue;
+    const lidLocals = jids.map(j => lidLocalDigits(j.jid)).filter(Boolean);
+    const hasRealPhone = (c.phones || []).some(p => {
+      const digits = String(p?.number || '').replace(/\D/g, '');
+      return /^\d{7,15}$/.test(digits) && !lidLocals.includes(digits);
+    });
     if (hasRealPhone) continue;
-    const candidates = [];
     const cname = String(c.displayName || '').trim();
-    for (const other of contacts) {
-      if (other === c || toRemove.has(other.id)) continue;
-      if (!other.id?.startsWith('ct_sheet_')) continue;
+    if (!cname) continue;
+    const candidates = contacts.filter(other => {
+      if (other === c || toRemove.has(other.id)) return false;
+      if (!String(other.id || '').startsWith('ct_sheet_')) return false;
       const oname = String(other.displayName || '').trim();
-      if (!oname || !cname) continue;
+      if (!oname) return false;
       const nameMatch = oname === cname || oname.endsWith(cname) || cname.endsWith(oname);
-      if (!nameMatch) continue;
-      const otherHasRealPhone = (other.phones || []).some(p => /^\d{7,15}$/.test(String(p?.number || '').replace(/\D/g, '')));
-      if (!otherHasRealPhone) continue;
-      candidates.push(other);
-    }
+      if (!nameMatch) return false;
+      return (other.phones || []).some(p => /^\d{7,15}$/.test(String(p?.number || '').replace(/\D/g, '')));
+    });
     if (candidates.length !== 1) continue;
     const target = candidates[0];
     target.whatsappJids = [
@@ -139,44 +121,41 @@ function mergeDuplicateContacts(contactsData) {
     });
   }
   contactsData.contacts = contacts.filter(c => !toRemove.has(c.id));
-  return { merges };
+  return merges;
 }
 
-function main() {
-  console.log(`模式：${APPLY ? '应用改动 (--apply)' : 'dry-run（不写入，加 --apply 落盘）'}`);
-  console.log('---');
-
-  const userData = readJson(USERS_FILE);
-  const { touched: usersTouched, cleaned: userChanges } = cleanupUsers(userData);
-  console.log(`[用户] 清洗记录 ${userChanges.length} 条`);
-  for (const ch of userChanges) console.log('  ·', ch);
-
-  const contactsData = readJson(CONTACTS_FILE);
-  const { changes: phoneChanges } = cleanupContacts(contactsData);
+async function cleanupContacts() {
+  const contactsData = await db.readContacts();
+  const phoneChanges = cleanupContactsInPlace(contactsData);
   console.log(`\n[联系人] 移除 LID 幻影电话 ${phoneChanges.length} 条`);
   for (const ch of phoneChanges) console.log('  ·', ch);
-
-  const { merges } = mergeDuplicateContacts(contactsData);
+  const merges = mergeDuplicateContactsInPlace(contactsData);
   console.log(`\n[联系人] 合并重复同人 ${merges.length} 对`);
   for (const m of merges) console.log('  ·', m);
-
-  console.log('\n---');
-  if (!APPLY) {
-    console.log('未落盘。确认无误后重新运行：node scripts/cleanup-lid-phantom-phones.js --apply');
-    return;
-  }
-  if (usersTouched > 0) {
-    const bak = backupAndWrite(USERS_FILE, userData);
-    console.log(`已写入 ${USERS_FILE}（备份：${path.basename(bak)}）`);
-  } else {
-    console.log('用户数据无改动，跳过写入。');
-  }
-  if (phoneChanges.length > 0 || merges.length > 0) {
-    const bak = backupAndWrite(CONTACTS_FILE, contactsData);
-    console.log(`已写入 ${CONTACTS_FILE}（备份：${path.basename(bak)}）`);
-  } else {
-    console.log('联系人数据无改动，跳过写入。');
+  const touched = phoneChanges.length > 0 || merges.length > 0;
+  if (APPLY && touched) {
+    await db.writeContacts(contactsData);
+    console.log('  → 已通过 db.writeContacts 原子写入 contacts.json + runtime.db (SQLite)');
   }
 }
 
-main();
+async function main() {
+  console.log(`模式：${APPLY ? '应用改动 (--apply)' : 'dry-run（不写入，加 --apply 落盘）'}`);
+  console.log('---');
+  try {
+    await cleanupUsers();
+    await cleanupContacts();
+    console.log('\n---');
+    if (!APPLY) {
+      console.log('未落盘。确认无误后重新运行：node scripts/cleanup-lid-phantom-phones.js --apply');
+    }
+  } finally {
+    if (typeof stopLocalDbTasks === 'function') stopLocalDbTasks();
+  }
+}
+
+main().catch(err => {
+  console.error('迁移失败：', err);
+  if (typeof stopLocalDbTasks === 'function') stopLocalDbTasks();
+  process.exit(1);
+});
