@@ -11,6 +11,9 @@ importers:
       axios:
         specifier: ^1.6.0
         version: 1.13.2
+      libphonenumber-js:
+        specifier: ^1.13.2
+        version: 1.13.2
       pinia:
         specifier: ^2.1.7
         version: 2.3.1(vue@3.5.24)
@@ -720,6 +723,9 @@ packages:
     peerDependenciesMeta:
       canvas:
         optional: true
+
+  libphonenumber-js@1.13.2:
+    resolution: {integrity: sha512-S3kmBrptp3yRTm83NUcHy9g1vbwiWMzI8WvY22+koBJ6zkRteLnedBL2VX0MIAGwx2yiyxX4J85pceZyQ6ffgg==}
 
   locate-path@5.0.0:
     resolution: {integrity: sha512-t7hw9pI+WvuwNJXwk5zVHpyhIqzg2qTlklJOf0mVxGSbe3Fp2VieZcduNYjaLDoy6p9uGpQEGWG87WpMKlNq8g==}
@@ -1737,6 +1743,8 @@ snapshots:
       - bufferutil
       - supports-color
       - utf-8-validate
+
+  libphonenumber-js@1.13.2: {}
 
   locate-path@5.0.0:
     dependencies:

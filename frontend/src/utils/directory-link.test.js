@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest'
-import { phoneHref, mapHref, isIosPlatform } from './directory-link'
+import { phoneHref, mapHref, isIosPlatform, formatInternationalPhone } from './directory-link'
 
 describe('phoneHref', () => {
   test('国内号码无 + 前缀', () => {
@@ -82,5 +82,36 @@ describe('mapHref', () => {
     expect(mapHref('  ')).toBe('')
     expect(mapHref(null)).toBe('')
     expect(mapHref(undefined)).toBe('')
+  })
+})
+
+describe('formatInternationalPhone', () => {
+  test('带 + 的国际号码按国家分组格式化', () => {
+    expect(formatInternationalPhone('+6583388520')).toBe('+65 8338 8520')
+    expect(formatInternationalPhone('+8613812345678')).toBe('+86 138 1234 5678')
+    expect(formatInternationalPhone('+14155552671')).toBe('+1 415 555 2671')
+  })
+
+  test('assumeE164: 无 + 的紧凑数字补 + 后格式化（WhatsApp 字段场景）', () => {
+    expect(formatInternationalPhone('6583388520', { assumeE164: true })).toBe('+65 8338 8520')
+    expect(formatInternationalPhone('8613812345678', { assumeE164: true })).toBe('+86 138 1234 5678')
+    expect(formatInternationalPhone('60123456789', { assumeE164: true })).toBe('+60 12 345 6789')
+  })
+
+  test('默认不假设 E.164：本地号码无 + 时原样返回（避免 +1 NANP 误判）', () => {
+    expect(formatInternationalPhone('13812345678')).toBe('13812345678')
+    expect(formatInternationalPhone('021-5555 1234')).toBe('021-5555 1234')
+  })
+
+  test('解析失败时原样返回', () => {
+    expect(formatInternationalPhone('+123', { assumeE164: true })).toBe('+123')
+    expect(formatInternationalPhone('abc')).toBe('abc')
+  })
+
+  test('空值返回空串', () => {
+    expect(formatInternationalPhone('')).toBe('')
+    expect(formatInternationalPhone('   ')).toBe('')
+    expect(formatInternationalPhone(null)).toBe('')
+    expect(formatInternationalPhone(undefined)).toBe('')
   })
 })

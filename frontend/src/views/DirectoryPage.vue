@@ -243,14 +243,14 @@
             <dt>WhatsApp</dt>
             <dd>
               <a v-if="phoneHref(selectedContact.whatsapp)" :href="phoneHref(selectedContact.whatsapp)">
-                {{ selectedContact.whatsapp }}
+                {{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}
               </a>
               <span v-else>{{ displayValue(selectedContact.whatsapp) }}</span>
             </dd>
             <dt>住宅电话</dt>
             <dd>
               <a v-if="phoneHref(selectedContact.homePhone)" :href="phoneHref(selectedContact.homePhone)">
-                {{ selectedContact.homePhone }}
+                {{ formatInternationalPhone(selectedContact.homePhone) }}
               </a>
               <span v-else>{{ displayValue(selectedContact.homePhone) }}</span>
             </dd>
@@ -367,7 +367,7 @@ import {
   directoryCardColorLabel,
   sortContactsByDirectoryColor
 } from '../utils/directory-card-color'
-import { phoneHref, mapHref } from '../utils/directory-link'
+import { phoneHref, mapHref, formatInternationalPhone } from '../utils/directory-link'
 
 const {
   contacts, groups, selectedContact, total, page, search, groupId, loading,
@@ -400,7 +400,9 @@ function cardColorLabel(color) {
 }
 
 function formatPhone(contact) {
-  return String(contact?.whatsapp || contact?.homePhone || '').trim()
+  const whatsapp = String(contact?.whatsapp || '').trim()
+  if (whatsapp) return formatInternationalPhone(whatsapp, { assumeE164: true })
+  return formatInternationalPhone(String(contact?.homePhone || '').trim())
 }
 </script>
 

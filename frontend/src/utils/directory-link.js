@@ -11,7 +11,15 @@
  *
  * 之前统一用 Google Maps 通用 URL，在 iOS Safari 上不会跳到 Apple Maps，仅显示
  * maps.google.com 网页（且在中国大陆环境下页面无法加载），因此需要平台分流。
+ *
+ * 电话展示策略：
+ * - WhatsApp 后端存的是 E.164 不带 +（如 "6583388520"），直接展示用户难以辨认；
+ * - 用 libphonenumber-js 解析后按各国分组规则格式化为「+65 8338 8520」；
+ * - 解析失败（残缺号、奇怪格式）原样回退，避免吞没数据；
+ * - 拨号 href 仍走 phoneHref，tel: 协议接受紧凑数字，不受展示格式影响。
  */
+
+import { parsePhoneNumberFromString } from 'libphonenumber-js/min'
 
 export function phoneHref(value) {
   const raw = String(value ?? '').trim()
@@ -46,4 +54,29 @@ export function mapHref(address, options = {}) {
   return `https://www.google.com/maps/search/?api=1&query=${encoded}`
 }
 
-export default { phoneHref, mapHref, isIosPlatform }
+/**
+ * 将后端存储的电话号码格式化为「+国家码 本地号码」展示形式。
+ *
+ * 输入约定：
+ * - WhatsApp 字段：E.164 不带 + 的紧凑数字（如 "6583388520"），传 assumeE164: true；
+ * - 住宅电话：可能是本地号或带 +，若无 + 不应强加（11 位国内手机会被误判 +1 NANP）。
+ *
+ * 解析失败时原样返回原始字符串，避免吞没数据。
+ */
+export function formatInternationalPhone(value, options = {}) {
+  const raw = String(value ?? '').trim()
+  if (!raw) return ''
+  const { assumeE164 = false } = options
+  const hasPlus = raw.startsWith('+')
+  const digits = raw.replace(/\D+/g, '')
+  if (!digits) return raw
+  let candidate = null
+  if (hasPlus) candidate = `+${digits}`
+  else if (assumeE164) candidate = `+${digits}`
+  if (!candidate) return raw
+  const parsed = parsePhoneNumberFromString(candidate)
+  if (parsed && parsed.isValid()) return parsed.formatInternational()
+  return raw
+}
+
+export default { phoneHref, mapHref, isIosPlatform, formatInternationalPhone }
