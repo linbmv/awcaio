@@ -242,18 +242,18 @@
           <dl v-else class="detail-list">
             <dt>WhatsApp</dt>
             <dd>
-              <template v-if="formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true, strict: true })">
+              <template v-if="formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true, defaultCountry: 'SG', strict: true })">
                 <a v-if="phoneHref(selectedContact.whatsapp)" :href="phoneHref(selectedContact.whatsapp)">
-                  {{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}
+                  {{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true, defaultCountry: 'SG' }) }}
                 </a>
-                <span v-else>{{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true }) }}</span>
+                <span v-else>{{ formatInternationalPhone(selectedContact.whatsapp, { assumeE164: true, defaultCountry: 'SG' }) }}</span>
               </template>
               <span v-else class="detail-placeholder">{{ selectedContact.whatsapp ? '号码未关联（仅有 WhatsApp LID）' : displayValue(selectedContact.whatsapp) }}</span>
             </dd>
             <dt>住宅电话</dt>
             <dd>
               <a v-if="phoneHref(selectedContact.homePhone)" :href="phoneHref(selectedContact.homePhone)">
-                {{ formatInternationalPhone(selectedContact.homePhone) }}
+                {{ formatInternationalPhone(selectedContact.homePhone, { defaultCountry: 'SG' }) }}
               </a>
               <span v-else>{{ displayValue(selectedContact.homePhone) }}</span>
             </dd>
@@ -405,11 +405,11 @@ function cardColorLabel(color) {
 function formatPhone(contact) {
   const whatsapp = String(contact?.whatsapp || '').trim()
   if (whatsapp) {
-    const fmt = formatInternationalPhone(whatsapp, { assumeE164: true, strict: true })
+    const fmt = formatInternationalPhone(whatsapp, { assumeE164: true, defaultCountry: 'SG', strict: true })
     if (fmt) return fmt
   }
   const home = String(contact?.homePhone || '').trim()
-  return formatInternationalPhone(home)
+  return formatInternationalPhone(home, { defaultCountry: 'SG' })
 }
 </script>
 

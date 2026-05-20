@@ -120,6 +120,17 @@ describe('formatInternationalPhone', () => {
     expect(formatInternationalPhone('+8613812345678', { strict: true })).toBe('+86 138 1234 5678')
   })
 
+  test('defaultCountry: 本地号码按指定国家解析（SG 8 位号码场景）', () => {
+    expect(formatInternationalPhone('98999895', { defaultCountry: 'SG' })).toBe('+65 9899 9895')
+    expect(formatInternationalPhone('91271620', { defaultCountry: 'SG' })).toBe('+65 9127 1620')
+    expect(formatInternationalPhone('98999895', { assumeE164: true, defaultCountry: 'SG', strict: true })).toBe('+65 9899 9895')
+  })
+
+  test('defaultCountry: 带国家码的号码仍按 E.164 解析（不被 defaultCountry 干扰）', () => {
+    expect(formatInternationalPhone('6598999895', { assumeE164: true, defaultCountry: 'SG' })).toBe('+65 9899 9895')
+    expect(formatInternationalPhone('+8613812345678', { defaultCountry: 'SG' })).toBe('+86 138 1234 5678')
+  })
+
   test('空值返回空串', () => {
     expect(formatInternationalPhone('')).toBe('')
     expect(formatInternationalPhone('   ')).toBe('')

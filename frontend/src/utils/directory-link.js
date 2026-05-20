@@ -61,6 +61,12 @@ export function mapHref(address, options = {}) {
  * - WhatsApp 字段：E.164 不带 + 的紧凑数字（如 "6583388520"），传 assumeE164: true；
  * - 住宅电话：可能是本地号或带 +，若无 + 不应强加（11 位国内手机会被误判 +1 NANP）。
  *
+ * 解析优先级：
+ * 1. 带 + → 直接按国际号解析；
+ * 2. assumeE164 → 先试加 + 解析（处理 E.164 不带 + 的紧凑数字）；
+ * 3. defaultCountry → 仍解析不出时按本地号码归到指定国家
+ *    （例如此项目部署在新加坡，传 'SG' 让 "98999895" 解析为 "+65 9899 9895"）。
+ *
  * 选项：
  * - strict: true → 解析失败返回空串（调用方据此回退或隐藏字段，避免显示
  *   形似 LID 的 15 位长数字等噪声）；默认 false → 原样返回原始字符串。
@@ -68,16 +74,27 @@ export function mapHref(address, options = {}) {
 export function formatInternationalPhone(value, options = {}) {
   const raw = String(value ?? '').trim()
   if (!raw) return ''
-  const { assumeE164 = false, strict = false } = options
+  const { assumeE164 = false, strict = false, defaultCountry = null } = options
   const hasPlus = raw.startsWith('+')
   const digits = raw.replace(/\D+/g, '')
   if (!digits) return strict ? '' : raw
-  let candidate = null
-  if (hasPlus) candidate = `+${digits}`
-  else if (assumeE164) candidate = `+${digits}`
-  if (!candidate) return strict ? '' : raw
-  const parsed = parsePhoneNumberFromString(candidate)
-  if (parsed && parsed.isValid()) return parsed.formatInternational()
+
+  if (hasPlus) {
+    const parsed = parsePhoneNumberFromString(`+${digits}`)
+    if (parsed && parsed.isValid()) return parsed.formatInternational()
+    return strict ? '' : raw
+  }
+
+  if (assumeE164) {
+    const parsed = parsePhoneNumberFromString(`+${digits}`)
+    if (parsed && parsed.isValid()) return parsed.formatInternational()
+  }
+
+  if (defaultCountry) {
+    const parsed = parsePhoneNumberFromString(digits, defaultCountry)
+    if (parsed && parsed.isValid()) return parsed.formatInternational()
+  }
+
   return strict ? '' : raw
 }
 
