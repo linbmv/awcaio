@@ -96,8 +96,10 @@ const form = reactive({
   email: '',
   baptized: null,
   baptizedLocation: '',
+  baptizedDate: '',
   decided: null,
   decidedLocation: '',
+  decidedDate: '',
   faithCategory: 'unknown',
   churchMinistry: '',
   churchStatus: 'unknown',
@@ -123,8 +125,10 @@ function applyProfile(nextProfile = {}) {
   form.email = nextProfile.email || ''
   form.baptized = nextProfile.baptized ?? null
   form.baptizedLocation = nextProfile.baptizedLocation || ''
+  form.baptizedDate = nextProfile.baptizedDate || ''
   form.decided = nextProfile.decided ?? null
   form.decidedLocation = nextProfile.decidedLocation || ''
+  form.decidedDate = nextProfile.decidedDate || ''
   form.faithCategory = nextProfile.faithCategory || 'unknown'
   form.churchMinistry = nextProfile.churchMinistry || ''
   form.churchStatus = nextProfile.churchStatus || 'unknown'
@@ -216,6 +220,7 @@ async function handleSave() {
   errorMessage.value = ''
   successMessage.value = ''
   try {
+    const isBaptized = form.baptized === true
     const profilePayload = {
       englishName: form.englishName,
       gender: form.gender,
@@ -223,9 +228,13 @@ async function handleSave() {
       email: form.email,
       birthDate: form.birthDate,
       baptized: form.baptized,
-      baptizedLocation: form.baptized === true ? form.baptizedLocation : '',
-      decided: form.decided,
-      decidedLocation: form.decided === true ? form.decidedLocation : '',
+      baptizedLocation: isBaptized ? form.baptizedLocation : '',
+      baptizedDate: isBaptized ? form.baptizedDate : '',
+      // 受浸已包含决志：受浸 = true 时强制覆盖决志字段（决志 = true、清空日期与地点，
+      // 由前端继续展示"决志地点 = 受浸地点"则交给用户决定，此处只保证数据一致）。
+      decided: isBaptized ? true : form.decided,
+      decidedLocation: isBaptized ? '' : (form.decided === true ? form.decidedLocation : ''),
+      decidedDate: isBaptized ? '' : (form.decided === true ? form.decidedDate : ''),
       faithCategory: form.faithCategory,
       churchMinistry: form.churchMinistry,
       churchStatus: form.churchStatus,

@@ -206,8 +206,10 @@ function fullProfileProjection(contact = {}, profile = {}, relationships = []) {
     birthDate: profile.birthDate || '',
     baptized: profile.baptized ?? null,
     baptizedLocation: profile.baptizedLocation || '',
+    baptizedDate: profile.baptizedDate || '',
     decided: profile.decided ?? null,
     decidedLocation: profile.decidedLocation || '',
+    decidedDate: profile.decidedDate || '',
     churchMinistry: profile.churchMinistry || '',
     attendanceStartDate: profile.attendanceStartDate || '',
     relationships: relationships.map(item => ({

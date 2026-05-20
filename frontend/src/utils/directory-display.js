@@ -20,14 +20,14 @@ export const statusOptions = [
 
 export const decidedOptions = [
   { value: null, label: '未知' },
-  { value: true, label: '已决志' },
-  { value: false, label: '未决志' }
+  { value: true, label: '是' },
+  { value: false, label: '否' }
 ]
 
 export const baptizedOptions = [
   { value: null, label: '未知' },
-  { value: true, label: '已受浸' },
-  { value: false, label: '未受浸' }
+  { value: true, label: '是' },
+  { value: false, label: '否' }
 ]
 
 export function initials(name = '') {

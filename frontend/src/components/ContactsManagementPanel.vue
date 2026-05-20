@@ -98,6 +98,7 @@
       :loading="loading"
       @prev="prevPage"
       @next="nextPage"
+      @jump="jumpToPage"
     />
 
     <!-- Contact detail modal -->
@@ -236,6 +237,7 @@ const {
   linkUser,
   prevPage,
   nextPage,
+  jumpToPage,
   setSearch,
   setFilterGroupId,
   setEditForm,

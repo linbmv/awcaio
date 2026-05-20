@@ -44,11 +44,13 @@ function ensureRuntimeColumns(runtimeDb) {
 
   const profileColumns = [
     ['baptized_location', 'TEXT'],
+    ['baptized_date', 'TEXT'],
     ['attendance_start_date', 'TEXT'],
     ['birth_date', 'TEXT'],
     ['english_name', 'TEXT'],
     ['decided', 'INTEGER'],
-    ['decided_location', 'TEXT']
+    ['decided_location', 'TEXT'],
+    ['decided_date', 'TEXT']
   ]
   for (const [columnName, definition] of profileColumns) {
     addColumnIfMissing(runtimeDb, 'contact_profiles', columnName, definition)

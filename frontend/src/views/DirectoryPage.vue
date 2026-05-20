@@ -183,8 +183,9 @@
                 </div>
               </section>
 
-              <section class="edit-section full-row">
+              <section v-if="editForm.baptized !== true" class="edit-section full-row">
                 <h3>决志</h3>
+                <p class="edit-section__hint">已受浸者默认包含决志，无需重复填写。</p>
                 <div class="edit-chips">
                   <button
                     v-for="opt in decidedOptions"
@@ -194,6 +195,10 @@
                     :class="{ active: editForm.decided === opt.value }"
                     @click="editForm.decided = opt.value"
                   >{{ opt.label }}</button>
+                </div>
+                <div v-if="editForm.decided === true" class="edit-grid edit-grid--narrow">
+                  <label>决志日期<input v-model="editForm.decidedDate" type="date" /></label>
+                  <label>决志地点<input v-model.trim="editForm.decidedLocation" type="text" /></label>
                 </div>
               </section>
 
@@ -208,6 +213,10 @@
                     :class="{ active: editForm.baptized === opt.value }"
                     @click="editForm.baptized = opt.value"
                   >{{ opt.label }}</button>
+                </div>
+                <div v-if="editForm.baptized === true" class="edit-grid edit-grid--narrow">
+                  <label>受浸日期<input v-model="editForm.baptizedDate" type="date" /></label>
+                  <label>受浸地点<input v-model.trim="editForm.baptizedLocation" type="text" /></label>
                 </div>
               </section>
 
@@ -269,17 +278,23 @@
             <dd>{{ faithLabel(selectedContact.faithCategory) }}</dd>
             <dt>状态</dt>
             <dd>{{ statusLabel(selectedContact.churchStatus) }}</dd>
-            <dt>决志</dt>
-            <dd>{{ decidedLabel(selectedContact.decided) }}</dd>
-            <template v-if="selectedContact.decided === true">
-              <dt>决志地点</dt>
-              <dd>{{ selectedContact.decidedLocation || '未填写' }}</dd>
-            </template>
             <dt>受浸</dt>
             <dd>{{ baptizedLabel(selectedContact.baptized) }}</dd>
             <template v-if="selectedContact.baptized === true">
+              <dt>受浸日期</dt>
+              <dd>{{ selectedContact.baptizedDate || '未填写' }}</dd>
               <dt>受浸地点</dt>
               <dd>{{ selectedContact.baptizedLocation || '未填写' }}</dd>
+            </template>
+            <template v-if="selectedContact.baptized !== true">
+              <dt>决志</dt>
+              <dd>{{ decidedLabel(selectedContact.decided) }}</dd>
+              <template v-if="selectedContact.decided === true">
+                <dt>决志日期</dt>
+                <dd>{{ selectedContact.decidedDate || '未填写' }}</dd>
+                <dt>决志地点</dt>
+                <dd>{{ selectedContact.decidedLocation || '未填写' }}</dd>
+              </template>
             </template>
             <dt>加入聚会</dt>
             <dd>{{ selectedContact.attendanceStartDate || '未填写' }}</dd>
@@ -306,13 +321,30 @@
       <button type="button" :disabled="page <= 1 || loading" @click="prevPage">上一页</button>
       <span>{{ page }} / {{ totalPages }}<small class="pager-total"> · 共 {{ total }} 位</small></span>
       <button type="button" :disabled="page >= totalPages || loading" @click="nextPage">下一页</button>
+      <form class="directory-jump" @submit.prevent="submitJump">
+        <label class="directory-jump__label">
+          跳至
+          <input
+            v-model.number="jumpInput"
+            type="number"
+            min="1"
+            :max="totalPages"
+            :disabled="loading"
+            class="directory-jump__input"
+            inputmode="numeric"
+            :aria-label="`跳至第 N 页，共 ${totalPages} 页`"
+          />
+          页
+        </label>
+        <button type="submit" :disabled="loading || !canJump">前往</button>
+      </form>
     </footer>
     <p v-else-if="!loading && total > 0" class="directory-count">共 {{ total }} 位联系人</p>
   </main>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ContactRelationshipEditor from '../components/contacts/ContactRelationshipEditor.vue'
 import LoginModal from '../components/LoginModal.vue'
 import { useDirectoryPage } from '../composables/use-directory-page'
@@ -342,10 +374,22 @@ const {
   editingContact, savingContact, errorMessage, editForm, isAuthenticated,
   canEditDirectory, hasDirectoryGroups, totalPages, startEditContact,
   cancelEditContact, saveDirectoryContact, scheduleLoad, handleGroupChange,
-  refreshSelectedContactDetail, selectContact, prevPage, nextPage, handleLogin
+  refreshSelectedContactDetail, selectContact, prevPage, nextPage, jumpToPage, handleLogin
 } = useDirectoryPage()
 
 const sortedContacts = computed(() => sortContactsByDirectoryColor(contacts.value))
+
+const jumpInput = ref(page.value)
+watch(page, value => { jumpInput.value = value })
+const canJump = computed(() => {
+  const next = Number(jumpInput.value)
+  return Number.isInteger(next) && next >= 1 && next <= totalPages.value && next !== page.value
+})
+
+function submitJump() {
+  if (!canJump.value) return
+  jumpToPage(Number(jumpInput.value))
+}
 
 function cardColor(contact) {
   return resolveDirectoryCardColor(contact)

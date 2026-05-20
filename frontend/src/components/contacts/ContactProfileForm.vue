@@ -44,26 +44,41 @@
     </section>
 
     <section class="form-section">
-      <h4 class="section-title">决志</h4>
-      <ChipField :options="decidedOpts" :value="form.decided" @select="form.decided = $event" />
-      <transition name="fade">
-        <label v-if="form.decided === true" class="input-group baptized-location">
-          <span>决志地点</span>
-          <input v-model.trim="form.decidedLocation" type="text" placeholder="例如：新加坡福音聚会" />
-        </label>
-      </transition>
-    </section>
-
-    <section class="form-section">
       <h4 class="section-title">受浸</h4>
       <ChipField :options="baptizedOpts" :value="form.baptized" @select="form.baptized = $event" />
       <transition name="fade">
-        <label v-if="form.baptized === true" class="input-group baptized-location">
-          <span>受浸地点</span>
-          <input v-model.trim="form.baptizedLocation" type="text" placeholder="例如：新加坡聚会所" />
-        </label>
+        <div v-if="form.baptized === true" class="conditional-fields">
+          <label class="input-group">
+            <span>受浸日期</span>
+            <input v-model="form.baptizedDate" type="date" />
+          </label>
+          <label class="input-group">
+            <span>受浸地点</span>
+            <input v-model.trim="form.baptizedLocation" type="text" placeholder="例如：新加坡聚会所" />
+          </label>
+        </div>
       </transition>
     </section>
+
+    <transition name="fade">
+      <section v-if="form.baptized !== true" class="form-section">
+        <h4 class="section-title">决志</h4>
+        <p class="section-hint">已受浸者默认包含决志，无需重复填写；如尚未受浸再填此栏。</p>
+        <ChipField :options="decidedOpts" :value="form.decided" @select="form.decided = $event" />
+        <transition name="fade">
+          <div v-if="form.decided === true" class="conditional-fields">
+            <label class="input-group">
+              <span>决志日期</span>
+              <input v-model="form.decidedDate" type="date" />
+            </label>
+            <label class="input-group">
+              <span>决志地点</span>
+              <input v-model.trim="form.decidedLocation" type="text" placeholder="例如：新加坡福音聚会" />
+            </label>
+          </div>
+        </transition>
+      </section>
+    </transition>
 
     <section class="form-section">
       <h4 class="section-title">教会职事</h4>
@@ -124,13 +139,13 @@ const statusOpts = [
 ]
 const baptizedOpts = [
   { l: '未知', v: null, color: 'muted' },
-  { l: '已受浸', v: true, color: 'green' },
-  { l: '未受浸', v: false, color: 'slate' }
+  { l: '是', v: true, color: 'green' },
+  { l: '否', v: false, color: 'slate' }
 ]
 const decidedOpts = [
   { l: '未知', v: null, color: 'muted' },
-  { l: '已决志', v: true, color: 'green' },
-  { l: '未决志', v: false, color: 'slate' }
+  { l: '是', v: true, color: 'green' },
+  { l: '否', v: false, color: 'slate' }
 ]
 </script>
 

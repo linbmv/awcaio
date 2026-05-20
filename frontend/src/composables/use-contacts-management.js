@@ -171,7 +171,8 @@ export function useContactsManagement() {
     loadLinkableUsers,
     debouncedLoadContacts,
     prevPage,
-    nextPage
+    nextPage,
+    jumpToPage
   } = useContactLoaders({
     contacts,
     total,
@@ -355,7 +356,7 @@ export function useContactsManagement() {
     toggleCardMenu, handleCardMenuAction, refreshUserMappings, loadBindingAudit,
     setPrimaryGroup, loadContacts, debouncedLoadContacts, runSync, runImportUsers,
     openSpreadsheetPicker, importSpreadsheet, exportSpreadsheet, mergeCandidate, cancelEdit,
-    saveEdit, saveDirectorySettings, unlinkUser, linkUser, prevPage, nextPage, setSearch,
+    saveEdit, saveDirectorySettings, unlinkUser, linkUser, prevPage, nextPage, jumpToPage, setSearch,
     setFilterGroupId, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact,
     canManageSnapshots, showSnapshotsModal, snapshotsLoading, snapshotsItems, snapshotsTotal,
     snapshotsPage, snapshotsPageSize, snapshotsSearch, snapshotsTotalPages, snapshotRestoringFile,

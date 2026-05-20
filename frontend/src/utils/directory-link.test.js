@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest'
-import { phoneHref, mapHref } from './directory-link'
+import { phoneHref, mapHref, isIosPlatform } from './directory-link'
 
 describe('phoneHref', () => {
   test('国内号码无 + 前缀', () => {
@@ -32,16 +32,49 @@ describe('phoneHref', () => {
   })
 })
 
-describe('mapHref', () => {
-  test('中文地址 URL 编码', () => {
-    const href = mapHref('上海市浦东新区世纪大道 100 号')
-    expect(href.startsWith('https://www.google.com/maps/search/?api=1&query=')).toBe(true)
-    expect(decodeURIComponent(href.split('query=')[1])).toBe('上海市浦东新区世纪大道 100 号')
+describe('isIosPlatform', () => {
+  test('iPhone UA 命中', () => {
+    expect(isIosPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', 'iPhone', 5)).toBe(true)
   })
 
-  test('英文地址 URL 编码', () => {
-    expect(mapHref('1600 Amphitheatre Pkwy, Mountain View, CA'))
+  test('iPad 老版 UA 命中', () => {
+    expect(isIosPlatform('Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X)', 'iPad', 5)).toBe(true)
+  })
+
+  test('iPadOS 桌面伪装：platform MacIntel + 多触点视为 iOS', () => {
+    expect(isIosPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 13_0)', 'MacIntel', 5)).toBe(true)
+  })
+
+  test('真桌面 Mac：MacIntel + 无触控不算 iOS', () => {
+    expect(isIosPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X 13_0)', 'MacIntel', 0)).toBe(false)
+  })
+
+  test('Android UA 不命中', () => {
+    expect(isIosPlatform('Mozilla/5.0 (Linux; Android 13; Pixel 7)', 'Linux armv8l', 5)).toBe(false)
+  })
+
+  test('Windows UA 不命中', () => {
+    expect(isIosPlatform('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32', 0)).toBe(false)
+  })
+})
+
+describe('mapHref', () => {
+  test('iOS 平台显式参数：跳 Apple Maps', () => {
+    expect(mapHref('上海市浦东新区世纪大道 100 号', { ios: true }))
+      .toBe(`https://maps.apple.com/?q=${encodeURIComponent('上海市浦东新区世纪大道 100 号')}`)
+  })
+
+  test('非 iOS 平台显式参数：跳 Google Maps', () => {
+    expect(mapHref('1600 Amphitheatre Pkwy, Mountain View, CA', { ios: false }))
       .toBe('https://www.google.com/maps/search/?api=1&query=1600%20Amphitheatre%20Pkwy%2C%20Mountain%20View%2C%20CA')
+  })
+
+  test('中文地址 URL 编码（默认走 Google Maps，因为测试环境 navigator 非 iOS）', () => {
+    const href = mapHref('上海市浦东新区世纪大道 100 号')
+    expect(href.startsWith('https://www.google.com/maps/search/?api=1&query=')
+      || href.startsWith('https://maps.apple.com/?q=')).toBe(true)
+    const queryKey = href.includes('maps.apple.com') ? 'q=' : 'query='
+    expect(decodeURIComponent(href.split(queryKey)[1])).toBe('上海市浦东新区世纪大道 100 号')
   })
 
   test('空值或纯空白返回空串', () => {

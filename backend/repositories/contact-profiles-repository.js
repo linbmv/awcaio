@@ -131,8 +131,10 @@ function buildDefaultProfile(contactId, now = new Date().toISOString()) {
     email: '',
     baptized: null,
     baptizedLocation: '',
+    baptizedDate: '',
     decided: null,
     decidedLocation: '',
+    decidedDate: '',
     faithCategory: 'unknown',
     churchMinistry: '',
     churchStatus: 'unknown',
@@ -159,8 +161,10 @@ function mapRuntimeProfile(row = {}) {
     email: row.email || '',
     baptized: row.baptized === null || row.baptized === undefined ? null : Boolean(row.baptized),
     baptizedLocation: row.baptized_location || '',
+    baptizedDate: row.baptized_date || '',
     decided: row.decided === null || row.decided === undefined ? null : Boolean(row.decided),
     decidedLocation: row.decided_location || '',
+    decidedDate: row.decided_date || '',
     faithCategory: LEGACY_FAITH_CATEGORY_MAP.get(rawFaith) || rawFaith,
     churchMinistry: row.church_ministry || '',
     churchStatus: row.church_status || 'unknown',
@@ -221,6 +225,8 @@ function profileToRuntimeParams(profile = {}) {
     normalized.englishName || '',
     normalized.decided === null || normalized.decided === undefined ? null : (normalized.decided ? 1 : 0),
     normalized.decidedLocation || '',
+    normalized.baptizedDate || '',
+    normalized.decidedDate || '',
   ];
 }
 
@@ -249,7 +255,8 @@ function readProfilesFromRuntimeDb(runtimeDb) {
   const profileRows = runtimeDb.prepare(`
     SELECT contact_id, gender, home_address, email, baptized, faith_category, church_ministry,
       church_status, photo_file_name, photo_mime_type, photo_size, photo_updated_at, created_at, updated_at,
-      baptized_location, attendance_start_date, birth_date, english_name, decided, decided_location
+      baptized_location, attendance_start_date, birth_date, english_name, decided, decided_location,
+      baptized_date, decided_date
     FROM contact_profiles
     ORDER BY COALESCE(updated_at, created_at, '') DESC
   `).all();
@@ -271,8 +278,9 @@ function writeProfilesToRuntimeDb(runtimeDb, data = {}) {
     INSERT OR REPLACE INTO contact_profiles(
       contact_id, gender, home_address, email, baptized, faith_category, church_ministry, church_status,
       photo_file_name, photo_mime_type, photo_size, photo_updated_at, created_at, updated_at,
-      baptized_location, attendance_start_date, birth_date, english_name, decided, decided_location
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      baptized_location, attendance_start_date, birth_date, english_name, decided, decided_location,
+      baptized_date, decided_date
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertRelationship = runtimeDb.prepare(`
     INSERT OR REPLACE INTO contact_relationships(
@@ -328,8 +336,10 @@ function normalizeProfilePayload(payload = {}) {
   if ('email' in payload) normalized.email = normalizeEmail(payload.email);
   if ('baptized' in payload) normalized.baptized = normalizeBaptized(payload.baptized);
   if ('baptizedLocation' in payload) normalized.baptizedLocation = normalizeText(payload.baptizedLocation, 200);
+  if ('baptizedDate' in payload) normalized.baptizedDate = normalizeDateField(payload.baptizedDate, 'baptizedDate');
   if ('decided' in payload) normalized.decided = normalizeBaptized(payload.decided);
   if ('decidedLocation' in payload) normalized.decidedLocation = normalizeText(payload.decidedLocation, 200);
+  if ('decidedDate' in payload) normalized.decidedDate = normalizeDateField(payload.decidedDate, 'decidedDate');
   if ('faithCategory' in payload) normalized.faithCategory = normalizeFaithCategory(payload.faithCategory);
   if ('churchMinistry' in payload) normalized.churchMinistry = normalizeText(payload.churchMinistry, 200);
   if ('churchStatus' in payload) normalized.churchStatus = normalizeEnum(payload.churchStatus, CHURCH_STATUSES, 'churchStatus');

@@ -72,6 +72,30 @@
   margin-top: 0.65rem;
 }
 
+.conditional-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+  margin-top: 0.65rem;
+}
+
+.section-hint {
+  margin: -0.25rem 0 0.4rem;
+  font-size: 0.78rem;
+  color: #64748b;
+}
+
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
 .chip-container {
   gap: 0.85rem;
 }
@@ -126,7 +150,8 @@
 
 @media (max-width: 640px) {
   .grid-cols-2,
-  .chip-container {
+  .chip-container,
+  .conditional-fields {
     grid-template-columns: 1fr;
   }
 }

@@ -44,7 +44,11 @@ export function useDirectoryPage() {
       faithCategory: contact.faithCategory || 'unknown',
       churchStatus: contact.churchStatus || 'unknown',
       decided: contact.decided ?? null,
+      decidedDate: contact.decidedDate || '',
+      decidedLocation: contact.decidedLocation || '',
       baptized: contact.baptized ?? null,
+      baptizedDate: contact.baptizedDate || '',
+      baptizedLocation: contact.baptizedLocation || '',
       attendanceStartDate: contact.attendanceStartDate || '',
       churchMinistry: contact.churchMinistry || '',
       directoryGroupIdsText: Array.isArray(contact.directoryGroupIds) ? contact.directoryGroupIds.join(', ') : ''
@@ -149,6 +153,15 @@ export function useDirectoryPage() {
     await loadContacts()
   }
 
+  async function jumpToPage(target) {
+    const next = Number(target)
+    if (!Number.isInteger(next) || next < 1) return
+    const clamped = Math.min(next, totalPages.value || 1)
+    if (clamped === page.value) return
+    page.value = clamped
+    await loadContacts()
+  }
+
   async function handleLogin(password) {
     try {
       await authStore.login(password)
@@ -187,7 +200,7 @@ export function useDirectoryPage() {
     editingContact, savingContact, errorMessage, editForm, isAuthenticated,
     canEditDirectory, hasDirectoryGroups, totalPages, startEditContact,
     cancelEditContact, saveDirectoryContact, scheduleLoad, handleGroupChange,
-    refreshSelectedContactDetail, selectContact, prevPage, nextPage, handleLogin
+    refreshSelectedContactDetail, selectContact, prevPage, nextPage, jumpToPage, handleLogin
   }
 }
 
@@ -202,8 +215,12 @@ function createEditForm() {
     email: '',
     faithCategory: 'unknown',
     churchStatus: 'unknown',
-    decided: '',
-    baptized: '',
+    decided: null,
+    decidedDate: '',
+    decidedLocation: '',
+    baptized: null,
+    baptizedDate: '',
+    baptizedLocation: '',
     attendanceStartDate: '',
     churchMinistry: '',
     directoryGroupIdsText: ''
@@ -211,6 +228,7 @@ function createEditForm() {
 }
 
 function buildUpdatePayload(editForm) {
+  const isBaptized = editForm.baptized === true
   return {
     whatsapp: editForm.whatsapp,
     homePhone: editForm.homePhone,
@@ -223,8 +241,14 @@ function buildUpdatePayload(editForm) {
       email: editForm.email,
       faithCategory: editForm.faithCategory,
       churchStatus: editForm.churchStatus,
-      decided: editForm.decided ?? null,
       baptized: editForm.baptized ?? null,
+      baptizedDate: isBaptized ? (editForm.baptizedDate || '') : '',
+      baptizedLocation: isBaptized ? (editForm.baptizedLocation || '') : '',
+      // 受浸已包含决志：受浸 = true 时强制 decided = true，决志日期/地点交还为空
+      // 用户若想保留决志的单独信息，需先将受浸切回未受浸状态
+      decided: isBaptized ? true : (editForm.decided ?? null),
+      decidedDate: isBaptized ? '' : (editForm.decided === true ? (editForm.decidedDate || '') : ''),
+      decidedLocation: isBaptized ? '' : (editForm.decided === true ? (editForm.decidedLocation || '') : ''),
       attendanceStartDate: editForm.attendanceStartDate,
       churchMinistry: editForm.churchMinistry
     }

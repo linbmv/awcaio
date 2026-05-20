@@ -121,6 +121,18 @@
   gap: 0.7rem;
 }
 
+.edit-grid--narrow {
+  margin-top: 0.55rem;
+  gap: 0.5rem;
+}
+
+.edit-section__hint {
+  margin: -0.25rem 0 0.2rem;
+  color: #64748b;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
 .detail-edit-form label {
   display: flex;
   flex-direction: column;

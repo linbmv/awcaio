@@ -70,7 +70,16 @@ export function useContactLoaders(options) {
     await loadContacts()
   }
 
-  return { refreshUserMappings, loadBindingAudit, loadContacts, loadLinkableUsers, debouncedLoadContacts, prevPage, nextPage }
+  async function jumpToPage(targetPage) {
+    const next = Number(targetPage)
+    if (!Number.isInteger(next) || next < 1) return
+    const clamped = Math.min(next, options.totalPages.value || 1)
+    if (clamped === options.page.value) return
+    options.page.value = clamped
+    await loadContacts()
+  }
+
+  return { refreshUserMappings, loadBindingAudit, loadContacts, loadLinkableUsers, debouncedLoadContacts, prevPage, nextPage, jumpToPage }
 }
 
 function buildContactParams(options) {
