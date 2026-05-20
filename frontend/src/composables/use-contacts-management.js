@@ -4,7 +4,8 @@ import { useContactLoaders } from './use-contact-loaders'
 import { useFeedback } from './use-feedback'
 import { useUserStore } from '../stores/user-store'
 import { useAuthStore } from '../stores/auth-store'
-import { listEditSnapshots, restoreEditSnapshot } from '../services/contacts-api'
+import { deleteContact as deleteContactApi, listEditSnapshots, restoreEditSnapshot } from '../services/contacts-api'
+import { bestName } from '../utils/contact-display'
 import {
   buildCardLinkableUsers,
   buildPrimaryGroupOptions,
@@ -45,6 +46,9 @@ export function useContactsManagement() {
   const isAuditExpanded = ref(false)
   const syncMenuOpen = ref(false)
   const openMenuId = ref(null)
+  const selectionMode = ref(false)
+  const selectedIds = ref(new Set())
+  const batchDeleting = ref(false)
   const feedback = useFeedback()
   const setError = (message) => feedback.error(message || '操作失败')
   const setSuccess = (message) => feedback.success(message || '操作成功')
@@ -72,11 +76,13 @@ export function useContactsManagement() {
 
   const sortedContacts = computed(() =>
     [...contacts.value].sort((a, b) => {
-      const aGroup = (a.groups || [])[0]?.name || ''
-      const bGroup = (b.groups || [])[0]?.name || ''
-      if (aGroup && !bGroup) return -1
-      if (!aGroup && bGroup) return 1
-      return aGroup.localeCompare(bGroup, 'zh-CN')
+      const aName = bestName(a) || ''
+      const bName = bestName(b) || ''
+      const aIsPlaceholder = aName === '-' || aName === ''
+      const bIsPlaceholder = bName === '-' || bName === ''
+      if (aIsPlaceholder && !bIsPlaceholder) return 1
+      if (!aIsPlaceholder && bIsPlaceholder) return -1
+      return aName.localeCompare(bName, 'zh-CN', { sensitivity: 'base', numeric: true })
     })
   )
 
@@ -135,6 +141,72 @@ export function useContactsManagement() {
     else if (action === 'edit') startEdit(contact)
     else if (action === 'merge') mergeDuplicateContact(contact)
     else if (action === 'delete') deleteContact(contact)
+  }
+
+  const selectedCount = computed(() => selectedIds.value.size)
+
+  const allCurrentPageSelected = computed(() => {
+    if (!sortedContacts.value.length) return false
+    return sortedContacts.value.every(contact => selectedIds.value.has(contact.id))
+  })
+
+  function isContactSelected(contactId) {
+    return selectedIds.value.has(contactId)
+  }
+
+  function toggleSelectionMode() {
+    selectionMode.value = !selectionMode.value
+    if (!selectionMode.value) selectedIds.value = new Set()
+  }
+
+  function toggleContactSelected(contactId) {
+    const next = new Set(selectedIds.value)
+    if (next.has(contactId)) next.delete(contactId)
+    else next.add(contactId)
+    selectedIds.value = next
+  }
+
+  function toggleSelectAllOnPage() {
+    if (allCurrentPageSelected.value) {
+      const next = new Set(selectedIds.value)
+      for (const contact of sortedContacts.value) next.delete(contact.id)
+      selectedIds.value = next
+    } else {
+      const next = new Set(selectedIds.value)
+      for (const contact of sortedContacts.value) next.add(contact.id)
+      selectedIds.value = next
+    }
+  }
+
+  function clearSelection() {
+    selectedIds.value = new Set()
+  }
+
+  async function batchDeleteSelected() {
+    const ids = [...selectedIds.value]
+    if (!ids.length || batchDeleting.value) return
+    if (!(await feedback.confirm(`确认删除选中的 ${ids.length} 位联系人？此操作无法撤销。`, { variant: 'danger', confirmText: '批量删除' }))) return
+
+    batchDeleting.value = true
+    let success = 0
+    const failures = []
+    try {
+      for (const id of ids) {
+        try {
+          await deleteContactApi(id)
+          success += 1
+        } catch (error) {
+          failures.push({ id, message: error?.message || '未知错误' })
+        }
+      }
+      if (success) setSuccess(`批量删除完成：成功 ${success}，失败 ${failures.length}`)
+      if (failures.length) setError(`部分删除失败：${failures.slice(0, 3).map(f => f.message).join('；')}${failures.length > 3 ? ' …' : ''}`)
+      selectedIds.value = new Set()
+      selectionMode.value = false
+      await loadContacts()
+    } finally {
+      batchDeleting.value = false
+    }
   }
 
   function openDetail(contact) {
@@ -358,6 +430,9 @@ export function useContactsManagement() {
     openSpreadsheetPicker, importSpreadsheet, exportSpreadsheet, mergeCandidate, cancelEdit,
     saveEdit, saveDirectorySettings, unlinkUser, linkUser, prevPage, nextPage, jumpToPage, setSearch,
     setFilterGroupId, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact,
+    selectionMode, selectedIds, selectedCount, batchDeleting, allCurrentPageSelected,
+    isContactSelected, toggleSelectionMode, toggleContactSelected, toggleSelectAllOnPage,
+    clearSelection, batchDeleteSelected,
     canManageSnapshots, showSnapshotsModal, snapshotsLoading, snapshotsItems, snapshotsTotal,
     snapshotsPage, snapshotsPageSize, snapshotsSearch, snapshotsTotalPages, snapshotRestoringFile,
     openSnapshotsModal, closeSnapshotsModal, setSnapshotsSearch, snapshotsPrevPage,

@@ -26,8 +26,12 @@
     </button>
     <div v-if="open" class="sync-menu__panel" role="menu" @click.stop>
       <button type="button" class="sync-menu__item" :disabled="syncing" @click="$emit('sync')">
-        <strong>从 WhatsApp 同步</strong>
-        <span>抓取最新联系人姓名与号码</span>
+        <strong>从 WhatsApp 同步（全部）</strong>
+        <span>抓取 WhatsApp 全部联系人，含手机通讯录</span>
+      </button>
+      <button type="button" class="sync-menu__item" :disabled="syncing" @click="$emit('sync-groups-only')">
+        <strong>仅从群组同步</strong>
+        <span>只同步监控群组成员，跳过手机通讯录</span>
       </button>
       <button type="button" class="sync-menu__item" :disabled="importingUsers" @click="$emit('import-users')">
         <strong>补齐历史读经用户</strong>
@@ -66,7 +70,7 @@ const props = defineProps({
   exportingSpreadsheet: { type: Boolean, default: false }
 })
 
-defineEmits(['toggle', 'sync', 'import-users', 'import-spreadsheet', 'export-spreadsheet'])
+defineEmits(['toggle', 'sync', 'sync-groups-only', 'import-users', 'import-spreadsheet', 'export-spreadsheet'])
 
 const busy = computed(() =>
   props.syncing || props.importingUsers || props.importingSpreadsheet || props.exportingSpreadsheet

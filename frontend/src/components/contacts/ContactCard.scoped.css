@@ -15,6 +15,27 @@
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
 }
 
+.contact-card--selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.18);
+}
+
+.contact-card__checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.contact-card__checkbox input {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  accent-color: #2563eb;
+}
+
 .contact-card__head,
 .info-row,
 .link-area__header,

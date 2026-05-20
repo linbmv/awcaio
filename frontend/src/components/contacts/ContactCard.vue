@@ -1,6 +1,14 @@
 <template>
-  <article class="contact-card">
+  <article class="contact-card" :class="{ 'contact-card--selected': selectionMode && selected }">
     <div class="contact-card__head">
+      <label v-if="selectionMode" class="contact-card__checkbox" @click.stop>
+        <input
+          type="checkbox"
+          :checked="selected"
+          :aria-label="`选择联系人 ${bestName(contact)}`"
+          @change="$emit('toggle-selected')"
+        />
+      </label>
       <div class="avatar" :style="{ background: avatarColor(contact) }">
         {{ avatarInitial(contact) }}
       </div>
@@ -122,7 +130,9 @@ const props = defineProps({
   linkedUsers: { type: Array, default: () => [] },
   linkableUsers: { type: Array, default: () => [] },
   primaryGroupOptions: { type: Array, default: () => [] },
-  primaryGroupId: { type: String, default: '' }
+  primaryGroupId: { type: String, default: '' },
+  selectionMode: { type: Boolean, default: false },
+  selected: { type: Boolean, default: false }
 })
 
 const emit = defineEmits([
@@ -134,7 +144,8 @@ const emit = defineEmits([
   'toggle-relink',
   'unlink-user',
   'link-user',
-  'set-primary-group'
+  'set-primary-group',
+  'toggle-selected'
 ])
 
 const shouldShowPushName = computed(() =>

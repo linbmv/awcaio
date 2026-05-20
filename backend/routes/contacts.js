@@ -395,11 +395,40 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
   });
 
   // 从 WhatsApp 同步联系人
+  // mode=groups-only：仅同步出现在监控群组成员名单内的联系人，跳过其它来源（手机通讯录等）。
   router.post('/sync', requireAssistantAuth, async (req, res) => {
     try {
       const waContacts = await getWhatsAppContacts();
       if (!Array.isArray(waContacts)) {
         return res.status(503).json({ error: 'WhatsApp 联系人不可用' });
+      }
+
+      const mode = String(req.query?.mode || req.body?.mode || 'all').trim();
+      let workingContacts = waContacts;
+      let groupFiltered = 0;
+
+      if (mode === 'groups-only') {
+        const snapshots = typeof db.listGroupMemberSnapshots === 'function'
+          ? await db.listGroupMemberSnapshots()
+          : [];
+        const memberJidSet = new Set();
+        const memberPhoneSet = new Set();
+        for (const snapshot of snapshots || []) {
+          for (const member of snapshot?.members || []) {
+            const jid = normalizeIdentityJid(member?.jid);
+            if (jid) memberJidSet.add(jid);
+            const phone = normalizePhoneValue(member?.phone || phoneFromJid(member?.jid));
+            if (phone) memberPhoneSet.add(phone);
+          }
+        }
+        workingContacts = waContacts.filter(wa => {
+          const jid = normalizeIdentityJid(wa?.jid || wa?.id);
+          if (jid && memberJidSet.has(jid)) return true;
+          const phone = normalizePhoneValue(wa?.phone || phoneFromJid(jid));
+          if (phone && memberPhoneSet.has(phone)) return true;
+          return false;
+        });
+        groupFiltered = waContacts.length - workingContacts.length;
       }
 
       let created = 0;
@@ -411,7 +440,7 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       // 加载 pushNameCache：从消息中采集的 JID→姓名映射，补充 getContacts 缺失的名字
       const pushNames = typeof getPushNameCache === 'function' ? await getPushNameCache() : new Map();
 
-      for (const wa of waContacts) {
+      for (const wa of workingContacts) {
         const jid = wa.jid || wa.id;
         if (!jid) { skipped++; continue; }
 
@@ -497,7 +526,16 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       }
 
       await db.setContactsSyncTime();
-      res.json({ success: true, created, updated, skipped, total: waContacts.length });
+      res.json({
+        success: true,
+        mode,
+        created,
+        updated,
+        skipped,
+        total: workingContacts.length,
+        sourceTotal: waContacts.length,
+        groupFiltered,
+      });
     } catch (error) {
       res.status(500).json({ error: '同步失败', message: error.message });
     }

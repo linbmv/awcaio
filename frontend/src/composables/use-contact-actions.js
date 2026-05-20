@@ -17,14 +17,18 @@ export function useContactActions(options) {
     }
   }
 
-  async function runSync() {
+  async function runSync({ mode } = {}) {
     options.syncMenuOpen.value = false
     options.syncing.value = true
     try {
-      await contactsApi.syncContacts()
+      const payload = await contactsApi.syncContacts({ mode })
       options.page.value = 1
       await Promise.all([options.loadContacts(), options.loadLinkableUsers()])
-      options.setSuccess('已从 WhatsApp 同步联系人')
+      const filtered = Number(payload?.groupFiltered || 0)
+      const summary = mode === 'groups-only'
+        ? `已仅从群组同步：新增 ${payload?.created || 0}，更新 ${payload?.updated || 0}，跳过手机通讯录 ${filtered}`
+        : '已从 WhatsApp 同步联系人'
+      options.setSuccess(summary)
     } catch (error) {
       options.setError(error.message || '同步失败')
     } finally {

@@ -14,7 +14,8 @@
         :importing-spreadsheet="importingSpreadsheet"
         :exporting-spreadsheet="exportingSpreadsheet"
         @toggle="toggleSyncMenu"
-        @sync="runSync"
+        @sync="runSync()"
+        @sync-groups-only="runSync({ mode: 'groups-only' })"
         @import-users="runImportUsers"
         @import-spreadsheet="openSpreadsheetPicker"
         @export-spreadsheet="exportSpreadsheet"
@@ -59,6 +60,40 @@
 
     <p class="contacts-panel__hint">修改姓名会同步覆盖已关联读经用户；如果只是换绑定对象请使用"改绑/解绑"。</p>
 
+    <!-- 批量选择工具栏 -->
+    <div class="batch-toolbar" :class="{ 'batch-toolbar--active': selectionMode }">
+      <button
+        type="button"
+        class="batch-toolbar__btn"
+        :class="{ 'batch-toolbar__btn--active': selectionMode }"
+        @click="toggleSelectionMode"
+      >
+        {{ selectionMode ? '退出多选' : '批量选择' }}
+      </button>
+      <template v-if="selectionMode">
+        <button type="button" class="batch-toolbar__btn" @click="toggleSelectAllOnPage">
+          {{ allCurrentPageSelected ? '取消本页全选' : '本页全选' }}
+        </button>
+        <button
+          type="button"
+          class="batch-toolbar__btn"
+          :disabled="!selectedCount"
+          @click="clearSelection"
+        >
+          清空选择
+        </button>
+        <span class="batch-toolbar__count">已选 {{ selectedCount }} 位</span>
+        <button
+          type="button"
+          class="batch-toolbar__btn batch-toolbar__btn--danger"
+          :disabled="!selectedCount || batchDeleting"
+          @click="batchDeleteSelected"
+        >
+          {{ batchDeleting ? '删除中…' : `批量删除（${selectedCount}）` }}
+        </button>
+      </template>
+    </div>
+
     <!-- 卡片网格 -->
     <!-- Contact cards -->
     <div v-if="loading" class="contacts-empty">加载中…</div>
@@ -79,6 +114,8 @@
         :linkable-users="cardLinkableUsers(contact)"
         :primary-group-options="primaryGroupOptions(contact)"
         :primary-group-id="resolveLinkedUserPrimaryGroupId(contact.linkedUserIds)"
+        :selection-mode="selectionMode"
+        :selected="isContactSelected(contact.id)"
         @update-edit-form="setEditForm"
         @save-edit="saveEdit(contact)"
         @cancel-edit="cancelEdit"
@@ -88,6 +125,7 @@
         @unlink-user="unlinkUser(contact)"
         @link-user="linkUser(contact, $event)"
         @set-primary-group="setPrimaryGroup(contact, $event)"
+        @toggle-selected="toggleContactSelected(contact.id)"
       />
     </div>
 
@@ -244,6 +282,16 @@ const {
   toggleAuditExpanded,
   toggleSyncMenu,
   closeSelectedContact,
+  selectionMode,
+  selectedCount,
+  batchDeleting,
+  allCurrentPageSelected,
+  isContactSelected,
+  toggleSelectionMode,
+  toggleContactSelected,
+  toggleSelectAllOnPage,
+  clearSelection,
+  batchDeleteSelected,
   canManageSnapshots,
   showSnapshotsModal,
   snapshotsLoading,
@@ -305,6 +353,69 @@ async function confirmRestoreSnapshot(item) {
   margin: -0.25rem 0 0;
   color: #92400e;
   font-size: 0.82rem;
+}
+
+.batch-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.6rem;
+}
+
+.batch-toolbar--active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.batch-toolbar__btn {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  padding: 0.4rem 0.85rem;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.batch-toolbar__btn:hover:not(:disabled) {
+  background: #f1f5f9;
+}
+
+.batch-toolbar__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.batch-toolbar__btn--active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.batch-toolbar__btn--active:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.batch-toolbar__btn--danger {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+  margin-left: auto;
+}
+
+.batch-toolbar__btn--danger:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.batch-toolbar__count {
+  font-size: 0.875rem;
+  color: #475569;
+  font-weight: 600;
 }
 
 .file-input-hidden {
