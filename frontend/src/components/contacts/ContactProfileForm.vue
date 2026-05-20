@@ -33,9 +33,45 @@
     <section class="form-section">
       <h4 class="section-title">身份与信仰</h4>
       <div class="chip-container">
-        <ChipField label="性别" :options="genderOpts" :value="form.gender" @select="form.gender = $event" />
-        <ChipField label="身份" :options="categoryOpts" :value="form.faithCategory" @select="form.faithCategory = $event" />
-        <ChipField label="当前状态" :options="statusOpts" :value="form.churchStatus" @select="form.churchStatus = $event" />
+        <div class="chip-group">
+          <span class="chip-label">性别</span>
+          <div class="chips">
+            <button
+              v-for="opt in genderOpts"
+              :key="String(opt.v)"
+              type="button"
+              :class="['chip', `chip--${opt.color}`, { active: form.gender === opt.v }]"
+              :aria-pressed="form.gender === opt.v"
+              @click="form.gender = opt.v"
+            >{{ opt.l }}</button>
+          </div>
+        </div>
+        <div class="chip-group">
+          <span class="chip-label">身份</span>
+          <div class="chips">
+            <button
+              v-for="opt in categoryOpts"
+              :key="String(opt.v)"
+              type="button"
+              :class="['chip', `chip--${opt.color}`, { active: form.faithCategory === opt.v }]"
+              :aria-pressed="form.faithCategory === opt.v"
+              @click="form.faithCategory = opt.v"
+            >{{ opt.l }}</button>
+          </div>
+        </div>
+        <div class="chip-group">
+          <span class="chip-label">当前状态</span>
+          <div class="chips">
+            <button
+              v-for="opt in statusOpts"
+              :key="String(opt.v)"
+              type="button"
+              :class="['chip', `chip--${opt.color}`, { active: form.churchStatus === opt.v }]"
+              :aria-pressed="form.churchStatus === opt.v"
+              @click="form.churchStatus = opt.v"
+            >{{ opt.l }}</button>
+          </div>
+        </div>
         <label class="input-group">
           <span>加入聚会</span>
           <input v-model="form.attendanceStartDate" type="date" />
@@ -45,7 +81,18 @@
 
     <section class="form-section">
       <h4 class="section-title">受浸</h4>
-      <ChipField :options="baptizedOpts" :value="form.baptized" @select="form.baptized = $event" />
+      <div class="chip-group">
+        <div class="chips">
+          <button
+            v-for="opt in baptizedOpts"
+            :key="String(opt.v)"
+            type="button"
+            :class="['chip', `chip--${opt.color}`, { active: form.baptized === opt.v }]"
+            :aria-pressed="form.baptized === opt.v"
+            @click="form.baptized = opt.v"
+          >{{ opt.l }}</button>
+        </div>
+      </div>
       <transition name="fade">
         <div v-if="form.baptized === true" class="conditional-fields">
           <label class="input-group">
@@ -64,7 +111,18 @@
       <section v-if="form.baptized !== true" class="form-section">
         <h4 class="section-title">决志</h4>
         <p class="section-hint">已受浸者默认包含决志，无需重复填写；如尚未受浸再填此栏。</p>
-        <ChipField :options="decidedOpts" :value="form.decided" @select="form.decided = $event" />
+        <div class="chip-group">
+          <div class="chips">
+            <button
+              v-for="opt in decidedOpts"
+              :key="String(opt.v)"
+              type="button"
+              :class="['chip', `chip--${opt.color}`, { active: form.decided === opt.v }]"
+              :aria-pressed="form.decided === opt.v"
+              @click="form.decided = opt.v"
+            >{{ opt.l }}</button>
+          </div>
+        </div>
         <transition name="fade">
           <div v-if="form.decided === true" class="conditional-fields">
             <label class="input-group">
@@ -90,30 +148,6 @@
 </template>
 
 <script setup>
-import { h } from 'vue'
-
-// 使用渲染函数定义 ChipField，避免 runtime-only Vue 无法编译 template 字符串。
-const ChipField = {
-  props: {
-    label: { type: String, default: '' },
-    options: { type: Array, default: () => [] },
-    value: { type: [String, Boolean, null], default: null }
-  },
-  emits: ['select'],
-  setup(props, { emit }) {
-    return () => h('div', { class: 'chip-group' }, [
-      props.label ? h('span', { class: 'chip-label' }, props.label) : null,
-      h('div', { class: 'chips' }, props.options.map(option => h('button', {
-        key: String(option.v),
-        type: 'button',
-        class: ['chip', `chip--${option.color}`, { active: props.value === option.v }],
-        'aria-pressed': props.value === option.v,
-        onClick: () => emit('select', option.v)
-      }, option.l)))
-    ])
-  }
-}
-
 defineProps({
   form: { type: Object, required: true }
 })
