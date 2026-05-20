@@ -123,9 +123,9 @@ export function useContactActions(options) {
     cancelEdit,
     saveEdit: contact => saveEdit(contact, options, cancelEdit),
     saveDirectorySettings: (contact, settings) => saveDirectorySettings(contact, settings, options),
-    deleteContact: contact => deleteContact(contact, options),
+    deleteContact: contact => deleteContact(contact, options, feedback),
     linkUser: (contact, userId) => linkUser(contact, userId, options),
-    unlinkUser: contact => unlinkUser(contact, options)
+    unlinkUser: contact => unlinkUser(contact, options, feedback)
   }
 }
 
@@ -176,7 +176,7 @@ async function saveDirectorySettings(contact, settings, options) {
   }
 }
 
-async function deleteContact(contact, options) {
+async function deleteContact(contact, options, feedback) {
   if (!(await feedback.confirm(`确认删除联系人「${bestName(contact)}」？`, { variant: 'danger', confirmText: '删除' }))) return
   try {
     await contactsApi.deleteContact(contact.id)
@@ -199,7 +199,7 @@ async function linkUser(contact, userId, options) {
   }
 }
 
-async function unlinkUser(contact, options) {
+async function unlinkUser(contact, options, feedback) {
   const userId = normalizeId((contact.linkedUserIds || [])[0])
   if (!userId) return
   if (!(await feedback.confirm(`确认解绑联系人「${bestName(contact)}」与当前读经用户？`, { confirmText: '解绑' }))) return

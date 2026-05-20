@@ -90,6 +90,9 @@
 </template>
 
 <script setup>
+import { h } from 'vue'
+
+// 使用渲染函数定义 ChipField，避免 runtime-only Vue 无法编译 template 字符串。
 const ChipField = {
   props: {
     label: { type: String, default: '' },
@@ -97,21 +100,18 @@ const ChipField = {
     value: { type: [String, Boolean, null], default: null }
   },
   emits: ['select'],
-  template: `
-    <div class="chip-group">
-      <span v-if="label" class="chip-label">{{ label }}</span>
-      <div class="chips">
-        <button
-          v-for="option in options"
-          :key="String(option.v)"
-          type="button"
-          :class="['chip', \`chip--\${option.color}\`, { active: value === option.v }]"
-          :aria-pressed="value === option.v"
-          @click="$emit('select', option.v)"
-        >{{ option.l }}</button>
-      </div>
-    </div>
-  `
+  setup(props, { emit }) {
+    return () => h('div', { class: 'chip-group' }, [
+      props.label ? h('span', { class: 'chip-label' }, props.label) : null,
+      h('div', { class: 'chips' }, props.options.map(option => h('button', {
+        key: String(option.v),
+        type: 'button',
+        class: ['chip', `chip--${option.color}`, { active: props.value === option.v }],
+        'aria-pressed': props.value === option.v,
+        onClick: () => emit('select', option.v)
+      }, option.l)))
+    ])
+  }
 }
 
 defineProps({
