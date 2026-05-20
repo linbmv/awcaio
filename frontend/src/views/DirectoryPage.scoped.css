@@ -106,8 +106,9 @@
   left: 0;
   top: 0;
   bottom: 0;
-  width: 4px;
+  width: 8px;
   background: #94a3b8;
+  box-shadow: inset -1px 0 0 rgba(15, 23, 42, 0.08);
 }
 
 .contact-card__body {
@@ -127,11 +128,12 @@
 }
 
 .contact-card__badge {
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   flex-shrink: 0;
   background: #94a3b8;
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3px rgba(15, 23, 42, 0.18);
 }
 
 .contact-card__line {
@@ -192,8 +194,12 @@
 .contact-card--black .contact-card__rail,
 .contact-card--black .contact-card__badge { background: #1e293b; }
 
-.contact-card--red { background: rgba(254, 226, 226, 0.55); }
-.contact-card--black { background: rgba(226, 232, 240, 0.7); }
+.contact-card--green { background: rgba(220, 252, 231, 0.7); border-color: rgba(22, 163, 74, 0.35); }
+.contact-card--purple { background: rgba(237, 233, 254, 0.75); border-color: rgba(167, 139, 250, 0.4); }
+.contact-card--yellow { background: rgba(254, 243, 199, 0.75); border-color: rgba(245, 158, 11, 0.4); }
+.contact-card--gray { background: rgba(241, 245, 249, 0.85); border-color: rgba(148, 163, 184, 0.45); }
+.contact-card--red { background: rgba(254, 226, 226, 0.7); border-color: rgba(220, 38, 38, 0.4); }
+.contact-card--black { background: rgba(203, 213, 225, 0.75); border-color: rgba(30, 41, 59, 0.45); }
 .contact-card--black .contact-name { color: #475569; }
 
 .contact-card.active {
