@@ -110,14 +110,22 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     const date = event?.date;
     const content = event?.line;
     if (messageId && date && content && typeof db.getCheckinRecords === 'function') {
-      // 只按消息维度查重，避免“待审核未关联记录”在管理员确认后
-      // 因 userId 改变而被同一 messageId 再次入账，造成追溯统计。
+      // 幂等键：date + messageId + chatId + content + userId。
+      // 同一条消息允许对应多个 userId 各自入账（例如归一规则
+      // "文文爸妈" 展开成"周玉花 + 梁兆广"），但同一 (messageId, userId)
+      // 不得重复入库；同时，待审核记录（已存在 userId=null）必须
+      // 拦截任意后续同消息事件，避免管理员确认后被同一 messageId
+      // 再次入账造成追溯统计。
       const existing = await db.getCheckinRecords({ date, messageId });
+      const expectedUserId = event?.user?.id ?? null;
       const duplicateRecord = Array.isArray(existing) && existing.find(r => {
         if (!r) return false;
         if (r.messageId !== messageId) return false;
         if (r.content !== content) return false;
         if (event.chatId && r.chatId && r.chatId !== event.chatId) return false;
+        const existingUserId = r.userId ?? null;
+        // 已存在不同的具体 userId：放行（支持一条消息归一为多个用户）
+        if (existingUserId !== null && existingUserId !== expectedUserId) return false;
         return true;
       });
 
