@@ -16,6 +16,10 @@ const FROZEN_PATHS = [
   'api/trigger-message.js',
   'api/scheduled-messages-routes.js',
   'api/_lib/message-sender.js',
+  // 自动统计（2026-05-21 用户确认稳定后再次冻结）
+  'backend/routes/statistics.js',
+  'backend/domain/reporting/statistics-orchestrator.js',
+  'backend/domain/reporting/statistics-service.js',
 ];
 
 function readChangedFiles() {
