@@ -523,6 +523,7 @@ describe('Local Database', () => {
       displayName: '新群友',
       linkedUserIds: [],
       source: 'checkin_pending_activation',
+      directoryVisibility: 'hidden',
     }));
 
     const contacts = await db.readContacts();

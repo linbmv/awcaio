@@ -500,6 +500,34 @@ describe('POST /api/contacts/sync', () => {
     expect(addContact).toHaveBeenCalledTimes(2);
   });
 
+  it('跳过 @lid 临时身份且无姓名/无手机号的占位联系人，避免数字 ID 涌入主档', async () => {
+    const { app, addContact } = createSyncApp({
+      waContacts: [
+        { jid: '62753800769786@lid' },
+        { jid: '68861260988490@lid', name: '' },
+        { jid: '93965747523617@lid', name: '小张' },
+        { jid: '8613900000001@s.whatsapp.net' }
+      ]
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      created: 2,
+      updated: 0,
+      skipped: 2,
+      total: 4,
+      sourceTotal: 4,
+    });
+    const createdNames = addContact.mock.calls.map(call => call[0].displayName);
+    expect(createdNames).toEqual(expect.arrayContaining(['小张', '8613900000001']));
+    expect(createdNames).not.toEqual(expect.arrayContaining(['62753800769786', '68861260988490']));
+  });
+
   it('按手机号回退匹配已有联系人并合并新 JID，避免重复创建', async () => {
     const existingContact = {
       id: 'c-1',

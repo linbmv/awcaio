@@ -526,6 +526,10 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
             skipped++;
           }
         } else {
+          const isLid = String(jid).endsWith('@lid');
+          // LID + 无姓名 + 无真实手机号 = WhatsApp 临时身份占位，不入主档
+          // 避免群里发消息的匿名 LID 用户被命名为「<14-15位数字>」涌入联系人/名册
+          if (isLid && !resolvedName && !wa.phone) { skipped++; continue; }
           const realPhone = wa.phone || null;
           const jidNumber = jid.split('@')[0];
           let phones = [];

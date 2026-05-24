@@ -592,6 +592,8 @@ function buildContactFromWhatsAppSender(payload = {}, contacts = [], now = new D
     tags: [],
     note: '',
     linkedUserIds: [],
+    // 待激活/自动同步生成的联系人默认不进入公开名册，由管理员审核后再放开
+    directoryVisibility: 'hidden',
     source: payload.source || 'checkin_pending',
     createdAt: now,
     updatedAt: now,
