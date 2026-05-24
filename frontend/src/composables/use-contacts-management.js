@@ -45,6 +45,7 @@ export function useContactsManagement() {
 
   const isAuditExpanded = ref(false)
   const syncMenuOpen = ref(false)
+  const groupPickerOpen = ref(false)
   const openMenuId = ref(null)
   const selectionMode = ref(false)
   const selectedIds = ref(new Set())
@@ -266,6 +267,9 @@ export function useContactsManagement() {
   const {
     setPrimaryGroup,
     runSync,
+    openGroupPicker,
+    cancelGroupPicker,
+    confirmGroupPickerSync,
     runImportUsers,
     openSpreadsheetPicker,
     importSpreadsheet,
@@ -284,6 +288,7 @@ export function useContactsManagement() {
     importingSpreadsheet,
     exportingSpreadsheet,
     syncMenuOpen,
+    groupPickerOpen,
     spreadsheetInput,
     page,
     editForm,
@@ -423,6 +428,7 @@ export function useContactsManagement() {
     syncing, importingUsers, importingSpreadsheet, exportingSpreadsheet, relinkingContactId,
     savingDirectoryContactId, spreadsheetInput, editingId, editForm, isAuditExpanded,
     syncMenuOpen, openMenuId, totalPages, selectedContact, sortedContacts,
+    groupPickerOpen, openGroupPicker, cancelGroupPicker, confirmGroupPickerSync,
     cardLinkedUsers, cardLinkableUsers, primaryGroupOptions,
     resolveLinkedUserPrimaryGroupId, hasAuditIssue, auditIssueText, toggleRelink,
     toggleCardMenu, handleCardMenuAction, refreshUserMappings, loadBindingAudit,

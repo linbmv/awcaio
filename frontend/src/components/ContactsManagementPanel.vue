@@ -16,6 +16,7 @@
         @toggle="toggleSyncMenu"
         @sync="runSync()"
         @sync-groups-only="runSync({ mode: 'groups-only' })"
+        @pick-groups="openGroupPicker"
         @import-users="runImportUsers"
         @import-spreadsheet="openSpreadsheetPicker"
         @export-spreadsheet="exportSpreadsheet"
@@ -154,6 +155,14 @@
     </div>
 
     <!-- 编辑回溯模态框 -->
+    <ContactGroupPickerModal
+      :open="groupPickerOpen"
+      :groups="monitoredGroups"
+      :syncing="syncing"
+      @cancel="cancelGroupPicker"
+      @confirm="confirmGroupPickerSync"
+    />
+
     <div v-if="showSnapshotsModal" class="modal-backdrop" @click.self="closeSnapshotsModal">
       <div class="snapshot-modal" role="dialog" aria-modal="true" aria-labelledby="snapshot-modal-title">
         <header class="snapshot-modal__header">
@@ -216,6 +225,7 @@
 import ContactBindingAuditCard from './contacts/ContactBindingAuditCard.vue'
 import ContactCard from './contacts/ContactCard.vue'
 import ContactDetailPanel from './contacts/ContactDetailPanel.vue'
+import ContactGroupPickerModal from './contacts/ContactGroupPickerModal.vue'
 import ContactPager from './contacts/ContactPager.vue'
 import ContactSyncMenu from './contacts/ContactSyncMenu.vue'
 import ContactToolbar from './contacts/ContactToolbar.vue'
@@ -244,6 +254,10 @@ const {
   bindingAudit,
   isAuditExpanded,
   syncMenuOpen,
+  groupPickerOpen,
+  openGroupPicker,
+  cancelGroupPicker,
+  confirmGroupPickerSync,
   openMenuId,
   totalPages,
   selectedContact,

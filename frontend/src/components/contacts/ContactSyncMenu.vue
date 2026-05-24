@@ -33,6 +33,10 @@
         <strong>仅从群组同步</strong>
         <span>只同步监控群组成员，跳过手机通讯录</span>
       </button>
+      <button type="button" class="sync-menu__item" :disabled="syncing" @click="$emit('pick-groups')">
+        <strong>按群组同步…</strong>
+        <span>选择指定群组进行同步，跳过其他人</span>
+      </button>
       <button type="button" class="sync-menu__item" :disabled="importingUsers" @click="$emit('import-users')">
         <strong>补齐历史读经用户</strong>
         <span>仅用于旧数据修复，日常请以联系人为主</span>
@@ -70,7 +74,7 @@ const props = defineProps({
   exportingSpreadsheet: { type: Boolean, default: false }
 })
 
-defineEmits(['toggle', 'sync', 'sync-groups-only', 'import-users', 'import-spreadsheet', 'export-spreadsheet'])
+defineEmits(['toggle', 'sync', 'sync-groups-only', 'pick-groups', 'import-users', 'import-spreadsheet', 'export-spreadsheet'])
 
 const busy = computed(() =>
   props.syncing || props.importingUsers || props.importingSpreadsheet || props.exportingSpreadsheet

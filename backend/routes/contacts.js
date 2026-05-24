@@ -404,16 +404,40 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       }
 
       const mode = String(req.query?.mode || req.body?.mode || 'all').trim();
+      const rawGroupIds = req.query?.groupIds ?? req.body?.groupIds;
+      const requestedGroupIds = Array.isArray(rawGroupIds)
+        ? rawGroupIds
+        : String(rawGroupIds || '').split(',');
+      const groupIdFilter = new Set(
+        requestedGroupIds.map(v => String(v || '').trim()).filter(Boolean)
+      );
+
       let workingContacts = waContacts;
       let groupFiltered = 0;
+      let selectedGroups = [];
 
       if (mode === 'groups-only') {
         const snapshots = typeof db.listGroupMemberSnapshots === 'function'
           ? await db.listGroupMemberSnapshots()
           : [];
+        const scopedSnapshots = groupIdFilter.size
+          ? (snapshots || []).filter(s => groupIdFilter.has(String(s?.groupId || '').trim()))
+          : (snapshots || []);
+        if (groupIdFilter.size) {
+          const matchedGroupIds = new Set(scopedSnapshots.map(s => String(s?.groupId || '').trim()));
+          const missingGroupIds = [...groupIdFilter].filter(groupId => !matchedGroupIds.has(groupId));
+          if (missingGroupIds.length) {
+            return res.status(404).json({ error: '所选群组没有可用的成员快照', missingGroupIds });
+          }
+        }
+        selectedGroups = scopedSnapshots.map(s => ({
+          groupId: s.groupId,
+          groupName: s.groupName || s.groupId,
+          memberCount: Array.isArray(s.members) ? s.members.length : Number(s.memberCount) || 0,
+        }));
         const memberJidSet = new Set();
         const memberPhoneSet = new Set();
-        for (const snapshot of snapshots || []) {
+        for (const snapshot of scopedSnapshots) {
           for (const member of snapshot?.members || []) {
             const jid = normalizeIdentityJid(member?.jid);
             if (jid) memberJidSet.add(jid);
@@ -535,6 +559,7 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         total: workingContacts.length,
         sourceTotal: waContacts.length,
         groupFiltered,
+        selectedGroups,
       });
     } catch (error) {
       res.status(500).json({ error: '同步失败', message: error.message });

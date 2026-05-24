@@ -61,8 +61,13 @@ export function getLinkableUsers() {
   return request('/contacts/linkable-users', { errorMessage: '加载可关联用户失败' })
 }
 
-export function syncContacts({ mode } = {}) {
-  const suffix = mode ? `?mode=${encodeURIComponent(mode)}` : ''
+export function syncContacts({ mode, groupIds } = {}) {
+  const params = new URLSearchParams()
+  if (mode) params.set('mode', mode)
+  if (Array.isArray(groupIds) && groupIds.length) {
+    params.set('groupIds', groupIds.filter(Boolean).join(','))
+  }
+  const suffix = params.toString() ? `?${params.toString()}` : ''
   return request(`/contacts/sync${suffix}`, {
     method: 'POST',
     contentType: null,

@@ -367,6 +367,139 @@ describe('POST /api/contacts/sync', () => {
     process.env.APP_PASSWORD = 'Admin@Pass123!';
   });
 
+  function createSyncApp({ waContacts = [], snapshots = [] } = {}) {
+    const addContact = jest.fn(async contact => ({ id: `c-${contact.displayName}`, ...contact }));
+    const updateContact = jest.fn(async (_id, updates) => updates);
+    const setContactsSyncTime = jest.fn(async () => undefined);
+    const findContactByJid = jest.fn(async () => null);
+    const findContactByPhone = jest.fn(async () => null);
+
+    const result = createApp({
+      addContact,
+      updateContact,
+      setContactsSyncTime,
+      findContactByJid,
+      findContactByPhone,
+      listGroupMemberSnapshots: jest.fn(async () => snapshots)
+    }, {
+      getWhatsAppContacts: jest.fn(async () => waContacts),
+      getPushNameCache: jest.fn(async () => new Map())
+    });
+
+    return { ...result, addContact, updateContact, setContactsSyncTime };
+  }
+
+  it('按指定群组快照同步联系人，并返回所选群组摘要', async () => {
+    const { app, addContact } = createSyncApp({
+      waContacts: [
+        { jid: '111@s.whatsapp.net', name: 'Alice' },
+        { jid: '222@s.whatsapp.net', name: 'Bob' },
+        { jid: '333@s.whatsapp.net', name: 'Carol' }
+      ],
+      snapshots: [
+        { groupId: 'g1@g.us', groupName: '晨读一群', members: [{ jid: '111@s.whatsapp.net' }] },
+        { groupId: 'g2@g.us', groupName: '晚读二群', members: [{ phone: '222' }] },
+        { groupId: 'g3@g.us', groupName: '未选择群', members: [{ jid: '333@s.whatsapp.net' }] }
+      ]
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync?mode=groups-only&groupIds=g1%40g.us,g2%40g.us')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      mode: 'groups-only',
+      created: 2,
+      updated: 0,
+      skipped: 0,
+      total: 2,
+      sourceTotal: 3,
+      groupFiltered: 1,
+      selectedGroups: [
+        { groupId: 'g1@g.us', groupName: '晨读一群', memberCount: 1 },
+        { groupId: 'g2@g.us', groupName: '晚读二群', memberCount: 1 }
+      ]
+    });
+    expect(addContact).toHaveBeenCalledTimes(2);
+    expect(addContact).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Alice' }));
+    expect(addContact).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Bob' }));
+  });
+
+  it('显式选择的群组缺少快照时返回 404，避免静默漏同步', async () => {
+    const { app, addContact, setContactsSyncTime } = createSyncApp({
+      waContacts: [{ jid: '111@s.whatsapp.net', name: 'Alice' }],
+      snapshots: [{ groupId: 'g1@g.us', groupName: '晨读一群', members: [{ jid: '111@s.whatsapp.net' }] }]
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync?mode=groups-only&groupIds=g1%40g.us,missing%40g.us')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({
+      error: '所选群组没有可用的成员快照',
+      missingGroupIds: ['missing@g.us']
+    });
+    expect(addContact).not.toHaveBeenCalled();
+    expect(setContactsSyncTime).not.toHaveBeenCalled();
+  });
+
+  it('所选群组存在但没有成员时返回空同步结果', async () => {
+    const { app, addContact } = createSyncApp({
+      waContacts: [{ jid: '111@s.whatsapp.net', name: 'Alice' }],
+      snapshots: [{ groupId: 'empty@g.us', groupName: '空群', members: [] }]
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync?mode=groups-only&groupIds=empty%40g.us')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      total: 0,
+      sourceTotal: 1,
+      groupFiltered: 1,
+      selectedGroups: [{ groupId: 'empty@g.us', groupName: '空群', memberCount: 0 }]
+    });
+    expect(addContact).not.toHaveBeenCalled();
+  });
+
+  it('未传 groupIds 时保持同步所有群组快照成员的旧行为', async () => {
+    const { app, addContact } = createSyncApp({
+      waContacts: [
+        { jid: '111@s.whatsapp.net', name: 'Alice' },
+        { jid: '222@s.whatsapp.net', name: 'Bob' }
+      ],
+      snapshots: [
+        { groupId: 'g1@g.us', groupName: '晨读一群', members: [{ jid: '111@s.whatsapp.net' }] },
+        { groupId: 'g2@g.us', groupName: '晚读二群', members: [{ jid: '222@s.whatsapp.net' }] }
+      ]
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/sync?mode=groups-only')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      total: 2,
+      sourceTotal: 2,
+      groupFiltered: 0,
+      selectedGroups: [
+        { groupId: 'g1@g.us', groupName: '晨读一群', memberCount: 1 },
+        { groupId: 'g2@g.us', groupName: '晚读二群', memberCount: 1 }
+      ]
+    });
+    expect(addContact).toHaveBeenCalledTimes(2);
+  });
+
   it('按手机号回退匹配已有联系人并合并新 JID，避免重复创建', async () => {
     const existingContact = {
       id: 'c-1',

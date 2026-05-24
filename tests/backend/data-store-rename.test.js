@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 
 const fsMock = {
   mkdir: jest.fn(),
@@ -25,6 +25,10 @@ beforeEach(() => {
   fsMock.rm.mockResolvedValue();
 });
 
+afterEach(() => {
+  jest.useRealTimers();
+});
+
 describe('data-store rename behavior', () => {
   test('retries transient Windows rename errors without deleting target file', async () => {
     fsMock.rename
@@ -38,10 +42,14 @@ describe('data-store rename behavior', () => {
   });
 
   test('preserves target file and only cleans temp file when rename keeps failing', async () => {
+    jest.useFakeTimers();
     fsMock.rename.mockRejectedValue(fsError('EPERM'));
 
-    await expect(writeJSON('data/settings.json', { ok: true }, { useCache: false }))
-      .rejects.toThrow('EPERM');
+    const writePromise = writeJSON('data/settings.json', { ok: true }, { useCache: false });
+    const assertion = expect(writePromise).rejects.toThrow('EPERM');
+    await jest.runAllTimersAsync();
+
+    await assertion;
 
     expect(fsMock.rm).toHaveBeenCalledTimes(1);
     expect(fsMock.rm.mock.calls[0][0]).toContain('.settings.json.');

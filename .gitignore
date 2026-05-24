@@ -26,12 +26,14 @@ data/local-data.json
 data/whatsapp-contacts.json
 data/whatsapp-messages.json
 data/contacts.json
+data/*.bak.*
 data/contact-profiles.json
 data/contact-photos/
 data/devices.json
 data/group-memberships.json
 data/pushname-cache.json
 data/reading-state-events.json
+data/reading-state-audit-log.json
 data/runtime.db*
 data/*.db*
 data/backups/
@@ -46,6 +48,8 @@ data/reading-status_*.json
 *.tgz
 *.xlsx
 auto-checkin-diagnostics-*.json
+auto-checkin-evidence-*.json
+backend/data/
 .claude/
 
 # Codex 本地回滚检查点（保留在本机，不进入发布提交）

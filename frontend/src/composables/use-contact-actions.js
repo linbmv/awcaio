@@ -17,23 +17,51 @@ export function useContactActions(options) {
     }
   }
 
-  async function runSync({ mode } = {}) {
+  async function runSync({ mode, groupIds } = {}) {
     options.syncMenuOpen.value = false
     options.syncing.value = true
     try {
-      const payload = await contactsApi.syncContacts({ mode })
+      const payload = await contactsApi.syncContacts({ mode, groupIds })
       options.page.value = 1
       await Promise.all([options.loadContacts(), options.loadLinkableUsers()])
       const filtered = Number(payload?.groupFiltered || 0)
-      const summary = mode === 'groups-only'
-        ? `已仅从群组同步：新增 ${payload?.created || 0}，更新 ${payload?.updated || 0}，跳过手机通讯录 ${filtered}`
-        : '已从 WhatsApp 同步联系人'
+      const created = payload?.created || 0
+      const updated = payload?.updated || 0
+      let summary
+      if (mode === 'groups-only' && Array.isArray(groupIds) && groupIds.length) {
+        const names = Array.isArray(payload?.selectedGroups)
+          ? payload.selectedGroups.map(g => g.groupName || g.groupId)
+          : []
+        const groupLabel = names.length <= 2
+          ? names.join('、')
+          : `${names.slice(0, 2).join('、')} 等 ${names.length} 个群`
+        summary = `已按所选群组同步（${groupLabel || groupIds.length + ' 个群'}）：新增 ${created}，更新 ${updated}，跳过 ${filtered}`
+      } else if (mode === 'groups-only') {
+        summary = `已仅从群组同步：新增 ${created}，更新 ${updated}，跳过手机通讯录 ${filtered}`
+      } else {
+        summary = '已从 WhatsApp 同步联系人'
+      }
       options.setSuccess(summary)
+      if (options.groupPickerOpen) options.groupPickerOpen.value = false
     } catch (error) {
       options.setError(error.message || '同步失败')
     } finally {
       options.syncing.value = false
     }
+  }
+
+  function openGroupPicker() {
+    options.syncMenuOpen.value = false
+    if (options.groupPickerOpen) options.groupPickerOpen.value = true
+  }
+
+  function cancelGroupPicker() {
+    if (options.groupPickerOpen) options.groupPickerOpen.value = false
+  }
+
+  async function confirmGroupPickerSync(groupIds) {
+    if (!Array.isArray(groupIds) || !groupIds.length) return
+    await runSync({ mode: 'groups-only', groupIds })
   }
 
   async function runImportUsers() {
@@ -118,6 +146,9 @@ export function useContactActions(options) {
   return {
     setPrimaryGroup,
     runSync,
+    openGroupPicker,
+    cancelGroupPicker,
+    confirmGroupPickerSync,
     runImportUsers,
     openSpreadsheetPicker,
     importSpreadsheet,
