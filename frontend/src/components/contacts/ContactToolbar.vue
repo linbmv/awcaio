@@ -23,7 +23,7 @@
     >
       <option value="">全部联系人</option>
       <option value="__ungrouped__">未加入任何 WhatsApp 群</option>
-      <option v-for="group in monitoredGroups" :key="group.groupId" :value="group.groupId">
+      <option v-for="group in groupOptions" :key="group.groupId" :value="group.groupId">
         {{ group.groupName }}
       </option>
     </select>
@@ -35,7 +35,7 @@
 defineProps({
   search: { type: String, default: '' },
   filterGroupId: { type: String, default: '' },
-  monitoredGroups: { type: Array, default: () => [] }
+  groupOptions: { type: Array, default: () => [] }
 })
 
 const emit = defineEmits(['update:search', 'update:filterGroupId', 'change', 'refresh'])

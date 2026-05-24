@@ -52,7 +52,7 @@
     <ContactToolbar
       :search="search"
       :filter-group-id="filterGroupId"
-      :monitored-groups="monitoredGroups"
+      :group-options="whatsappGroups"
       @update:search="setSearch"
       @update:filter-group-id="setFilterGroupId"
       @change="debouncedLoadContacts"
@@ -157,7 +157,7 @@
     <!-- 编辑回溯模态框 -->
     <ContactGroupPickerModal
       :open="groupPickerOpen"
-      :groups="monitoredGroups"
+      :groups="whatsappGroups"
       :syncing="syncing"
       @cancel="cancelGroupPicker"
       @confirm="confirmGroupPickerSync"
@@ -250,7 +250,7 @@ const {
   spreadsheetInput,
   editingId,
   editForm,
-  monitoredGroups,
+  whatsappGroups,
   bindingAudit,
   isAuditExpanded,
   syncMenuOpen,

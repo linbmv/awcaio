@@ -424,7 +424,7 @@ export function useContactsManagement() {
 
 
   return {
-    contacts, total, page, search, loading, filterGroupId, monitoredGroups, bindingAudit,
+    contacts, total, page, search, loading, filterGroupId, monitoredGroups, whatsappGroups, bindingAudit,
     syncing, importingUsers, importingSpreadsheet, exportingSpreadsheet, relinkingContactId,
     savingDirectoryContactId, spreadsheetInput, editingId, editForm, isAuditExpanded,
     syncMenuOpen, openMenuId, totalPages, selectedContact, sortedContacts,
