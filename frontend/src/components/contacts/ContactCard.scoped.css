@@ -154,6 +154,13 @@
   color: #dc2626;
 }
 
+.card-menu__item:disabled,
+.card-menu__item:disabled:hover {
+  color: #94a3b8;
+  cursor: not-allowed;
+  background: transparent;
+}
+
 .info-row__icon {
   width: 16px;
   height: 16px;

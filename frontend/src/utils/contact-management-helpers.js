@@ -15,7 +15,14 @@ export function resolveLinkedUsers(linkedIds, linkableUsers = []) {
 export function sortLinkableUsers(contact, linkableUsers = []) {
   const contactName = (bestName(contact) || '').trim().toLowerCase()
   const currentLinkedIds = new Set((contact.linkedUserIds || []).map(normalizeId).filter(Boolean))
-  const available = linkableUsers.filter(user => !user.linkedJid || currentLinkedIds.has(normalizeId(user.id)))
+  // 候选只保留：未被任何联系人占用 且 未挂 WhatsApp 身份的"自由用户"，加上已经绑给当前联系人的 user。
+  // 这样避免下拉里出现一堆"（已关联：xxx）"的占用用户被误选，导致 1 个 user 绑到多个 contact。
+  const available = linkableUsers.filter(user => {
+    if (currentLinkedIds.has(normalizeId(user.id))) return true
+    if (user.linkedJid) return false
+    if (user.linkedContactName) return false
+    return true
+  })
   if (!contactName) return available
 
   return [...available].sort((a, b) => compareUserNameMatch(a, b, contactName))

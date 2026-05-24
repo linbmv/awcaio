@@ -139,11 +139,16 @@ function inferLinkedUserIds(contact = {}, indexes = {}) {
   return [...inferred];
 }
 
-function buildLinkedContactNameByUserId(contacts = [], indexes = {}) {
+// 仅返回 DB 中显式持久化的关联用户。展示与下拉过滤必须用这个，避免解绑后通过 JID/手机号反推"复活"已解绑的 user。
+function getPersistentLinkedUserIds(contact = {}) {
+  return normalizeEntityIdList(contact.linkedUserIds || []);
+}
+
+function buildLinkedContactNameByUserId(contacts = []) {
   const linkedContactNameByUserId = {};
   for (const contact of contacts) {
     const name = contact.displayName || contact.pushName || '';
-    for (const userId of inferLinkedUserIds(contact, indexes)) {
+    for (const userId of getPersistentLinkedUserIds(contact)) {
       linkedContactNameByUserId[userId] ||= name;
     }
   }
@@ -287,11 +292,10 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         contact.groups = buildContactGroups(contact, groupSnapshots, groupNameMap);
       }
 
-      // 装配关联用户：根据用户 whatsapp_contact_id 反向推断联系人的关联用户
-      const users = await db.getUsers();
-      const identityIndexes = buildUserIdentityIndexes(users);
+      // 关联用户以 DB 持久值为准；不再用 JID/手机号反推，避免解绑后被同名/同手机号 user "复活"。
+      // 若需要"通过身份发现潜在用户"，由专门的诊断/合并工具承担。
       for (const contact of result.contacts) {
-        contact.linkedUserIds = inferLinkedUserIds(contact, identityIndexes);
+        contact.linkedUserIds = getPersistentLinkedUserIds(contact);
       }
 
       res.json(result);
@@ -354,10 +358,8 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
         db.listGroupMemberSnapshots()
       ]);
 
-      const identityIndexes = buildUserIdentityIndexes(users);
       const userLinkedContactName = buildLinkedContactNameByUserId(
-        contactsData.contacts || [],
-        identityIndexes
+        contactsData.contacts || []
       );
 
       const linkable = users.map(u => ({
@@ -621,6 +623,18 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
   // 删除联系人
   router.delete('/:id', requireAssistantAuth, async (req, res) => {
     try {
+      const contact = await db.getContactById(req.params.id);
+      if (!contact) return res.status(404).json({ error: '联系人不存在' });
+
+      const linkedUserIds = getPersistentLinkedUserIds(contact);
+      if (linkedUserIds.length > 0) {
+        return res.status(409).json({
+          error: '该联系人已关联读经用户，请先解绑后再删除',
+          code: 'CONTACT_HAS_LINKED_USERS',
+          linkedUserIds
+        });
+      }
+
       const result = await db.deleteContact(req.params.id);
       if (!result) return res.status(404).json({ error: '联系人不存在' });
       res.json({ success: true, message: '联系人已删除' });

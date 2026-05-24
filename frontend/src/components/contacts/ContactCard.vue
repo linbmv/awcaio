@@ -54,8 +54,14 @@
           <button v-if="canMerge" type="button" class="card-menu__item" @click="$emit('menu-action', 'merge')">
             合并同名联系人
           </button>
-          <button type="button" class="card-menu__item card-menu__item--danger" @click="$emit('menu-action', 'delete')">
-            删除联系人
+          <button
+            type="button"
+            class="card-menu__item card-menu__item--danger"
+            :disabled="hasLinkedUser"
+            :title="hasLinkedUser ? '请先在卡片上点「解绑」，再删除联系人' : ''"
+            @click="$emit('menu-action', 'delete')"
+          >
+            删除联系人{{ hasLinkedUser ? '（需先解绑）' : '' }}
           </button>
         </div>
       </div>
@@ -151,6 +157,8 @@ const emit = defineEmits([
 const shouldShowPushName = computed(() =>
   isNumericName(bestName(props.contact)) && props.contact.pushName && !isNumericName(props.contact.pushName)
 )
+
+const hasLinkedUser = computed(() => (props.linkedUsers?.length || 0) > 0)
 
 function updateEditField(field, value) {
   emit('update-edit-form', { ...props.editForm, [field]: value })

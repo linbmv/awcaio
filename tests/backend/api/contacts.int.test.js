@@ -80,7 +80,7 @@ describe('GET /api/contacts', () => {
     process.env.APP_PASSWORD = 'Admin@Pass123!';
   });
 
-  it('按手机号推断自动添加读经用户，允许前端编辑统计群组', async () => {
+  it('列表 linkedUserIds 仅返回 DB 持久值，不通过手机号反推', async () => {
     const { app } = createApp({
       getContacts: jest.fn(async () => ({
         contacts: [
@@ -111,9 +111,10 @@ describe('GET /api/contacts', () => {
       .set('Authorization', `Bearer ${createToken('assistant')}`);
 
     expect(res.status).toBe(200);
+    // 关键契约：解绑后即便 user 仍持有同一手机号/JID，列表也不再"反推"把它复活。
     expect(res.body.contacts[0]).toEqual(expect.objectContaining({
       id: 'c-grace',
-      linkedUserIds: ['u-grace']
+      linkedUserIds: []
     }));
   });
 
@@ -273,7 +274,7 @@ describe('GET /api/contacts/linkable-users', () => {
     });
   });
 
-  it('linkable-users 按手机号标记自动用户的联系人名称', async () => {
+  it('linkable-users 的 linkedContactName 仅来自 DB 显式持久值，未显式绑定时为 null', async () => {
     const { app } = createApp({
       getUsers: jest.fn(async () => [
         {
@@ -302,12 +303,44 @@ describe('GET /api/contacts/linkable-users', () => {
       .set('Authorization', `Bearer ${createToken('assistant')}`);
 
     expect(res.status).toBe(200);
+    // 旧行为：手机号一致就把 linkedContactName 填上"Grace"；新契约：DB 没显式 link 就保持 null。
     expect(res.body.users).toEqual([
       expect.objectContaining({
         id: 'u-grace',
         linkedJid: '6593904568@s.whatsapp.net',
-        linkedContactName: 'Grace',
+        linkedContactName: null,
         primaryGroupId: null
+      })
+    ]);
+  });
+
+  it('linkable-users 在 DB 中已显式持久 linkedUserIds 时，linkedContactName 取自该联系人', async () => {
+    const { app } = createApp({
+      getUsers: jest.fn(async () => [
+        { id: 'u-grace', name: 'Grace', primaryGroupId: null }
+      ]),
+      readContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'c-grace',
+            displayName: 'Grace',
+            phones: [],
+            whatsappJids: [],
+            linkedUserIds: ['u-grace']
+          }
+        ]
+      }))
+    });
+
+    const res = await request(app)
+      .get('/api/contacts/linkable-users')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.users).toEqual([
+      expect.objectContaining({
+        id: 'u-grace',
+        linkedContactName: 'Grace'
       })
     ]);
   });
@@ -667,6 +700,55 @@ describe('POST /api/contacts/import-users', () => {
       displayName: 'Bob',
       directoryVisibility: 'full'
     }));
+  });
+});
+
+describe('DELETE /api/contacts/:id 删除守卫', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('已关联读经用户的联系人禁止直接删除，返回 409', async () => {
+    const deleteContact = jest.fn(async () => ({ success: true }));
+    const { app } = createApp({
+      getContactById: jest.fn(async () => ({
+        id: 'c-linked',
+        displayName: '李霞',
+        linkedUserIds: ['u-li']
+      })),
+      deleteContact
+    });
+
+    const res = await request(app)
+      .delete('/api/contacts/c-linked')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('CONTACT_HAS_LINKED_USERS');
+    expect(res.body.linkedUserIds).toEqual(['u-li']);
+    expect(deleteContact).not.toHaveBeenCalled();
+  });
+
+  it('未关联用户的联系人可以正常删除', async () => {
+    const deleteContact = jest.fn(async () => ({ success: true }));
+    const { app } = createApp({
+      getContactById: jest.fn(async () => ({
+        id: 'c-free',
+        displayName: '游客',
+        linkedUserIds: []
+      })),
+      deleteContact
+    });
+
+    const res = await request(app)
+      .delete('/api/contacts/c-free')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(deleteContact).toHaveBeenCalledWith('c-free');
   });
 });
 
