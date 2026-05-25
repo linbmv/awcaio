@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "description": "方案 X 迁移决策表 - 由 scripts/migrate-x-execute.mjs 读取",
+  "generatedAt": "2026-05-25",
+
+  "proxyMappings": [
+    {
+      "readerUserId": "1763104940816",
+      "readerName": "在熙",
+      "readerContactId": "ct_user_1763104940816",
+      "proxyContactId": "ct_sheet_81799378",
+      "proxyName": "林黎临"
+    },
+    {
+      "readerUserId": "1779548800068",
+      "readerName": "唯牧",
+      "readerContactId": "ct_user_1779548800068",
+      "proxyContactId": "ct_1779548864600",
+      "proxyName": "李霞"
+    },
+    {
+      "readerUserId": "1774537702741",
+      "readerName": "周玉花",
+      "readerContactId": "ct_user_1774537702741",
+      "proxyContactId": "ct_user_1763104940840",
+      "proxyName": "姜文文"
+    },
+    {
+      "readerUserId": "1774537702748",
+      "readerName": "梁兆广",
+      "readerContactId": "ct_user_1774537702748",
+      "proxyContactId": "ct_user_1763104940840",
+      "proxyName": "姜文文"
+    }
+  ],
+
+  "identityRelocations": [
+    {
+      "reason": "林黎临的 LID 和带国码手机号错挂到在熙 contact；转移回林黎临 contact",
+      "fromContactId": "ct_user_1763104940816",
+      "fromContactName": "在熙",
+      "toContactId": "ct_sheet_81799378",
+      "toContactName": "林黎临",
+      "moveWhatsappJids": ["201193884254379@lid"],
+      "movePhones": ["6581799378"],
+      "afterFromLinkedUserIds": ["1763104940816"],
+      "afterToLinkedUserIds": ["1763104940829"]
+    }
+  ],
+
+  "contactDeletions": [
+    {
+      "id": "ct_user_1770218313472",
+      "name": "李霞",
+      "reason": "曲线删除的老李霞残骸；活跃李霞是 ct_1779548864600"
+    },
+    {
+      "id": "ct_sheet_唯牧",
+      "name": "唯牧",
+      "reason": "孤立的 sheet 导入产物；保留 ct_user_1779548800068 作为唯一唯牧 contact"
+    }
+  ],
+
+  "userDeletions": [
+    {
+      "id": "1770218313472",
+      "name": "李霞",
+      "reason": "frozen=true 的旧残骸；保留 1770482579490 作为真正的李霞"
+    }
+  ],
+
+  "phoneCleanups": [
+    {
+      "contactId": "ct_user_1763104940844",
+      "contactName": "杨起圣",
+      "removePhones": ["93534788"],
+      "reason": "错录，93534788 是杨起安的号"
+    },
+    {
+      "contactId": "ct_user_1763388591714",
+      "contactName": "杨起安",
+      "removePhones": ["203937982447799"],
+      "reason": "LID 误塞进 phones[]，已存在于 whatsappJids"
+    }
+  ],
+
+  "notes": {
+    "yangBrothers": "杨起圣（82675914 / LID 257651497795700@lid）和杨起安（93534788 / LID 203937982447799@lid）是两个不同的人，已确认。",
+    "multiRoleContacts": "林黎临、姜文文、李霞都同时是读经用户、联系人、代打卡人。"
+  }
+}

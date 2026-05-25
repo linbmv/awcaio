@@ -36,7 +36,24 @@ function ensureRuntimeColumns(runtimeDb) {
     ['directory_visibility', "TEXT DEFAULT 'full'"],
     ['directory_group_ids_json', "TEXT DEFAULT '[]'"],
     ['directory_sort_name', 'TEXT'],
-    ['directory_note', 'TEXT']
+    ['directory_note', 'TEXT'],
+    // 方案 X：读经用户合并入联系人。下列字段承载原 users 表的读经业务数据。
+    ['is_reading_user', 'INTEGER DEFAULT 0'],
+    ['legacy_user_id', 'TEXT'],
+    ['primary_group_id', 'TEXT'],
+    ['is_read', 'INTEGER DEFAULT 0'],
+    ['unread_days', 'INTEGER DEFAULT 0'],
+    ['max_unread_days', 'INTEGER'],
+    ['frozen', 'INTEGER DEFAULT 0'],
+    ['is_devotional_user', 'INTEGER DEFAULT 0'],
+    ['devotional_evidence', 'TEXT'],
+    ['devotional_marked_at', 'TEXT'],
+    ['devotional_marked_by', 'TEXT'],
+    ['devotional_source', 'TEXT'],
+    ['reading_user_created_at', 'TEXT'],
+    // 代打卡：当 contact.is_reading_user=1 但自身无 WhatsApp 身份时，由另一个 contact 代为打卡。
+    // 指向另一个 contacts.id；NULL 表示自己打卡。
+    ['checkin_proxy_contact_id', 'TEXT']
   ]
   for (const [columnName, definition] of contactColumns) {
     addColumnIfMissing(runtimeDb, 'contacts', columnName, definition)
@@ -55,6 +72,11 @@ function ensureRuntimeColumns(runtimeDb) {
   for (const [columnName, definition] of profileColumns) {
     addColumnIfMissing(runtimeDb, 'contact_profiles', columnName, definition)
   }
+
+  // 方案 X 反查索引：JSON 数据迁移阶段需要按旧 user.id 找到对应 contact。
+  runtimeDb.exec('CREATE INDEX IF NOT EXISTS idx_contacts_legacy_user_id ON contacts(legacy_user_id)')
+  runtimeDb.exec('CREATE INDEX IF NOT EXISTS idx_contacts_is_reading_user ON contacts(is_reading_user)')
+  runtimeDb.exec('CREATE INDEX IF NOT EXISTS idx_contacts_checkin_proxy ON contacts(checkin_proxy_contact_id)')
 }
 
 function migrateFaithCategoryToBelieverIfNeeded(runtimeDb) {
