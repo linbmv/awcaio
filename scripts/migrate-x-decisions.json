@@ -86,6 +86,46 @@
 
   "notes": {
     "yangBrothers": "杨起圣（82675914 / LID 257651497795700@lid）和杨起安（93534788 / LID 203937982447799@lid）是两个不同的人，已确认。",
-    "multiRoleContacts": "林黎临、姜文文、李霞都同时是读经用户、联系人、代打卡人。"
-  }
+    "multiRoleContacts": "林黎临、姜文文、李霞都同时是读经用户、联系人、代打卡人。",
+    "legacyAliases": "这些 user 已被早前删除，但历史打卡/事件记录里仍引用其老 userId。迁移时把这些老 userId 折叠到正确的现存 contact 名下，使历史归并到同一个人。文文爸爸 contact 不存在，保留原 userId 不动。"
+  },
+
+  "legacyUserIdAliases": [
+    {
+      "legacyUserId": "1770218313472",
+      "legacyName": "李霞（旧）",
+      "aliasContactId": "ct_1779548864600",
+      "aliasName": "李霞",
+      "reason": "曲线删除的老李霞，41 条历史归入活跃李霞"
+    },
+    {
+      "legacyUserId": "1775571038973",
+      "legacyName": "Muying Wei",
+      "aliasContactId": "ct_user_1777000977985",
+      "aliasName": "魏木英",
+      "reason": "user 已删，contact 仍在；15 条历史归入魏木英"
+    },
+    {
+      "legacyUserId": "1773533689938",
+      "legacyName": "Laura",
+      "aliasContactId": "ct_user_1773721102285",
+      "aliasName": "娄淑樱",
+      "reason": "user 已删，contact 仍在；1 条历史归入娄淑樱"
+    },
+    {
+      "legacyUserId": "1774353293922",
+      "legacyName": "Lin Hong",
+      "aliasContactId": "ct_user_1763104940827",
+      "aliasName": "林宏",
+      "reason": "user 已删，contact 仍在；1 条历史归入林宏"
+    }
+  ],
+
+  "keepOrphanUserIds": [
+    {
+      "legacyUserId": "1774451921785",
+      "legacyName": "文文爸爸",
+      "reason": "contact 中找不到对应人；用户裁定保留原 userId 不动"
+    }
+  ]
 }

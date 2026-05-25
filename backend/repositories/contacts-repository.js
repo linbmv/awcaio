@@ -101,10 +101,31 @@ function normalizeDirectoryFields(contact = {}) {
   };
 }
 
+function normalizeReadingFields(contact = {}) {
+  // 方案 X 引入：读经用户合并入 contact 后承载的字段，确保 SQLite 写入时不丢。
+  return {
+    isReadingUser: Boolean(contact.isReadingUser),
+    legacyUserId: contact.legacyUserId == null ? null : String(contact.legacyUserId),
+    primaryGroupId: contact.primaryGroupId == null ? null : String(contact.primaryGroupId),
+    isRead: Boolean(contact.isRead),
+    unreadDays: Number.isFinite(Number(contact.unreadDays)) ? Number(contact.unreadDays) : 0,
+    maxUnreadDays: Number.isFinite(Number(contact.maxUnreadDays)) ? Number(contact.maxUnreadDays) : null,
+    frozen: Boolean(contact.frozen),
+    isDevotionalUser: Boolean(contact.isDevotionalUser),
+    devotionalEvidence: contact.devotionalEvidence == null ? null : String(contact.devotionalEvidence),
+    devotionalMarkedAt: contact.devotionalMarkedAt == null ? null : String(contact.devotionalMarkedAt),
+    devotionalMarkedBy: contact.devotionalMarkedBy == null ? null : String(contact.devotionalMarkedBy),
+    devotionalSource: contact.devotionalSource == null ? null : String(contact.devotionalSource),
+    readingUserCreatedAt: contact.readingUserCreatedAt == null ? null : String(contact.readingUserCreatedAt),
+    checkinProxyContactId: contact.checkinProxyContactId == null ? null : String(contact.checkinProxyContactId),
+  };
+}
+
 function withContactDefaults(contact = {}) {
   return {
     ...contact,
     ...normalizeDirectoryFields(contact),
+    ...normalizeReadingFields(contact),
   };
 }
 
@@ -154,6 +175,20 @@ function mapRuntimeContact(row = {}) {
     source: row.source || 'manual',
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null,
+    isReadingUser: Boolean(row.is_reading_user),
+    legacyUserId: row.legacy_user_id || null,
+    primaryGroupId: row.primary_group_id || null,
+    isRead: Boolean(row.is_read),
+    unreadDays: row.unread_days || 0,
+    maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
+    frozen: Boolean(row.frozen),
+    isDevotionalUser: Boolean(row.is_devotional_user),
+    devotionalEvidence: row.devotional_evidence || null,
+    devotionalMarkedAt: row.devotional_marked_at || null,
+    devotionalMarkedBy: row.devotional_marked_by || null,
+    devotionalSource: row.devotional_source || null,
+    readingUserCreatedAt: row.reading_user_created_at || null,
+    checkinProxyContactId: row.checkin_proxy_contact_id || null,
   });
 }
 
@@ -185,8 +220,11 @@ async function writeContactsToRuntimeDb(data = {}) {
       INSERT OR REPLACE INTO contacts(
         id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json,
         archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
-        source, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        source, created_at, updated_at,
+        is_reading_user, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
+        is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+        reading_user_created_at, checkin_proxy_contact_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const contact of (data.contacts || [])) {
@@ -208,6 +246,20 @@ async function writeContactsToRuntimeDb(data = {}) {
         normalized.source || 'manual',
         normalized.createdAt || new Date().toISOString(),
         normalized.updatedAt || new Date().toISOString(),
+        normalized.isReadingUser ? 1 : 0,
+        normalized.legacyUserId || null,
+        normalized.primaryGroupId || null,
+        normalized.isRead ? 1 : 0,
+        normalized.unreadDays || 0,
+        normalized.maxUnreadDays,
+        normalized.frozen ? 1 : 0,
+        normalized.isDevotionalUser ? 1 : 0,
+        normalized.devotionalEvidence,
+        normalized.devotionalMarkedAt,
+        normalized.devotionalMarkedBy,
+        normalized.devotionalSource,
+        normalized.readingUserCreatedAt,
+        normalized.checkinProxyContactId,
       );
     }
 
