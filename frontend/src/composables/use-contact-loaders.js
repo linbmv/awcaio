@@ -89,6 +89,7 @@ function buildContactParams(options) {
   })
   if (options.search.value) params.set('q', options.search.value)
   if (options.filterGroupId.value) params.set('groupId', options.filterGroupId.value)
+  if (options.filterReadingUser.value) params.set('linked', 'reading-user')
   return Object.fromEntries(params.entries())
 }
 

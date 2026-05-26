@@ -31,6 +31,7 @@ export function useContactsManagement() {
   const importingSpreadsheet = ref(false)
   const exportingSpreadsheet = ref(false)
   const filterGroupId = ref('')
+  const filterReadingUser = ref(false)
   const relinkingContactId = ref(null)
   const selectedContactId = ref(null)
   const savingDirectoryContactId = ref(null)
@@ -253,6 +254,7 @@ export function useContactsManagement() {
     pageSize,
     search,
     filterGroupId,
+    filterReadingUser,
     loading,
     totalPages,
     monitoredGroups,
@@ -309,6 +311,10 @@ export function useContactsManagement() {
 
   function setFilterGroupId(value) {
     filterGroupId.value = value
+  }
+
+  function setFilterReadingUser(value) {
+    filterReadingUser.value = value
   }
 
   function setEditForm(value) {
@@ -424,7 +430,7 @@ export function useContactsManagement() {
 
 
   return {
-    contacts, total, page, search, loading, filterGroupId, monitoredGroups, whatsappGroups, bindingAudit,
+    contacts, total, page, search, loading, filterGroupId, filterReadingUser, monitoredGroups, whatsappGroups, bindingAudit,
     syncing, importingUsers, importingSpreadsheet, exportingSpreadsheet, relinkingContactId,
     savingDirectoryContactId, spreadsheetInput, editingId, editForm, isAuditExpanded,
     syncMenuOpen, openMenuId, totalPages, selectedContact, sortedContacts,
@@ -435,7 +441,7 @@ export function useContactsManagement() {
     setPrimaryGroup, loadContacts, debouncedLoadContacts, runSync, runImportUsers,
     openSpreadsheetPicker, importSpreadsheet, exportSpreadsheet, mergeCandidate, cancelEdit,
     saveEdit, saveDirectorySettings, unlinkUser, linkUser, prevPage, nextPage, jumpToPage, setSearch,
-    setFilterGroupId, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact,
+    setFilterGroupId, setFilterReadingUser, setEditForm, toggleAuditExpanded, toggleSyncMenu, closeSelectedContact,
     selectionMode, selectedIds, selectedCount, batchDeleting, allCurrentPageSelected,
     isContactSelected, toggleSelectionMode, toggleContactSelected, toggleSelectAllOnPage,
     clearSelection, batchDeleteSelected,

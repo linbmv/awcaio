@@ -30,6 +30,7 @@
         <template v-else>
           <div class="contact-card__name-row">
             <span class="contact-card__name">{{ bestName(contact) }}</span>
+            <span v-if="contact.isReadingUser" class="reading-user-badge" title="读经用户">📖</span>
             <span v-if="auditIssue" class="audit-dot" :title="auditIssueText"></span>
           </div>
           <span v-if="shouldShowPushName" class="contact-card__sub">@{{ contact.pushName }}</span>

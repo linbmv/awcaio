@@ -27,6 +27,14 @@
         {{ group.groupName }}
       </option>
     </select>
+    <label class="reading-user-filter">
+      <input
+        type="checkbox"
+        :checked="filterReadingUser"
+        @change="handleReadingUserFilterChange"
+      />
+      <span>仅读经用户</span>
+    </label>
     <button type="button" class="refresh-btn" @click="$emit('refresh')">刷新</button>
   </div>
 </template>
@@ -35,10 +43,11 @@
 defineProps({
   search: { type: String, default: '' },
   filterGroupId: { type: String, default: '' },
+  filterReadingUser: { type: Boolean, default: false },
   groupOptions: { type: Array, default: () => [] }
 })
 
-const emit = defineEmits(['update:search', 'update:filterGroupId', 'change', 'refresh'])
+const emit = defineEmits(['update:search', 'update:filterGroupId', 'update:filterReadingUser', 'change', 'refresh'])
 
 function handleSearchInput(event) {
   emit('update:search', event.target.value.trim())
@@ -47,6 +56,11 @@ function handleSearchInput(event) {
 
 function handleFilterChange(event) {
   emit('update:filterGroupId', event.target.value)
+  emit('change')
+}
+
+function handleReadingUserFilterChange(event) {
+  emit('update:filterReadingUser', event.target.checked)
   emit('change')
 }
 </script>
@@ -99,6 +113,31 @@ function handleFilterChange(event) {
   font-size: 0.9rem;
   color: #334155;
   background: #fff;
+}
+
+.reading-user-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.6rem;
+  background: #fff;
+  cursor: pointer;
+  font-size: 0.9rem;
+  color: #334155;
+  user-select: none;
+}
+
+.reading-user-filter input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: #2563eb;
+}
+
+.reading-user-filter:hover {
+  background: #f8fafc;
 }
 
 .refresh-btn {

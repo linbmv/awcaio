@@ -52,9 +52,11 @@
     <ContactToolbar
       :search="search"
       :filter-group-id="filterGroupId"
+      :filter-reading-user="filterReadingUser"
       :group-options="whatsappGroups"
       @update:search="setSearch"
       @update:filter-group-id="setFilterGroupId"
+      @update:filter-reading-user="setFilterReadingUser"
       @change="debouncedLoadContacts"
       @refresh="loadContacts"
     />
@@ -245,6 +247,7 @@ const {
   importingSpreadsheet,
   exportingSpreadsheet,
   filterGroupId,
+  filterReadingUser,
   relinkingContactId,
   savingDirectoryContactId,
   spreadsheetInput,
@@ -292,6 +295,7 @@ const {
   jumpToPage,
   setSearch,
   setFilterGroupId,
+  setFilterReadingUser,
   setEditForm,
   toggleAuditExpanded,
   toggleSyncMenu,

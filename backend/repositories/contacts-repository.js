@@ -473,6 +473,8 @@ async function getContacts({ q, tag, linked, groupId, page = DEFAULT_CONTACT_PAG
     list = list.filter(c => (c.linkedUserIds || []).length > 0);
   } else if (linked === 'no') {
     list = list.filter(c => (c.linkedUserIds || []).length === 0);
+  } else if (linked === 'reading-user') {
+    list = list.filter(c => c.isReadingUser);
   }
 
   const total = list.length;
