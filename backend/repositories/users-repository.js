@@ -2,7 +2,7 @@
 // 方案 X 迁移后：从 contacts 表读取 is_reading_user=1 的行，映射为 user 对象
 import { getRuntimeDb } from '../runtime-db.js';
 import {
-  readData, writeData, normalizePhoneValue, phoneFromJid, withDataLock,
+  normalizePhoneValue, phoneFromJid,
 } from './_shared.js';
 
 // 从 contacts 表读取 is_reading_user=1 的行，映射为 user 对象
@@ -93,12 +93,30 @@ async function modifyUser(userId, transformFn) {
         return resolve(currentUser);
       }
 
+      // 构建 phones_json 和 whatsapp_jids_json（如果有更新）
+      const currentPhonesJson = row.phones_json || '[]';
+      const currentJidsJson = row.whatsapp_jids_json || '[]';
+
+      let phonesJson = currentPhonesJson;
+      if (updates.whatsapp_phone !== undefined) {
+        phonesJson = updates.whatsapp_phone
+          ? JSON.stringify([{ number: updates.whatsapp_phone, type: 'mobile' }])
+          : JSON.stringify([]);
+      }
+
+      let jidsJson = currentJidsJson;
+      if (updates.whatsapp_contact_id !== undefined) {
+        jidsJson = updates.whatsapp_contact_id
+          ? JSON.stringify([{ jid: updates.whatsapp_contact_id, type: 'contact' }])
+          : JSON.stringify([]);
+      }
+
       // 写入 contacts 表
       const stmt = db.prepare(`
         UPDATE contacts
         SET display_name = ?, primary_group_id = ?, is_read = ?, unread_days = ?, max_unread_days = ?, frozen = ?,
           is_devotional_user = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
-          devotional_source = ?, updated_at = ?
+          devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?
         WHERE id = ?
       `);
       stmt.run(
@@ -113,6 +131,8 @@ async function modifyUser(userId, transformFn) {
         updates.devotionalMarkedAt !== undefined ? updates.devotionalMarkedAt : currentUser.devotionalMarkedAt,
         updates.devotionalMarkedBy !== undefined ? updates.devotionalMarkedBy : currentUser.devotionalMarkedBy,
         updates.devotionalSource !== undefined ? updates.devotionalSource : currentUser.devotionalSource,
+        phonesJson,
+        jidsJson,
         new Date().toISOString(),
         row.id
       );
@@ -156,6 +176,14 @@ async function addUser(userData) {
         ...userData,
       };
 
+      // 构建 phones_json 和 whatsapp_jids_json
+      const phonesJson = newUser.whatsapp_phone
+        ? JSON.stringify([{ number: newUser.whatsapp_phone, type: 'mobile' }])
+        : JSON.stringify([]);
+      const jidsJson = newUser.whatsapp_contact_id
+        ? JSON.stringify([{ jid: newUser.whatsapp_contact_id, type: 'contact' }])
+        : JSON.stringify([]);
+
       // 插入 contacts 表
       const stmt = db.prepare(`
         INSERT INTO contacts (
@@ -171,8 +199,8 @@ async function addUser(userData) {
         contactId,
         newUser.name,
         '',
-        JSON.stringify([]),
-        JSON.stringify([]),
+        phonesJson,
+        jidsJson,
         JSON.stringify([]),
         '',
         JSON.stringify([]),
@@ -187,15 +215,15 @@ async function addUser(userData) {
         1, // is_reading_user
         null, // legacy_user_id
         newUser.primaryGroupId,
-        0, // is_read
+        newUser.isRead ? 1 : 0,
         newUser.unreadDays,
         newUser.maxUnreadDays,
-        0, // frozen
-        0, // is_devotional_user
-        null,
-        null,
-        null,
-        null,
+        newUser.frozen ? 1 : 0,
+        newUser.isDevotionalUser ? 1 : 0,
+        typeof newUser.devotionalEvidence === 'string' ? newUser.devotionalEvidence : JSON.stringify(newUser.devotionalEvidence),
+        newUser.devotionalMarkedAt,
+        newUser.devotionalMarkedBy,
+        newUser.devotionalSource,
         now, // reading_user_created_at
         newUser.checkinProxyContactId
       );

@@ -59,6 +59,21 @@ export async function appendReadingStateEvent(event = {}, config = {}) {
   }
 
   const current = await readEvents();
+
+  // 如果新事件是 final，将同一用户、同一业务日期的旧 final 事件标记为非 final
+  if (nextEvent.final && nextEvent.userId && nextEvent.businessDate) {
+    for (const existingEvent of current) {
+      if (
+        existingEvent.final &&
+        existingEvent.userId === nextEvent.userId &&
+        existingEvent.businessDate === nextEvent.businessDate &&
+        existingEvent.id !== nextEvent.id
+      ) {
+        existingEvent.final = false;
+      }
+    }
+  }
+
   current.push(nextEvent);
   await writeJSON(EVENTS_FILE, sortEvents(current));
   return nextEvent;
