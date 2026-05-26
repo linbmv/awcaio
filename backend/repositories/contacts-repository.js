@@ -198,7 +198,10 @@ async function readContactsFromRuntimeDb() {
   const rows = runtimeDb.prepare(`
     SELECT id, display_name, push_name, phones_json, whatsapp_jids_json, tags_json, note, linked_user_ids_json,
       archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
-      source, created_at, updated_at
+      source, created_at, updated_at,
+      is_reading_user, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
+      is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+      reading_user_created_at, checkin_proxy_contact_id
     FROM contacts
     ORDER BY COALESCE(updated_at, created_at, '') DESC
   `).all();

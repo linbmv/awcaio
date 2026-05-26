@@ -295,7 +295,7 @@ async function step6_writeContactsBack({ survivingContacts, cd }) {
           c.maxUnreadDays == null ? null : Number(c.maxUnreadDays),
           c.frozen ? 1 : 0,
           c.isDevotionalUser ? 1 : 0,
-          c.devotionalEvidence || null,
+          c.devotionalEvidence ? (typeof c.devotionalEvidence === 'string' ? c.devotionalEvidence : JSON.stringify(c.devotionalEvidence)) : null,
           c.devotionalMarkedAt || null,
           c.devotionalMarkedBy || null,
           c.devotionalSource || null,
