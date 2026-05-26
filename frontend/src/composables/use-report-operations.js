@@ -345,7 +345,7 @@ export function useReportOperations() {
     try {
       const { data } = await api.post(
         `/whatsapp/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(senderJid)}/mark-devotional`,
-        { displayName: item?.senderName || item?.parsedUserName || '' }
+        { displayName: item?.parsedUserName || item?.senderName || '' }
       )
       return data
     } catch (error) {

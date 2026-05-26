@@ -438,7 +438,7 @@ async function handleBindIdentityUser({ user, whatsappId }) {
 }
 
 async function handleCompleteIdentityUser(user) {
-  const whatsappId = user?.whatsapp_contact_id || user?.whatsapp_lid || ''
+  const whatsappId = user?.whatsapp_lid || user?.whatsapp_contact_id || ''
   if (!user?.id || !whatsappId) {
     feedback.error('该读经用户缺少可补全的 WhatsApp 身份')
     return

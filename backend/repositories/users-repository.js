@@ -2,8 +2,72 @@
 // 方案 X 迁移后：从 contacts 表读取 is_reading_user=1 的行，映射为 user 对象
 import { getRuntimeDb } from '../runtime-db.js';
 import {
-  normalizePhoneValue, phoneFromJid,
+  normalizeJid, normalizePhoneValue, phoneFromJid,
 } from './_shared.js';
+
+function parseJsonArray(value) {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeStoredJid(value) {
+  return normalizeJid(value) || String(value || '').trim() || null;
+}
+
+function readWhatsappIdentity(row = {}) {
+  let contactJid = null;
+  let lidJid = null;
+  for (const entry of parseJsonArray(row.whatsapp_jids_json)) {
+    const jid = normalizeStoredJid(entry?.jid || entry);
+    if (!jid) continue;
+    if (jid.endsWith('@lid')) lidJid ||= jid;
+    else if (/@(?:s\.whatsapp\.net|c\.us)$/.test(jid)) contactJid ||= jid;
+  }
+
+  const phones = parseJsonArray(row.phones_json);
+  return {
+    whatsapp_contact_id: contactJid,
+    whatsapp_lid: lidJid,
+    whatsapp_phone: phones[0]?.number || null,
+  };
+}
+
+function applyJidUpdate(currentJidsJson, updates = {}) {
+  const otherJids = [];
+  let contactJid = null;
+  let lidJid = null;
+
+  for (const entry of parseJsonArray(currentJidsJson)) {
+    const jid = normalizeStoredJid(entry?.jid || entry);
+    if (!jid) continue;
+    if (jid.endsWith('@lid')) lidJid ||= jid;
+    else if (/@(?:s\.whatsapp\.net|c\.us)$/.test(jid)) contactJid ||= jid;
+    else otherJids.push(typeof entry === 'object' ? { ...entry, jid } : { jid });
+  }
+
+  if (updates.whatsapp_contact_id !== undefined) {
+    const jid = normalizeStoredJid(updates.whatsapp_contact_id);
+    if (!jid) contactJid = null;
+    else if (jid.endsWith('@lid')) lidJid = jid;
+    else contactJid = jid;
+  }
+
+  if (updates.whatsapp_lid !== undefined) {
+    const jid = normalizeStoredJid(updates.whatsapp_lid);
+    lidJid = jid?.endsWith('@lid') ? jid : null;
+  }
+
+  return JSON.stringify([
+    ...otherJids,
+    ...(contactJid ? [{ jid: contactJid, type: 'contact' }] : []),
+    ...(lidJid ? [{ jid: lidJid, type: 'lid' }] : []),
+  ]);
+}
 
 // 从 contacts 表读取 is_reading_user=1 的行，映射为 user 对象
 async function getUsers() {
@@ -34,15 +98,7 @@ async function getUsers() {
     devotionalSource: row.devotional_source || null,
     createdAt: row.reading_user_created_at || null,
     checkinProxyContactId: row.checkin_proxy_contact_id || null,
-    // 兼容字段（从 contact 提取）
-    whatsapp_contact_id: (() => {
-      const jids = row.whatsapp_jids_json ? JSON.parse(row.whatsapp_jids_json) : [];
-      return jids[0]?.jid || null;
-    })(),
-    whatsapp_phone: (() => {
-      const phones = row.phones_json ? JSON.parse(row.phones_json) : [];
-      return phones[0]?.number || null;
-    })(),
+    ...readWhatsappIdentity(row),
   }));
 }
 
@@ -85,6 +141,7 @@ async function modifyUser(userId, transformFn) {
         devotionalSource: row.devotional_source || null,
         createdAt: row.reading_user_created_at || null,
         checkinProxyContactId: row.checkin_proxy_contact_id || null,
+        ...readWhatsappIdentity(row),
       };
 
       // 调用 transformFn 计算更新
@@ -107,10 +164,8 @@ async function modifyUser(userId, transformFn) {
       }
 
       let jidsJson = currentJidsJson;
-      if (updates.whatsapp_contact_id !== undefined) {
-        jidsJson = updates.whatsapp_contact_id
-          ? JSON.stringify([{ jid: updates.whatsapp_contact_id, type: 'contact' }])
-          : JSON.stringify([]);
+      if (updates.whatsapp_contact_id !== undefined || updates.whatsapp_lid !== undefined) {
+        jidsJson = applyJidUpdate(currentJidsJson, updates);
       }
 
       // 写入 contacts 表
@@ -184,9 +239,7 @@ async function addUser(userData) {
       const phonesJson = newUser.whatsapp_phone
         ? JSON.stringify([{ number: newUser.whatsapp_phone, type: 'mobile' }])
         : JSON.stringify([]);
-      const jidsJson = newUser.whatsapp_contact_id
-        ? JSON.stringify([{ jid: newUser.whatsapp_contact_id, type: 'contact' }])
-        : JSON.stringify([]);
+      const jidsJson = applyJidUpdate('[]', newUser);
 
       // 插入 contacts 表
       const stmt = db.prepare(`

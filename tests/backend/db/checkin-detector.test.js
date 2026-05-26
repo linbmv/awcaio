@@ -1036,6 +1036,7 @@ describe('LID + 手机号 JID 双索引集成测试', () => {
 
     // 用户A：手机号 JID 和 LID 都能查到
     expect(manager.jidToUserIdMap.get('6281234567@s.whatsapp.net')).toBe('u1');
+    expect(manager.jidToUserIdMap.get('6281234567@lid')).toBe('u1');
     expect(manager.jidToUserIdMap.get('99887766@lid')).toBe('u1');
 
     // 用户B：只有 LID

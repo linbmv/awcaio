@@ -62,4 +62,32 @@ describe('ReportWhatsappIdentityPanel', () => {
       senderJid: '8613666666666@s.whatsapp.net',
     }))
   })
+
+  test('同一本地段的 JID 与 LID 视为已关联身份，不再显示未绑定发送者', () => {
+    const wrapper = mount(ReportWhatsappIdentityPanel, {
+      props: {
+        users: [
+          {
+            id: 'u1',
+            name: '林文清',
+            whatsapp_contact_id: '226297615757551@s.whatsapp.net',
+            whatsapp_phone: '226297615757551',
+          },
+        ],
+        pendingItems: [
+          {
+            id: 'p1',
+            type: 'unlinked_sender',
+            senderId: '226297615757551@lid',
+            senderName: '57EV3',
+          },
+        ],
+      },
+    })
+
+    expect(wrapper.text()).toContain('林文清')
+    expect(wrapper.text()).toContain('可真实@')
+    expect(wrapper.text()).not.toContain('57EV3')
+    expect(wrapper.text()).not.toContain('未绑定')
+  })
 })

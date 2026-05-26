@@ -1128,3 +1128,27 @@
   - `npm run guard:frozen-modules`：通过，已授权冻结模块变更。
   - `node scripts/precommit-pollution-scan.js --staged`：通过。
   - `npm run test:ci`：通过。包含 runtime sqlite 检查、动态 import smoke、staged 污染扫描、lint、权限测试、后端全量 46 suites / 370 tests、前端全量 21 files / 116 tests、前端构建。
+
+## 2026-05-27 WhatsApp JID/LID mention 歧义修复
+
+- 背景：用户反馈身份面板同时出现“已关联读经用户”和“未绑定”，并要求发送统计到群组时必须是真实 WhatsApp mentions，而不是单纯文本 `@姓名`。
+- 关键结论：
+  - WhatsApp 群内真实 @ 由消息文本里的 `@本地段` 加 `mentions` JID 数组共同实现。
+  - 当群成员身份是 `@lid` 时，统计发送使用该 LID 进入 `mentions` 数组；当群成员身份是 `@s.whatsapp.net` 时，使用传统 JID。
+  - 身份面板不再展示完整 JID/LID/phone 表格，只展示用户、打卡群、是否可真实 @ 和必要绑定操作。
+- 变更范围：
+  - `backend/domain/reporting/statistics-service.js`：按群成员实际身份解析 mention JID，并保留发送文本为 `@本地段`，保证 WhatsApp 可识别真实 mention。
+  - `api/whatsapp-enhanced.js`：发送统计时直接使用统计服务返回的 `mentionJid` 数组，不再强制把 LID 转成手机号 JID。
+  - `api/_lib/user-mapping.js`：兼容历史把 LID 本地段误存成 phone JID 的数据，避免同一发送者重复进入“未关联”队列。
+  - `backend/repositories/users-repository.js`：读写 `whatsapp_lid`，确保 JID 与 LID 可同时持久化。
+  - `backend/routes/statistics.js`：统计预览 / 分组归属用 JID、LID、phone 的统一身份键匹配。
+  - `frontend/src/components/report/ReportWhatsappIdentityPanel.vue`：合并同一身份的已关联 / 未关联行，未匹配到读经用户时才显示“未绑定”。
+  - `frontend/src/composables/use-report-operations.js`：创建读经用户时用户名优先使用解析出的读经报告姓名，再回退 WhatsApp 昵称。
+- 行为影响：
+  - 新增读经用户时，后端 `mark-devotional` 会把发送报告所在群组写入 `primaryGroupId`。
+  - 自动打卡流程仍会在缺少 `primaryGroupId` 时按发送报告群组补齐。
+  - 用户名来源优先级为报告解析姓名，其次 WhatsApp 群昵称 / pushName，最后 JID 本地段。
+  - 不恢复“从 WhatsApp 同步联系人”的大入口；身份更新通过打卡消息、群成员快照、手工绑定和统计预览路径持续补齐。
+- 冻结模块：
+  - 修改了自动统计冻结模块 `backend/domain/reporting/statistics-service.js` 与 `backend/routes/statistics.js`。
+  - 已按用户本轮明确要求更新 `.codex/frozen-module-authorizations.json`，授权绑定当前 diff SHA-256。

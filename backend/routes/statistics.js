@@ -1,7 +1,7 @@
 ﻿import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { resolvePreferredGroupMemberSnapshot } from '../services/whatsapp/group-members.js';
-import { normalizeJid } from '../../api/_lib/user-mapping.js';
+import { normalizeJid, normalizePhoneForMapping } from '../../api/_lib/user-mapping.js';
 import { registry } from '../service-registry.js';
 
 function normalizeMonitoredGroupIds(config = {}) {
@@ -28,13 +28,33 @@ function buildJidFirstGroupMap(filteredSnapshots = []) {
   for (const snapshot of filteredSnapshots) {
     for (const member of snapshot.members || []) {
       const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-      if (jid && !jidFirstGroup.has(jid)) {
-        jidFirstGroup.set(jid, snapshot.groupId);
+      for (const key of buildIdentityKeys({ jid, phone: member?.phone })) {
+        if (!jidFirstGroup.has(key)) {
+          jidFirstGroup.set(key, snapshot.groupId);
+        }
       }
     }
   }
 
   return jidFirstGroup;
+}
+
+function jidLocalPart(jid) {
+  return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+}
+
+function buildIdentityKeys({ jid, lid, phone } = {}) {
+  const keys = new Set();
+  for (const value of [jid, lid]) {
+    const normalizedJid = normalizeJid(value);
+    if (!normalizedJid) continue;
+    keys.add(`jid:${normalizedJid}`);
+    const local = jidLocalPart(normalizedJid);
+    if (local) keys.add(`local:${local}`);
+  }
+  const normalizedPhone = normalizePhoneForMapping(phone);
+  if (normalizedPhone) keys.add(`phone:${normalizedPhone}`);
+  return [...keys];
 }
 
 function resolveUserOwnedGroup(user, monitoredSet, jidFirstGroup) {
@@ -43,12 +63,16 @@ function resolveUserOwnedGroup(user, monitoredSet, jidFirstGroup) {
     return primaryGroupId;
   }
 
-  const contactJid = normalizeJid(user?.whatsapp_contact_id);
-  if (!contactJid) {
-    return null;
+  for (const key of buildIdentityKeys({
+    jid: user?.whatsapp_contact_id,
+    lid: user?.whatsapp_lid,
+    phone: user?.whatsapp_phone || user?.phone,
+  })) {
+    const groupId = jidFirstGroup.get(key);
+    if (groupId) return groupId;
   }
 
-  return jidFirstGroup.get(contactJid) || null;
+  return null;
 }
 
 export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService } = {}) {
@@ -137,11 +161,11 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
         getWhatsAppService,
       });
 
-      const memberJids = new Set();
+      const memberKeys = new Set();
       for (const member of groupMembers) {
         const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-        if (jid) {
-          memberJids.add(jid);
+        for (const key of buildIdentityKeys({ jid, phone: member?.phone })) {
+          memberKeys.add(key);
         }
       }
 
@@ -156,8 +180,11 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
           return ownerGroup === groupId;
         }
 
-        const jid = normalizeJid(user?.whatsapp_contact_id);
-        return Boolean(jid) && memberJids.has(jid);
+        return buildIdentityKeys({
+          jid: user?.whatsapp_contact_id,
+          lid: user?.whatsapp_lid,
+          phone: user?.whatsapp_phone || user?.phone,
+        }).some(key => memberKeys.has(key));
       });
 
       const statistics = buildStatistics(users, { groupMembers });

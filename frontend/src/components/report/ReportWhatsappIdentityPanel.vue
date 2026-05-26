@@ -10,19 +10,13 @@
     <div v-else class="identity-table">
       <div class="identity-row identity-row--head">
         <span>姓名</span>
-        <span>WhatsApp JID</span>
-        <span>LID</span>
-        <span>phone</span>
-        <span>最近打卡群</span>
+        <span>打卡群</span>
         <span>状态</span>
         <span>操作</span>
       </div>
 
       <div v-for="row in rows" :key="row.id" class="identity-row">
         <span class="cell-main">{{ row.name }}</span>
-        <span class="cell-code">{{ row.jid || '-' }}</span>
-        <span class="cell-code">{{ row.lid || '-' }}</span>
-        <span class="cell-code">{{ row.phone || '-' }}</span>
         <span>{{ row.groupName || '-' }}</span>
         <span><mark :class="`status status--${row.statusTone}`">{{ row.status }}</mark></span>
         <span class="identity-actions">
@@ -98,10 +92,27 @@ const groupNameById = computed(() => {
   return new Map(entries)
 })
 
-const rows = computed(() => [
-  ...props.users.map(buildUserRow),
-  ...props.pendingItems.filter(item => item?.type === 'unlinked_sender').map(buildPendingRow),
-].sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'zh-CN')))
+const rows = computed(() => {
+  const pendingItems = props.pendingItems.filter(item => item?.type === 'unlinked_sender')
+  const linkedPendingByUserId = new Map()
+  const unlinkedPending = []
+
+  for (const item of pendingItems) {
+    const user = resolveLinkedUser(item)
+    if (!user?.id) {
+      unlinkedPending.push(item)
+      continue
+    }
+    const list = linkedPendingByUserId.get(user.id) || []
+    list.push(item)
+    linkedPendingByUserId.set(user.id, list)
+  }
+
+  return [
+    ...props.users.map(user => buildUserRow(user, linkedPendingByUserId.get(user.id) || [])),
+    ...unlinkedPending.map(buildPendingRow),
+  ].sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'zh-CN'))
+})
 
 const ignoredRows = computed(() => props.ignoredSenders
   .filter(item => normalizeJid(item?.senderJid))
@@ -118,43 +129,105 @@ function phoneFromJid(jid) {
   return normalized.split('@')[0].replace(/\D/g, '')
 }
 
+function localPart(value) {
+  return normalizeJid(value).split('@')[0].split(':')[0].replace(/\D/g, '')
+}
+
+function normalizePhone(value) {
+  const source = normalizeJid(value)
+  const local = source.includes('@') ? source.split('@')[0] : source
+  return local.replace(/\D/g, '')
+}
+
+function identityKeys({ jid = '', lid = '', phone = '' } = {}) {
+  const keys = new Set()
+  for (const value of [jid, lid]) {
+    const normalized = normalizeJid(value).toLowerCase()
+    if (!normalized) continue
+    keys.add(`jid:${normalized}`)
+    const local = localPart(normalized)
+    if (local) keys.add(`local:${local}`)
+  }
+  const normalizedPhone = normalizePhone(phone || jid)
+  if (normalizedPhone) keys.add(`phone:${normalizedPhone}`)
+  return keys
+}
+
+function userIdentity(user = {}) {
+  const rawJid = normalizeJid(user.whatsapp_contact_id)
+  const jid = rawJid.endsWith('@lid') ? '' : rawJid
+  return {
+    jid,
+    lid: normalizeJid(user.whatsapp_lid || (rawJid.endsWith('@lid') ? rawJid : '')),
+    phone: String(user.whatsapp_phone || user.phone || phoneFromJid(jid)).trim(),
+  }
+}
+
+function senderIdentity(item = {}) {
+  const rawJid = normalizeJid(item.senderId || item.senderJid)
+  const isLid = rawJid.endsWith('@lid')
+  return {
+    jid: isLid ? '' : rawJid,
+    lid: isLid ? rawJid : '',
+    phone: String(item.phone || item.senderPhone || phoneFromJid(rawJid)).trim(),
+  }
+}
+
+function hasSharedIdentity(a, b) {
+  const aKeys = identityKeys(a)
+  const bKeys = identityKeys(b)
+  return [...aKeys].some(key => bKeys.has(key))
+}
+
+function resolveLinkedUser(item) {
+  const sender = senderIdentity(item)
+  return props.users.find(user => hasSharedIdentity(userIdentity(user), sender)) || null
+}
+
 function resolveGroupName(groupId) {
   const normalized = String(groupId || '').trim()
   return groupNameById.value.get(normalized) || normalized
 }
 
-function buildUserRow(user) {
-  const rawJid = normalizeJid(user?.whatsapp_contact_id)
-  const jid = rawJid.endsWith('@lid') ? '' : rawJid
-  const lid = normalizeJid(user?.whatsapp_lid || (rawJid.endsWith('@lid') ? rawJid : ''))
-  const phone = String(user?.whatsapp_phone || user?.phone || phoneFromJid(jid)).trim()
-  const missing = [jid, lid, phone].filter(Boolean).length < 2
+function buildUserRow(user, linkedPending = []) {
+  const base = userIdentity(user)
+  const merged = linkedPending.reduce((acc, item) => {
+    const sender = senderIdentity(item)
+    return {
+      jid: acc.jid || sender.jid,
+      lid: acc.lid || sender.lid,
+      phone: acc.phone || sender.phone,
+    }
+  }, base)
+  const canMention = Boolean(merged.jid || merged.lid)
+  const status = canMention ? '可真实@' : '待绑定'
+  const statusTone = canMention ? 'ok' : 'warn'
   return {
     id: `user:${user?.id}`,
     kind: 'user',
-    user,
+    user: { ...user, whatsapp_contact_id: merged.jid, whatsapp_lid: merged.lid, whatsapp_phone: merged.phone },
     name: user?.name || user?.username || '未命名用户',
-    jid,
-    lid,
-    phone,
+    jid: merged.jid,
+    lid: merged.lid,
+    phone: merged.phone,
     groupName: resolveGroupName(user?.primaryGroupId),
-    status: missing ? '待补身份' : '已绑定',
-    statusTone: missing ? 'warn' : 'ok',
-    sortKey: `${missing ? '0' : '2'}:${user?.name || ''}`,
+    status,
+    statusTone,
+    sortKey: `${canMention ? '2' : '0'}:${user?.name || ''}`,
   }
 }
 
 function buildPendingRow(item) {
-  const rawJid = normalizeJid(item?.senderId || item?.senderJid)
-  const isLid = rawJid.endsWith('@lid')
+  const identity = senderIdentity(item)
+  const rawJid = identity.jid || identity.lid
   return {
     id: `pending:${item?.id || rawJid}`,
     kind: 'pending',
     source: item,
-    name: item?.senderName || item?.parsedUserName || rawJid || '未命名发送者',
-    jid: isLid ? '' : rawJid,
-    lid: isLid ? rawJid : '',
-    phone: phoneFromJid(rawJid),
+    name: item?.senderName || item?.parsedUserName || identity.jid || identity.lid || '未命名发送者',
+    jid: identity.jid,
+    lid: identity.lid,
+    phone: identity.phone,
     groupName: item?.groupName || resolveGroupName(item?.groupId),
     status: '未绑定',
     statusTone: 'danger',

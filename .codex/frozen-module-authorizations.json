@@ -5,8 +5,16 @@
       "authorizedBy": "user",
       "authorizedAt": "2026-05-27T03:35:00+08:00",
       "expiresAt": "2026-06-03T23:59:59+08:00",
-      "reason": "用户明确允许修改自动统计冻结模块，用 statisticsExcluded 独立字段控制统计参与",
-      "diffSha256": "a9c666a4c8386b849bf684258dbeae3fc842556fdfbbe7991ee0c78a9d5f1999"
+      "reason": "用户明确要求解决 WhatsApp JID/LID mention 与已绑定/未绑定歧义",
+      "diffSha256": "e818217a619217a49b7413b9c69a683af4a81002c8b15e28d20a899144da39a4"
+    },
+    {
+      "path": "backend/routes/statistics.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-05-27T03:35:00+08:00",
+      "expiresAt": "2026-06-03T23:59:59+08:00",
+      "reason": "用户明确要求解决 WhatsApp JID/LID mention 与已绑定/未绑定歧义",
+      "diffSha256": "24e839c697efa8d5f17cb46f6ad58af6d345cce556abcca63aa328588863d871"
     }
   ]
 }

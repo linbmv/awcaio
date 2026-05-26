@@ -5,7 +5,7 @@
         <template v-if="selectedUser">
           <h3 class="modal-header">关联读经用户：{{ selectedUser.name }}</h3>
           <p class="hint-text">
-            {{ selectedUser.whatsapp_contact_id ? `当前已绑定：${selectedUser.whatsapp_contact_id}` : '当前尚未绑定 WhatsApp 联系人' }}
+            {{ formatUserIdentity(selectedUser) || '当前尚未绑定 WhatsApp 身份' }}
           </p>
 
           <div class="search-section">
@@ -61,13 +61,13 @@
                 <span class="user-name">{{ user.name }}</span>
                 <div class="user-meta">
                   <span>用户ID：{{ user.id }}</span>
-                  <span v-if="user.whatsapp_contact_id">已绑定：{{ user.whatsapp_contact_id }}</span>
+                  <span v-if="formatUserIdentity(user)">已绑定：{{ formatUserIdentity(user) }}</span>
                   <span v-else>未绑定 WhatsApp</span>
                 </div>
               </div>
               <span v-if="currentLinkedUser?.id === user.id" class="badge-current">当前</span>
               <button v-else @click="handleLink(user.id, pendingWhatsappId)" class="btn-link">
-                {{ user.whatsapp_contact_id ? '改绑' : '关联' }}
+                {{ formatUserIdentity(user) ? '改绑' : '关联' }}
               </button>
             </div>
             <div v-if="!reassignableUsers.length" class="empty-hint">暂无可关联的用户</div>
@@ -113,7 +113,7 @@ const filteredContacts = computed(() => {
 })
 
 const unassociatedUsers = computed(() =>
-  props.users.filter(u => !u.whatsapp_contact_id)
+  props.users.filter(u => !formatUserIdentity(u))
 )
 
 const reassignableUsers = computed(() =>
@@ -123,8 +123,8 @@ const reassignableUsers = computed(() =>
     const bIsCurrent = currentLinkedUser.value?.id === b.id
     if (aIsCurrent !== bIsCurrent) return aIsCurrent ? -1 : 1
     // 未绑定的优先
-    const aHasJid = Boolean(a.whatsapp_contact_id)
-    const bHasJid = Boolean(b.whatsapp_contact_id)
+    const aHasJid = Boolean(formatUserIdentity(a))
+    const bHasJid = Boolean(formatUserIdentity(b))
     if (aHasJid !== bHasJid) return aHasJid ? 1 : -1
     return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
   })
@@ -151,17 +151,35 @@ function normalizePhone(value) {
   return localPart.replace(/\D/g, '')
 }
 
+function formatUserIdentity(user = {}) {
+  const identities = [
+    user.whatsapp_contact_id,
+    user.whatsapp_lid,
+    user.whatsapp_phone,
+  ].map(value => String(value || '').trim()).filter(Boolean)
+  return [...new Set(identities)].join(' / ')
+}
+
 function resolveLinkedUser(whatsappId) {
   const jidKey = normalizeJid(whatsappId)
   if (!jidKey) return null
 
-  const matchedByJid = props.users.find(user => normalizeJid(user?.whatsapp_contact_id) === jidKey)
+  const matchedByJid = props.users.find(user =>
+    normalizeJid(user?.whatsapp_contact_id) === jidKey ||
+    normalizeJid(user?.whatsapp_lid) === jidKey
+  )
   if (matchedByJid) return matchedByJid
 
   const phoneKey = normalizePhone(whatsappId)
   if (!phoneKey) return null
 
-  return props.users.find(user => normalizePhone(user?.whatsapp_phone || user?.whatsapp_contact_id) === phoneKey) || null
+  return props.users.find(user =>
+    [
+      user?.whatsapp_phone,
+      user?.whatsapp_contact_id,
+      user?.whatsapp_lid,
+    ].some(value => normalizePhone(value) === phoneKey)
+  ) || null
 }
 
 function resolveContactName(contact) {

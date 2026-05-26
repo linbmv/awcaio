@@ -71,6 +71,25 @@ describe('Local Database', () => {
     }));
   });
 
+  test('updateUser persists WhatsApp JID and LID identities together', async () => {
+    const user = await db.addUser({
+      name: 'IdentityUser',
+      isRead: false,
+      unreadDays: 1,
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      whatsapp_phone: '8613800000000',
+    });
+
+    await db.updateUser(user.id, { whatsapp_lid: '99887766554433@lid' });
+
+    const users = await db.getUsers();
+    expect(users.find(entry => entry.id === user.id)).toEqual(expect.objectContaining({
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      whatsapp_lid: '99887766554433@lid',
+      whatsapp_phone: '8613800000000',
+    }));
+  });
+
   test('updateUserReadingStatus stores status file without mutating unreadDays', async () => {
     const user = await db.addUser({ name: 'User2', isRead: false, unreadDays: 5 });
     const dateKey = new Date().toISOString();

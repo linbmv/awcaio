@@ -1722,6 +1722,36 @@ git diff --check -- frontend/src/App.vue frontend/src/router/index.js frontend/s
 
 结果：通过，无空白错误；仅有 LF→CRLF 工作区提示。
 
+## 2026-05-27 WhatsApp JID/LID mention 歧义修复验证
+
+验证目标：确认统计发送使用真实 `mentions` 数组；JID/LID 同一身份不再在面板中同时显示已关联和未绑定；读经用户 JID/LID 可同时持久化。
+
+```powershell
+npm run test:backend -- tests/backend/domain/reporting/statistics-service.test.js tests/backend/db/local-db.test.js tests/backend/db/checkin-detector.test.js
+```
+
+结果：通过，3 suites / 86 tests。覆盖统计 mention JID 选择、LID 群成员真实 mention、用户 JID/LID 持久化、checkin LID 映射。
+
+```powershell
+npm --prefix frontend run test -- src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js
+```
+
+结果：通过，2 files / 7 tests。覆盖身份面板合并 JID/LID 已关联状态，以及报告面板身份操作调度。
+
+```powershell
+npm run guard:frozen-modules
+```
+
+结果：通过。冻结模块变更已由 `.codex/frozen-module-authorizations.json` 授权，并绑定当前 diff SHA-256。
+
+```powershell
+npm run lint:backend
+npm run lint:frontend
+npm --prefix frontend run build
+```
+
+结果：通过。lint 仅有既有 warning：后端 35 warnings、前端 1 warning；前端生产构建成功，220 modules transformed。
+
 ## 2026-05-27 WhatsApp 身份 / 打卡身份排错第二阶段验证
 
 验证目标：确认新增轻量身份面板可服务自动统计识别、真实 @ 与人工排错；确认忽略发送者会从自动统计待办中移除；确认读经用户默认参与统计的仓储投影生效。

@@ -124,6 +124,7 @@ describe('buildStatistics', () => {
       canMention: true,
       mentionJid: '8613800000000@s.whatsapp.net',
       textLabel: '@8613800000000',
+      displayLabel: '@张三',
     }));
     expect(statistics.breakdown[1]).toEqual(expect.objectContaining({
       days: 2,
@@ -167,6 +168,7 @@ describe('buildStatistics', () => {
         userId: 'u1',
         mentionJid: '8613800000000@s.whatsapp.net',
         textLabel: '@8613800000000',
+        displayLabel: '@张三',
       }),
     ]);
     expect(statistics.textOnlyUsers).toEqual([
@@ -329,5 +331,36 @@ describe('buildStatistics', () => {
     expect(result2.text).toBe(result.text);
     expect(result2.mentionableUsers).toEqual(result.mentionableUsers);
     expect(result2.textOnlyUsers).toEqual(result.textOnlyUsers);
+  });
+
+  test('群成员是 LID 时使用 LID 做真实 mention，文案仍显示姓名', () => {
+    const result = buildStatistics([
+      {
+        id: 'u-lid',
+        name: '林小芳',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '226297615757551@s.whatsapp.net',
+      },
+    ], {
+      groupMembers: [{ jid: '226297615757551@lid' }],
+    });
+
+    expect(result.mentionableUsers).toEqual([
+      expect.objectContaining({
+        userId: 'u-lid',
+        name: '林小芳',
+        mentionJid: '226297615757551@lid',
+        textLabel: '@226297615757551',
+        displayLabel: '@林小芳',
+      }),
+    ]);
+    expect(result.text).toContain('@226297615757551');
+    expect(result.summary).toEqual(expect.objectContaining({
+      mentionableUsers: 1,
+      textOnlyUsers: 0,
+    }));
   });
 });

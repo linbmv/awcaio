@@ -1,4 +1,4 @@
-import { normalizeJid } from '../../../api/_lib/user-mapping.js';
+import { normalizeJid, normalizePhoneForMapping } from '../../../api/_lib/user-mapping.js';
 import { getReminderDays, isUserCardRead } from '../checkin/checkin-state-engine.js';
 
 // 统计聚合服务：后端统一统计口径，供 API 和发送流程复用
@@ -43,21 +43,67 @@ function resolveReminderIdentity(user = {}, normalizedJid = null) {
   };
 }
 
-function buildGroupMemberJidSet(groupMembers = []) {
-  const jids = new Set();
+function jidLocalPart(jid) {
+  return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+}
 
+function mentionLabel(jid, displayName) {
+  const local = jidLocalPart(jid);
+  return local ? `@${local}` : `@${displayName}`;
+}
+
+function phoneJid(phone) {
+  const normalizedPhone = normalizePhoneForMapping(phone);
+  return normalizedPhone ? `${normalizedPhone}@s.whatsapp.net` : null;
+}
+
+function addIndex(index, key, jid) {
+  const normalizedKey = String(key || '').trim();
+  if (!normalizedKey || index.localToJid.has(normalizedKey)) return;
+  index.localToJid.set(normalizedKey, jid);
+}
+
+function buildGroupMemberIdentityIndex(groupMembers = []) {
+  const index = {
+    exactJids: new Set(),
+    localToJid: new Map(),
+  };
   for (const member of groupMembers) {
     const normalizedJid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-    if (normalizedJid) {
-      jids.add(normalizedJid);
-    }
+    if (!normalizedJid) continue;
+
+    index.exactJids.add(normalizedJid);
+    addIndex(index, jidLocalPart(normalizedJid), normalizedJid);
+    addIndex(index, normalizePhoneForMapping(member?.phone), normalizedJid);
+  }
+  return index;
+}
+
+function buildMentionCandidates(user = {}) {
+  return [
+    normalizeJid(user?.whatsapp_lid),
+    normalizeJid(user?.whatsapp_contact_id),
+    phoneJid(user?.whatsapp_phone || user?.phone),
+  ].filter(Boolean);
+}
+
+function resolveGroupMentionJid(user = {}, groupMemberIndex) {
+  const candidates = buildMentionCandidates(user);
+
+  for (const jid of candidates) {
+    if (groupMemberIndex.exactJids.has(jid)) return jid;
   }
 
-  return jids;
+  for (const jid of candidates) {
+    const matched = groupMemberIndex.localToJid.get(jidLocalPart(jid));
+    if (matched) return matched;
+  }
+
+  return null;
 }
 
 function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
-  const groupMemberJids = buildGroupMemberJidSet(groupMembers);
+  const groupMemberIndex = buildGroupMemberIdentityIndex(groupMembers);
   const recipients = [];
 
   for (const user of users) {
@@ -71,17 +117,19 @@ function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
       continue;
     }
 
-    const normalizedJid = normalizeJid(user?.whatsapp_contact_id);
-    const canMention = Boolean(normalizedJid && groupMemberJids.has(normalizedJid));
-    const { displayName, jidLocalPart } = resolveReminderIdentity(user, normalizedJid);
+    const mentionJid = resolveGroupMentionJid(user, groupMemberIndex);
+    const fallbackJid = normalizeJid(user?.whatsapp_contact_id) || normalizeJid(user?.whatsapp_lid);
+    const canMention = Boolean(mentionJid);
+    const identity = resolveReminderIdentity(user, mentionJid || fallbackJid);
 
     recipients.push({
       userId: user?.id ?? null,
-      name: displayName,
+      name: identity.displayName,
       days,
       canMention,
-      mentionJid: canMention ? normalizedJid : null,
-      textLabel: canMention ? `@${jidLocalPart}` : `@${displayName}`,
+      mentionJid: mentionJid,
+      textLabel: canMention ? mentionLabel(mentionJid, identity.displayName) : `@${identity.displayName}`,
+      displayLabel: `@${identity.displayName}`,
     });
   }
 
@@ -119,7 +167,7 @@ function renderStatisticsText(buckets, { useDisplayName = false } = {}) {
 
     hasReminder = true;
     const mentions = recipients
-      .map(recipient => useDisplayName ? `@${recipient.name}` : recipient.textLabel)
+      .map(recipient => useDisplayName ? recipient.displayLabel : recipient.textLabel)
       .join(' ');
 
     const label = days === 1 ? '今日未读' : `${days}日未读`;
@@ -236,15 +284,10 @@ export function buildStatistics(users = [], options = {}) {
  */
 export function filterUsersByGroupMembership({ users = [], groupId, groupMembers = [], normalizeJid }) {
   if (!groupId || typeof normalizeJid !== 'function') return [];
-  const memberJids = new Set();
-  for (const member of groupMembers) {
-    const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-    if (jid) memberJids.add(jid);
-  }
+  const memberIndex = buildGroupMemberIdentityIndex(groupMembers);
   return users.filter(user => {
     if (user?.primaryGroupId) return user.primaryGroupId === groupId;
-    const jid = normalizeJid(user?.whatsapp_contact_id);
-    return Boolean(jid) && memberJids.has(jid);
+    return Boolean(resolveGroupMentionJid(user, memberIndex));
   });
 }
 

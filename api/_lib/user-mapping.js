@@ -33,6 +33,14 @@ export function normalizeJid(input) {
   return digits ? `${digits}@s.whatsapp.net` : null;
 }
 
+function lidAliasFromPhoneJid(input) {
+  const normalized = normalizeJid(input);
+  if (!normalized || normalized.endsWith('@lid')) return null;
+  if (!/@(?:s\.whatsapp\.net|c\.us)$/.test(normalized)) return null;
+  const localPart = normalized.split('@')[0].split(':')[0];
+  return localPart ? `${localPart}@lid` : null;
+}
+
 export function formatPhoneNumber(input) {
   const normalized = normalizeJid(input);
   return normalized || input;
@@ -48,6 +56,8 @@ export function buildUserLookupMap(users = []) {
       const normalizedContactJid = normalizeJid(user.whatsapp_contact_id) || user.whatsapp_contact_id;
       lookup.set(normalizedContactJid, user);
       lookup.set(user.whatsapp_contact_id, user);
+      const lidAlias = lidAliasFromPhoneJid(normalizedContactJid);
+      if (lidAlias) lookup.set(lidAlias, user);
     }
 
     if (user.whatsapp_lid) {
@@ -58,7 +68,10 @@ export function buildUserLookupMap(users = []) {
 
     const phone = normalizePhoneForMapping(user.whatsapp_phone || user.phone);
     if (phone) {
-      lookup.set(`${phone}@s.whatsapp.net`, user);
+      const phoneJid = `${phone}@s.whatsapp.net`;
+      lookup.set(phoneJid, user);
+      const lidAlias = lidAliasFromPhoneJid(phoneJid);
+      if (lidAlias) lookup.set(lidAlias, user);
     }
   }
 
@@ -98,6 +111,10 @@ export class UserMappingManager {
 
       if (normalizedJid) {
         this.jidToUserIdMap.set(normalizedJid, user.id);
+        const lidAlias = lidAliasFromPhoneJid(normalizedJid);
+        if (lidAlias) {
+          this.jidToUserIdMap.set(lidAlias, user.id);
+        }
       }
       if (normalizedLid) {
         this.jidToUserIdMap.set(normalizedLid, user.id);
@@ -128,6 +145,10 @@ export class UserMappingManager {
     });
 
     this.jidToUserIdMap.set(normalizedJid, userId);
+    const lidAlias = lidAliasFromPhoneJid(normalizedJid);
+    if (lidAlias) {
+      this.jidToUserIdMap.set(lidAlias, userId);
+    }
 
     if (username) {
       this.usernameToJidMap.set(username, normalizedJid);
@@ -142,6 +163,10 @@ export class UserMappingManager {
 
     if (mapping.whatsappId) {
       this.jidToUserIdMap.delete(mapping.whatsappId);
+      const lidAlias = lidAliasFromPhoneJid(mapping.whatsappId);
+      if (lidAlias) {
+        this.jidToUserIdMap.delete(lidAlias);
+      }
     }
     if (mapping.lid) {
       this.jidToUserIdMap.delete(mapping.lid);
