@@ -60,13 +60,6 @@ vi.mock('../components/MessageSenderPanel.vue', () => ({
   }
 }))
 
-vi.mock('../components/ContactsManagementPanel.vue', () => ({
-  default: {
-    name: 'ContactsManagementPanel',
-    template: '<div class="contacts-panel-stub" />',
-  }
-}))
-
 vi.mock('../components/DevotionalBookImportPanel.vue', () => ({
   default: {
     name: 'DevotionalBookImportPanel',
@@ -127,13 +120,28 @@ describe('AdminPage 壳层导航与深链', () => {
 
     // query 覆盖 localStorage
     localStorage.setItem('awcaio.admin.active-section', 'message')
-    router = await createTestRouter('/lh?section=contacts')
+    router = await createTestRouter('/lh?section=devotional')
     wrapper = mount(AdminPage, {
       global: { plugins: [router] }
     })
     await flushPromises()
 
-    expect(wrapper.vm.activeSection).toBe('contacts')
+    expect(wrapper.vm.activeSection).toBe('devotional')
+  })
+
+  test('联系人管理深链已停用并回落到报告汇总', async () => {
+    localStorage.setItem('awcaio.admin.active-section', 'contacts')
+    const router = await createTestRouter('/lh?section=contacts')
+    const wrapper = mount(AdminPage, {
+      global: { plugins: [router] }
+    })
+
+    await flushPromises()
+
+    expect(wrapper.vm.activeSection).toBe('report')
+    expect(router.currentRoute.value.query.section).toBe('report')
+    expect(wrapper.find('#admin-nav-contacts').exists()).toBe(false)
+    expect(wrapper.find('.contacts-panel-stub').exists()).toBe(false)
   })
 
   test('非法 query.section 会自动回退并规范化 URL', async () => {

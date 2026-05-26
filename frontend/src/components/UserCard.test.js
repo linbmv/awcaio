@@ -53,6 +53,17 @@ describe('UserCard', () => {
     expect(wrapper.find('.state-semantic-badge').exists()).toBe(false)
   })
 
+  test('不参与统计用户有明确卡片状态', () => {
+    const wrapper = mount(UserCard, {
+      props: {
+        user: createUser({ statisticsExcluded: true }),
+      },
+    })
+
+    expect(wrapper.classes()).toContain('statistics-excluded')
+    expect(wrapper.attributes('title')).toContain('不参与统计')
+  })
+
   test('桌面端单击卡片触发状态修改事件', async () => {
     const wrapper = mount(UserCard, {
       props: {

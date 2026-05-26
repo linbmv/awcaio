@@ -3,8 +3,9 @@
   <router-view v-if="isStandaloneRoute" />
 
   <LoginModal
-    v-if="!isStandaloneRoute && !isDirectoryRole"
-    :show="!isAuthenticated"
+    v-if="!isStandaloneRoute && !canAccessMainApp"
+    :show="!canAccessMainApp"
+    :hint="loginHint"
     @login="handleLogin"
   />
 
@@ -136,7 +137,7 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import UserCard from './components/UserCard.vue'
 import AddUserModal from './components/AddUserModal.vue'
 import UnreadDaysModal from './components/UnreadDaysModal.vue'
@@ -163,11 +164,13 @@ const isDirectoryRole = computed(() => DIRECTORY_ROLES.has(authStore.role))
 const canManageUsers = computed(() => authStore.role === 'admin')
 const canSendStatistics = computed(() => ['admin', 'assistant'].includes(authStore.role))
 const canRunUpdate = computed(() => ['admin', 'assistant'].includes(authStore.role))
+const loginHint = computed(() => isDirectoryRole.value
+  ? '名册入口已停用，请使用管理员或助理账号登录'
+  : '请使用管理员或助理账号登录')
 
 // Route state
 const route = useRoute()
-const router = useRouter()
-const isStandaloneRoute = computed(() => ['admin', 'directory'].includes(route.name))
+const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
 const canAccessMainApp = computed(() => !isStandaloneRoute.value && isAuthenticated.value && !isDirectoryRole.value)
 
 // 鐘舵€?
@@ -253,20 +256,11 @@ watch(canManageUsers, (allowed) => {
   }
 })
 
-watch(
-  () => [authStore.isAuthenticated, authStore.role, route.name],
-  async ([loggedIn, role, routeName]) => {
-    if (loggedIn && DIRECTORY_ROLES.has(role) && routeName !== 'directory') {
-      await router.replace('/directory')
-    }
-  }
-)
-
 // 鍔犺浇鐢ㄦ埛鏁版嵁
 onMounted(async () => {
   const restored = await authStore.restoreSession()
-  if (restored && isDirectoryRole.value && route.name !== 'directory') {
-    await router.replace('/directory')
+  if (restored && isDirectoryRole.value) {
+    authStore.clearSession()
     return
   }
   if (restored && !isStandaloneRoute.value) {
@@ -283,7 +277,8 @@ const handleLogin = async (inputPassword) => {
   try {
     await authStore.login(inputPassword)
     if (isDirectoryRole.value) {
-      await router.replace('/directory')
+      authStore.clearSession()
+      showError('名册入口已停用，请使用管理员或助理账号登录')
       return
     }
     await userStore.fetchUsers()
@@ -490,11 +485,27 @@ function showContextMenu(event, user) {
     max-width: 300px;
     padding: 20px;
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
     touch-action: none;
+  `
+
+  const statisticsBtn = document.createElement('button')
+  statisticsBtn.textContent = user.statisticsExcluded ? '参与统计' : '不参与统计'
+  statisticsBtn.style.cssText = `
+    flex: 1;
+    padding: 10px;
+    border: none;
+    border-radius: 6px;
+    background: #64748b;
+    color: white;
+    font-size: 16px;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
   `
 
   const deleteBtn = document.createElement('button')
@@ -564,8 +575,18 @@ function showContextMenu(event, user) {
     await userStore.freezeUser(user.id)
   }
 
+  statisticsBtn.onclick = async () => {
+    closeContextMenu()
+    try {
+      await userStore.setStatisticsExcluded(user.id, !user.statisticsExcluded)
+    } catch (error) {
+      showError(error?.response?.data?.error || error?.message || '统计参与状态更新失败')
+    }
+  }
+
   dialog.appendChild(deleteBtn)
   dialog.appendChild(freezeBtn)
+  dialog.appendChild(statisticsBtn)
   dialogContainer.appendChild(dialog)
   document.body.appendChild(dialogContainer)
 

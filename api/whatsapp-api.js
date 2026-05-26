@@ -62,6 +62,40 @@ function isValidJid(value) {
   return /^[^@\s]+@(s\.whatsapp\.net|c\.us|lid)$/.test(jid);
 }
 
+function ignoredSenderKey({ groupId = '', senderJid = '' } = {}) {
+  const jid = normalizeJid(senderJid) || String(senderJid || '').trim();
+  if (!jid) return '';
+  return `${String(groupId || '*').trim() || '*'}|${jid}`;
+}
+
+function buildIgnoredSenderSet(entries = []) {
+  const keys = new Set();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const key = ignoredSenderKey({
+      groupId: entry?.groupId || '*',
+      senderJid: entry?.senderJid,
+    });
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function isIgnoredSender({ ignoredSenderSet, groupId, senderJid } = {}) {
+  const exactKey = ignoredSenderKey({ groupId, senderJid });
+  const globalKey = ignoredSenderKey({ groupId: '*', senderJid });
+  return Boolean(ignoredSenderSet?.has(exactKey) || ignoredSenderSet?.has(globalKey));
+}
+
+function publishIgnoredSenderChange({ reason, groupId, source }) {
+  publishAutoCheckinStreamEvent({
+    type: 'pending_queue_updated',
+    reason,
+    groupId: groupId === '*' ? null : groupId,
+    groupIds: groupId === '*' ? [] : [groupId],
+    source,
+  });
+}
+
 function buildGroupMemberEvidence({ groupId, jid, member, markedBy }) {
   return {
     type: 'group-member-manual-mark',
@@ -1173,6 +1207,79 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
   }
 });
 
+router.post('/auto-checkin/ignored-senders', requireAdminAuth, validateBodyCollect({
+  senderJid: [v.required, v.string],
+  groupId: [v.optional(v.string)],
+  displayName: [v.optional(v.string)],
+  reason: [v.optional(v.string)],
+}), async (req, res) => {
+  try {
+    const senderJid = normalizeJid(req.body?.senderJid) || String(req.body?.senderJid || '').trim();
+    const groupId = String(req.body?.groupId || '').trim() || '*';
+    if (!isValidJid(senderJid)) {
+      return res.status(400).json({ success: false, error: '无效的 WhatsApp JID 格式' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const ignoredSenders = Array.isArray(existing?.ignoredSenders) ? existing.ignoredSenders : [];
+    const nextKey = ignoredSenderKey({ groupId, senderJid });
+    const exists = ignoredSenders.some(item => ignoredSenderKey(item) === nextKey);
+    const nextIgnoredSenders = exists ? ignoredSenders : [
+      ...ignoredSenders,
+      {
+        senderJid,
+        groupId,
+        displayName: String(req.body?.displayName || '').trim() || null,
+        reason: String(req.body?.reason || '').trim() || 'identity_panel_ignore',
+        ignoredAt: new Date().toISOString(),
+        ignoredBy: req.admin?.role || 'admin',
+      },
+    ];
+
+    await db.saveAutoCheckinConfig({ ...(existing || {}), ignoredSenders: nextIgnoredSenders });
+    publishIgnoredSenderChange({
+      reason: 'identity_sender_ignored',
+      groupId,
+      source: 'auto-checkin/ignored-senders',
+    });
+
+    res.json({ success: true, ignoredSenders: nextIgnoredSenders });
+  } catch (error) {
+    logger.error('忽略发送者失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.delete('/auto-checkin/ignored-senders', requireAdminAuth, validateBodyCollect({
+  senderJid: [v.required, v.string],
+  groupId: [v.optional(v.string)],
+}), async (req, res) => {
+  try {
+    const senderJid = normalizeJid(req.body?.senderJid) || String(req.body?.senderJid || '').trim();
+    const groupId = String(req.body?.groupId || '').trim() || '*';
+    if (!isValidJid(senderJid)) {
+      return res.status(400).json({ success: false, error: '无效的 WhatsApp JID 格式' });
+    }
+
+    const existing = await db.getAutoCheckinConfig();
+    const ignoredSenders = Array.isArray(existing?.ignoredSenders) ? existing.ignoredSenders : [];
+    const removedKey = ignoredSenderKey({ groupId, senderJid });
+    const nextIgnoredSenders = ignoredSenders.filter(item => ignoredSenderKey(item) !== removedKey);
+
+    await db.saveAutoCheckinConfig({ ...(existing || {}), ignoredSenders: nextIgnoredSenders });
+    publishIgnoredSenderChange({
+      reason: 'identity_sender_unignored',
+      groupId,
+      source: 'auto-checkin/ignored-senders/delete',
+    });
+
+    res.json({ success: true, ignoredSenders: nextIgnoredSenders });
+  } catch (error) {
+    logger.error('取消忽略发送者失败:', { error: error.message });
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
 // 多群总览聚合接口
 router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
   try {
@@ -1213,6 +1320,7 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     const shouldIncludeOnlyExceptions = !isFullMode;
 
     const config = await db.getAutoCheckinConfig();
+    const ignoredSenderSet = buildIgnoredSenderSet(config?.ignoredSenders);
     const ledger = [];
     const pushLedger = (row) => {
       if (!row || !row.id) return;
@@ -1334,7 +1442,11 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
     for (const gid of groupIds) {
       const gName = groupNameMap.get(gid) || '';
       const noKeywordList = (noKeywordByGroup.get(gid) || []).slice(0, maxNoKeywordPerGroup);
+      let noKeywordCount = 0;
       for (const item of noKeywordList) {
+        if (isIgnoredSender({ ignoredSenderSet, groupId: gid, senderJid: item?.senderId })) {
+          continue;
+        }
         const quality = buildRowQuality({ type: 'no_keyword' });
         const ledgerRow = {
           ...item,
@@ -1349,11 +1461,10 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
           quality,
           ruleSuggestion: buildRuleSuggestion(item),
         };
+        noKeywordCount++;
         pendingQueue.push(ledgerRow);
         pushLedger(ledgerRow);
       }
-
-      const noKeywordCount = noKeywordList.length;
 
       const messages = await db.getWhatsAppMessages({ chatId: gid, fromTimestamp: windowStart, toTimestamp: windowEnd });
       const records = await db.getCheckinRecords({ chatId: gid, fromDate, toDate });
@@ -1468,6 +1579,9 @@ router.get('/auto-checkin/overview', requireAssistantAuth, async (req, res) => {
           const effectiveRecord = unlockedRecord || lockedRecord || null;
 
           if (!event.user) {
+            if (isIgnoredSender({ ignoredSenderSet, groupId: gid, senderJid: event.senderJid })) {
+              continue;
+            }
             const senderKey = `${normalizeJid(event.senderJid)}_${event.date}`;
             const hasResolvedRecord = processedSenderIndex.has(senderKey)
               && matchingRecords.some(record => record.userId && !record.locked);

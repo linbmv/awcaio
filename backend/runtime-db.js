@@ -46,6 +46,7 @@ function ensureRuntimeColumns(runtimeDb) {
     ['max_unread_days', 'INTEGER'],
     ['frozen', 'INTEGER DEFAULT 0'],
     ['is_devotional_user', 'INTEGER DEFAULT 0'],
+    ['excluded_from_statistics', 'INTEGER DEFAULT 0'],
     ['devotional_evidence', 'TEXT'],
     ['devotional_marked_at', 'TEXT'],
     ['devotional_marked_by', 'TEXT'],

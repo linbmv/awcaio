@@ -191,6 +191,13 @@ export const useUserStore = defineStore('user', () => {
     })
   }
 
+  async function setStatisticsExcluded(userId, excluded) {
+    ensureAdmin()
+    return updateUser(normalizeUserId(userId), {
+      statisticsExcluded: Boolean(excluded)
+    })
+  }
+
   return {
     users,
     groupTabs,
@@ -210,6 +217,7 @@ export const useUserStore = defineStore('user', () => {
     markUserAsReadToday,
     setUserUnreadDays,
     freezeUser,
-    unfreezeUser
+    unfreezeUser,
+    setStatisticsExcluded
   }
 })

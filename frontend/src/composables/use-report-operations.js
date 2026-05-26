@@ -338,6 +338,53 @@ export function useReportOperations() {
     }
   }
 
+  async function markSenderAsReadingUser(item = {}) {
+    const groupId = String(item?.groupId || '').trim()
+    const senderJid = String(item?.senderId || item?.senderJid || '').trim()
+    if (!groupId || !senderJid) throw new Error('缺少群组或发送者身份')
+    try {
+      const { data } = await api.post(
+        `/whatsapp/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(senderJid)}/mark-devotional`,
+        { displayName: item?.senderName || item?.parsedUserName || '' }
+      )
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '创建读经用户失败'))
+    }
+  }
+
+  async function ignoreIdentitySender(item = {}) {
+    const senderJid = String(item?.senderId || item?.senderJid || '').trim()
+    if (!senderJid) throw new Error('缺少发送者身份')
+    try {
+      const { data } = await api.post('/whatsapp/auto-checkin/ignored-senders', {
+        senderJid,
+        groupId: item?.groupId || '',
+        displayName: item?.senderName || item?.parsedUserName || '',
+        reason: 'identity_panel_ignore'
+      })
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '忽略发送者失败'))
+    }
+  }
+
+  async function unignoreIdentitySender(item = {}) {
+    const senderJid = String(item?.senderJid || item?.senderId || '').trim()
+    if (!senderJid) throw new Error('缺少发送者身份')
+    try {
+      const { data } = await api.delete('/whatsapp/auto-checkin/ignored-senders', {
+        data: {
+          senderJid,
+          groupId: item?.groupId || '',
+        }
+      })
+      return data
+    } catch (error) {
+      throw new Error(extractError(error, '取消忽略发送者失败'))
+    }
+  }
+
   return {
     loadGroups,
     loadGroupDetail,
@@ -355,5 +402,8 @@ export function useReportOperations() {
     loadContacts,
     linkUser,
     unlinkUser,
+    markSenderAsReadingUser,
+    ignoreIdentitySender,
+    unignoreIdentitySender,
   }
 }

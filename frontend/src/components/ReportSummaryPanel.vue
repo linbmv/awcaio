@@ -42,6 +42,19 @@
       @dismiss="handleDismissFromQueue"
     />
 
+    <ReportWhatsappIdentityPanel
+      :users="users"
+      :pending-items="store.queueItems"
+      :groups="groups"
+      :ignored-senders="currentConfig?.ignoredSenders || []"
+      @bind-user="handleBindIdentityUser"
+      @complete-user="handleCompleteIdentityUser"
+      @bind-sender="handleAssociateSenderFromQueue"
+      @create-user="handleCreateUserFromIdentity"
+      @ignore-sender="handleIgnoreIdentitySender"
+      @unignore-sender="handleUnignoreIdentitySender"
+    />
+
     <ReportAutoCheckinDiagnosticsPanel :groups="groups" />
 
     <ReportGroupDetailDrawer
@@ -116,6 +129,7 @@ import ReportGroupDetailDrawer from './report/ReportGroupDetailDrawer.vue'
 import ReportGroupOverviewGrid from './report/ReportGroupOverviewGrid.vue'
 import ReportPendingQueue from './report/ReportPendingQueue.vue'
 import ReportWorkbenchHeader from './report/ReportWorkbenchHeader.vue'
+import ReportWhatsappIdentityPanel from './report/ReportWhatsappIdentityPanel.vue'
 
 const store = useReportOpsStore()
 const userStore = useUserStore()
@@ -404,11 +418,50 @@ async function handleDismissFromQueue(item) {
   await reloadOverviewIfNeeded()
 }
 
+async function refreshAfterIdentityChange(message) {
+  await loadUsers()
+  await reloadOverviewIfNeeded()
+  if (message) feedback.success(message)
+}
+
 function handleAssociateSenderFromQueue(item) {
   openMappingModal({
     pendingWhatsappId: item?.senderId || item?.senderJid || '',
     pendingSender: item || null
   })
+}
+
+async function handleBindIdentityUser({ user, whatsappId }) {
+  if (!user?.id || !whatsappId) return
+  await ops.linkUser(user.id, whatsappId)
+  await refreshAfterIdentityChange('已绑定 WhatsApp 身份')
+}
+
+async function handleCompleteIdentityUser(user) {
+  const whatsappId = user?.whatsapp_contact_id || user?.whatsapp_lid || ''
+  if (!user?.id || !whatsappId) {
+    feedback.error('该读经用户缺少可补全的 WhatsApp 身份')
+    return
+  }
+  await ops.linkUser(user.id, whatsappId)
+  await refreshAfterIdentityChange('已补全 WhatsApp 身份')
+}
+
+async function handleCreateUserFromIdentity(item) {
+  await ops.markSenderAsReadingUser(item)
+  await refreshAfterIdentityChange('已创建读经用户')
+}
+
+async function handleIgnoreIdentitySender(item) {
+  await ops.ignoreIdentitySender(item)
+  await reloadConfigAndOverview()
+  feedback.success('已忽略该发送者')
+}
+
+async function handleUnignoreIdentitySender(item) {
+  await ops.unignoreIdentitySender(item)
+  await reloadConfigAndOverview()
+  feedback.success('已取消忽略该发送者')
 }
 
 function handleAssociateSender(message) {

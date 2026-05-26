@@ -1,8 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 const AdminPage = () => import('../views/AdminPage.vue');
-const DirectoryPage = () => import('../views/DirectoryPage.vue');
 
-const routes = [
+export const routes = [
   {
     path: '/',
     name: 'home',
@@ -19,9 +18,7 @@ const routes = [
   },
   {
     path: '/directory',
-    name: 'directory',
-    component: DirectoryPage,
-    meta: { requiresAuth: true, layout: 'standalone' },
+    redirect: '/',
   },
 ];
 

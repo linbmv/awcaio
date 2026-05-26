@@ -101,7 +101,6 @@ import LoginModal from '../components/LoginModal.vue'
 import WhatsAppStatus from '../components/WhatsAppStatus.vue'
 import ReportSummaryPanel from '../components/ReportSummaryPanel.vue'
 import MessageSenderPanel from '../components/MessageSenderPanel.vue'
-import ContactsManagementPanel from '../components/ContactsManagementPanel.vue'
 import DevotionalBookImportPanel from '../components/DevotionalBookImportPanel.vue'
 import { useAuthStore } from '../stores/auth-store'
 import { useFeedback } from '../composables/use-feedback'
@@ -135,17 +134,6 @@ const sections = [
     navId: 'admin-nav-message',
     mobileNavId: 'admin-mobile-nav-message',
     panelHeadingId: 'admin-panel-heading-message'
-  },
-  {
-    key: 'contacts',
-    label: '联系人管理',
-    shortLabel: '联系人',
-    icon: '👥',
-    description: '管理联系人、映射与统计群组配置',
-    component: ContactsManagementPanel,
-    navId: 'admin-nav-contacts',
-    mobileNavId: 'admin-mobile-nav-contacts',
-    panelHeadingId: 'admin-panel-heading-contacts'
   },
   {
     key: 'devotional',
@@ -566,7 +554,7 @@ async function handleLogin(inputPassword) {
 
   .mobile-nav {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     gap: 0.25rem;
 
     position: fixed;

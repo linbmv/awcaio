@@ -9,6 +9,10 @@ function isDevotionalUser(user) {
   return Boolean(user) && user.isDevotionalUser !== false;
 }
 
+function isStatisticsParticipant(user) {
+  return isDevotionalUser(user) && user.statisticsExcluded !== true;
+}
+
 function resolveReminderIdentity(user = {}, normalizedJid = null) {
   const preferredName = String(user.name || user.username || '').trim();
   if (preferredName) {
@@ -58,7 +62,7 @@ function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
 
   for (const user of users) {
     // 统计提醒只看用户卡片最终状态：是否已读、欠几天、是否冻结。
-    if (!isDevotionalUser(user) || user?.frozen) {
+    if (!isStatisticsParticipant(user) || user?.frozen) {
       continue;
     }
 
@@ -153,6 +157,7 @@ export function buildStatistics(users = [], options = {}) {
     frozenUsers: 0,
     readUsers: 0,
     unreadUsers: 0,
+    statisticsExcludedUsers: 0,
     remindableUsers: reminderUsers.length,
     mentionableUsers: mentionableUsers.length,
     textOnlyUsers: textOnlyUsers.length,
@@ -163,7 +168,11 @@ export function buildStatistics(users = [], options = {}) {
       summary.frozenUsers += 1;
     }
 
-    if (!isDevotionalUser(user)) {
+    if (isDevotionalUser(user) && user?.statisticsExcluded === true) {
+      summary.statisticsExcludedUsers += 1;
+    }
+
+    if (!isStatisticsParticipant(user)) {
       continue;
     }
 

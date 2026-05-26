@@ -971,6 +971,70 @@ describe('checkin routes integrations', () => {
     });
   });
 
+  it('ignored-senders 会隐藏指定发送者的未绑定排错项', async () => {
+    await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
+      db.getWhatsAppMessages = jest.fn(async () => [
+        {
+          id: 'msg-unlinked',
+          chatId: 'group@g.us',
+          from: { id: '8613999999999@s.whatsapp.net', name: '陌生用户' },
+          message: '读经完成',
+          timestamp: Date.parse('2026-03-30T05:00:00.000Z'),
+        },
+      ]);
+
+      const ignoreRes = await request(app)
+        .post('/api/whatsapp/auto-checkin/ignored-senders')
+        .set(createAdminAuthHeaders())
+        .send({
+          groupId: 'group@g.us',
+          senderJid: '8613999999999@s.whatsapp.net',
+          displayName: '陌生用户',
+        });
+
+      expect(ignoreRes.status).toBe(200);
+      expect(ignoreRes.body.success).toBe(true);
+      expect(db.autoCheckinConfig.ignoredSenders).toEqual([
+        expect.objectContaining({
+          groupId: 'group@g.us',
+          senderJid: '8613999999999@s.whatsapp.net',
+        }),
+      ]);
+
+      const overviewRes = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(overviewRes.status).toBe(200);
+      expect(overviewRes.body.pendingQueue.some(item =>
+        item.type === 'unlinked_sender' && item.senderId === '8613999999999@s.whatsapp.net'
+      )).toBe(false);
+
+      const unignoreRes = await request(app)
+        .delete('/api/whatsapp/auto-checkin/ignored-senders')
+        .set(createAdminAuthHeaders())
+        .send({
+          groupId: 'group@g.us',
+          senderJid: '8613999999999@s.whatsapp.net',
+        });
+
+      expect(unignoreRes.status).toBe(200);
+      expect(unignoreRes.body.success).toBe(true);
+      expect(db.autoCheckinConfig.ignoredSenders).toEqual([]);
+
+      const restoredOverviewRes = await request(app)
+        .get('/api/whatsapp/auto-checkin/overview')
+        .query({ groupIds: 'group@g.us', mode: 'exceptions', businessDate: '2026-03-30' })
+        .set(createAdminAuthHeaders());
+
+      expect(restoredOverviewRes.status).toBe(200);
+      expect(restoredOverviewRes.body.pendingQueue.some(item =>
+        item.type === 'unlinked_sender' && item.senderId === '8613999999999@s.whatsapp.net'
+      )).toBe(true);
+    });
+  });
+
   it('overview 不再把状态异常暴露为管理员审查项', async () => {
     await withMockedSystemTime('2026-03-30T12:00:00.000Z', async () => {
       db.autoCheckinConfig.adminReviewKeywords = ['补读完成'];

@@ -53,6 +53,9 @@ const cardTitle = computed(() => {
   if (stateMeta.value?.currentSummary) {
     parts.push(`当前状态：${stateMeta.value.currentSummary}`)
   }
+  if (props.user?.statisticsExcluded) {
+    parts.push('不参与统计')
+  }
   return parts.filter(Boolean).join('\n')
 })
 
@@ -60,6 +63,7 @@ const cardClasses = computed(() => ({
   read: props.user.isRead && !props.user.frozen,
   unread: !props.user.isRead && !props.user.frozen && !props.groupColor,
   frozen: props.user.frozen,
+  'statistics-excluded': props.user.statisticsExcluded,
 }))
 
 const cardStyle = computed(() => {
@@ -165,6 +169,20 @@ onUnmounted(() => {
 <style scoped>
 .user-card {
   position: relative;
+}
+
+.statistics-excluded::after {
+  content: "不统计";
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0.1875rem 0.375rem;
 }
 
 </style>

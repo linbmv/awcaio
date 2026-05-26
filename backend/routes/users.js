@@ -5,6 +5,7 @@ import { decorateUserReadingStateMeta } from '../domain/checkin/reading-state-pr
 import { NEW_DEVOTIONAL_USER_DEFAULT_STATE } from '../domain/checkin/reading-state-defaults.js';
 
 const ASSISTANT_ALLOWED_USER_FIELDS = ['primaryGroupId'];
+const READING_STATE_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 
 function normalizeUserId(userId) {
   return String(userId ?? '').trim();
@@ -239,8 +240,11 @@ export function buildUsersRouter({ db, validateUser }) {
         updates = filteredUpdates;
       }
 
-      if (['isRead', 'unreadDays', 'frozen'].some(field => Object.prototype.hasOwnProperty.call(updates, field))) {
+      if (READING_STATE_FIELDS.some(field => Object.prototype.hasOwnProperty.call(updates, field))) {
         return res.status(400).json({ error: '读经状态字段只能通过正式状态裁定接口修改' });
+      }
+      if (Object.prototype.hasOwnProperty.call(updates, 'isDevotionalUser')) {
+        return res.status(400).json({ error: '读经用户身份不能作为统计开关，请使用 statisticsExcluded' });
       }
 
       const updatedUser = await db.updateUser(req.params.id, updates);

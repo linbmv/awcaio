@@ -1,6 +1,72 @@
 import { buildStatistics } from '../../../../backend/domain/reporting/statistics-service.js';
 
 describe('buildStatistics', () => {
+  test('读经用户缺省参与统计，只有明确标记为非读经用户才排除', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'default-included',
+        name: '默认统计成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+      },
+      {
+        id: 'admin-excluded',
+        name: '管理员排除成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: false,
+      },
+    ]);
+
+    expect(statistics.summary).toEqual(expect.objectContaining({
+      totalUsers: 2,
+      devotionalUsers: 1,
+      unreadUsers: 1,
+      remindableUsers: 1,
+    }));
+    expect(statistics.reminderUsers).toEqual([
+      expect.objectContaining({
+        userId: 'default-included',
+        name: '默认统计成员',
+        textLabel: '@默认统计成员',
+      }),
+    ]);
+    expect(statistics.text).toContain('@默认统计成员');
+    expect(statistics.text).not.toContain('管理员排除成员');
+  });
+
+  test('管理员显式排除统计时不再参与提醒，但仍保留读经用户身份', () => {
+    const statistics = buildStatistics([
+      {
+        id: 'included',
+        name: '参与统计成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'statistics-excluded',
+        name: '不统计成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        statisticsExcluded: true,
+      },
+    ]);
+
+    expect(statistics.summary).toEqual(expect.objectContaining({
+      devotionalUsers: 1,
+      statisticsExcludedUsers: 1,
+      remindableUsers: 1,
+    }));
+    expect(statistics.text).toContain('@参与统计成员');
+    expect(statistics.text).not.toContain('不统计成员');
+  });
+
   test('仅统计已审核读经用户并兼容旧用户字段缺省', () => {
     const statistics = buildStatistics([
       {

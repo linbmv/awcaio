@@ -20,6 +20,7 @@ function createApp({ dbOverrides = {}, validateUser = jest.fn(() => true) } = {}
     getUsers: jest.fn(async () => []),
     getUserById: jest.fn(async () => null),
     addUser: jest.fn(async payload => ({ id: `u-${payload.name}`, ...payload })),
+    updateUser: jest.fn(async (userId, updates) => ({ id: userId, name: '测试用户', ...updates })),
     deleteUser: jest.fn(async () => true),
     readContacts: jest.fn(async () => ({ contacts: [] })),
     getCheckinRecords: jest.fn(async () => []),
@@ -184,5 +185,64 @@ describe('DELETE /api/users/:id', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ message: '用户删除成功' });
     expect(deleteUser).toHaveBeenCalledWith('u-2');
+  });
+});
+
+describe('PUT /api/users/:id', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('管理员可用 statisticsExcluded 独立控制统计参与状态', async () => {
+    const updateUser = jest.fn(async (userId, updates) => ({
+      id: userId,
+      name: '张三',
+      isDevotionalUser: true,
+      ...updates,
+    }));
+    const { app } = createApp({
+      dbOverrides: { updateUser },
+    });
+
+    const res = await request(app)
+      .put('/api/users/u-1')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ statisticsExcluded: true });
+
+    expect(res.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', { statisticsExcluded: true });
+    expect(res.body).toEqual(expect.objectContaining({
+      id: 'u-1',
+      isDevotionalUser: true,
+      statisticsExcluded: true,
+    }));
+  });
+
+  it('拒绝把 isDevotionalUser 当成统计开关', async () => {
+    const { app, db } = createApp();
+
+    const res = await request(app)
+      .put('/api/users/u-1')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ isDevotionalUser: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('statisticsExcluded');
+    expect(db.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('助理不能修改 statisticsExcluded', async () => {
+    const { app, db } = createApp();
+
+    const res = await request(app)
+      .put('/api/users/u-1')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ statisticsExcluded: true });
+
+    expect(res.status).toBe(403);
+    expect(res.body.disallowedFields).toEqual(['statisticsExcluded']);
+    expect(db.updateUser).not.toHaveBeenCalled();
   });
 });

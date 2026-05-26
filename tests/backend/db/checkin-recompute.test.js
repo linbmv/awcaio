@@ -1,8 +1,10 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { jest } from '@jest/globals';
 
 const tempDir = path.join(process.cwd(), 'tests', 'data-checkin-recompute');
 process.env.DATA_DIR = tempDir;
+jest.setTimeout(15000);
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 const { ingestWhatsAppCheckinEvent, ingestManualCheckinEvent } = await import('../../../backend/domain/checkin/event-service.js');

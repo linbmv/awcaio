@@ -112,6 +112,23 @@ const form = reactive({
 const HOME_PHONE_PATTERN = /住宅|家庭|家用|home|house|residential/i
 const INTERNAL_PHONE_PATTERN = /whatsapp\s*id|jid|lid|群|group/i
 
+// 把 phones 条目中数字与任一 @lid 本地段相同的视为"幻影手机号"，前端
+// 既不展示也不允许保存。后端已有同名 isLidLocalNumber 工具兜底，这里
+// 只是确保编辑面板看不到、不会被回写。
+function lidLocalDigits(jid) {
+  const s = String(jid || '').trim()
+  if (!s.endsWith('@lid')) return ''
+  return s.split('@')[0].split(':')[0].replace(/\D/g, '')
+}
+function collectLidLocals(contact) {
+  const jids = Array.isArray(contact?.whatsappJids) ? contact.whatsappJids : []
+  return jids.map(j => lidLocalDigits(j?.jid)).filter(Boolean)
+}
+function isLidPhantomPhone(number, lidLocals) {
+  const digits = String(number || '').replace(/\D/g, '')
+  return Boolean(digits) && lidLocals.includes(digits)
+}
+
 const contactName = computed(() => {
   const name = bestName(props.contact)
   return name && name !== '-' ? name : props.contact?.id || '???'
@@ -138,8 +155,10 @@ function applyProfile(nextProfile = {}) {
 
 function applyPhones() {
   const phones = Array.isArray(props.contact?.phones) ? props.contact.phones : []
-  const homeEntry = phones.find(p => HOME_PHONE_PATTERN.test(p?.label || ''))
-  const mobileEntry = phones.find(p => p !== homeEntry && !INTERNAL_PHONE_PATTERN.test(p?.label || ''))
+  const lidLocals = collectLidLocals(props.contact)
+  const visible = phones.filter(p => !isLidPhantomPhone(p?.number, lidLocals))
+  const homeEntry = visible.find(p => HOME_PHONE_PATTERN.test(p?.label || ''))
+  const mobileEntry = visible.find(p => p !== homeEntry && !INTERNAL_PHONE_PATTERN.test(p?.label || ''))
   form.mobilePhone = mobileEntry?.number || ''
   form.homePhone = homeEntry?.number || ''
 }
@@ -162,15 +181,18 @@ async function loadProfile() {
 
 function buildPhonesPayload() {
   const existing = Array.isArray(props.contact?.phones) ? [...props.contact.phones] : []
-  const homeEntry = existing.find(p => HOME_PHONE_PATTERN.test(p?.label || ''))
-  const internalEntries = existing.filter(p => INTERNAL_PHONE_PATTERN.test(p?.label || ''))
-  const others = existing.filter(p => p !== homeEntry && !INTERNAL_PHONE_PATTERN.test(p?.label || ''))
+  const lidLocals = collectLidLocals(props.contact)
+  // 保存路径同步过滤 LID 幻影：避免编辑面板把历史脏数据原样回写
+  const sanitized = existing.filter(p => !isLidPhantomPhone(p?.number, lidLocals))
+  const homeEntry = sanitized.find(p => HOME_PHONE_PATTERN.test(p?.label || ''))
+  const internalEntries = sanitized.filter(p => INTERNAL_PHONE_PATTERN.test(p?.label || ''))
+  const others = sanitized.filter(p => p !== homeEntry && !INTERNAL_PHONE_PATTERN.test(p?.label || ''))
   const mobileEntry = others[0] || null
   const remainder = others.slice(1)
 
   const next = [...internalEntries]
   const mobile = form.mobilePhone.trim()
-  if (mobile) {
+  if (mobile && !isLidPhantomPhone(mobile, lidLocals)) {
     next.push({
       ...(mobileEntry || {}),
       number: mobile,
@@ -179,7 +201,7 @@ function buildPhonesPayload() {
     })
   }
   const home = form.homePhone.trim()
-  if (home) {
+  if (home && !isLidPhantomPhone(home, lidLocals)) {
     next.push({
       ...(homeEntry || {}),
       number: home,

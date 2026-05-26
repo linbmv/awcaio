@@ -230,4 +230,24 @@ describe('useReportOperations', () => {
     })
     expect(httpClientMock.post).toHaveBeenCalledWith('/whatsapp/auto-checkin/config', payload)
   })
+
+  test('unignoreIdentitySender 会提交取消忽略请求', async () => {
+    httpClientMock.delete.mockResolvedValue({
+      data: { success: true, ignoredSenders: [] }
+    })
+
+    const ops = useReportOperations()
+    const result = await ops.unignoreIdentitySender({
+      groupId: 'group@g.us',
+      senderJid: '8613700000001@s.whatsapp.net'
+    })
+
+    expect(result).toEqual({ success: true, ignoredSenders: [] })
+    expect(httpClientMock.delete).toHaveBeenCalledWith('/whatsapp/auto-checkin/ignored-senders', {
+      data: {
+        groupId: 'group@g.us',
+        senderJid: '8613700000001@s.whatsapp.net'
+      }
+    })
+  })
 })
