@@ -140,6 +140,62 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
     expect(wrapper.text()).toContain('statistics_reconciled')
     expect(wrapper.text()).toContain('发现状态不一致')
   })
+
+  test('锁定记录会被单独提取到待处理区', async () => {
+    apiServiceMock.exportAutoCheckinDiagnostics.mockResolvedValueOnce({
+      data: {
+        success: true,
+        diagnostics: {
+          date: '2026-05-27',
+          matchedUsers: [],
+          userRecords: [
+            {
+              id: 'locked-1',
+              date: '2026-05-27',
+              userName: 'Grace',
+              whatsappId: '268100633157867@lid',
+              content: '读经完成',
+              source: 'whatsapp-auto-pending-activation',
+              locked: true,
+              messageId: 'AC0472604B7900D66E7400B18BACBAAA',
+            },
+            {
+              id: 'normal-1',
+              date: '2026-05-27',
+              userName: '美清',
+              content: '读经完成',
+              source: 'whatsapp-auto',
+              locked: false,
+              messageId: 'm-2',
+            }
+          ],
+          dayHealth: {
+            totalRecords: 2,
+            autoRecords: 2,
+            lockedRecords: 1,
+            recordStateMismatches: [],
+            consistencyIssues: [],
+          }
+        }
+      }
+    })
+    const wrapper = mount(ReportAutoCheckinDiagnosticsPanel)
+
+    await wrapper.find('.diagnostics-toggle').trigger('click')
+    await wrapper.find('.query-diagnostics').trigger('click')
+    await flushPromises()
+    await flushPromises()
+
+    const panel = wrapper.find('.locked-record-panel')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('锁定记录待处理')
+    expect(panel.text()).toContain('Grace')
+    expect(panel.text()).toContain('待关联/待启用')
+    expect(panel.text()).toContain('268100633157867@lid')
+    expect(panel.text()).toContain('AC0472604B7900D66E7400B18BACBAAA')
+    expect(panel.text()).not.toContain('美清')
+  })
+
   test('导出诊断 JSON 会下载完整排障证据包', async () => {
     const { anchor, click } = stubDownloadRuntime()
     const wrapper = mount(ReportAutoCheckinDiagnosticsPanel, {

@@ -1233,3 +1233,31 @@
   - `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js` 通过（3 files / 13 tests）。
   - `npm --prefix frontend run build` 通过。
   - `npm run guard:frozen-modules` 通过。
+
+## 2026-05-27 — 分层数据备份保护落地
+
+- 背景：用户确认打卡记录 / 用户状态按轻量滚动保护，日终快照保留 3 天；用户主数据、读经计划、圣徒日历、定时消息按关键资产强保护。
+- 关键决策：
+  - 新增 `volatile-state` 与 `critical-content` 两套快照目录。
+  - `volatile-state` 包含打卡记录、用户状态、读经状态事件 / 审计、自动打卡配置等，小时滚动 + 写前快照 + 日终快照，日终保留 3 天。
+  - `critical-content` 包含用户主数据、联系人身份、读经计划、圣徒日历、灵修书籍、定时消息、runtime DB，写前快照 + 日终快照 + 基础 schema/内容校验。
+  - 保留旧 `data/backups/YYYY-MM-DD/HH-mm-ss` 结构与恢复入口，避免破坏既有恢复流程。
+- 变更范围：
+  - `backend/backup-protection.js`：集中定义分层文件清单、写前快照、critical 校验、保留期清理。
+  - `backend/directory-edit-snapshots.js`：拆出通讯录人工编辑快照。
+  - `backend/backup-manager.js`：作为备份调度 / 恢复门面，新增分层快照并保留旧 API。
+  - `backend/data-store.js`：在统一 JSON 写入层接入 protected 写前校验与快照。
+  - `tests/backend/backup-manager.test.js`：覆盖分层快照、prewrite 快照、critical 校验和 3 天保留策略。
+- 冻结模块：未修改 AGENTS 冻结路径；读经计划 / 圣徒日历导入入口仍在冻结模块内，若要强制导入 dry-run 需单独授权。
+- 验证：见 `.codex/testing.md` 同日记录。
+
+## 2026-05-27 — 诊断面板突出锁定记录
+
+- 背景：用户指出“锁定记录”只混在用户记录列表里显示 `locked=true`，管理员需要逐条搜索，排障成本过高。
+- 证据：用户提供的 `auto-checkin-evidence-2026-05-27.json` 中，当天真正锁定记录为 Grace，`source=whatsapp-auto-pending-activation`，`whatsappId=268100633157867@lid`，说明该记录是待关联/待启用状态。
+- 处理：
+  - `ReportAutoCheckinDiagnosticsPanel.vue` 新增“锁定记录待处理”醒目区域。
+  - 仅提取 `diagnostics.userRecords` 中 `locked=true` 的记录，显示姓名、日期、内容、原因、来源、WhatsApp ID、messageId。
+  - `pending-activation` 来源显示为“待关联/待启用”，避免管理员只看到技术字段。
+  - 补充组件测试，确保锁定记录不会再只埋在普通列表中。
+- 验证：见 `.codex/testing.md` 同日记录。

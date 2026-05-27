@@ -2,39 +2,34 @@
 import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
-import { fileURLToPath } from 'url';
-import { dirname } from 'path';
 import { closeRuntimeDb } from './runtime-db.js';
+import {
+  BACKUP_PROFILES,
+  RESTORABLE_FILES,
+  RUNTIME_DB_FILES,
+  VOLATILE_DAILY_KEEP_DAYS,
+  cleanupLayeredBackups,
+  copyFilesToSnapshot,
+  isRestorableDataFile,
+  listBackupCandidates,
+  resolveBackupDir,
+  resolveDataDir,
+} from './backup-protection.js';
+import {
+  cleanupOldDirectoryEditSnapshots as cleanupDirectoryEditSnapshots,
+  isSafeSnapshotFileName,
+  listDirectoryEditSnapshots as listDirectorySnapshots,
+  readDirectoryEditSnapshot as readDirectorySnapshot,
+  snapshotContactProfilesForEdit as snapshotDirectoryEdit,
+} from './directory-edit-snapshots.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const DATA_DIR = process.env.ABREAD_DATA_DIR
-  ? path.resolve(process.env.ABREAD_DATA_DIR)
-  : path.join(__dirname, '..', 'data');
-const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DATA_DIR = resolveDataDir();
+const BACKUP_DIR = resolveBackupDir(DATA_DIR);
 const DIRECTORY_EDIT_SNAPSHOT_DIR = path.join(BACKUP_DIR, 'directory-edits');
-const DIRECTORY_EDIT_SNAPSHOT_KEEP_DAYS = 30;
-const RUNTIME_DB_FILES = new Set(['runtime.db', 'runtime.db-wal', 'runtime.db-shm']);
+const IMPORTANT_FILES = RESTORABLE_FILES;
+const RUNTIME_DB_FILE_SET = new Set(RUNTIME_DB_FILES);
+const MS_PER_DAY = 24 * 60 * 60 * 1000, HOURLY_BACKUP_INTERVAL_MS = 60 * 60 * 1000;
 
-// 需要备份的重要文件
-const IMPORTANT_FILES = [
-  'local-data.json',
-  'checkin-records.json',
-  'reading-plans.json',
-  'saint-calendar.json',
-  'whatsapp-contacts.json',
-  'runtime.db',
-  'runtime.db-wal',
-  'runtime.db-shm',
-  'contact-profiles.json',
-  'scheduled-messages.json',
-  'auto-checkin-config.json',
-  'reading-report-config.json'
-];
-const IMPORTANT_FILE_SET = new Set(IMPORTANT_FILES);
-
-// 确保备份目录存在
 if (!fsSync.existsSync(BACKUP_DIR)) {
   fsSync.mkdirSync(BACKUP_DIR, { recursive: true });
 }
@@ -66,14 +61,15 @@ async function checkpointRuntimeDbIfPresent() {
 function isValidBackupPath(backupPath) {
   const pathParts = String(backupPath || '').split(/[/\\]/).filter(Boolean);
   return pathParts.length > 0
-    && pathParts.length <= 2
-    && pathParts.every(p => /^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})$/.test(p));
+    && pathParts.length <= 5
+    && pathParts.every(p => /^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2}|critical-content|volatile-state|daily|hourly|prewrite)$/.test(p));
 }
 
 async function selectBackupDirectory(backupPath) {
   if (!isValidBackupPath(backupPath)) throw new Error('无效的备份路径格式');
-  const pathParts = backupPath.split(/[/\\]/).filter(Boolean);
-  if (pathParts.length === 2) return path.join(BACKUP_DIR, ...pathParts);
+  const parts = backupPath.split(/[/\\]/).filter(Boolean);
+  if (parts.length === 2) return path.join(BACKUP_DIR, ...parts);
+  if (parts.length === 4) return path.join(BACKUP_DIR, ...parts);
 
   const dateDir = path.join(BACKUP_DIR, backupPath);
   if (!await fileExists(dateDir)) throw new Error(`备份 ${backupPath} 不存在`);
@@ -88,7 +84,7 @@ async function listRestorableFiles(backupSubDir) {
   const files = await fs.readdir(backupSubDir);
   const restorable = [];
   for (const file of files) {
-    if (!IMPORTANT_FILE_SET.has(file)) continue;
+    if (!isRestorableDataFile(file)) continue;
     const sourcePath = path.join(backupSubDir, file);
     const stat = await fs.stat(sourcePath);
     if (stat.isFile()) restorable.push(file);
@@ -97,317 +93,201 @@ async function listRestorableFiles(backupSubDir) {
 }
 
 async function clearStaleRuntimeDbFiles(restorableFiles) {
-  if (!restorableFiles.some(file => RUNTIME_DB_FILES.has(file))) return;
+  if (!restorableFiles.some(file => RUNTIME_DB_FILE_SET.has(file))) return;
   await closeRuntimeDb();
   for (const file of RUNTIME_DB_FILES) {
-    if (!restorableFiles.includes(file)) {
-      await fs.rm(path.join(DATA_DIR, file), { force: true });
-    }
+    if (!restorableFiles.includes(file)) await fs.rm(path.join(DATA_DIR, file), { force: true });
   }
 }
 
-/**
- * 执行备份
- */
-async function performBackup() {
-  try {
-    // WAL 模式下先 checkpoint，避免只复制 runtime.db 时遗漏 WAL 中的已提交数据。
-    await checkpointRuntimeDbIfPresent();
+function timestampParts(date = new Date()) {
+  const iso = date.toISOString();
+  return {
+    date: iso.slice(0, 10),
+    time: iso.slice(11, 19).replace(/:/g, '-'),
+  };
+}
 
-    const now = new Date();
-    const dateStr = now.toISOString().split('T')[0]; // YYYY-MM-DD
-    const timeStr = now.toTimeString().split(' ')[0].replace(/:/g, '-'); // HH-mm-ss
-    const backupSubDir = path.join(BACKUP_DIR, dateStr, timeStr);
-
-    await fs.mkdir(backupSubDir, { recursive: true });
-
-    let backedUpCount = 0;
-    const missingFiles = [];
-    for (const file of IMPORTANT_FILES) {
-      const sourcePath = path.join(DATA_DIR, file);
-      const destPath = path.join(backupSubDir, file);
-
-      try {
-        await fs.access(sourcePath);
-        await fs.copyFile(sourcePath, destPath);
-        backedUpCount++;
-      } catch (error) {
-        if (error.code === 'ENOENT') {
-          console.warn(`⚠️ 文件不存在，跳过备份: ${file}`);
-          missingFiles.push(file);
-        } else {
-          console.error(`备份文件 ${file} 失败:`, error.message);
-        }
+async function copyLegacyBackupFiles(backupSubDir) {
+  let backedUpCount = 0;
+  const missingFiles = [];
+  for (const file of IMPORTANT_FILES) {
+    const sourcePath = path.join(DATA_DIR, file);
+    const destPath = path.join(backupSubDir, file);
+    try {
+      await fs.access(sourcePath);
+      await fs.copyFile(sourcePath, destPath);
+      backedUpCount++;
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        console.warn(`⚠️ 文件不存在，跳过备份: ${file}`);
+        missingFiles.push(file);
+      } else {
+        console.error(`备份文件 ${file} 失败:`, error.message);
       }
     }
+  }
+  return { count: backedUpCount, missing: missingFiles };
+}
 
-    if (missingFiles.length > 0) {
-      console.warn(`⚠️ ${missingFiles.length} 个文件未找到: ${missingFiles.join(', ')}`);
-    }
-    console.log(`✅ 备份完成: ${backedUpCount}/${IMPORTANT_FILES.length} 个文件已备份到 ${backupSubDir}`);
-    return { success: true, count: backedUpCount, missing: missingFiles, path: backupSubDir };
+async function performLegacyBackup() {
+  const { date, time } = timestampParts();
+  const backupSubDir = path.join(BACKUP_DIR, date, time);
+  await fs.mkdir(backupSubDir, { recursive: true });
+  const result = await copyLegacyBackupFiles(backupSubDir);
+  if (result.missing.length > 0) {
+    console.warn(`⚠️ ${result.missing.length} 个文件未找到: ${result.missing.join(', ')}`);
+  }
+  return { success: true, count: result.count, missing: result.missing, path: backupSubDir };
+}
+
+async function performProfileBackup(profile, cadence = 'daily') {
+  const files = await listBackupCandidates(profile, { dataDir: DATA_DIR });
+  return copyFilesToSnapshot({ profile, cadence, files, reason: 'scheduled-backup', dataDir: DATA_DIR });
+}
+
+async function performLayeredBackup(cadence = 'daily') {
+  await checkpointRuntimeDbIfPresent();
+  const critical = await performProfileBackup(BACKUP_PROFILES.CRITICAL_CONTENT, cadence);
+  const volatile = await performProfileBackup(BACKUP_PROFILES.VOLATILE_STATE, cadence);
+  return { success: true, critical, volatile };
+}
+
+async function performVolatileBackup(cadence = 'hourly') {
+  await checkpointRuntimeDbIfPresent();
+  const volatile = await performProfileBackup(BACKUP_PROFILES.VOLATILE_STATE, cadence);
+  return { success: true, volatile };
+}
+
+async function performBackup() {
+  try {
+    await checkpointRuntimeDbIfPresent();
+    const legacy = await performLegacyBackup();
+    const layered = await performLayeredBackup('daily');
+    console.log(`✅ 备份完成: ${legacy.count}/${IMPORTANT_FILES.length} 个文件已备份到 ${legacy.path}`);
+    return { ...legacy, layered };
   } catch (error) {
     console.error('❌ 备份失败:', error);
     return { success: false, error: error.message };
   }
 }
 
-/**
- * 清理旧备份（保留最近 N 天）
- */
 async function cleanupOldBackups(keepDays = 30) {
   try {
     const backups = await fs.readdir(BACKUP_DIR);
-    const today = new Date();
-    const cutoffDate = new Date(today.getTime() - keepDays * 86400000);
-
+    const cutoffDate = new Date(Date.now() - keepDays * MS_PER_DAY);
     let deletedCount = 0;
     for (const backup of backups) {
-      // 检查是否是日期格式的目录 (YYYY-MM-DD)
-      if (/^\d{4}-\d{2}-\d{2}$/.test(backup)) {
-        const backupDate = new Date(backup);
-        if (backupDate < cutoffDate) {
-          const backupPath = path.join(BACKUP_DIR, backup);
-          await fs.rm(backupPath, { recursive: true, force: true });
-          deletedCount++;
-        }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(backup)) continue;
+      const backupDate = new Date(backup);
+      if (backupDate < cutoffDate) {
+        await fs.rm(path.join(BACKUP_DIR, backup), { recursive: true, force: true });
+        deletedCount++;
       }
     }
-
-    if (deletedCount > 0) {
-      console.log(`🗑️ 清理了 ${deletedCount} 个旧备份`);
-    }
-    await cleanupOldDirectoryEditSnapshots();
+    deletedCount += await cleanupLayeredBackups();
+    deletedCount += await cleanupDirectoryEditSnapshots(DIRECTORY_EDIT_SNAPSHOT_DIR);
+    if (deletedCount > 0) console.log(`🗑️ 清理了 ${deletedCount} 个旧备份`);
   } catch (error) {
     console.error('清理旧备份失败:', error);
   }
 }
 
-async function cleanupOldDirectoryEditSnapshots() {
-  if (!await fileExists(DIRECTORY_EDIT_SNAPSHOT_DIR)) return;
-  const cutoff = Date.now() - DIRECTORY_EDIT_SNAPSHOT_KEEP_DAYS * 86400000;
-  const entries = await fs.readdir(DIRECTORY_EDIT_SNAPSHOT_DIR);
-  let deleted = 0;
-  for (const entry of entries) {
-    const entryPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, entry);
-    try {
-      const stat = await fs.stat(entryPath);
-      if (stat.mtimeMs < cutoff) {
-        await fs.rm(entryPath, { force: true });
-        deleted++;
-      }
-    } catch {
-      // 单个条目读取失败不应中断整体清理
-    }
-  }
-  if (deleted > 0) {
-    console.log(`🗑️ 清理了 ${deleted} 个 directory-edit 快照`);
-  }
-}
-
-function sanitizeForFileName(value) {
-  return String(value || '').replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80);
-}
-
-function isSafeSnapshotFileName(fileName) {
-  if (typeof fileName !== 'string' || !fileName) return false;
-  if (!fileName.endsWith('.json')) return false;
-  if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) return false;
-  if (fileName.length > 256) return false;
-  return true;
-}
-
-function parseSnapshotFileName(fileName) {
-  const baseName = fileName.replace(/\.json$/, '');
-  const parts = baseName.split('__');
-  return {
-    timestamp: parts[0] || '',
-    role: parts[1] || 'unknown',
-    action: parts[2] || 'edit',
-    contactId: parts.slice(3).join('__') || 'unknown',
-  };
-}
-
-async function snapshotContactProfilesForEdit({ role, contactId, action, data }) {
-  try {
-    if (!data || typeof data !== 'object') return null;
-    await fs.mkdir(DIRECTORY_EDIT_SNAPSHOT_DIR, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const fileName = [
-      stamp,
-      sanitizeForFileName(role || 'unknown'),
-      sanitizeForFileName(action || 'edit'),
-      sanitizeForFileName(contactId || 'unknown'),
-    ].join('__') + '.json';
-    const destPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, fileName);
-    await fs.writeFile(destPath, JSON.stringify(data, null, 2), 'utf8');
-    return { fileName, path: destPath };
-  } catch (error) {
-    console.warn('directory-edit 快照失败（不阻断写入）:', error?.message || error);
-    return null;
-  }
-}
-
-async function listDirectoryEditSnapshots({ page = 1, pageSize = 100, search = '' } = {}) {
-  const safePage = Math.max(1, Number(page) || 1);
-  const safePageSize = Math.min(Math.max(1, Number(pageSize) || 100), 500);
-
-  if (!await fileExists(DIRECTORY_EDIT_SNAPSHOT_DIR)) {
-    return { items: [], total: 0, page: safePage, pageSize: safePageSize };
-  }
-
-  const entries = await fs.readdir(DIRECTORY_EDIT_SNAPSHOT_DIR);
-  const all = [];
-  for (const entry of entries) {
-    if (!entry.endsWith('.json')) continue;
-    const fullPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, entry);
-    try {
-      const stat = await fs.stat(fullPath);
-      if (!stat.isFile()) continue;
-      all.push({
-        fileName: entry,
-        ...parseSnapshotFileName(entry),
-        size: stat.size,
-        mtime: stat.mtimeMs,
-      });
-    } catch {
-      // 单个条目读取失败不阻断整体
-    }
-  }
-
-  all.sort((a, b) => b.mtime - a.mtime);
-
-  const q = String(search || '').trim().toLowerCase();
-  const filtered = q
-    ? all.filter(item =>
-      item.fileName.toLowerCase().includes(q)
-      || item.role.toLowerCase().includes(q)
-      || item.action.toLowerCase().includes(q)
-      || item.contactId.toLowerCase().includes(q))
-    : all;
-
-  const total = filtered.length;
-  const start = (safePage - 1) * safePageSize;
-  return {
-    items: filtered.slice(start, start + safePageSize),
-    total,
-    page: safePage,
-    pageSize: safePageSize,
-  };
-}
-
-async function readDirectoryEditSnapshot(fileName) {
-  if (!isSafeSnapshotFileName(fileName)) {
-    const error = new Error('快照文件名无效');
-    error.statusCode = 400;
-    throw error;
-  }
-  const snapshotPath = path.join(DIRECTORY_EDIT_SNAPSHOT_DIR, fileName);
-  if (!await fileExists(snapshotPath)) {
-    const error = new Error('快照文件不存在');
-    error.statusCode = 404;
-    throw error;
-  }
-  const content = await fs.readFile(snapshotPath, 'utf8');
-  return JSON.parse(content);
-}
-
-/**
- * 恢复备份
- */
 async function restoreBackup(backupPath) {
   try {
     const backupSubDir = await selectBackupDirectory(backupPath);
     if (!await fileExists(backupSubDir)) throw new Error(`备份 ${backupPath} 不存在`);
-
     const files = await listRestorableFiles(backupSubDir);
     await clearStaleRuntimeDbFiles(files);
-    let restoredCount = 0;
-
     for (const file of files) {
-      const sourcePath = path.join(backupSubDir, file);
-      const destPath = path.join(DATA_DIR, file);
-      await fs.copyFile(sourcePath, destPath);
-      restoredCount++;
+      await fs.copyFile(path.join(backupSubDir, file), path.join(DATA_DIR, file));
     }
-
-    console.log(`✅ 恢复完成: ${restoredCount} 个文件已从 ${backupPath} 恢复`);
-    return { success: true, count: restoredCount };
+    console.log(`✅ 恢复完成: ${files.length} 个文件已从 ${backupPath} 恢复`);
+    return { success: true, count: files.length };
   } catch (error) {
     console.error('❌ 恢复失败:', error);
     return { success: false, error: error.message };
   }
 }
 
-/**
- * 列出所有可用的备份
- */
 async function listBackups() {
   try {
     const backups = await fs.readdir(BACKUP_DIR);
-    const validBackups = backups.filter(b => /^\d{4}-\d{2}-\d{2}$/.test(b));
-    validBackups.sort().reverse(); // 最新的在前
-    return validBackups;
+    return backups.filter(b => /^\d{4}-\d{2}-\d{2}$/.test(b)).sort().reverse();
   } catch (error) {
     console.error('列出备份失败:', error);
     return [];
   }
 }
 
-let schedulerTimer = null;
+let dailySchedulerTimer = null;
+let hourlySchedulerTimer = null;
 
-/**
- * 启动备份调度器
- */
+function scheduleDailyBackup() {
+  const now = new Date();
+  const next2AM = new Date(now);
+  next2AM.setHours(2, 0, 0, 0);
+  if (next2AM <= now) next2AM.setDate(next2AM.getDate() + 1);
+
+  dailySchedulerTimer = setTimeout(async () => {
+    try {
+      await performBackup();
+      await cleanupOldBackups();
+    } catch (error) {
+      console.error('定时备份失败:', error);
+    }
+    scheduleDailyBackup();
+  }, next2AM - now);
+
+  console.log(`📅 下次日终备份时间: ${next2AM.toLocaleString()}，volatile-state 日终保留 ${VOLATILE_DAILY_KEEP_DAYS} 天`);
+}
+
+function scheduleHourlyVolatileBackup() {
+  hourlySchedulerTimer = setTimeout(async () => {
+    try {
+      await performVolatileBackup('hourly');
+      await cleanupOldBackups();
+    } catch (error) {
+      console.error('小时滚动备份失败:', error);
+    }
+    scheduleHourlyVolatileBackup();
+  }, HOURLY_BACKUP_INTERVAL_MS);
+}
+
 function startScheduler() {
-  if (schedulerTimer) {
+  if (dailySchedulerTimer || hourlySchedulerTimer) {
     console.log('⚠️ 备份调度器已在运行');
     return;
   }
-
-  // 启动时执行一次备份
   performBackup().then(() => cleanupOldBackups());
-
-  const scheduleNext = () => {
-    const now = new Date();
-    const next2AM = new Date(now);
-    next2AM.setHours(2, 0, 0, 0);
-
-    if (next2AM <= now) {
-      next2AM.setDate(next2AM.getDate() + 1);
-    }
-
-    const timeUntilBackup = next2AM - now;
-
-    schedulerTimer = setTimeout(async () => {
-      try {
-        await performBackup();
-        await cleanupOldBackups();
-      } catch (error) {
-        console.error('定时备份失败:', error);
-      }
-      scheduleNext(); // 重新计算下次执行时间
-    }, timeUntilBackup);
-
-    console.log(`📅 下次备份时间: ${next2AM.toLocaleString()}`);
-  };
-
-  scheduleNext();
+  scheduleDailyBackup();
+  scheduleHourlyVolatileBackup();
 }
 
-/**
- * 停止备份调度器
- */
 function stopScheduler() {
-  if (schedulerTimer) {
-    clearTimeout(schedulerTimer);
-    schedulerTimer = null;
-    console.log('⏹️ 备份调度器已停止');
-  }
+  if (dailySchedulerTimer) clearTimeout(dailySchedulerTimer);
+  if (hourlySchedulerTimer) clearTimeout(hourlySchedulerTimer);
+  dailySchedulerTimer = null;
+  hourlySchedulerTimer = null;
+  console.log('⏹️ 备份调度器已停止');
+}
+
+function snapshotContactProfilesForEdit(args) {
+  return snapshotDirectoryEdit(DIRECTORY_EDIT_SNAPSHOT_DIR, args);
+}
+
+function listDirectoryEditSnapshots(args) {
+  return listDirectorySnapshots(DIRECTORY_EDIT_SNAPSHOT_DIR, args);
+}
+
+function readDirectoryEditSnapshot(fileName) {
+  return readDirectorySnapshot(DIRECTORY_EDIT_SNAPSHOT_DIR, fileName);
 }
 
 export {
   performBackup,
+  performLayeredBackup,
+  performVolatileBackup,
   cleanupOldBackups,
   restoreBackup,
   listBackups,
@@ -416,5 +296,5 @@ export {
   snapshotContactProfilesForEdit,
   listDirectoryEditSnapshots,
   readDirectoryEditSnapshot,
-  isSafeSnapshotFileName
+  isSafeSnapshotFileName,
 };

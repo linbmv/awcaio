@@ -1899,3 +1899,33 @@ git diff --check -- backend/runtime-db.js backend/domain/reporting/statistics-se
 ```
 
 结果：通过，无空白错误；仅有 LF→CRLF 工作区提示。
+## 2026-05-27 — 分层数据备份保护
+
+- `npm run test:backend -- tests/backend/backup-manager.test.js`
+  - 通过：1 suite / 8 tests。
+  - 覆盖 runtime.db WAL checkpoint、恢复白名单、分层日终快照、写前快照、critical 校验阻断、volatile 日终 3 天清理。
+- `npm run lint:backend -- backend/backup-manager.js backend/backup-protection.js backend/directory-edit-snapshots.js backend/data-store.js tests/backend/backup-manager.test.js`
+  - 通过，0 error；输出 35 个仓库既有 warning。
+- `npm run guard:frozen-modules`
+  - 通过。
+- `git diff --check -- backend/backup-manager.js backend/backup-protection.js backend/directory-edit-snapshots.js backend/data-store.js tests/backend/backup-manager.test.js`
+  - 通过；仅提示 Windows CRLF 工作区警告，不是 whitespace error。
+- `npm run test:backend -- tests/backend/data-store.test.js tests/backend/data-store-update.test.js tests/backend/db/local-db.test.js`
+  - 通过：3 suites / 26 tests。
+- `npm run test:backend -- tests/backend/api/scheduled-messages-routes.test.js`
+  - 通过：1 suite / 5 tests。
+- `npm run test:backend -- tests/backend/db/checkin-recompute.test.js`
+  - 通过：1 suite / 16 tests。
+  - 该套件按既有逻辑输出一次 `[state_diagnostic]` console.warn。
+
+## 2026-05-27 — 诊断面板突出锁定记录
+
+- `npm --prefix frontend run test -- src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`
+  - 通过：1 file / 3 tests。
+  - 覆盖锁定记录被单独提取到“锁定记录待处理”区域。
+- `npm run guard:frozen-modules`
+  - 通过。
+- `git diff --check -- frontend/src/components/report/ReportAutoCheckinDiagnosticsPanel.vue frontend/src/components/report/ReportAutoCheckinDiagnosticsPanel.test.js`
+  - 通过；仅有 LF→CRLF 工作区提示。
+- `npm --prefix frontend run build`
+  - 通过。

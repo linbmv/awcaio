@@ -56,6 +56,34 @@
       <p v-if="error" class="error-text">{{ error }}</p>
       <p v-if="diagnostics" class="reason-text">{{ reasonHint }}</p>
 
+      <section
+        v-if="lockedRecordRows.length"
+        class="locked-record-panel"
+      >
+        <div class="locked-panel-header">
+          <div>
+            <h4>锁定记录待处理</h4>
+            <p>这些记录不会参与状态重算，需要管理员确认身份或最终裁定。</p>
+          </div>
+          <strong>{{ lockedRecordRows.length }}</strong>
+        </div>
+        <ul class="locked-record-list">
+          <li v-for="row in lockedRecordRows" :key="row.key" class="locked-record-item">
+            <div class="locked-record-main">
+              <strong>{{ row.userName }}</strong>
+              <span>{{ row.date }}</span>
+              <span>{{ row.content }}</span>
+            </div>
+            <div class="locked-record-meta">
+              <span>{{ row.reasonLabel }}</span>
+              <span>{{ row.source }}</span>
+              <span>{{ row.whatsappId }}</span>
+              <span>{{ row.messageId }}</span>
+            </div>
+          </li>
+        </ul>
+      </section>
+
       <div v-if="diagnostics" class="summary-grid">
         <article class="summary-card">
           <span class="summary-label">正式记录</span>
@@ -174,14 +202,11 @@ const matchedUserNames = computed(() => (diagnostics.value?.matchedUsers || [])
 
 const recordRows = computed(() => (diagnostics.value?.userRecords || [])
   .slice(0, 30)
-  .map(record => ({
-    key: `${record.messageId || 'no-message'}-${record.userId || record.userName}-${record.date}`,
-    date: record.date || '-',
-    userName: record.userName || '-',
-    content: record.content || '-',
-    source: record.source || '-',
-    locked: Boolean(record.locked)
-  })))
+  .map(record => buildRecordRow(record)))
+
+const lockedRecordRows = computed(() => (diagnostics.value?.userRecords || [])
+  .filter(record => Boolean(record?.locked))
+  .map(record => buildRecordRow(record)))
 
 const logRows = computed(() => (logs.value || []).slice(0, 40).map(item => ({
   key: item.id,
@@ -211,6 +236,27 @@ function formatIssueType(type = '') {
     record_saved_but_user_card_state_mismatch: '记录已入账，但用户卡片状态不匹配',
   }
   return labels[type] || type || '未知问题'
+}
+
+function formatLockedReason(source = '') {
+  const normalized = String(source || '')
+  if (normalized.includes('pending-activation')) return '待关联/待启用'
+  if (normalized.includes('review')) return '待人工复核'
+  return '已锁定'
+}
+
+function buildRecordRow(record = {}) {
+  return {
+    key: `${record.id || record.messageId || 'no-message'}-${record.userId || record.userName}-${record.date}`,
+    date: record.date || '-',
+    userName: record.userName || record.whatsappId || '-',
+    whatsappId: record.whatsappId || '-',
+    messageId: record.messageId || '-',
+    content: record.content || '-',
+    source: record.source || '-',
+    locked: Boolean(record.locked),
+    reasonLabel: formatLockedReason(record.source),
+  }
 }
 
 const consistencyIssueRows = computed(() => consistencyIssues.value.map(issue => ({
@@ -482,6 +528,75 @@ async function downloadBundle() {
   border-radius: 0.5rem;
   background: #fff7ed;
   color: #9a3412;
+}
+
+.locked-record-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.9rem;
+  border: 1px solid #f0b47a;
+  border-radius: 0.65rem;
+  background: #fff8ed;
+}
+
+.locked-panel-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: start;
+}
+
+.locked-panel-header h4 {
+  margin: 0;
+  color: #7c2d12;
+}
+
+.locked-panel-header p {
+  margin: 0.25rem 0 0;
+  color: #9a3412;
+}
+
+.locked-panel-header strong {
+  color: #7c2d12;
+  font-size: 1.35rem;
+}
+
+.locked-record-list {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.locked-record-item {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.7rem;
+  border: 1px solid #fed7aa;
+  border-radius: 0.5rem;
+  background: white;
+}
+
+.locked-record-main,
+.locked-record-meta {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.locked-record-main {
+  color: #1e293b;
+}
+
+.locked-record-main strong {
+  min-width: 6rem;
+}
+
+.locked-record-meta {
+  color: #9a3412;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 0.82rem;
 }
 
 .summary-grid,

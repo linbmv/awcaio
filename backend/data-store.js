@@ -3,6 +3,10 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
+import {
+  snapshotBeforeProtectedDataWrite,
+  validateProtectedDataWrite,
+} from './backup-protection.js';
 
 const writeQueues = new Map();           // filePath -> Promise 链，确保串行
 const cache = new Map();                 // filePath -> { expireAt, value }
@@ -124,6 +128,8 @@ export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAUL
   const dir = path.dirname(filePath);
 
   const task = async () => {
+    validateProtectedDataWrite(filePath, data);
+    await snapshotBeforeProtectedDataWrite(filePath, { reason: 'writeJSON' });
     const tempFile = buildTempFilePath(filePath);
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(tempFile, JSON.stringify(data, null, 2), 'utf8');
@@ -171,6 +177,8 @@ export async function updateJSON(relPath, mutator, {
     }
 
     const nextValue = await mutator(current);
+    validateProtectedDataWrite(filePath, nextValue);
+    await snapshotBeforeProtectedDataWrite(filePath, { reason: 'updateJSON' });
 
     const tempFile = buildTempFilePath(filePath);
     await fs.mkdir(dir, { recursive: true });

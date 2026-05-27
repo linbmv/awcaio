@@ -9,6 +9,12 @@ async function loadBackupManager(dataDir) {
   return import(`../../backend/backup-manager.js?test=${Date.now()}-${Math.random()}`);
 }
 
+async function loadDataStore(dataDir) {
+  process.env.ABREAD_DATA_DIR = dataDir;
+  process.env.DATA_DIR = dataDir;
+  return import(`../../backend/data-store.js?test=${Date.now()}-${Math.random()}`);
+}
+
 async function makeTempDataDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'awcaio-backup-'));
 }
@@ -24,6 +30,7 @@ describe('backup-manager', () => {
 
   afterEach(async () => {
     delete process.env.ABREAD_DATA_DIR;
+    delete process.env.DATA_DIR;
     for (const spy of consoleSpies) spy.mockRestore();
     await fs.rm(dataDir, { recursive: true, force: true });
   });
@@ -76,5 +83,73 @@ describe('backup-manager', () => {
     expect(result).toEqual({ success: true, count: 1 });
     await expect(fs.readFile(path.join(dataDir, 'local-data.json'), 'utf8')).resolves.toBe('{"ok":true}');
     await expect(fs.access(path.join(dataDir, 'evil.js'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('恢复时接受年份化读经计划和圣徒日历文件', async () => {
+    const { restoreBackup } = await loadBackupManager(dataDir);
+    const backupDir = path.join(dataDir, 'backups', 'critical-content', 'daily', '2026-05-14', '01-02-03');
+    await fs.mkdir(backupDir, { recursive: true });
+    await fs.writeFile(path.join(backupDir, 'reading-plans-2025.json'), '[{"id":"1-1","content":"plan"}]');
+    await fs.writeFile(path.join(backupDir, 'saint-calendar-2025.json'), '[{"id":"2025-01-01","content":"saint"}]');
+
+    const result = await restoreBackup('critical-content/daily/2026-05-14/01-02-03');
+
+    expect(result).toEqual({ success: true, count: 2 });
+    await expect(fs.readFile(path.join(dataDir, 'reading-plans-2025.json'), 'utf8')).resolves.toContain('plan');
+    await expect(fs.readFile(path.join(dataDir, 'saint-calendar-2025.json'), 'utf8')).resolves.toContain('saint');
+  });
+
+  it('日终备份会同时生成 critical-content 与 volatile-state 快照', async () => {
+    const { performBackup } = await loadBackupManager(dataDir);
+    await fs.writeFile(path.join(dataDir, 'local-data.json'), '{"users":[],"config":{}}');
+    await fs.writeFile(path.join(dataDir, 'checkin-records.json'), '[]');
+    await fs.writeFile(path.join(dataDir, 'reading-plans.json'), '[{"id":"1-1","content":"plan"}]');
+
+    const result = await performBackup();
+
+    expect(result.success).toBe(true);
+    await expect(fs.access(path.join(result.layered.critical.path, 'reading-plans.json'))).resolves.toBeUndefined();
+    await expect(fs.access(path.join(result.layered.volatile.path, 'checkin-records.json'))).resolves.toBeUndefined();
+    await expect(fs.readFile(path.join(result.layered.volatile.path, 'manifest.json'), 'utf8'))
+      .resolves.toContain('"profile": "volatile-state"');
+  });
+
+  it('写 protected JSON 前会生成 prewrite 快照', async () => {
+    const { writeJSON } = await loadDataStore(dataDir);
+    const filePath = path.join(dataDir, 'local-data.json');
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(filePath, '{"users":[{"id":1}],"config":{"resetHour":4}}');
+
+    await writeJSON(filePath, { users: [{ id: 2 }], config: { resetHour: 5 } }, { useCache: false });
+
+    const prewriteRoot = path.join(dataDir, 'backups', 'critical-content', 'prewrite');
+    const dates = await fs.readdir(prewriteRoot);
+    const times = await fs.readdir(path.join(prewriteRoot, dates[0]));
+    await expect(fs.readFile(path.join(prewriteRoot, dates[0], times[0], 'local-data.json'), 'utf8'))
+      .resolves.toContain('"id":1');
+  });
+
+  it('critical-content 校验失败时不覆盖原文件', async () => {
+    const { writeJSON } = await loadDataStore(dataDir);
+    const filePath = path.join(dataDir, 'reading-plans.json');
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.writeFile(filePath, '[{"id":"1-1","content":"plan"}]');
+
+    await expect(writeJSON(filePath, [{ id: 'bad-date', content: 'x' }], { useCache: false }))
+      .rejects.toThrow('protected_data_invalid_date:reading-plans.json');
+    await expect(fs.readFile(filePath, 'utf8')).resolves.toContain('1-1');
+  });
+
+  it('清理 volatile-state 日终快照只保留最近 3 天', async () => {
+    const { cleanupOldBackups } = await loadBackupManager(dataDir);
+    const oldDir = path.join(dataDir, 'backups', 'volatile-state', 'daily', '2026-05-20');
+    const freshDir = path.join(dataDir, 'backups', 'volatile-state', 'daily', '2999-01-01');
+    await fs.mkdir(path.join(oldDir, '01-00-00'), { recursive: true });
+    await fs.mkdir(path.join(freshDir, '01-00-00'), { recursive: true });
+
+    await cleanupOldBackups(30);
+
+    await expect(fs.access(oldDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(freshDir)).resolves.toBeUndefined();
   });
 });
