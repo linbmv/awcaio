@@ -147,6 +147,8 @@ function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
   const inferredGroupId = primaryGroupId ? '' : resolveInferredGroupId(user, userGroupMap)
   const groupId = primaryGroupId || inferredGroupId
   const senderNames = collectSenderNames(linkedPending)
+  const needsGroupAssignment = !primaryGroupId && !inferredGroupId
+  const autoSaveIdentity = identityState.needsSaveObservedIdentity && Boolean(identityState.saveWhatsappId)
   return {
     id: `user:${user?.id}`,
     kind: 'user',
@@ -162,9 +164,12 @@ function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
     identityLabel: buildIdentityLabel({ base, observed, senderNames }),
     needsManualIdentity: !identityState.hasSavedIdentity && !identityState.hasObservedIdentity,
     needsSaveObservedIdentity: identityState.needsSaveObservedIdentity,
+    needsGroupAssignment,
+    autoSaveIdentity,
+    shouldDisplay: needsGroupAssignment,
     saveWhatsappId: identityState.saveWhatsappId,
-    status: identityState.status,
-    statusTone: identityState.statusTone,
+    status: needsGroupAssignment ? '待指定群' : identityState.status,
+    statusTone: needsGroupAssignment ? 'warn' : identityState.statusTone,
     sortKey: `${identityState.hasSavedIdentity ? '2' : '0'}:${user?.name || ''}`,
   }
 }
@@ -184,6 +189,7 @@ function buildPendingRow(item, groupNameById) {
     identityLabel: rawJid ? `WhatsApp 已监测 ${identity.lid ? 'LID' : 'JID'}` : '',
     status: '待关联',
     statusTone: 'danger',
+    shouldDisplay: true,
     sortKey: `1:${item?.senderName || rawJid}`,
   }
 }
@@ -205,7 +211,13 @@ export function buildSelectableGroups(groups = []) {
     .filter(group => group.id)
 }
 
-export function buildIdentityRows({ users = [], pendingItems = [], userGroupMap = {}, groupNameById = new Map() } = {}) {
+export function buildIdentityRows({
+  users = [],
+  pendingItems = [],
+  userGroupMap = {},
+  groupNameById = new Map(),
+  includeResolved = false,
+} = {}) {
   const unlinkedItems = pendingItems.filter(item => item?.type === 'unlinked_sender')
   const linkedPendingByUserId = new Map()
   const unlinkedPending = []
@@ -227,7 +239,9 @@ export function buildIdentityRows({ users = [], pendingItems = [], userGroupMap 
       groupNameById,
     })),
     ...unlinkedPending.map(item => buildPendingRow(item, groupNameById)),
-  ].sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'zh-CN'))
+  ]
+    .filter(row => includeResolved || row.shouldDisplay)
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'zh-CN'))
 }
 
 export function buildIgnoredRows({ ignoredSenders = [], groupNameById = new Map() } = {}) {

@@ -1189,3 +1189,18 @@
   - `npm run test:backend -- tests/backend/whatsapp/statistics-mentions.test.js tests/backend/domain/reporting/statistics-service.test.js` 通过（2 suites / 11 tests）。
   - `npm run guard:frozen-modules` 通过。
   - `git diff --check` 通过。
+
+## 2026-05-27 — 身份面板移除手动 JID/LID 输入
+
+- 用户反馈：JID/LID 应从 WhatsApp 自动监测和更新；管理员无法可靠手动获取离群用户的 JID/LID。已可真实 @ 的用户不应继续显示在身份排错面板。
+- 处理：
+  - `ReportWhatsappIdentityPanel.vue` 移除 JID/LID 输入框与“手动保存 / 保存监测身份”按钮。
+  - 监测到可补存的 JID/LID 时，面板自动发出 `complete-user`，由现有 `linkUser` 流程写回用户身份。
+  - `buildIdentityRows` 默认只返回需要管理处理的行：
+    - 未关联 WhatsApp 发送者。
+    - 无法自动推断打卡群、需要管理员指定读经组的用户。
+  - 已保存 WhatsApp 身份且打卡群可确定的用户不再显示。
+- 验证：
+  - `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js` 通过（3 files / 13 tests）。
+  - `npm --prefix frontend run build` 通过。
+  - `npm run guard:frozen-modules` 通过。

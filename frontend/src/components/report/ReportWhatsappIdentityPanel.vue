@@ -12,7 +12,7 @@
         <span>读经姓名 / 发送者</span>
         <span>打卡群</span>
         <span>状态</span>
-        <span>处理方式</span>
+        <span>处理</span>
       </div>
 
       <div v-for="row in rows" :key="row.id" class="identity-row">
@@ -41,25 +41,7 @@
         <span><mark :class="`status status--${row.statusTone}`">{{ row.status }}</mark></span>
         <span class="identity-actions">
           <template v-if="row.kind === 'user'">
-            <input
-              v-if="row.needsManualIdentity"
-              v-model.trim="draftJids[row.user.id]"
-              class="identity-input"
-              placeholder="JID/LID（兜底）"
-              title="只有系统尚未从 WhatsApp 消息监测到该用户身份时才需要手动填写"
-            />
-            <button
-              v-if="row.needsManualIdentity"
-              type="button"
-              :disabled="!draftJids[row.user.id]"
-              @click="$emit('bind-user', { user: row.user, whatsappId: draftJids[row.user.id] })"
-            >手动保存</button>
-            <button
-              v-else-if="row.needsSaveObservedIdentity"
-              type="button"
-              @click="$emit('complete-user', { user: row.user, whatsappId: row.saveWhatsappId })"
-            >保存监测身份</button>
-            <span v-else class="identity-done">无需处理</span>
+            <span class="identity-done">指定打卡群</span>
           </template>
           <template v-else>
             <button type="button" @click="$emit('bind-sender', row.source)">关联到读经用户</button>
@@ -90,7 +72,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, watch } from 'vue'
 import {
   buildGroupNameMap,
   buildIdentityRows,
@@ -106,8 +88,7 @@ const props = defineProps({
   ignoredSenders: { type: Array, default: () => [] },
 })
 
-defineEmits([
-  'bind-user',
+const emit = defineEmits([
   'complete-user',
   'bind-sender',
   'create-user',
@@ -115,8 +96,6 @@ defineEmits([
   'unignore-sender',
   'update-user-group',
 ])
-
-const draftJids = ref({})
 
 const groupNameById = computed(() => buildGroupNameMap(props.groups))
 const selectableGroups = computed(() => buildSelectableGroups(props.groups))
@@ -126,10 +105,29 @@ const rows = computed(() => buildIdentityRows({
   userGroupMap: props.userGroupMap,
   groupNameById: groupNameById.value,
 }))
+const allRows = computed(() => buildIdentityRows({
+  users: props.users,
+  pendingItems: props.pendingItems,
+  userGroupMap: props.userGroupMap,
+  groupNameById: groupNameById.value,
+  includeResolved: true,
+}))
 const ignoredRows = computed(() => buildIgnoredRows({
   ignoredSenders: props.ignoredSenders,
   groupNameById: groupNameById.value,
 }))
+
+const identitySaveKeys = new Set()
+
+watch(allRows, (nextRows) => {
+  for (const row of nextRows) {
+    if (!row.autoSaveIdentity || !row.saveWhatsappId || !row.user?.id) continue
+    const key = `${row.user.id}:${row.saveWhatsappId}`
+    if (identitySaveKeys.has(key)) continue
+    identitySaveKeys.add(key)
+    emit('complete-user', { user: row.user, whatsappId: row.saveWhatsappId })
+  }
+}, { immediate: true })
 </script>
 
 <style scoped src="./ReportWhatsappIdentityPanel.scoped.css"></style>
