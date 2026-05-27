@@ -46,6 +46,7 @@
       :users="users"
       :pending-items="store.queueItems"
       :groups="groups"
+      :user-group-map="userStore.userGroupMap"
       :ignored-senders="currentConfig?.ignoredSenders || []"
       @bind-user="handleBindIdentityUser"
       @complete-user="handleCompleteIdentityUser"
@@ -53,6 +54,7 @@
       @create-user="handleCreateUserFromIdentity"
       @ignore-sender="handleIgnoreIdentitySender"
       @unignore-sender="handleUnignoreIdentitySender"
+      @update-user-group="handleUpdateIdentityUserGroup"
     />
 
     <ReportAutoCheckinDiagnosticsPanel :groups="groups" />
@@ -437,8 +439,9 @@ async function handleBindIdentityUser({ user, whatsappId }) {
   await refreshAfterIdentityChange('已绑定 WhatsApp 身份')
 }
 
-async function handleCompleteIdentityUser(user) {
-  const whatsappId = user?.whatsapp_lid || user?.whatsapp_contact_id || ''
+async function handleCompleteIdentityUser(payload) {
+  const user = payload?.user || payload
+  const whatsappId = payload?.whatsappId || user?.whatsapp_lid || user?.whatsapp_contact_id || ''
   if (!user?.id || !whatsappId) {
     feedback.error('该读经用户缺少可补全的 WhatsApp 身份')
     return
@@ -450,6 +453,15 @@ async function handleCompleteIdentityUser(user) {
 async function handleCreateUserFromIdentity(item) {
   await ops.markSenderAsReadingUser(item)
   await refreshAfterIdentityChange('已创建读经用户')
+}
+
+async function handleUpdateIdentityUserGroup({ user, groupId }) {
+  const userId = String(user?.id || '').trim()
+  if (!userId) return
+  await userStore.updateUser(userId, { primaryGroupId: groupId || null })
+  users.value = Array.isArray(userStore.users) ? [...userStore.users] : []
+  await reloadOverviewIfNeeded()
+  feedback.success('已更新读经组')
 }
 
 async function handleIgnoreIdentitySender(item) {

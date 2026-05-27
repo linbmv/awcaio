@@ -30,8 +30,10 @@ const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() 
   },
   userStoreMock: {
     users: [],
+    userGroupMap: {},
     fetchUsers: vi.fn(),
     fetchUserById: vi.fn(),
+    updateUser: vi.fn(),
   },
   liveStoreMock: {
     versions: { users: 0, overview: 0, groupDetail: 0 },
@@ -75,7 +77,7 @@ vi.mock('./report/ReportWhatsappIdentityPanel.vue', () => ({
   default: {
     name: 'ReportWhatsappIdentityPanel',
     props: ['ignoredSenders'],
-    emits: ['bind-user', 'complete-user', 'create-user', 'ignore-sender', 'unignore-sender'],
+    emits: ['bind-user', 'complete-user', 'create-user', 'ignore-sender', 'unignore-sender', 'update-user-group'],
     template: `
       <div class="identity-panel-stub">
         <span class="ignored-count">{{ ignoredSenders.length }}</span>
@@ -84,6 +86,7 @@ vi.mock('./report/ReportWhatsappIdentityPanel.vue', () => ({
         <button class="identity-create" @click="$emit('create-user', { groupId: 'group@g.us', senderId: '8613700000000@s.whatsapp.net', senderName: '新用户' })">创建</button>
         <button class="identity-ignore" @click="$emit('ignore-sender', { groupId: 'group@g.us', senderId: '8613700000001@s.whatsapp.net', senderName: '忽略用户' })">忽略</button>
         <button class="identity-unignore" @click="$emit('unignore-sender', { groupId: 'group@g.us', senderJid: '8613700000001@s.whatsapp.net', displayName: '忽略用户' })">取消忽略</button>
+        <button class="identity-group" @click="$emit('update-user-group', { user: { id: 'u3' }, groupId: 'group@g.us' })">固定群组</button>
       </div>
     `
   }
@@ -115,8 +118,10 @@ describe('ReportSummaryPanel', () => {
     vi.restoreAllMocks()
 
     userStoreMock.users = []
+    userStoreMock.userGroupMap = {}
     userStoreMock.fetchUsers.mockReset().mockResolvedValue([])
     userStoreMock.fetchUserById.mockReset().mockResolvedValue(null)
+    userStoreMock.updateUser.mockReset().mockResolvedValue({ id: 'u3', primaryGroupId: 'group@g.us' })
     liveStoreMock.retain.mockReset()
     liveStoreMock.release.mockReset()
     liveStoreMock.versions = { users: 0, overview: 0, groupDetail: 0 }
@@ -293,5 +298,9 @@ describe('ReportSummaryPanel', () => {
     expect(opsMock.unignoreIdentitySender).toHaveBeenCalledWith(expect.objectContaining({
       senderJid: '8613700000001@s.whatsapp.net'
     }))
+
+    await wrapper.find('.identity-group').trigger('click')
+    await flushPromises()
+    expect(userStoreMock.updateUser).toHaveBeenCalledWith('u3', { primaryGroupId: 'group@g.us' })
   })
 })

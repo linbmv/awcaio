@@ -1152,3 +1152,40 @@
 - 冻结模块：
   - 修改了自动统计冻结模块 `backend/domain/reporting/statistics-service.js` 与 `backend/routes/statistics.js`。
   - 已按用户本轮明确要求更新 `.codex/frozen-module-authorizations.json`，授权绑定当前 diff SHA-256。
+
+## 2026-05-27 10:28:19 +08:00 — 消除 WhatsApp 身份面板绑定/补全/群组歧义
+
+- 用户反馈：身份面板仍显示“操作 / JID / LID / 绑定身份 / 补全身份”，无法判断到底算绑定还是未绑定；彩兰、蔡维爱等用户已有 WhatsApp 身份但群组为 `-`，管理希望可手动设置所属读经组。
+- 处理：
+  - `frontend/src/components/report/ReportWhatsappIdentityPanel.vue`
+    - 将“姓名”改为“读经姓名 / 发送者”，将“操作”改为“处理方式”。
+    - 状态语义收敛为 `可真实@`、`可@待补`、`待保存`、`待监测`、`待关联`。
+    - LID-only 用户不再显示 JID 输入框，避免“可真实@ 但又要绑定”的矛盾。
+    - 未识别发送者按钮改为“关联到读经用户”，不再使用含糊的“绑定身份”。
+    - 新增读经组下拉框，支持管理手动固定 `primaryGroupId`；没有固定组但可推断时显示“自动推断”。
+  - `frontend/src/components/ReportSummaryPanel.vue`
+    - 向身份面板传入 `userGroupMap`。
+    - 接入 `update-user-group`，通过 `userStore.updateUser(userId, { primaryGroupId })` 保存读经组。
+    - `complete-user` 支持接收面板传入的具体监测 JID/LID。
+  - `frontend/src/components/report/whatsapp-identity-panel-helpers.js`
+    - 抽离身份匹配、状态计算、群组推断和行构建逻辑，避免组件继续膨胀。
+- 验证：
+  - `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js` 通过（3 files / 12 tests）。
+  - `npm --prefix frontend run build` 通过。
+  - `npm run guard:frozen-modules` 通过。
+
+## 2026-05-27 — 固化统计消息真实 mention 准则
+
+- 用户要求：以后默认遵守“统计消息真实 @ 必须走 WhatsApp `mentions` 数组，不是单靠文字”，无需每次重复提示。
+- 处理：
+  - `AGENTS.md` 新增“统计消息 @mention 准则”，明确：
+    - 统计消息必须保留 `mentionJid` 到最终 `sendMessage(..., mentionedJids)` 的传递。
+    - JID 与 LID 都是合法 mention 目标，按群成员实际身份选择。
+    - 修改统计生成或发送链路时必须保留回归测试。
+  - 新增 `tests/backend/whatsapp/statistics-mentions.test.js`：
+    - 覆盖 `generateAndSendStatistic` 会把 LID/JID 数组作为 `sendMessage` 第 5 个参数传入。
+    - 覆盖空 `mentionJid` 会被过滤，文本 @ 用户不会被伪装成真实 mention。
+- 验证：
+  - `npm run test:backend -- tests/backend/whatsapp/statistics-mentions.test.js tests/backend/domain/reporting/statistics-service.test.js` 通过（2 suites / 11 tests）。
+  - `npm run guard:frozen-modules` 通过。
+  - `git diff --check` 通过。

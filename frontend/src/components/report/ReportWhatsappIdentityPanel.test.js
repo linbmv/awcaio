@@ -43,6 +43,8 @@ describe('ReportWhatsappIdentityPanel', () => {
     expect(wrapper.text()).toContain('群里发送者')
     expect(wrapper.text()).toContain('读经群')
     expect(wrapper.text()).toContain('创建读经用户')
+    expect(wrapper.text()).toContain('手动保存')
+    expect(wrapper.text()).toContain('关联到读经用户')
     expect(wrapper.text()).toContain('已忽略发送者')
     expect(wrapper.text()).toContain('已忽略用户')
     expect(wrapper.text()).toContain('取消忽略')
@@ -51,7 +53,7 @@ describe('ReportWhatsappIdentityPanel', () => {
     expect(wrapper.text()).not.toContain('Excel')
 
     await wrapper.find('input').setValue('8613900000000@s.whatsapp.net')
-    await wrapper.findAll('button').find(button => button.text() === '绑定身份').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '手动保存').trigger('click')
 
     expect(wrapper.emitted('bind-user')?.[0]?.[0]).toEqual(expect.objectContaining({
       whatsappId: '8613900000000@s.whatsapp.net',
@@ -86,8 +88,54 @@ describe('ReportWhatsappIdentityPanel', () => {
     })
 
     expect(wrapper.text()).toContain('林文清')
-    expect(wrapper.text()).toContain('可真实@')
-    expect(wrapper.text()).not.toContain('57EV3')
+    expect(wrapper.text()).toContain('WhatsApp 名称：57EV3')
+    expect(wrapper.text()).toContain('可@待补')
+    expect(wrapper.text()).toContain('保存监测身份')
+    expect(wrapper.findAll('.identity-row')).toHaveLength(2)
     expect(wrapper.text()).not.toContain('未绑定')
+  })
+
+  test('只有 LID 的用户视为已保存身份，不再要求手动输入 JID', () => {
+    const wrapper = mount(ReportWhatsappIdentityPanel, {
+      props: {
+        users: [
+          {
+            id: 'u1',
+            name: '蔡维爱',
+            whatsapp_lid: '74986052124775@lid',
+            primaryGroupId: 'group@g.us',
+          },
+        ],
+        groups: [{ id: 'group@g.us', name: '泛亚查经' }],
+      },
+    })
+
+    expect(wrapper.text()).toContain('可真实@')
+    expect(wrapper.text()).toContain('已保存 LID')
+    expect(wrapper.text()).toContain('无需处理')
+    expect(wrapper.text()).not.toContain('手动保存')
+    expect(wrapper.find('input').exists()).toBe(false)
+  })
+
+  test('可手动固定读经组，并显示自动推断群组', async () => {
+    const wrapper = mount(ReportWhatsappIdentityPanel, {
+      props: {
+        users: [{ id: 'u1', name: '彩兰' }],
+        groups: [
+          { id: 'east@g.us', name: '东区联络群' },
+          { id: 'west@g.us', name: '西区联络群' },
+        ],
+        userGroupMap: { u1: ['west@g.us'] },
+      },
+    })
+
+    expect(wrapper.text()).toContain('自动推断：西区联络群')
+
+    await wrapper.find('select').setValue('east@g.us')
+
+    expect(wrapper.emitted('update-user-group')?.[0]?.[0]).toEqual({
+      user: expect.objectContaining({ id: 'u1' }),
+      groupId: 'east@g.us',
+    })
   })
 })
