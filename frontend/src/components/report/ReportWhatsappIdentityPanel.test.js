@@ -89,7 +89,7 @@ describe('ReportWhatsappIdentityPanel', () => {
 
     expect(wrapper.text()).not.toContain('林文清')
     expect(wrapper.text()).not.toContain('57EV3')
-    expect(wrapper.text()).toContain('暂无需要排查的身份')
+    expect(wrapper.text()).toContain('暂无需要处理的 WhatsApp 身份')
     expect(wrapper.emitted('complete-user')?.[0]?.[0]).toEqual({
       user: expect.objectContaining({
         id: 'u1',
@@ -115,7 +115,7 @@ describe('ReportWhatsappIdentityPanel', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('暂无需要排查的身份')
+    expect(wrapper.text()).toContain('暂无需要处理的 WhatsApp 身份')
     expect(wrapper.text()).not.toContain('蔡维爱')
     expect(wrapper.text()).not.toContain('手动保存')
     expect(wrapper.find('input').exists()).toBe(false)

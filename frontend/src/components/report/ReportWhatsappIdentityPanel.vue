@@ -5,7 +5,9 @@
       <span class="identity-count">{{ rows.length }}</span>
     </header>
 
-    <div v-if="rows.length === 0" class="identity-empty">暂无需要排查的身份</div>
+    <div v-if="rows.length === 0" class="identity-empty">
+      暂无需要处理的 WhatsApp 身份；已可真实 @ 或可自动补全的用户不会显示在这里。
+    </div>
 
     <div v-else class="identity-table">
       <div class="identity-row identity-row--head">
