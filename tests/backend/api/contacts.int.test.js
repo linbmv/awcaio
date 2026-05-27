@@ -393,6 +393,70 @@ describe('GET /api/contacts/binding-audit', () => {
   });
 });
 
+describe('GET /api/contacts/ambiguous-duplicates', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('返回未关联普通联系人到正式读经联系人的疑似重复候选', async () => {
+    const { app } = createApp({
+      readContacts: jest.fn(async () => ({
+        contacts: [
+          {
+            id: 'ct-user-grace',
+            displayName: 'Grace',
+            isReadingUser: true,
+            linkedUserIds: ['u-grace'],
+            phones: [{ number: '268100633157867', label: '手机', isPrimary: true }],
+            whatsappJids: [{ jid: '268100633157867@lid' }],
+          },
+          {
+            id: 'ct-sheet-grace',
+            displayName: 'Ling, Grace',
+            isReadingUser: false,
+            linkedUserIds: [],
+            phones: [{ number: '96687495', label: '手机', isPrimary: true }],
+            whatsappJids: [],
+          },
+          {
+            id: 'ct-other',
+            displayName: '完全不同',
+            isReadingUser: false,
+            linkedUserIds: [],
+            phones: [{ number: '11111111', label: '手机', isPrimary: true }],
+            whatsappJids: [],
+          }
+        ]
+      }))
+    });
+
+    const res = await request(app)
+      .get('/api/contacts/ambiguous-duplicates')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.items).toEqual([
+      expect.objectContaining({
+        sourceId: 'ct-sheet-grace',
+        sourceName: 'Ling, Grace',
+        identityLabel: '手机号：96687495',
+        defaultTargetId: 'ct-user-grace',
+        status: '待合并',
+        targetContacts: [
+          expect.objectContaining({
+            id: 'ct-user-grace',
+            name: 'Grace',
+            linkedUserIds: ['u-grace'],
+            reason: '姓名相近',
+          })
+        ],
+      })
+    ]);
+  });
+});
+
 describe('POST /api/contacts/sync', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';

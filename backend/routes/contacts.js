@@ -217,6 +217,85 @@ function mergeDirectoryGroups(target = {}, source = {}) {
   return [...new Set([...(target.directoryGroupIds || []), ...(source.directoryGroupIds || [])])];
 }
 
+function normalizeDuplicateName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[，,。.;；:：()（）\[\]{}]/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+
+function compactDuplicateName(value) {
+  return normalizeDuplicateName(value).replace(/\s+/g, '');
+}
+
+function contactDisplayName(contact = {}) {
+  return String(contact.displayName || contact.pushName || contact.name || contact.id || '').trim();
+}
+
+function hasLinkedReadingUser(contact = {}) {
+  return Boolean(contact?.isReadingUser) || getPersistentLinkedUserIds(contact).length > 0;
+}
+
+function hasAmbiguousNameMatch(leftName, rightName) {
+  const left = normalizeDuplicateName(leftName);
+  const right = normalizeDuplicateName(rightName);
+  const leftCompact = compactDuplicateName(leftName);
+  const rightCompact = compactDuplicateName(rightName);
+  if (!leftCompact || !rightCompact || leftCompact === rightCompact) return false;
+  if (leftCompact.length < 3 || rightCompact.length < 3) return false;
+  if (leftCompact.includes(rightCompact) || rightCompact.includes(leftCompact)) return true;
+
+  const leftTokens = left.split(' ').filter(token => token.length >= 3);
+  const rightTokens = right.split(' ').filter(token => token.length >= 3);
+  return leftTokens.some(token => rightTokens.includes(token));
+}
+
+function hasAmbiguousIdentityMatch(source = {}, target = {}) {
+  const sourcePhones = new Set(collectContactPhones(source));
+  const targetPhones = new Set(collectContactPhones(target));
+  if ([...sourcePhones].some(phone => targetPhones.has(phone))) return true;
+
+  const sourceJids = new Set(collectContactJids(source));
+  const targetJids = new Set(collectContactJids(target));
+  return [...sourceJids].some(jid => targetJids.has(jid));
+}
+
+function buildAmbiguousDuplicateRows(contacts = []) {
+  const sources = contacts.filter(contact => !hasLinkedReadingUser(contact));
+  const targets = contacts.filter(contact => hasLinkedReadingUser(contact));
+
+  return sources.map(source => {
+    const sourceName = contactDisplayName(source);
+    const targetContacts = targets
+      .filter(target => target?.id && target.id !== source.id)
+      .filter(target => hasAmbiguousNameMatch(sourceName, contactDisplayName(target))
+        || hasAmbiguousIdentityMatch(source, target))
+      .map(target => ({
+        id: target.id,
+        name: contactDisplayName(target),
+        linkedUserIds: getPersistentLinkedUserIds(target),
+        reason: hasAmbiguousIdentityMatch(source, target) ? '身份资料重复' : '姓名相近',
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    if (targetContacts.length === 0) return null;
+
+    return {
+      id: `ambiguous:${source.id}`,
+      sourceId: source.id,
+      sourceName,
+      identityLabel: [
+        collectContactPhones(source).length ? `手机号：${collectContactPhones(source).join(' / ')}` : '',
+        collectContactJids(source).length ? `JID：${collectContactJids(source).join(' / ')}` : '',
+      ].filter(Boolean).join(' · '),
+      targetContacts,
+      defaultTargetId: targetContacts[0]?.id || '',
+      status: '待合并',
+      statusTone: 'warn',
+    };
+  }).filter(Boolean);
+}
+
 async function mergeContactProfile(targetId, sourceId) {
   const store = await readProfiles();
   const target = store.profiles?.[targetId] || null;
@@ -384,6 +463,18 @@ export function buildContactsRouter({
       res.json(buildBindingAudit(users));
     } catch (error) {
       res.status(500).json({ error: '获取绑定审计失败', message: error.message });
+    }
+  });
+
+  router.get('/ambiguous-duplicates', requireAssistantAuth, async (_req, res) => {
+    try {
+      const data = typeof db.readContacts === 'function'
+        ? await db.readContacts()
+        : { contacts: [] };
+      const contacts = Array.isArray(data?.contacts) ? data.contacts : [];
+      res.json({ items: buildAmbiguousDuplicateRows(contacts) });
+    } catch (error) {
+      res.status(500).json({ error: '获取疑似重复联系人失败', message: error.message });
     }
   });
 

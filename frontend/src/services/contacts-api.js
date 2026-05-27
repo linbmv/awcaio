@@ -61,6 +61,10 @@ export function getLinkableUsers() {
   return request('/contacts/linkable-users', { errorMessage: '加载可关联用户失败' })
 }
 
+export function listAmbiguousDuplicates() {
+  return request('/contacts/ambiguous-duplicates', { errorMessage: '加载疑似重复联系人失败' })
+}
+
 export function syncContacts({ mode, groupIds } = {}) {
   const params = new URLSearchParams()
   if (mode) params.set('mode', mode)

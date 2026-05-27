@@ -142,4 +142,52 @@ describe('ReportWhatsappIdentityPanel', () => {
       groupId: 'east@g.us',
     })
   })
+
+  test('在 WhatsApp 身份面板显示有歧义联系人并要求管理员明确合并目标', async () => {
+    const wrapper = mount(ReportWhatsappIdentityPanel, {
+      props: {
+        users: [
+          {
+            id: 'u-grace',
+            name: 'Grace',
+            whatsapp_lid: '268100633157867@lid',
+            primaryGroupId: 'group@g.us',
+          },
+        ],
+        ambiguousContactRows: [
+          {
+            id: 'ambiguous:ct-sheet-grace',
+            sourceId: 'ct-sheet-grace',
+            sourceName: 'Ling, Grace',
+            identityLabel: '手机号：96687495',
+            status: '待合并',
+            statusTone: 'warn',
+            defaultTargetId: 'ct-user-grace',
+            targetContacts: [
+              { id: 'ct-user-grace', name: 'Grace', reason: '姓名相近' },
+              { id: 'ct-user-grace-alt', name: 'Grace Tan', reason: '姓名相近' },
+            ],
+          },
+        ],
+      },
+    })
+
+    expect(wrapper.text()).toContain('WhatsApp 身份')
+    expect(wrapper.text()).toContain('有歧义联系人')
+    expect(wrapper.text()).toContain('Ling, Grace')
+    expect(wrapper.text()).toContain('手机号：96687495')
+    expect(wrapper.text()).toContain('合并到指定联系人')
+    expect(wrapper.text()).not.toContain('暂无需要处理')
+
+    const select = wrapper.find('.ambiguous-row select')
+    await select.setValue('ct-user-grace-alt')
+    await wrapper.findAll('button').find(button => button.text() === '合并到指定联系人').trigger('click')
+
+    expect(wrapper.emitted('merge-ambiguous-contact')?.[0]?.[0]).toEqual({
+      sourceId: 'ct-sheet-grace',
+      sourceName: 'Ling, Grace',
+      targetId: 'ct-user-grace-alt',
+      targetName: 'Grace Tan',
+    })
+  })
 })

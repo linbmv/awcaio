@@ -48,6 +48,7 @@
       :groups="groups"
       :user-group-map="userStore.userGroupMap"
       :ignored-senders="currentConfig?.ignoredSenders || []"
+      :ambiguous-contact-rows="ambiguousContactRows"
       @bind-user="handleBindIdentityUser"
       @complete-user="handleCompleteIdentityUser"
       @bind-sender="handleAssociateSenderFromQueue"
@@ -55,6 +56,7 @@
       @ignore-sender="handleIgnoreIdentitySender"
       @unignore-sender="handleUnignoreIdentitySender"
       @update-user-group="handleUpdateIdentityUserGroup"
+      @merge-ambiguous-contact="handleMergeAmbiguousContact"
     />
 
     <ReportAutoCheckinDiagnosticsPanel :groups="groups" />
@@ -153,6 +155,7 @@ const mappingPendingJid = ref('')
 const mappingPendingSender = ref(null)
 const contacts = ref([])
 const contactsLoading = ref(false)
+const ambiguousContactRows = ref([])
 const showTimelineModal = ref(false)
 const timelineUser = ref(null)
 const timelineEntries = ref([])
@@ -219,6 +222,15 @@ async function loadUsers() {
   users.value = Array.isArray(userStore.users) ? [...userStore.users] : []
 }
 
+async function loadAmbiguousContacts() {
+  try {
+    ambiguousContactRows.value = await ops.loadAmbiguousDuplicates()
+  } catch (error) {
+    ambiguousContactRows.value = []
+    console.error('加载疑似重复联系人失败:', error)
+  }
+}
+
 async function loadReadingStateHealth() {
   healthLoading.value = true
   try {
@@ -270,6 +282,7 @@ async function refreshReportLiveData(event = null) {
   }
   if (eventType !== 'stream_error') {
     await reloadOverviewIfNeeded()
+    await loadAmbiguousContacts()
   }
   if (store.drawerOpen && store.activeGroupId) {
     await ops.loadGroupDetail(store.activeGroupId)
@@ -322,12 +335,14 @@ onMounted(async () => {
   await loadUsers()
   await loadReadingStateHealth()
   await loadConfigData()
+  await loadAmbiguousContacts()
   await reloadOverviewIfNeeded()
 })
 
 onActivated(async () => {
   checkinLiveStore.retain()
   await loadReadingStateHealth()
+  await loadAmbiguousContacts()
   await reloadOverviewIfNeeded()
 })
 
@@ -422,6 +437,7 @@ async function handleDismissFromQueue(item) {
 
 async function refreshAfterIdentityChange(message) {
   await loadUsers()
+  await loadAmbiguousContacts()
   await reloadOverviewIfNeeded()
   if (message) feedback.success(message)
 }
@@ -474,6 +490,21 @@ async function handleUnignoreIdentitySender(item) {
   await ops.unignoreIdentitySender(item)
   await reloadConfigAndOverview()
   feedback.success('已取消忽略该发送者')
+}
+
+async function handleMergeAmbiguousContact({ sourceId, sourceName, targetId, targetName }) {
+  if (!sourceId || !targetId) return
+  const confirmed = await feedback.confirm(
+    `确认将「${sourceName || sourceId}」合并到「${targetName || targetId}」？\n\n源联系人会被删除，手机号/JID/备注会补齐到目标联系人。`,
+    { variant: 'danger', confirmText: '合并' }
+  )
+  if (!confirmed) return
+
+  await ops.mergeAmbiguousDuplicate({ sourceId, targetId })
+  await loadUsers()
+  await loadAmbiguousContacts()
+  await reloadOverviewIfNeeded()
+  feedback.success('联系人已合并')
 }
 
 function handleAssociateSender(message) {
