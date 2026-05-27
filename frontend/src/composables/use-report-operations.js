@@ -1,6 +1,10 @@
 import { useReportOpsStore } from '../stores/report-ops-store'
 import api from '../services/http-client'
 import apiService from '../services/api'
+import {
+  ensureWhatsappIdentityContact,
+  linkContactUser,
+} from '../services/contacts-api'
 
 function extractError(error, fallback) {
   const payload = error?.response?.data
@@ -314,27 +318,17 @@ export function useReportOperations() {
   }
 
   // 关联用户
-  async function linkUser(userId, whatsappContactId) {
+  async function linkUser(userId, whatsappContactId, options = {}) {
     try {
-      const { data } = await api.post('/whatsapp/link-contact', {
-        readingUserId: userId,
-        whatsappId: whatsappContactId
+      const ensured = await ensureWhatsappIdentityContact({
+        whatsappId: whatsappContactId,
+        displayName: options?.displayName || ''
       })
-      return data
+      const contactId = ensured?.contact?.id
+      if (!contactId) throw new Error('缺少联系人 ID')
+      return await linkContactUser(contactId, userId)
     } catch (error) {
       throw new Error(extractError(error, '关联失败'))
-    }
-  }
-
-  // 取消关联
-  async function unlinkUser(userId) {
-    try {
-      const { data } = await api.delete('/whatsapp/link-contact', {
-        data: { readingUserId: userId }
-      })
-      return data
-    } catch (error) {
-      throw new Error(extractError(error, '取消关联失败'))
     }
   }
 
@@ -401,7 +395,6 @@ export function useReportOperations() {
     forceCheckinNoKeywordItems,
     loadContacts,
     linkUser,
-    unlinkUser,
     markSenderAsReadingUser,
     ignoreIdentitySender,
     unignoreIdentitySender,

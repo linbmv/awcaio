@@ -794,8 +794,7 @@ describe('POST /api/contacts/:id/link-user', () => {
       name: '联系人甲'
     }));
     expect(updateUser).toHaveBeenCalledWith('101', {
-      whatsapp_contact_id: null,
-      whatsapp_phone: null
+      whatsapp_contact_id: null
     });
     expect(res.body.replacedUserIds).toEqual(['101']);
   });
@@ -890,6 +889,164 @@ describe('POST /api/contacts/:id/link-user', () => {
       primaryGroupId: 'evening@g.us'
     }));
   });
+
+  it('关联 LID 联系人时写入 whatsapp_lid，不覆盖已有手机号 JID', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-lid',
+      displayName: 'LID 联系人',
+      whatsappJids: [{ jid: '1234567890@lid' }],
+      linkedUserIds: []
+    }));
+    const getUserById = jest.fn(async () => ({
+      id: 'u-1',
+      name: '读经用户甲',
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      primaryGroupId: null
+    }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      getUserById,
+      updateContact: jest.fn(async (_id, updates) => ({ id: 'c-lid', ...updates })),
+      updateUser,
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/c-lid/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(res.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', expect.objectContaining({
+      name: 'LID 联系人',
+      whatsapp_lid: '1234567890@lid',
+    }));
+    expect(updateUser.mock.calls[0][1]).not.toHaveProperty('whatsapp_contact_id');
+  });
+
+  it('关联同时包含手机号 JID 和 LID 的联系人时两个身份都写入用户', async () => {
+    const getContactById = jest.fn(async () => ({
+      id: 'c-both',
+      displayName: '完整联系人',
+      phones: [{ number: '8613800000000', isPrimary: true }],
+      whatsappJids: [
+        { jid: '1234567890@lid' },
+        { jid: '8613800000000@s.whatsapp.net' }
+      ],
+      linkedUserIds: []
+    }));
+    const getUserById = jest.fn(async () => ({
+      id: 'u-1',
+      name: '读经用户甲',
+      primaryGroupId: null
+    }));
+    const updateUser = jest.fn(async () => ({}));
+
+    const { app } = createApp({
+      getContactById,
+      getUserById,
+      updateContact: jest.fn(async (_id, updates) => ({ id: 'c-both', ...updates })),
+      updateUser,
+    });
+
+    const res = await request(app)
+      .post('/api/contacts/c-both/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(res.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', expect.objectContaining({
+      whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+      whatsapp_lid: '1234567890@lid',
+      whatsapp_phone: '8613800000000',
+    }));
+  });
+
+  it('可先确保 WhatsApp 联系人存在，再通过唯一入口关联读经用户', async () => {
+    const contacts = [];
+    const users = [{
+      id: 'u-1',
+      name: '读经用户甲',
+      primaryGroupId: null
+    }];
+    const addContact = jest.fn(async (contact) => {
+      const created = { id: `c-${contacts.length + 1}`, ...contact };
+      contacts.push(created);
+      return created;
+    });
+    const updateContact = jest.fn(async (contactId, updates) => {
+      const index = contacts.findIndex(contact => contact.id === contactId);
+      contacts[index] = { ...contacts[index], ...updates };
+      return contacts[index];
+    });
+    const updateUser = jest.fn(async (userId, updates) => {
+      const index = users.findIndex(user => user.id === userId);
+      users[index] = { ...users[index], ...updates };
+      return users[index];
+    });
+
+    const { app } = createApp({
+      findContactByJid: jest.fn(async jid => contacts.find(contact =>
+        (contact.whatsappJids || []).some(item => item.jid === jid)
+      ) || null),
+      getContactById: jest.fn(async contactId => contacts.find(contact => contact.id === contactId) || null),
+      getUserById: jest.fn(async userId => users.find(user => user.id === userId) || null),
+      addContact,
+      updateContact,
+      updateUser,
+    });
+
+    const ensureRes = await request(app)
+      .post('/api/contacts/ensure-whatsapp-identity')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ whatsappId: '8613900000000@s.whatsapp.net', displayName: '读经用户甲' });
+
+    expect(ensureRes.status).toBe(201);
+    expect(ensureRes.body.contact).toEqual(expect.objectContaining({
+      id: 'c-1',
+      whatsappJids: [expect.objectContaining({ jid: '8613900000000@s.whatsapp.net' })],
+    }));
+
+    const linkRes = await request(app)
+      .post('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(linkRes.status).toBe(200);
+    expect(updateContact).toHaveBeenCalledWith('c-1', { linkedUserIds: ['u-1'] });
+    expect(updateUser).toHaveBeenCalledWith('u-1', expect.objectContaining({
+      whatsapp_contact_id: '8613900000000@s.whatsapp.net',
+      whatsapp_phone: '8613900000000',
+    }));
+  });
+
+  it('关联成功后会调用注入回调刷新 WhatsApp 内存映射', async () => {
+    const onLinkUser = jest.fn(async () => ({ synced: true }));
+    const { app } = createApp({
+      getContactById: jest.fn(async () => ({
+        id: 'c-1',
+        displayName: '联系人甲',
+        whatsappJids: [{ jid: '8613800000000@s.whatsapp.net' }],
+        linkedUserIds: []
+      })),
+      getUserById: jest.fn(async () => ({ id: 'u-1', name: '用户甲' })),
+      updateContact: jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates })),
+      updateUser: jest.fn(async (_id, updates) => ({ id: 'u-1', ...updates })),
+    }, { onLinkUser });
+
+    const res = await request(app)
+      .post('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(res.status).toBe(200);
+    expect(onLinkUser).toHaveBeenCalledWith(expect.objectContaining({
+      user: expect.objectContaining({ id: 'u-1' }),
+      contact: expect.objectContaining({ linkedUserIds: ['u-1'] }),
+    }));
+    expect(res.body.mappingSync).toEqual({ synced: true });
+  });
 });
 
 describe('DELETE /api/contacts/:id/link-user', () => {
@@ -922,8 +1079,36 @@ describe('DELETE /api/contacts/:id/link-user', () => {
     expect(updateContact).toHaveBeenCalledWith('c-1', { linkedUserIds: ['202'] });
     expect(updateUser).toHaveBeenCalledWith('101', {
       whatsapp_contact_id: null,
+      whatsapp_lid: null,
       whatsapp_phone: null
     });
+  });
+
+  it('解绑成功后会调用注入回调清理 WhatsApp 内存映射', async () => {
+    const onUnlinkUser = jest.fn(async () => ({ synced: true }));
+    const { app } = createApp({
+      getContactById: jest.fn(async () => ({
+        id: 'c-1',
+        whatsappJids: [{ jid: '8613800000000@s.whatsapp.net' }],
+        linkedUserIds: ['u-1']
+      })),
+      getUserById: jest.fn(async () => ({
+        id: 'u-1',
+        whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+        whatsapp_phone: '8613800000000',
+      })),
+      updateContact: jest.fn(async (_id, updates) => ({ id: 'c-1', ...updates })),
+      updateUser: jest.fn(async (_id, updates) => ({ id: 'u-1', ...updates })),
+    }, { onUnlinkUser });
+
+    const res = await request(app)
+      .delete('/api/contacts/c-1/link-user')
+      .set('Authorization', `Bearer ${createToken('assistant')}`)
+      .send({ userId: 'u-1' });
+
+    expect(res.status).toBe(200);
+    expect(onUnlinkUser).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u-1' }));
+    expect(res.body.mappingSync).toEqual({ synced: true });
   });
 });
 

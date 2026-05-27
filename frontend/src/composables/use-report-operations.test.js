@@ -250,4 +250,31 @@ describe('useReportOperations', () => {
       }
     })
   })
+
+  test('linkUser 先确保联系人存在，再调用唯一联系人绑定入口', async () => {
+    httpClientMock.request.mockImplementation(({ url, method, data }) => {
+      if (url === '/contacts/ensure-whatsapp-identity') {
+        expect(method).toBe('POST')
+        expect(data).toEqual({
+          whatsappId: '8613900000000@s.whatsapp.net',
+          displayName: '张三',
+          phone: ''
+        })
+        return Promise.resolve({ data: { success: true, contact: { id: 'c-1' } } })
+      }
+      if (url === '/contacts/c-1/link-user') {
+        expect(method).toBe('POST')
+        expect(data).toEqual({ userId: 'u-1' })
+        return Promise.resolve({ data: { success: true } })
+      }
+      return Promise.reject(new Error(`unexpected ${url}`))
+    })
+
+    const ops = useReportOperations()
+    const result = await ops.linkUser('u-1', '8613900000000@s.whatsapp.net', { displayName: '张三' })
+
+    expect(result).toEqual({ success: true })
+    expect(httpClientMock.post).not.toHaveBeenCalledWith('/whatsapp/link-contact', expect.anything())
+    expect(httpClientMock.request).toHaveBeenCalledTimes(2)
+  })
 })

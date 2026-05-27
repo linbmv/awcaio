@@ -3,6 +3,11 @@ import { requireAssistantAuth } from '../middleware/auth.js';
 import { normalizeJid, normalizePhoneValue, phoneFromJid } from '../repositories/_shared.js';
 import { readProfiles, writeProfiles } from '../repositories/contact-profiles-repository.js';
 import { exportContactSpreadsheet, importContactSpreadsheet } from '../services/contacts/contact-spreadsheet.js';
+import {
+  ensureContactForWhatsappIdentity,
+  linkReadingUserToContact,
+  unlinkReadingUserFromContact,
+} from '../services/contacts/reading-user-link-service.js';
 
 const DEFAULT_CONTACT_PAGE = 1;
 const DEFAULT_CONTACT_PAGE_SIZE = 50;
@@ -70,10 +75,6 @@ function normalizeEntityIdList(values = []) {
       .map(normalizeEntityId)
       .filter(Boolean)
   )];
-}
-
-function resolvePrimaryContactJid(contact = {}) {
-  return normalizeIdentityJid(contact?.whatsappJids?.[0]?.jid);
 }
 
 function uniqueNormalized(values = []) {
@@ -245,27 +246,17 @@ function buildContactGroups(contact = {}, snapshots = [], groupNameMap = new Map
     .map(groupId => ({ id: groupId, name: groupNameMap.get(groupId) || groupId }));
 }
 
-async function inferDefaultReadingGroupId(db, contact = {}, preferredGroupId = '') {
-  if (typeof db.getAutoCheckinConfig !== 'function' || typeof db.listGroupMemberSnapshots !== 'function') {
-    return null;
-  }
-  const [config, snapshots] = await Promise.all([
-    db.getAutoCheckinConfig(),
-    db.listGroupMemberSnapshots(),
-  ]);
-  const groupIds = collectContactGroupIds(contact, snapshots, config?.monitoredGroups || []);
-  const normalizedPreferred = String(preferredGroupId || '').trim();
-  if (normalizedPreferred && groupIds.includes(normalizedPreferred)) {
-    return normalizedPreferred;
-  }
-  return groupIds.length === 1 ? groupIds[0] : null;
-}
-
 /**
  * 联系人通讯录路由
  * 依赖注入：db（数据层）、getWhatsAppContacts（WhatsApp 联系人同步源）
  */
-export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache }) {
+export function buildContactsRouter({
+  db,
+  getWhatsAppContacts,
+  getPushNameCache,
+  onLinkUser = null,
+  onUnlinkUser = null,
+}) {
   const router = Router();
   const spreadsheetParser = express.raw({
     type: [
@@ -597,6 +588,32 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
     }
   });
 
+  router.post('/ensure-whatsapp-identity', requireAssistantAuth, async (req, res) => {
+    try {
+      const whatsappId = String(req.body?.whatsappId || '').trim();
+      if (!whatsappId) return res.status(400).json({ error: '缺少 whatsappId 参数' });
+
+      const result = await ensureContactForWhatsappIdentity({
+        db,
+        whatsappId,
+        user: { name: req.body?.displayName || '' },
+        phone: req.body?.phone || null,
+        source: 'identity-link',
+      });
+      if (!result.success) {
+        return res.status(result.status || 500).json({ error: result.error || '联系人创建失败' });
+      }
+
+      res.status(result.created ? 201 : 200).json({
+        success: true,
+        contact: result.contact,
+        created: Boolean(result.created),
+      });
+    } catch (error) {
+      res.status(500).json({ error: '确保 WhatsApp 联系人失败', message: error.message });
+    }
+  });
+
   // 更新联系人
   router.put('/:id', requireAssistantAuth, async (req, res) => {
     try {
@@ -649,68 +666,22 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       const normalizedUserId = normalizeEntityId(req.body?.userId);
       if (!normalizedUserId) return res.status(400).json({ error: '缺少 userId 参数' });
 
-      const contact = await db.getContactById(req.params.id);
-      if (!contact) return res.status(404).json({ error: '联系人不存在' });
-
-      const targetUser = typeof db.getUserById === 'function'
-        ? await db.getUserById(normalizedUserId)
-        : null;
-      if (typeof db.getUserById === 'function' && !targetUser) {
-        return res.status(404).json({ error: '目标用户不存在' });
+      const result = await linkReadingUserToContact({
+        db,
+        contactId: req.params.id,
+        userId: normalizedUserId,
+        defaultGroupId: req.body?.defaultGroupId,
+      });
+      if (!result.success) {
+        return res.status(result.status || 500).json({ error: result.error || '关联失败' });
       }
 
-      const previousLinkedUserIds = normalizeEntityIdList(contact.linkedUserIds || []);
-      if (previousLinkedUserIds.length === 1 && previousLinkedUserIds[0] === normalizedUserId) {
-        return res.json({ success: true, message: '已关联', contact: { ...contact, linkedUserIds: previousLinkedUserIds } });
-      }
-
-      const updated = await db.updateContact(req.params.id, { linkedUserIds: [normalizedUserId] });
-
-      // 双写：同步更新用户的 whatsapp_contact_id + 姓名
-      const primaryJid = resolvePrimaryContactJid(contact);
-      const contactName = contact.displayName || contact.pushName || '';
-      const userUpdates = {};
-      if (primaryJid) {
-        userUpdates.whatsapp_contact_id = primaryJid;
-      }
-      if (contactName) {
-        userUpdates.name = contactName;
-      }
-      if (!targetUser?.primaryGroupId) {
-        const inferredGroupId = await inferDefaultReadingGroupId(db, contact, req.body?.defaultGroupId);
-        if (inferredGroupId) {
-          userUpdates.primaryGroupId = inferredGroupId;
-        }
-      }
-      if (Object.keys(userUpdates).length) {
-        await db.updateUser(normalizedUserId, userUpdates);
-      }
-
-      if (typeof db.getUserById === 'function') {
-        for (const linkedUserId of previousLinkedUserIds) {
-          if (linkedUserId === normalizedUserId) continue;
-          const linkedUser = await db.getUserById(linkedUserId);
-          if (!linkedUser) continue;
-
-          const clearUpdates = {};
-          if (primaryJid && String(linkedUser.whatsapp_contact_id || '').trim() === primaryJid) {
-            clearUpdates.whatsapp_contact_id = null;
-            clearUpdates.whatsapp_phone = null;
-          }
-
-          if (Object.keys(clearUpdates).length > 0) {
-            await db.updateUser(linkedUserId, clearUpdates);
-          }
-        }
-      }
-
+      const mappingSync = await onLinkUser?.(result);
       res.json({
         success: true,
-        contact: {
-          ...updated,
-          linkedUserIds: [normalizedUserId]
-        },
-        replacedUserIds: previousLinkedUserIds.filter(id => id !== normalizedUserId)
+        contact: result.contact,
+        replacedUserIds: result.replacedUserIds || [],
+        ...(mappingSync ? { mappingSync } : {}),
       });
     } catch (error) {
       res.status(500).json({ error: '关联失败', message: error.message });
@@ -723,17 +694,21 @@ export function buildContactsRouter({ db, getWhatsAppContacts, getPushNameCache 
       const normalizedUserId = normalizeEntityId(req.body?.userId);
       if (!normalizedUserId) return res.status(400).json({ error: '缺少 userId 参数' });
 
-      const contact = await db.getContactById(req.params.id);
-      if (!contact) return res.status(404).json({ error: '联系人不存在' });
+      const result = await unlinkReadingUserFromContact({
+        db,
+        contactId: req.params.id,
+        userId: normalizedUserId,
+      });
+      if (!result.success) {
+        return res.status(result.status || 500).json({ error: result.error || '取消关联失败' });
+      }
 
-      const linkedUserIds = normalizeEntityIdList(contact.linkedUserIds || [])
-        .filter(id => id !== normalizedUserId);
-      const updated = await db.updateContact(req.params.id, { linkedUserIds });
-
-      // 双写：清除用户的 whatsapp_contact_id
-      await db.updateUser(normalizedUserId, { whatsapp_contact_id: null, whatsapp_phone: null });
-
-      res.json({ success: true, contact: updated });
+      const mappingSync = await onUnlinkUser?.({ ...result, userId: normalizedUserId });
+      res.json({
+        success: true,
+        contact: result.contact,
+        ...(mappingSync ? { mappingSync } : {}),
+      });
     } catch (error) {
       res.status(500).json({ error: '取消关联失败', message: error.message });
     }

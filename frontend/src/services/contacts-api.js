@@ -125,6 +125,14 @@ export function deleteContact(contactId) {
   })
 }
 
+export function ensureWhatsappIdentityContact({ whatsappId, displayName = '', phone = '' } = {}) {
+  return request('/contacts/ensure-whatsapp-identity', {
+    method: 'POST',
+    body: { whatsappId, displayName, phone },
+    errorMessage: '创建 WhatsApp 联系人失败'
+  })
+}
+
 export function linkContactUser(contactId, userId) {
   return request(`/contacts/${contactId}/link-user`, {
     method: 'POST',

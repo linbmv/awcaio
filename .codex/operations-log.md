@@ -243,10 +243,39 @@
   - `backend/routes/contacts.js`
   - `backend/checkin-detector.js`
   - `backend/repositories/contacts-repository.js`
+
+## 2026-05-27 统一读经用户 WhatsApp 绑定入口
+
+- 背景：项目中同时存在旧 `/api/whatsapp/link-contact` 和新 `/api/contacts/:id/link-user` 两套绑定实现，字段写入规则不一致，尤其 LID / 手机号 JID 容易分散处理。
+- 决策：
+  - 新增 `backend/services/contacts/reading-user-link-service.js` 作为唯一绑定服务。
+  - `/api/contacts/:id/link-user` 作为唯一绑定/解绑入口，直接委托该服务。
+  - `/api/contacts/ensure-whatsapp-identity` 只负责确保 WhatsApp contact 主档存在，不做绑定。
+  - 删除 `/api/whatsapp/link-contact` 的绑定/解绑路由；仓库业务代码不再保留旧 HTTP 入口。
+- 关键行为：
+  - 手机号 JID 写入 `user.whatsapp_contact_id`，并提取 `user.whatsapp_phone`。
+  - LID 写入 `user.whatsapp_lid`，不污染 `user.whatsapp_contact_id`。
+  - 同一 contact 同时包含手机号 JID 和 LID 时，两种身份都会同步到读经用户。
+  - 解绑时通过同一服务更新 contact，并清理对应 user 身份字段。
+  - 生产路由在绑定/解绑成功后通过注入回调刷新在线 WhatsApp 内存映射，响应返回 `mappingSync` 暴露同步结果。
+- 验证：
+  - `npm run test:backend -- tests/backend/api/contacts.int.test.js tests/backend/api/checkin-routes.int.test.js`：通过，65 tests。
+  - `npm --prefix frontend run test -- src/composables/use-report-operations.test.js`：通过，7 tests。
+  - `npm --prefix frontend run test`：通过，22 files / 124 tests。
+  - `npm --prefix frontend run build`：通过。
+  - `npm run lint:backend`：通过，无 error；保留仓库既有 warning。
+  - `npm run test:backend`：一次完整运行中 `tests/backend/repositories/contact-profiles-repository.test.js` 出现 1 个非相关失败；单独复跑该文件通过，相关后端测试通过。
+  - `npm run guard:frozen-modules`：通过。
+- 相关文件：
+  - `backend/services/contacts/reading-user-link-service.js`
+  - `backend/routes/contacts.js`
   - `api/whatsapp-api.js`
+  - `server.js`
+  - `frontend/src/services/contacts-api.js`
+  - `frontend/src/composables/use-report-operations.js`
   - `tests/backend/api/contacts.int.test.js`
-  - `tests/backend/db/checkin-detector.test.js`
   - `tests/backend/api/checkin-routes.int.test.js`
+  - `frontend/src/composables/use-report-operations.test.js`
 - 冻结模块：未修改 AGENTS.md 冻结清单内文件。
 
 ## 2026-05-13 名册页标题与目录分组文案调整

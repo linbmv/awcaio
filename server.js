@@ -154,6 +154,25 @@ app.use('/api/contacts', buildContactsRouter({
   getPushNameCache: async () => {
     const svc = await initWhatsAppService();
     return svc?.pushNameCache || new Map();
+  },
+  onLinkUser: async ({ user }) => {
+    if (!user?.id) return { synced: false, reason: 'missing_user' };
+    const svc = await initWhatsAppService();
+    if (!svc?.isConnected?.() || typeof svc.linkReadingUser !== 'function') {
+      return { synced: false, reason: 'whatsapp_offline' };
+    }
+    const whatsappId = user.whatsapp_contact_id || user.whatsapp_lid;
+    if (!whatsappId) return { synced: false, reason: 'missing_whatsapp_id' };
+    await svc.linkReadingUser(user.id, whatsappId, user.whatsapp_phone || user.phone || null);
+    return { synced: true };
+  },
+  onUnlinkUser: async ({ userId }) => {
+    const svc = await initWhatsAppService();
+    if (!svc?.isConnected?.() || typeof svc.unlinkReadingUser !== 'function') {
+      return { synced: false, reason: 'whatsapp_offline' };
+    }
+    await svc.unlinkReadingUser(userId);
+    return { synced: true };
   }
 }));
 app.use('/api/directory', buildDirectoryRouter({ db: dbModule }));

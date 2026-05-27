@@ -366,6 +366,9 @@ function createDbStub() {
     async findContactByJid(jid) {
       return contacts.find(contact => (contact.whatsappJids || []).some(item => item.jid === jid)) || null;
     },
+    async getContactById(contactId) {
+      return contacts.find(contact => String(contact.id) === String(contactId)) || null;
+    },
     async addContact(contact) {
       const created = { id: `c${contacts.length + 1}`, ...contact };
       contacts.push(created);
