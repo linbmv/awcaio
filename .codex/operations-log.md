@@ -1285,3 +1285,22 @@
   - `node scripts/precommit-pollution-scan.js --changed HEAD` 命中既有 blocked path：`data/contacts.json`。
   - 该文件按 README / `.gitignore` / pollution scan 规则属于运行时或敏感数据，不应进入提交。
   - 未回滚、删除或清空任何本地运行时数据；后续提交时应显式排除 `data/contacts.json`，或在用户确认后另行处理数据文件。
+
+## 2026-05-28 — 修正 WhatsApp 身份面板口径
+
+- 用户反馈：当读经用户已具备 LID / JID / WhatsApp 电话且能真实 @、能自动打卡时，不应再显示“有歧义的读经用户身份”；面板应展示全部读经用户名单，而不是联系人名单。
+- 处理：
+  - `frontend/src/components/report/ReportWhatsappIdentityPanel.vue`
+    - 删除联系人歧义合并区，保留读经用户表与待关联发送者表。
+    - 读经用户表默认展示全部读经用户；可用 WhatsApp 身份的用户状态统一显示为“正确”，缺打卡群时显示“待指定群”。
+    - 面板 `aria-label` 改为 `WhatsApp 身份`，不再强调“排错”。
+  - `frontend/src/components/report/whatsapp-identity-panel-helpers.js`
+    - 将 LID / JID / WhatsApp 电话都视为可用身份组成；只要读经用户具备可用身份，就不再按“错误状态”展示。
+  - `frontend/src/components/ReportSummaryPanel.vue`
+    - 移除 `ambiguousContactRows` 的加载与传递，不再从联系人重复接口拉取合并数据到该面板。
+  - `frontend/src/composables/use-report-operations.js`
+    - 删除 `loadAmbiguousDuplicates` / `mergeAmbiguousDuplicate` 的 report 面板出口。
+- 验证：
+  - `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js` 通过，15 tests。
+  - `npm run guard:frozen-modules` 通过。
+  - `npm --prefix frontend run build` 通过。

@@ -77,6 +77,7 @@ function identityTypeText(identity = {}) {
   const parts = []
   if (identity.jid) parts.push('JID')
   if (identity.lid) parts.push('LID')
+  if (identity.phone) parts.push('WhatsApp 电话')
   return parts.join(' / ')
 }
 
@@ -108,7 +109,7 @@ function buildIdentityLabel({ base, observed, senderNames }) {
 }
 
 function buildIdentityState({ base, observed }) {
-  const hasSavedIdentity = Boolean(base.jid || base.lid)
+  const hasSavedIdentity = Boolean(base.jid || base.lid || base.phone)
   const hasObservedIdentity = Boolean(observed.jid || observed.lid)
   const needsSaveObservedIdentity = Boolean(
     (observed.lid && observed.lid !== base.lid)
@@ -168,8 +169,8 @@ function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
     autoSaveIdentity,
     shouldDisplay: needsGroupAssignment,
     saveWhatsappId: identityState.saveWhatsappId,
-    status: needsGroupAssignment ? '待指定群' : identityState.status,
-    statusTone: needsGroupAssignment ? 'warn' : identityState.statusTone,
+    status: needsGroupAssignment ? '待指定群' : '正确',
+    statusTone: needsGroupAssignment ? 'warn' : 'ok',
     sortKey: `${identityState.hasSavedIdentity ? '2' : '0'}:${user?.name || ''}`,
   }
 }

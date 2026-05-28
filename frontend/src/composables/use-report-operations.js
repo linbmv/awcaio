@@ -3,9 +3,7 @@ import api from '../services/http-client'
 import apiService from '../services/api'
 import {
   ensureWhatsappIdentityContact,
-  listAmbiguousDuplicates,
   linkContactUser,
-  mergeContacts,
 } from '../services/contacts-api'
 
 function extractError(error, fallback) {
@@ -309,24 +307,6 @@ export function useReportOperations() {
     }
   }
 
-  async function loadAmbiguousDuplicates() {
-    try {
-      const data = await listAmbiguousDuplicates()
-      return Array.isArray(data?.items) ? data.items : []
-    } catch (error) {
-      throw new Error(extractError(error, '加载疑似重复读经用户身份失败'))
-    }
-  }
-
-  async function mergeAmbiguousDuplicate({ targetId, sourceId } = {}) {
-    const normalizedTargetId = String(targetId || '').trim()
-    const normalizedSourceId = String(sourceId || '').trim()
-    if (!normalizedTargetId || !normalizedSourceId) {
-      throw new Error('缺少目标读经用户身份或源身份记录')
-    }
-    return await mergeContacts(normalizedTargetId, normalizedSourceId)
-  }
-
   // 关联用户
   async function linkUser(userId, whatsappContactId, options = {}) {
     try {
@@ -403,8 +383,6 @@ export function useReportOperations() {
     addNoKeywordAsNormalization,
     dismissNoKeywordItems,
     forceCheckinNoKeywordItems,
-    loadAmbiguousDuplicates,
-    mergeAmbiguousDuplicate,
     linkUser,
     markSenderAsReadingUser,
     ignoreIdentitySender,

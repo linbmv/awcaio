@@ -1953,3 +1953,15 @@ git diff --check -- backend/runtime-db.js backend/domain/reporting/statistics-se
   - 单独复跑 `npm run test:backend -- tests/backend/db/checkin-recompute.test.js --runInBand` 通过：1 suite / 16 tests。
   - 第二次完整复跑通过：guard、runtime sqlite、import smoke、staged pollution scan、lint、permissions、backend/frontend 全量测试与 build 全部通过。
   - 全量后端：47 suites / 386 tests 通过；全量前端：22 files / 127 tests 通过；生产构建通过。
+
+## 2026-05-28 — WhatsApp 身份面板改为读经用户名单口径
+
+- `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js`
+  - 首次失败：测试仍断言旧状态 `可真实@` / `可@待补`，与新 UI 口径“正确”不一致。
+  - 更新测试后通过：3 files / 15 tests。
+- `npm run guard:frozen-modules`
+  - 通过。
+- `npm --prefix frontend run build`
+  - 通过：221 modules transformed。
+- `git diff --check -- .codex/operations-log.md frontend/src/components/ReportSummaryPanel.test.js frontend/src/components/ReportSummaryPanel.vue frontend/src/components/report/ReportWhatsappIdentityPanel.scoped.css frontend/src/components/report/ReportWhatsappIdentityPanel.test.js frontend/src/components/report/ReportWhatsappIdentityPanel.vue frontend/src/components/report/whatsapp-identity-panel-helpers.js frontend/src/components/report/whatsapp-identity-panel-helpers.test.js frontend/src/composables/use-report-operations.js`
+  - 通过；仅有 Windows CRLF 工作区提示。

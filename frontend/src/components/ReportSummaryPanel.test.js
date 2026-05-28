@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ReportSummaryPanel from './ReportSummaryPanel.vue'
-import { useFeedbackStore } from '../stores/feedback-store'
 
 const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() => ({
   apiServiceMock: {
@@ -23,8 +22,6 @@ const { apiServiceMock, opsMock, userStoreMock, liveStoreMock } = vi.hoisted(() 
     addNoKeywordAsNormalization: vi.fn(),
     dismissNoKeywordItems: vi.fn(),
     loadContacts: vi.fn(),
-    loadAmbiguousDuplicates: vi.fn(),
-    mergeAmbiguousDuplicate: vi.fn(),
     linkUser: vi.fn(),
     unlinkUser: vi.fn(),
     markSenderAsReadingUser: vi.fn(),
@@ -79,19 +76,17 @@ vi.mock('./report/ReportAutoCheckinDiagnosticsPanel.vue', () => ({
 vi.mock('./report/ReportWhatsappIdentityPanel.vue', () => ({
   default: {
     name: 'ReportWhatsappIdentityPanel',
-    props: ['ignoredSenders', 'ambiguousContactRows'],
-    emits: ['bind-user', 'complete-user', 'create-user', 'ignore-sender', 'unignore-sender', 'update-user-group', 'merge-ambiguous-contact'],
+    props: ['ignoredSenders'],
+    emits: ['bind-user', 'complete-user', 'create-user', 'ignore-sender', 'unignore-sender', 'update-user-group'],
     template: `
       <div class="identity-panel-stub">
         <span class="ignored-count">{{ ignoredSenders.length }}</span>
-        <span class="ambiguous-count">{{ ambiguousContactRows.length }}</span>
         <button class="identity-bind" @click="$emit('bind-user', { user: { id: 'u1' }, whatsappId: '8613800000000@s.whatsapp.net' })">绑定</button>
         <button class="identity-complete" @click="$emit('complete-user', { id: 'u2', whatsapp_contact_id: '8613900000000@s.whatsapp.net' })">补全</button>
         <button class="identity-create" @click="$emit('create-user', { groupId: 'group@g.us', senderId: '8613700000000@s.whatsapp.net', senderName: '新用户' })">创建</button>
         <button class="identity-ignore" @click="$emit('ignore-sender', { groupId: 'group@g.us', senderId: '8613700000001@s.whatsapp.net', senderName: '忽略用户' })">忽略</button>
         <button class="identity-unignore" @click="$emit('unignore-sender', { groupId: 'group@g.us', senderJid: '8613700000001@s.whatsapp.net', displayName: '忽略用户' })">取消忽略</button>
         <button class="identity-group" @click="$emit('update-user-group', { user: { id: 'u3' }, groupId: 'group@g.us' })">固定群组</button>
-        <button class="identity-merge" @click="$emit('merge-ambiguous-contact', { sourceId: 'ct-sheet-grace', sourceName: 'Ling, Grace', targetId: 'ct-user-grace', targetName: 'Grace' })">合并身份</button>
       </div>
     `
   }
@@ -176,8 +171,6 @@ describe('ReportSummaryPanel', () => {
     opsMock.addNoKeywordAsNormalization.mockReset().mockResolvedValue({ success: true })
     opsMock.dismissNoKeywordItems.mockReset().mockResolvedValue({ success: true })
     opsMock.loadContacts.mockReset().mockResolvedValue([])
-    opsMock.loadAmbiguousDuplicates.mockReset().mockResolvedValue([])
-    opsMock.mergeAmbiguousDuplicate.mockReset().mockResolvedValue({ success: true })
     opsMock.linkUser.mockReset().mockResolvedValue(undefined)
     opsMock.unlinkUser.mockReset().mockResolvedValue(undefined)
     opsMock.markSenderAsReadingUser.mockReset().mockResolvedValue({ success: true })
@@ -311,31 +304,4 @@ describe('ReportSummaryPanel', () => {
     expect(userStoreMock.updateUser).toHaveBeenCalledWith('u3', { primaryGroupId: 'group@g.us' })
   })
 
-  test('WhatsApp 身份面板可处理疑似重复读经用户身份合并', async () => {
-    opsMock.loadAmbiguousDuplicates.mockResolvedValue([
-      {
-        id: 'ambiguous:ct-sheet-grace',
-        sourceId: 'ct-sheet-grace',
-        sourceName: 'Ling, Grace',
-        targetContacts: [{ id: 'ct-user-grace', name: 'Grace' }],
-        defaultTargetId: 'ct-user-grace',
-      }
-    ])
-
-    const wrapper = mount(ReportSummaryPanel)
-    await flushPromises()
-
-    expect(wrapper.find('.ambiguous-count').text()).toBe('1')
-
-    await wrapper.find('.identity-merge').trigger('click')
-    await flushPromises()
-    useFeedbackStore().resolveConfirm(true)
-    await flushPromises()
-
-    expect(opsMock.mergeAmbiguousDuplicate).toHaveBeenCalledWith({
-      sourceId: 'ct-sheet-grace',
-      targetId: 'ct-user-grace',
-    })
-    expect(opsMock.loadAmbiguousDuplicates).toHaveBeenCalledTimes(2)
-  })
 })

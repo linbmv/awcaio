@@ -25,7 +25,7 @@ describe('whatsapp-identity-panel-helpers', () => {
     })
     expect(allRows[0]).toMatchObject({
       name: '蔡维爱',
-      status: '可真实@',
+      status: '正确',
       identityLabel: '已保存 LID',
       needsManualIdentity: false,
       needsSaveObservedIdentity: false,
@@ -67,7 +67,7 @@ describe('whatsapp-identity-panel-helpers', () => {
     })
     expect(allRows).toHaveLength(1)
     expect(allRows[0]).toMatchObject({
-      status: '可@待补',
+      status: '正确',
       saveWhatsappId: '226297615757551@lid',
       needsSaveObservedIdentity: true,
       autoSaveIdentity: true,
