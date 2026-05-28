@@ -123,6 +123,36 @@ describe('ReportWhatsappIdentityPanel', () => {
     expect(wrapper.find('input').exists()).toBe(false)
   })
 
+  test('代报读经用户显示代理人身份，不再提示等待本人发消息', () => {
+    const wrapper = mount(ReportWhatsappIdentityPanel, {
+      props: {
+        users: [
+          {
+            id: 'u-proxy',
+            contactId: 'ct-proxy',
+            name: '李霞',
+            whatsapp_lid: '98144398352405@lid',
+            whatsapp_phone: '87783850',
+            primaryGroupId: 'group@g.us',
+          },
+          {
+            id: 'u-child',
+            contactId: 'ct-child',
+            name: '唯牧',
+            checkinProxyContactId: 'ct-proxy',
+            primaryGroupId: 'group@g.us',
+          },
+        ],
+        groups: [{ id: 'group@g.us', name: '西区联络群' }],
+      },
+    })
+
+    expect(wrapper.text()).toContain('唯牧')
+    expect(wrapper.text()).toContain('由李霞代报')
+    expect(wrapper.text()).toContain('代理人已保存 LID / WhatsApp 电话')
+    expect(wrapper.text()).not.toContain('等待该用户在群内发消息')
+  })
+
   test('无法自动推断读经组时可手动固定', async () => {
     const wrapper = mount(ReportWhatsappIdentityPanel, {
       props: {

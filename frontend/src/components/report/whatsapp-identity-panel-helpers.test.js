@@ -111,4 +111,35 @@ describe('whatsapp-identity-panel-helpers', () => {
       needsGroupAssignment: true,
     })
   })
+
+  test('代报用户显示代理人身份，不再提示等待本人发消息', () => {
+    const rows = buildIdentityRows({
+      users: [
+        {
+          id: 'proxy-user',
+          contactId: 'ct-proxy',
+          name: '李霞',
+          whatsapp_lid: '98144398352405@lid',
+          whatsapp_phone: '87783850',
+          primaryGroupId: 'group@g.us',
+        },
+        {
+          id: 'child-user',
+          contactId: 'ct-child',
+          name: '唯牧',
+          checkinProxyContactId: 'ct-proxy',
+          primaryGroupId: 'group@g.us',
+        },
+      ],
+      includeResolved: true,
+    })
+
+    expect(rows.find(row => row.name === '唯牧')).toMatchObject({
+      identityLabel: '由李霞代报 · 代理人已保存 LID / WhatsApp 电话',
+      needsManualIdentity: false,
+      status: '正确',
+    })
+    expect(rows.find(row => row.name === '唯牧').identityLabel)
+      .not.toContain('等待该用户在群内发消息')
+  })
 })

@@ -98,13 +98,29 @@ function collectSenderNames(items = []) {
     .filter(Boolean))]
 }
 
-function buildIdentityLabel({ base, observed, senderNames }) {
+function displayUserName(user = {}, fallback = '') {
+  return String(user?.name || user?.username || fallback || '').trim()
+}
+
+function buildProxyLabel(proxyUser, proxyContactId = '') {
+  const proxyName = displayUserName(proxyUser, proxyContactId)
+  if (!proxyName) return ''
+
+  const proxyType = proxyUser ? identityTypeText(userIdentity(proxyUser)) : ''
+  return proxyType
+    ? `由${proxyName}代报 · 代理人已保存 ${proxyType}`
+    : `由${proxyName}代报 · 代理人暂无 WhatsApp 身份`
+}
+
+function buildIdentityLabel({ base, observed, senderNames, proxyUser, proxyContactId }) {
   const labels = []
   const savedType = identityTypeText(base)
   const observedType = identityTypeText(observed)
   if (senderNames.length) labels.push(`WhatsApp 名称：${senderNames.join('、')}`)
   if (savedType) labels.push(`已保存 ${savedType}`)
   if (observedType) labels.push(`监测到 ${observedType}`)
+  const proxyLabel = buildProxyLabel(proxyUser, proxyContactId)
+  if (proxyLabel) labels.push(proxyLabel)
   return labels.length ? labels.join(' · ') : '等待该用户在群内发消息'
 }
 
@@ -139,7 +155,16 @@ function mergeIdentity(base, observed) {
   }
 }
 
-function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
+function resolveProxyUser(user = {}, users = []) {
+  const proxyContactId = String(user?.checkinProxyContactId || '').trim()
+  if (!proxyContactId) return null
+  return users.find(item =>
+    String(item?.contactId || '').trim() === proxyContactId
+    || String(item?.id || '').trim() === proxyContactId
+  ) || null
+}
+
+function buildUserRow({ user, users, linkedPending, userGroupMap, groupNameById }) {
   const base = userIdentity(user)
   const observed = collectObservedIdentity(linkedPending)
   const merged = mergeIdentity(base, observed)
@@ -150,6 +175,8 @@ function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
   const senderNames = collectSenderNames(linkedPending)
   const needsGroupAssignment = !primaryGroupId && !inferredGroupId
   const autoSaveIdentity = identityState.needsSaveObservedIdentity && Boolean(identityState.saveWhatsappId)
+  const proxyUser = resolveProxyUser(user, users)
+  const hasProxy = Boolean(String(user?.checkinProxyContactId || '').trim())
   return {
     id: `user:${user?.id}`,
     kind: 'user',
@@ -162,8 +189,14 @@ function buildUserRow({ user, linkedPending, userGroupMap, groupNameById }) {
     inferredGroupId,
     groupName: resolveGroupName(groupNameById, groupId),
     groupMode: primaryGroupId ? 'fixed' : (inferredGroupId ? 'inferred' : 'none'),
-    identityLabel: buildIdentityLabel({ base, observed, senderNames }),
-    needsManualIdentity: !identityState.hasSavedIdentity && !identityState.hasObservedIdentity,
+    identityLabel: buildIdentityLabel({
+      base,
+      observed,
+      senderNames,
+      proxyUser,
+      proxyContactId: user?.checkinProxyContactId,
+    }),
+    needsManualIdentity: !hasProxy && !identityState.hasSavedIdentity && !identityState.hasObservedIdentity,
     needsSaveObservedIdentity: identityState.needsSaveObservedIdentity,
     needsGroupAssignment,
     autoSaveIdentity,
@@ -235,6 +268,7 @@ export function buildIdentityRows({
   return [
     ...users.map(user => buildUserRow({
       user,
+      users,
       linkedPending: linkedPendingByUserId.get(user.id) || [],
       userGroupMap,
       groupNameById,

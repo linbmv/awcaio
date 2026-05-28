@@ -1319,3 +1319,8 @@
   - 本地 `contacts.json` / `runtime.db` 中李霞已有 LID：`98144398352405@lid`。
   - 本地 `runtime.db.whatsapp_messages` 当前只到 `2026-05-25T02:35:12.000Z`，没有 2026-05-27 原始消息，无法在本地复核用户提到的 2026-05-27 现场消息。
 - 冻结模块：未修改 AGENTS 列出的受保护路径，`npm run guard:frozen-modules` 通过。
+## 2026-05-28 - Frontend proxy checkin identity display
+- Context: Report WhatsApp identity panel displayed proxy checkin users such as 唯牧 as “等待该用户在群内发消息”, which looked like 李霞 had no LID/JID.
+- Decision: Treat `checkinProxyContactId` as an explicit identity state in the frontend panel. Show proxy relationship and proxy identity instead of waiting-for-self-message text.
+- Files: `frontend/src/components/report/whatsapp-identity-panel-helpers.js`, `frontend/src/components/report/whatsapp-identity-panel-helpers.test.js`, `frontend/src/components/report/ReportWhatsappIdentityPanel.test.js`.
+- Verification: `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js` passed, 12 tests.
