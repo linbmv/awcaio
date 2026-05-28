@@ -1,7 +1,7 @@
 import { buildStatistics } from '../../../../backend/domain/reporting/statistics-service.js';
 
 describe('buildStatistics', () => {
-  test('读经用户缺省参与统计，只有明确标记为非读经用户才排除', () => {
+  test('读经用户缺省进入统计，只有明确标记为非读经用户才排除', () => {
     const statistics = buildStatistics([
       {
         id: 'default-included',
@@ -37,34 +37,32 @@ describe('buildStatistics', () => {
     expect(statistics.text).not.toContain('管理员排除成员');
   });
 
-  test('管理员显式排除统计时不再参与提醒，但仍保留读经用户身份', () => {
+  test('读经用户都会进入统计提醒', () => {
     const statistics = buildStatistics([
       {
         id: 'included',
-        name: '参与统计成员',
+        name: '统计提醒成员',
         unreadDays: 1,
         isRead: false,
         frozen: false,
         isDevotionalUser: true,
       },
       {
-        id: 'statistics-excluded',
-        name: '不统计成员',
+        id: 'included-too',
+        name: '保留成员',
         unreadDays: 1,
         isRead: false,
         frozen: false,
         isDevotionalUser: true,
-        statisticsExcluded: true,
       },
     ]);
 
     expect(statistics.summary).toEqual(expect.objectContaining({
-      devotionalUsers: 1,
-      statisticsExcludedUsers: 1,
-      remindableUsers: 1,
+      devotionalUsers: 2,
+      remindableUsers: 2,
     }));
-    expect(statistics.text).toContain('@参与统计成员');
-    expect(statistics.text).not.toContain('不统计成员');
+    expect(statistics.text).toContain('@统计提醒成员');
+    expect(statistics.text).toContain('@保留成员');
   });
 
   test('仅统计已审核读经用户并兼容旧用户字段缺省', () => {

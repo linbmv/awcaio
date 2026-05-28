@@ -84,14 +84,10 @@
 
     <ReportContactMappingModal
       v-model="showMappingModal"
-      :selected-user="mappingSelectedUser"
       :pending-whatsapp-id="mappingPendingJid"
       :pending-sender="mappingPendingSender"
       :users="users"
-      :contacts="contacts"
-      :contacts-loading="contactsLoading"
       @link="handleLinkUser"
-      @load-contacts="handleLoadContacts"
     />
 
     <ReadingStateTimelineModal
@@ -150,11 +146,8 @@ const configDraft = ref({ keywords: [], normalizationRules: [] })
 const currentConfig = ref(null)
 const healthLoading = ref(false)
 const healthReport = ref({ success: true, healthy: true, files: [] })
-const mappingSelectedUser = ref(null)
 const mappingPendingJid = ref('')
 const mappingPendingSender = ref(null)
-const contacts = ref([])
-const contactsLoading = ref(false)
 const ambiguousContactRows = ref([])
 const showTimelineModal = ref(false)
 const timelineUser = ref(null)
@@ -302,8 +295,7 @@ function openConfigModal() {
   showConfigModal.value = true
 }
 
-function openMappingModal({ selectedUser = null, pendingWhatsappId = '', pendingSender = null } = {}) {
-  mappingSelectedUser.value = selectedUser
+function openMappingModal({ pendingWhatsappId = '', pendingSender = null } = {}) {
   mappingPendingJid.value = pendingWhatsappId
   mappingPendingSender.value = pendingSender
   showMappingModal.value = true
@@ -495,7 +487,7 @@ async function handleUnignoreIdentitySender(item) {
 async function handleMergeAmbiguousContact({ sourceId, sourceName, targetId, targetName }) {
   if (!sourceId || !targetId) return
   const confirmed = await feedback.confirm(
-    `确认将「${sourceName || sourceId}」合并到「${targetName || targetId}」？\n\n源联系人会被删除，手机号/JID/备注会补齐到目标联系人。`,
+    `确认将「${sourceName || sourceId}」合并到读经用户「${targetName || targetId}」？\n\n源身份记录会被删除，手机号/JID/备注会补齐到目标读经用户身份。`,
     { variant: 'danger', confirmText: '合并' }
   )
   if (!confirmed) return
@@ -504,7 +496,7 @@ async function handleMergeAmbiguousContact({ sourceId, sourceName, targetId, tar
   await loadUsers()
   await loadAmbiguousContacts()
   await reloadOverviewIfNeeded()
-  feedback.success('联系人已合并')
+  feedback.success('读经用户身份已合并')
 }
 
 function handleAssociateSender(message) {
@@ -517,15 +509,6 @@ function handleAssociateSender(message) {
       timestamp: message?.timestamp || null
     }
   })
-}
-
-async function handleLoadContacts() {
-  contactsLoading.value = true
-  try {
-    contacts.value = await ops.loadContacts()
-  } finally {
-    contactsLoading.value = false
-  }
 }
 
 async function handleLinkUser({ userId, whatsappId }) {

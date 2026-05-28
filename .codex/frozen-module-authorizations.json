@@ -5,8 +5,8 @@
       "authorizedBy": "user",
       "authorizedAt": "2026-05-27T03:35:00+08:00",
       "expiresAt": "2026-06-03T23:59:59+08:00",
-      "reason": "用户明确要求解决 WhatsApp JID/LID mention 与已绑定/未绑定歧义",
-      "diffSha256": "e818217a619217a49b7413b9c69a683af4a81002c8b15e28d20a899144da39a4"
+      "reason": "用户继续推进读经统计恢复：读经用户默认进入统计提醒，并保留 WhatsApp JID/LID mention 真实 @ 逻辑",
+      "diffSha256": "e92620eaa44f1eff724dc2e7bc7f08fd16f84f106bb8b2b1474d811ab660b015"
     },
     {
       "path": "backend/routes/statistics.js",

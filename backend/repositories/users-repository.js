@@ -74,7 +74,7 @@ async function getUsers() {
   const db = await getRuntimeDb();
   const rows = db.prepare(`
     SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-      is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+      is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
       reading_user_created_at, checkin_proxy_contact_id, whatsapp_jids_json, phones_json
     FROM contacts
     WHERE is_reading_user = 1
@@ -91,7 +91,6 @@ async function getUsers() {
     maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
     frozen: Boolean(row.frozen),
     isDevotionalUser: true,
-    statisticsExcluded: Boolean(row.excluded_from_statistics),
     devotionalEvidence: row.devotional_evidence || null,
     devotionalMarkedAt: row.devotional_marked_at || null,
     devotionalMarkedBy: row.devotional_marked_by || null,
@@ -112,7 +111,7 @@ async function modifyUser(userId, transformFn) {
       // 查找 contact（按 legacy_user_id 或 id）
       const row = db.prepare(`
         SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-          is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+          is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
           reading_user_created_at, checkin_proxy_contact_id, whatsapp_jids_json, phones_json
         FROM contacts
         WHERE is_reading_user = 1 AND (legacy_user_id = ? OR id = ?)
@@ -134,7 +133,6 @@ async function modifyUser(userId, transformFn) {
         maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
         frozen: Boolean(row.frozen),
         isDevotionalUser: true,
-        statisticsExcluded: Boolean(row.excluded_from_statistics),
         devotionalEvidence: row.devotional_evidence || null,
         devotionalMarkedAt: row.devotional_marked_at || null,
         devotionalMarkedBy: row.devotional_marked_by || null,
@@ -172,7 +170,7 @@ async function modifyUser(userId, transformFn) {
       const stmt = db.prepare(`
         UPDATE contacts
         SET display_name = ?, primary_group_id = ?, is_read = ?, unread_days = ?, max_unread_days = ?, frozen = ?,
-          is_devotional_user = ?, excluded_from_statistics = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
+          is_devotional_user = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
           devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?
         WHERE id = ?
       `);
@@ -184,7 +182,6 @@ async function modifyUser(userId, transformFn) {
         updates.maxUnreadDays !== undefined ? updates.maxUnreadDays : currentUser.maxUnreadDays,
         updates.frozen !== undefined ? (updates.frozen ? 1 : 0) : (currentUser.frozen ? 1 : 0),
         updates.isDevotionalUser !== undefined ? (updates.isDevotionalUser ? 1 : 0) : (currentUser.isDevotionalUser ? 1 : 0),
-        updates.statisticsExcluded !== undefined ? (updates.statisticsExcluded ? 1 : 0) : (currentUser.statisticsExcluded ? 1 : 0),
         updates.devotionalEvidence !== undefined ? (typeof updates.devotionalEvidence === 'string' ? updates.devotionalEvidence : JSON.stringify(updates.devotionalEvidence)) : currentUser.devotionalEvidence,
         updates.devotionalMarkedAt !== undefined ? updates.devotionalMarkedAt : currentUser.devotionalMarkedAt,
         updates.devotionalMarkedBy !== undefined ? updates.devotionalMarkedBy : currentUser.devotionalMarkedBy,
@@ -225,7 +222,6 @@ async function addUser(userData) {
         maxUnreadDays: null,
         frozen: false,
         isDevotionalUser: true,
-        statisticsExcluded: false,
         devotionalEvidence: null,
         devotionalMarkedAt: null,
         devotionalMarkedBy: null,
@@ -248,9 +244,9 @@ async function addUser(userData) {
           archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
           source, created_at, updated_at,
           is_reading_user, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-          is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+          is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
           reading_user_created_at, checkin_proxy_contact_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
       stmt.run(
         contactId,
@@ -277,7 +273,6 @@ async function addUser(userData) {
         newUser.maxUnreadDays,
         newUser.frozen ? 1 : 0,
         newUser.isDevotionalUser ? 1 : 0,
-        newUser.statisticsExcluded ? 1 : 0,
         typeof newUser.devotionalEvidence === 'string' ? newUser.devotionalEvidence : JSON.stringify(newUser.devotionalEvidence),
         newUser.devotionalMarkedAt,
         newUser.devotionalMarkedBy,
@@ -300,14 +295,7 @@ async function addUser(userData) {
 }
 
 async function updateUser(userId, updates) {
-  const normalizedUpdates = { ...(updates || {}) };
-  if (
-    normalizedUpdates.statisticsExcluded === undefined
-    && normalizedUpdates.excludedFromStatistics !== undefined
-  ) {
-    normalizedUpdates.statisticsExcluded = normalizedUpdates.excludedFromStatistics;
-  }
-  return modifyUser(userId, () => normalizedUpdates);
+  return modifyUser(userId, () => ({ ...(updates || {}) }));
 }
 
 async function applyDerivedReadingState(userId, updates) {
@@ -394,7 +382,7 @@ async function resetDailyStatus() {
       // 返回更新后的用户列表
       const users = db.prepare(`
         SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-          is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+          is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
           reading_user_created_at, checkin_proxy_contact_id
         FROM contacts
         WHERE is_reading_user = 1
@@ -411,7 +399,6 @@ async function resetDailyStatus() {
           maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
           frozen: Boolean(row.frozen),
           isDevotionalUser: true,
-          statisticsExcluded: Boolean(row.excluded_from_statistics),
           devotionalEvidence: row.devotional_evidence || null,
           devotionalMarkedAt: row.devotional_marked_at || null,
           devotionalMarkedBy: row.devotional_marked_by || null,

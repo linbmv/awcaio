@@ -493,9 +493,9 @@ function showContextMenu(event, user) {
     touch-action: none;
   `
 
-  const statisticsBtn = document.createElement('button')
-  statisticsBtn.textContent = user.statisticsExcluded ? '参与统计' : '不参与统计'
-  statisticsBtn.style.cssText = `
+  const renameBtn = document.createElement('button')
+  renameBtn.textContent = '改名'
+  renameBtn.style.cssText = `
     flex: 1;
     padding: 10px;
     border: none;
@@ -509,7 +509,7 @@ function showContextMenu(event, user) {
   `
 
   const deleteBtn = document.createElement('button')
-  deleteBtn.textContent = '删除用户'
+  deleteBtn.textContent = '删除'
   deleteBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -524,7 +524,7 @@ function showContextMenu(event, user) {
   `
 
   const freezeBtn = document.createElement('button')
-  freezeBtn.textContent = user.frozen ? '解冻用户' : '冻结用户'
+  freezeBtn.textContent = user.frozen ? '解冻' : '冻结'
   freezeBtn.style.cssText = `
     flex: 1;
     padding: 10px;
@@ -556,37 +556,51 @@ function showContextMenu(event, user) {
 
   deleteBtn.onclick = async () => {
     closeContextMenu()
-    const confirmed = await feedback.confirm(`确定要删除用户“${user.name}”吗？`, { variant: 'danger', confirmText: '删除' })
+    const confirmed = await feedback.confirm(`确定要删除“${user.name}”吗？`, { variant: 'danger', confirmText: '删除' })
     if (confirmed) {
       try {
         await userStore.deleteUser(user.id)
       } catch (error) {
-        showError(error?.response?.data?.error || error?.message || '删除用户失败')
+        showError(error?.response?.data?.error || error?.message || '删除失败')
       }
     }
   }
 
   freezeBtn.onclick = async () => {
     closeContextMenu()
-    if (user.frozen) {
-      await userStore.unfreezeUser(user.id)
-      return
+    try {
+      if (user.frozen) {
+        await userStore.unfreezeUser(user.id)
+        return
+      }
+      await userStore.freezeUser(user.id)
+    } catch (error) {
+      showError(error?.response?.data?.error || error?.message || (user.frozen ? '解冻失败' : '冻结失败'))
     }
-    await userStore.freezeUser(user.id)
   }
 
-  statisticsBtn.onclick = async () => {
+  renameBtn.onclick = async () => {
     closeContextMenu()
+    const currentName = String(user?.name || '').trim()
+    const nextName = window.prompt('请输入新的读经姓名', currentName)
+    if (nextName === null) return
+    const normalizedName = nextName.trim()
+    if (!normalizedName) {
+      showError('姓名不能为空')
+      return
+    }
+    if (normalizedName === currentName) return
+
     try {
-      await userStore.setStatisticsExcluded(user.id, !user.statisticsExcluded)
+      await userStore.renameUser(user.id, normalizedName)
     } catch (error) {
-      showError(error?.response?.data?.error || error?.message || '统计参与状态更新失败')
+      showError(error?.response?.data?.error || error?.message || '改名失败')
     }
   }
 
   dialog.appendChild(deleteBtn)
   dialog.appendChild(freezeBtn)
-  dialog.appendChild(statisticsBtn)
+  dialog.appendChild(renameBtn)
   dialogContainer.appendChild(dialog)
   document.body.appendChild(dialogContainer)
 

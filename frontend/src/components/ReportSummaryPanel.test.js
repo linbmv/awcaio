@@ -91,7 +91,7 @@ vi.mock('./report/ReportWhatsappIdentityPanel.vue', () => ({
         <button class="identity-ignore" @click="$emit('ignore-sender', { groupId: 'group@g.us', senderId: '8613700000001@s.whatsapp.net', senderName: '忽略用户' })">忽略</button>
         <button class="identity-unignore" @click="$emit('unignore-sender', { groupId: 'group@g.us', senderJid: '8613700000001@s.whatsapp.net', displayName: '忽略用户' })">取消忽略</button>
         <button class="identity-group" @click="$emit('update-user-group', { user: { id: 'u3' }, groupId: 'group@g.us' })">固定群组</button>
-        <button class="identity-merge" @click="$emit('merge-ambiguous-contact', { sourceId: 'ct-sheet-grace', sourceName: 'Ling, Grace', targetId: 'ct-user-grace', targetName: 'Grace' })">合并联系人</button>
+        <button class="identity-merge" @click="$emit('merge-ambiguous-contact', { sourceId: 'ct-sheet-grace', sourceName: 'Ling, Grace', targetId: 'ct-user-grace', targetName: 'Grace' })">合并身份</button>
       </div>
     `
   }
@@ -311,7 +311,7 @@ describe('ReportSummaryPanel', () => {
     expect(userStoreMock.updateUser).toHaveBeenCalledWith('u3', { primaryGroupId: 'group@g.us' })
   })
 
-  test('WhatsApp 身份面板可处理疑似重复联系人合并', async () => {
+  test('WhatsApp 身份面板可处理疑似重复读经用户身份合并', async () => {
     opsMock.loadAmbiguousDuplicates.mockResolvedValue([
       {
         id: 'ambiguous:ct-sheet-grace',

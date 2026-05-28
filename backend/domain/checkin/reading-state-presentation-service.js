@@ -14,12 +14,12 @@ const ACTION_SEMANTICS = Object.freeze({
   freeze_user: {
     key: 'manual_freeze',
     label: '人工冻结',
-    description: '管理员手动冻结用户',
+    description: '管理员手动冻结',
   },
   unfreeze_user: {
     key: 'manual_unfreeze',
     label: '人工解冻',
-    description: '管理员手动解冻用户',
+    description: '管理员手动解冻',
   },
   apply_record_state: {
     key: 'record_recomputed',

@@ -183,7 +183,7 @@ describe('DELETE /api/users/:id', () => {
       .set('Authorization', `Bearer ${createToken('admin')}`);
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ message: '用户删除成功' });
+    expect(res.body).toEqual({ message: '删除成功' });
     expect(deleteUser).toHaveBeenCalledWith('u-2');
   });
 });
@@ -195,10 +195,10 @@ describe('PUT /api/users/:id', () => {
     process.env.APP_PASSWORD = 'Admin@Pass123!';
   });
 
-  it('管理员可用 statisticsExcluded 独立控制统计参与状态', async () => {
+  it('管理员可修改读经姓名', async () => {
     const updateUser = jest.fn(async (userId, updates) => ({
       id: userId,
-      name: '张三',
+      name: updates.name || '张三',
       isDevotionalUser: true,
       ...updates,
     }));
@@ -209,18 +209,18 @@ describe('PUT /api/users/:id', () => {
     const res = await request(app)
       .put('/api/users/u-1')
       .set('Authorization', `Bearer ${createToken('admin')}`)
-      .send({ statisticsExcluded: true });
+      .send({ name: 'Grace Chen' });
 
     expect(res.status).toBe(200);
-    expect(updateUser).toHaveBeenCalledWith('u-1', { statisticsExcluded: true });
+    expect(updateUser).toHaveBeenCalledWith('u-1', { name: 'Grace Chen' });
     expect(res.body).toEqual(expect.objectContaining({
       id: 'u-1',
+      name: 'Grace Chen',
       isDevotionalUser: true,
-      statisticsExcluded: true,
     }));
   });
 
-  it('拒绝把 isDevotionalUser 当成统计开关', async () => {
+  it('拒绝通过用户更新接口修改读经身份', async () => {
     const { app, db } = createApp();
 
     const res = await request(app)
@@ -229,20 +229,34 @@ describe('PUT /api/users/:id', () => {
       .send({ isDevotionalUser: false });
 
     expect(res.status).toBe(400);
-    expect(res.body.error).toContain('statisticsExcluded');
+    expect(res.body.error).toContain('读经用户身份');
     expect(db.updateUser).not.toHaveBeenCalled();
   });
 
-  it('助理不能修改 statisticsExcluded', async () => {
+  it('拒绝不支持的用户字段', async () => {
+    const { app, db } = createApp();
+
+    const res = await request(app)
+      .put('/api/users/u-1')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ unsupportedFlag: true });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('不支持的用户字段');
+    expect(res.body.disallowedFields).toEqual(['unsupportedFlag']);
+    expect(db.updateUser).not.toHaveBeenCalled();
+  });
+
+  it('助理不能改名', async () => {
     const { app, db } = createApp();
 
     const res = await request(app)
       .put('/api/users/u-1')
       .set('Authorization', `Bearer ${createToken('assistant')}`)
-      .send({ statisticsExcluded: true });
+      .send({ name: 'Grace Chen' });
 
     expect(res.status).toBe(403);
-    expect(res.body.disallowedFields).toEqual(['statisticsExcluded']);
+    expect(res.body.disallowedFields).toEqual(['name']);
     expect(db.updateUser).not.toHaveBeenCalled();
   });
 });

@@ -143,7 +143,7 @@ describe('ReportWhatsappIdentityPanel', () => {
     })
   })
 
-  test('在 WhatsApp 身份面板显示有歧义联系人并要求管理员明确合并目标', async () => {
+  test('在 WhatsApp 身份面板显示有歧义读经用户身份并要求管理员明确合并目标', async () => {
     const wrapper = mount(ReportWhatsappIdentityPanel, {
       props: {
         users: [
@@ -173,15 +173,15 @@ describe('ReportWhatsappIdentityPanel', () => {
     })
 
     expect(wrapper.text()).toContain('WhatsApp 身份')
-    expect(wrapper.text()).toContain('有歧义联系人')
+    expect(wrapper.text()).toContain('有歧义读经用户身份')
     expect(wrapper.text()).toContain('Ling, Grace')
     expect(wrapper.text()).toContain('手机号：96687495')
-    expect(wrapper.text()).toContain('合并到指定联系人')
+    expect(wrapper.text()).toContain('合并到指定读经用户')
     expect(wrapper.text()).not.toContain('暂无需要处理')
 
     const select = wrapper.find('.ambiguous-row select')
     await select.setValue('ct-user-grace-alt')
-    await wrapper.findAll('button').find(button => button.text() === '合并到指定联系人').trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '合并到指定读经用户').trigger('click')
 
     expect(wrapper.emitted('merge-ambiguous-contact')?.[0]?.[0]).toEqual({
       sourceId: 'ct-sheet-grace',

@@ -2,33 +2,8 @@
   <Teleport to="body">
     <div v-if="modelValue" class="modal-overlay" @click.self="$emit('update:modelValue', false)">
       <div class="modal-content mapping-modal" @click.stop>
-        <template v-if="selectedUser">
-          <h3 class="modal-header">关联读经用户：{{ selectedUser.name }}</h3>
-          <p class="hint-text">
-            {{ formatUserIdentity(selectedUser) || '当前尚未绑定 WhatsApp 身份' }}
-          </p>
-
-          <div class="search-section">
-            <input v-model="contactSearch" placeholder="搜索 WhatsApp 联系人..." class="search-input" />
-          </div>
-
-          <div class="contact-list">
-            <div v-for="contact in filteredContacts" :key="contact.jid" class="contact-item">
-              <div class="contact-main">
-                <span class="name">{{ resolveContactName(contact) }}</span>
-                <span class="number">{{ contact.jid }}</span>
-              </div>
-              <button @click="handleLink(selectedUser.id, contact.jid)" class="btn-link">关联</button>
-            </div>
-            <div v-if="!filteredContacts.length && !contactsLoading" class="empty-hint">
-              {{ contactSearch ? '无匹配联系人' : '暂无联系人' }}
-            </div>
-            <div v-if="contactsLoading" class="empty-hint">加载中...</div>
-          </div>
-        </template>
-
-        <template v-else-if="pendingWhatsappId">
-          <h3 class="modal-header">关联消息发送者</h3>
+        <template v-if="pendingWhatsappId">
+          <h3 class="modal-header">关联到读经用户</h3>
 
           <div class="sender-card">
             <div class="sender-name">{{ pendingSender?.senderName || '未命名发送者' }}</div>
@@ -49,7 +24,9 @@
             </div>
           </div>
 
-          <p class="hint-text">{{ currentLinkedUser ? '如需改绑，可选择其他用户重新关联。' : '该发送者尚未关联，可直接选择用户完成关联。' }}</p>
+          <p class="hint-text">
+            {{ currentLinkedUser ? '如需改绑，可从读经用户列表选择其他用户。' : '该发送者尚未关联，可直接选择读经用户。' }}
+          </p>
           <div class="user-list">
             <div
               v-for="user in reassignableUsers"
@@ -60,7 +37,7 @@
               <div class="user-main">
                 <span class="user-name">{{ user.name }}</span>
                 <div class="user-meta">
-                  <span>用户ID：{{ user.id }}</span>
+                  <span>读经用户ID：{{ user.id }}</span>
                   <span v-if="formatUserIdentity(user)">已绑定：{{ formatUserIdentity(user) }}</span>
                   <span v-else>未绑定 WhatsApp</span>
                 </div>
@@ -70,7 +47,7 @@
                 {{ formatUserIdentity(user) ? '改绑' : '关联' }}
               </button>
             </div>
-            <div v-if="!reassignableUsers.length" class="empty-hint">暂无可关联的用户</div>
+            <div v-if="!reassignableUsers.length" class="empty-hint">暂无可关联的读经用户</div>
           </div>
         </template>
 
@@ -83,38 +60,19 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { computed } from 'vue'
 import { useFeedback } from '../../composables/use-feedback'
 
 const feedback = useFeedback()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  selectedUser: { type: Object, default: null },
   pendingWhatsappId: { type: String, default: '' },
   pendingSender: { type: Object, default: null },
   users: { type: Array, default: () => [] },
-  contacts: { type: Array, default: () => [] },
-  contactsLoading: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['update:modelValue', 'link', 'unlink', 'load-contacts'])
-
-const contactSearch = ref('')
-
-const filteredContacts = computed(() => {
-  if (!contactSearch.value) return props.contacts
-  const term = contactSearch.value.toLowerCase()
-  return props.contacts.filter(c =>
-    resolveContactName(c).toLowerCase().includes(term) ||
-    String(c.jid || '').toLowerCase().includes(term) ||
-    String(c.waid || '').toLowerCase().includes(term)
-  )
-})
-
-const unassociatedUsers = computed(() =>
-  props.users.filter(u => !formatUserIdentity(u))
-)
+const emit = defineEmits(['update:modelValue', 'link', 'unlink'])
 
 const reassignableUsers = computed(() =>
   [...props.users].sort((a, b) => {
@@ -131,15 +89,6 @@ const reassignableUsers = computed(() =>
 )
 
 const currentLinkedUser = computed(() => resolveLinkedUser(props.pendingWhatsappId))
-
-watch(() => props.modelValue, (open) => {
-  if (open) {
-    contactSearch.value = ''
-    if (props.selectedUser) {
-      emit('load-contacts')
-    }
-  }
-})
 
 function normalizeJid(value) {
   return String(value || '').trim().toLowerCase()
@@ -180,10 +129,6 @@ function resolveLinkedUser(whatsappId) {
       user?.whatsapp_lid,
     ].some(value => normalizePhone(value) === phoneKey)
   ) || null
-}
-
-function resolveContactName(contact) {
-  return contact?.notify || contact?.pushName || contact?.pushname || contact?.name || contact?.waid || contact?.jid || '未命名联系人'
 }
 
 function formatTime(value) {
@@ -247,19 +192,6 @@ function handleClose() {
   margin: 0 0 0.75rem;
 }
 
-.search-section {
-  margin-bottom: 0.75rem;
-}
-
-.search-input {
-  width: 100%;
-  padding: 0.5rem;
-  border: 1px solid #e2e8f0;
-  border-radius: 0.375rem;
-  font-size: 0.875rem;
-  box-sizing: border-box;
-}
-
 .sender-card,
 .resolved-card {
   border: 1px solid #e2e8f0;
@@ -301,7 +233,6 @@ function handleClose() {
   margin-bottom: 0.25rem;
 }
 
-.contact-list,
 .user-list {
   display: flex;
   flex-direction: column;
@@ -310,7 +241,6 @@ function handleClose() {
   overflow-y: auto;
 }
 
-.contact-item,
 .user-item {
   display: flex;
   align-items: center;
@@ -321,7 +251,6 @@ function handleClose() {
   font-size: 0.8125rem;
 }
 
-.contact-item:hover,
 .user-item:hover {
   background: #f8fafc;
 }
@@ -341,13 +270,11 @@ function handleClose() {
   flex-shrink: 0;
 }
 
-.contact-main,
 .user-main {
   flex: 1;
   min-width: 0;
 }
 
-.name,
 .user-name {
   display: block;
   font-weight: 500;

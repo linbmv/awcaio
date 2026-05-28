@@ -56,11 +56,11 @@
 
     <div v-if="ambiguousRows.length > 0" class="ambiguous-section">
       <header class="ignored-header">
-        <h4>有歧义联系人</h4>
+        <h4>有歧义读经用户身份</h4>
         <span class="identity-count">{{ ambiguousRows.length }}</span>
       </header>
       <p class="section-hint">
-        这些普通联系人疑似与正式读经用户重复。请选择目标联系人后合并；系统不会自动合并。
+        这些身份记录疑似与正式读经用户重复。请选择目标读经用户后合并；系统不会自动合并。
       </p>
 
       <div class="ambiguous-list">
@@ -87,7 +87,7 @@
           <span><mark :class="`status status--${row.statusTone || 'warn'}`">{{ row.status || '待合并' }}</mark></span>
           <span class="identity-actions">
             <button type="button" @click="mergeAmbiguous(row)">
-              合并到指定联系人
+              合并到指定读经用户
             </button>
           </span>
         </div>

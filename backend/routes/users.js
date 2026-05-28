@@ -4,6 +4,15 @@ import { validateBodyCollect, validators as v } from '../middleware/validation.j
 import { decorateUserReadingStateMeta } from '../domain/checkin/reading-state-presentation-service.js';
 import { NEW_DEVOTIONAL_USER_DEFAULT_STATE } from '../domain/checkin/reading-state-defaults.js';
 
+const ADMIN_ALLOWED_USER_FIELDS = new Set([
+  'name',
+  'primaryGroupId',
+  'whatsapp_contact_id',
+  'whatsapp_lid',
+  'whatsapp_phone',
+  'checkinProxyContactId',
+  'maxUnreadDays',
+]);
 const ASSISTANT_ALLOWED_USER_FIELDS = ['primaryGroupId'];
 const READING_STATE_FIELDS = ['isRead', 'unreadDays', 'frozen'];
 
@@ -105,7 +114,7 @@ function buildDeletionReferenceSummary({
   };
 
   const labels = [];
-  if (counts.contacts > 0) labels.push(`联系人绑定 ${counts.contacts} 项`);
+  if (counts.contacts > 0) labels.push(`身份绑定 ${counts.contacts} 项`);
   if (counts.checkinRecords > 0) labels.push(`打卡记录 ${counts.checkinRecords} 条`);
   if (counts.stateEvents > 0) labels.push(`状态事件 ${counts.stateEvents} 条`);
   if (counts.auditEntries > 0) labels.push(`状态审计 ${counts.auditEntries} 条`);
@@ -244,7 +253,11 @@ export function buildUsersRouter({ db, validateUser }) {
         return res.status(400).json({ error: '读经状态字段只能通过正式状态裁定接口修改' });
       }
       if (Object.prototype.hasOwnProperty.call(updates, 'isDevotionalUser')) {
-        return res.status(400).json({ error: '读经用户身份不能作为统计开关，请使用 statisticsExcluded' });
+        return res.status(400).json({ error: '读经用户身份不能通过用户更新接口修改' });
+      }
+      const disallowedAdminFields = Object.keys(updates).filter(field => !ADMIN_ALLOWED_USER_FIELDS.has(field));
+      if (disallowedAdminFields.length > 0) {
+        return res.status(400).json({ error: '包含不支持的用户字段', disallowedFields: disallowedAdminFields });
       }
 
       const updatedUser = await db.updateUser(req.params.id, updates);
@@ -270,9 +283,9 @@ export function buildUsersRouter({ db, validateUser }) {
 
       const result = await db.deleteUser(req.params.id);
       if (!result) return res.status(404).json({ error: '用户不存在' });
-      res.json({ message: '用户删除成功' });
+      res.json({ message: '删除成功' });
     } catch {
-      res.status(500).json({ error: '删除用户失败' });
+      res.status(500).json({ error: '删除失败' });
     }
   });
 

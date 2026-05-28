@@ -191,11 +191,13 @@ export const useUserStore = defineStore('user', () => {
     })
   }
 
-  async function setStatisticsExcluded(userId, excluded) {
+  async function renameUser(userId, name) {
     ensureAdmin()
-    return updateUser(normalizeUserId(userId), {
-      statisticsExcluded: Boolean(excluded)
-    })
+    const normalizedName = normalizeUserName(name)
+    if (!normalizedName) {
+      throw new Error('姓名不能为空')
+    }
+    return updateUser(normalizeUserId(userId), { name: normalizedName })
   }
 
   return {
@@ -218,6 +220,6 @@ export const useUserStore = defineStore('user', () => {
     setUserUnreadDays,
     freezeUser,
     unfreezeUser,
-    setStatisticsExcluded
+    renameUser
   }
 })

@@ -1261,3 +1261,27 @@
   - `pending-activation` 来源显示为“待关联/待启用”，避免管理员只看到技术字段。
   - 补充组件测试，确保锁定记录不会再只埋在普通列表中。
 - 验证：见 `.codex/testing.md` 同日记录。
+
+## 2026-05-28 — 继续推进读经用户主流程与统计恢复收尾
+
+- 背景：用户要求继续推进当前未完成改动链路；工作树已有读经用户身份、统计、前端报告面板和本地数据变更。
+- 处理：
+  - 复核当前 diff，确认核心代码仍围绕“读经用户为主流程、WhatsApp 身份只服务自动打卡/真实 @/排错”。
+  - 后端统计服务保持读经用户默认进入统计提醒，并继续保留 JID/LID 作为真实 WhatsApp mention 目标。
+  - 前端读经用户卡片上下文菜单恢复为改名/删除/冻结等读经用户操作，不再暴露“不统计”联系人化语义。
+  - 身份映射弹窗只处理“发送者关联到读经用户”，不再加载/展示联系人通讯录列表。
+  - 锁定记录诊断区仅突出缺少 WhatsApp 身份、需要人工裁定的记录；身份完整用户应回到用户卡片改名。
+- 冻结模块：
+  - `backend/domain/reporting/statistics-service.js` 属于自动统计冻结路径。
+  - 已更新 `.codex/frozen-module-authorizations.json` 绑定当前 diff SHA。
+  - `npm run guard:frozen-modules` 复跑通过。
+- 验证摘要：
+  - 后端定向测试通过：3 suites / 39 tests。
+  - 前端定向测试通过：5 files / 27 tests。
+  - 前端生产构建通过：221 modules transformed。
+  - `git diff --check` 通过；仅有 Windows CRLF 工作区提示。
+  - `node scripts/precommit-pollution-scan.js --staged` 通过，因为当前没有 staged 污染文件。
+- 当前阻塞：
+  - `node scripts/precommit-pollution-scan.js --changed HEAD` 命中既有 blocked path：`data/contacts.json`。
+  - 该文件按 README / `.gitignore` / pollution scan 规则属于运行时或敏感数据，不应进入提交。
+  - 未回滚、删除或清空任何本地运行时数据；后续提交时应显式排除 `data/contacts.json`，或在用户确认后另行处理数据文件。

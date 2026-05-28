@@ -50,24 +50,23 @@ describe('Local Database', () => {
     const saved = users.find(u => u.id === user.id);
     expect(saved).toBeTruthy();
     expect(saved.isDevotionalUser).toBe(true);
-    expect(saved.statisticsExcluded).toBe(false);
   });
 
-  test('updateUser persists statisticsExcluded without changing reading identity', async () => {
-    const user = await db.addUser({ name: 'ExcludedUser', isRead: false, unreadDays: 1 });
+  test('updateUser persists display name without changing reading identity', async () => {
+    const user = await db.addUser({ name: 'OldName', isRead: false, unreadDays: 1 });
 
-    const updated = await db.updateUser(user.id, { statisticsExcluded: true });
+    const updated = await db.updateUser(user.id, { name: 'NewName' });
 
     expect(updated).toEqual(expect.objectContaining({
       id: user.id,
+      name: 'NewName',
       isDevotionalUser: true,
-      statisticsExcluded: true,
     }));
 
     const users = await db.getUsers();
     expect(users.find(entry => entry.id === user.id)).toEqual(expect.objectContaining({
+      name: 'NewName',
       isDevotionalUser: true,
-      statisticsExcluded: true,
     }));
   });
 

@@ -53,15 +53,15 @@ describe('UserCard', () => {
     expect(wrapper.find('.state-semantic-badge').exists()).toBe(false)
   })
 
-  test('不参与统计用户有明确卡片状态', () => {
+  test('用户卡片不展示统计排除状态', () => {
     const wrapper = mount(UserCard, {
       props: {
-        user: createUser({ statisticsExcluded: true }),
+        user: createUser(),
       },
     })
 
-    expect(wrapper.classes()).toContain('statistics-excluded')
-    expect(wrapper.attributes('title')).toContain('不参与统计')
+    expect(wrapper.classes()).not.toContain('statistics-excluded')
+    expect(wrapper.attributes('title')).toContain('完整用户')
   })
 
   test('桌面端单击卡片触发状态修改事件', async () => {

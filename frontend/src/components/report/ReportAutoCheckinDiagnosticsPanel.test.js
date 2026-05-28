@@ -141,7 +141,7 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
     expect(wrapper.text()).toContain('发现状态不一致')
   })
 
-  test('锁定记录会被单独提取到待处理区', async () => {
+  test('缺少 WhatsApp 身份的锁定记录会被单独提取到待处理区', async () => {
     apiServiceMock.exportAutoCheckinDiagnostics.mockResolvedValueOnce({
       data: {
         success: true,
@@ -152,12 +152,22 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
             {
               id: 'locked-1',
               date: '2026-05-27',
+              userName: '待确认新人',
+              whatsappId: '',
+              content: '读经完成',
+              source: 'whatsapp-auto-pending-activation',
+              locked: true,
+              messageId: 'AC0472604B7900D66E7400B18BACBAAA',
+            },
+            {
+              id: 'identity-complete',
+              date: '2026-05-27',
               userName: 'Grace',
               whatsappId: '268100633157867@lid',
               content: '读经完成',
               source: 'whatsapp-auto-pending-activation',
               locked: true,
-              messageId: 'AC0472604B7900D66E7400B18BACBAAA',
+              messageId: 'identity-complete-message',
             },
             {
               id: 'normal-1',
@@ -188,11 +198,12 @@ describe('ReportAutoCheckinDiagnosticsPanel', () => {
 
     const panel = wrapper.find('.locked-record-panel')
     expect(panel.exists()).toBe(true)
-    expect(panel.text()).toContain('锁定记录待处理')
-    expect(panel.text()).toContain('Grace')
-    expect(panel.text()).toContain('待关联/待启用')
-    expect(panel.text()).toContain('268100633157867@lid')
+    expect(panel.text()).toContain('需要人工裁定的锁定记录')
+    expect(panel.text()).toContain('待确认新人')
+    expect(panel.text()).toContain('待补身份')
     expect(panel.text()).toContain('AC0472604B7900D66E7400B18BACBAAA')
+    expect(panel.text()).not.toContain('Grace')
+    expect(panel.text()).not.toContain('268100633157867@lid')
     expect(panel.text()).not.toContain('美清')
   })
 

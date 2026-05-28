@@ -309,22 +309,12 @@ export function useReportOperations() {
     }
   }
 
-  // 加载联系人
-  async function loadContacts() {
-    try {
-      const { data } = await api.get('/whatsapp/contacts')
-      return data?.contacts || []
-    } catch (error) {
-      throw new Error(extractError(error, '加载联系人失败'))
-    }
-  }
-
   async function loadAmbiguousDuplicates() {
     try {
       const data = await listAmbiguousDuplicates()
       return Array.isArray(data?.items) ? data.items : []
     } catch (error) {
-      throw new Error(extractError(error, '加载疑似重复联系人失败'))
+      throw new Error(extractError(error, '加载疑似重复读经用户身份失败'))
     }
   }
 
@@ -332,7 +322,7 @@ export function useReportOperations() {
     const normalizedTargetId = String(targetId || '').trim()
     const normalizedSourceId = String(sourceId || '').trim()
     if (!normalizedTargetId || !normalizedSourceId) {
-      throw new Error('缺少目标联系人或源联系人')
+      throw new Error('缺少目标读经用户身份或源身份记录')
     }
     return await mergeContacts(normalizedTargetId, normalizedSourceId)
   }
@@ -345,7 +335,7 @@ export function useReportOperations() {
         displayName: options?.displayName || ''
       })
       const contactId = ensured?.contact?.id
-      if (!contactId) throw new Error('缺少联系人 ID')
+      if (!contactId) throw new Error('缺少 WhatsApp 身份记录 ID')
       return await linkContactUser(contactId, userId)
     } catch (error) {
       throw new Error(extractError(error, '关联失败'))
@@ -413,7 +403,6 @@ export function useReportOperations() {
     addNoKeywordAsNormalization,
     dismissNoKeywordItems,
     forceCheckinNoKeywordItems,
-    loadContacts,
     loadAmbiguousDuplicates,
     mergeAmbiguousDuplicate,
     linkUser,

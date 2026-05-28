@@ -112,7 +112,6 @@ function normalizeReadingFields(contact = {}) {
     maxUnreadDays: Number.isFinite(Number(contact.maxUnreadDays)) ? Number(contact.maxUnreadDays) : null,
     frozen: Boolean(contact.frozen),
     isDevotionalUser: Boolean(contact.isDevotionalUser),
-    statisticsExcluded: Boolean(contact.statisticsExcluded),
     devotionalEvidence: contact.devotionalEvidence == null ? null : String(contact.devotionalEvidence),
     devotionalMarkedAt: contact.devotionalMarkedAt == null ? null : String(contact.devotionalMarkedAt),
     devotionalMarkedBy: contact.devotionalMarkedBy == null ? null : String(contact.devotionalMarkedBy),
@@ -184,7 +183,6 @@ function mapRuntimeContact(row = {}) {
     maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
     frozen: Boolean(row.frozen),
     isDevotionalUser: Boolean(row.is_devotional_user),
-    statisticsExcluded: Boolean(row.excluded_from_statistics),
     devotionalEvidence: row.devotional_evidence || null,
     devotionalMarkedAt: row.devotional_marked_at || null,
     devotionalMarkedBy: row.devotional_marked_by || null,
@@ -202,7 +200,7 @@ async function readContactsFromRuntimeDb() {
       archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
       source, created_at, updated_at,
       is_reading_user, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-      is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+      is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
       reading_user_created_at, checkin_proxy_contact_id
     FROM contacts
     ORDER BY COALESCE(updated_at, created_at, '') DESC
@@ -227,9 +225,9 @@ async function writeContactsToRuntimeDb(data = {}) {
         archive_status, directory_visibility, directory_group_ids_json, directory_sort_name, directory_note,
         source, created_at, updated_at,
         is_reading_user, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-        is_devotional_user, excluded_from_statistics, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+        is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
         reading_user_created_at, checkin_proxy_contact_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const contact of (data.contacts || [])) {
@@ -259,7 +257,6 @@ async function writeContactsToRuntimeDb(data = {}) {
         normalized.maxUnreadDays,
         normalized.frozen ? 1 : 0,
         normalized.isDevotionalUser ? 1 : 0,
-        normalized.statisticsExcluded ? 1 : 0,
         normalized.devotionalEvidence,
         normalized.devotionalMarkedAt,
         normalized.devotionalMarkedBy,

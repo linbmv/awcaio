@@ -201,22 +201,20 @@ describe('useUserStore', () => {
     })
   })
 
-  test('setStatisticsExcluded 使用独立统计参与字段', async () => {
+  test('renameUser 更新读经姓名并刷新列表', async () => {
     const store = useUserStore()
     apiServiceMock.updateUser.mockResolvedValue({
-      data: { id: 'u-1', statisticsExcluded: true }
+      data: { id: 'u-1', name: '李四' }
     })
     apiServiceMock.getUsers.mockResolvedValue({
-      data: [{ id: 'u-1', name: '张三', statisticsExcluded: true }]
+      data: [{ id: 'u-1', name: '李四' }]
     })
     mockGroupApis()
 
-    await store.setStatisticsExcluded('u-1', true)
+    await store.renameUser('u-1', ' 李四 ')
 
-    expect(apiServiceMock.updateUser).toHaveBeenCalledWith('u-1', {
-      statisticsExcluded: true
-    })
-    expect(store.users).toEqual([{ id: 'u-1', name: '张三', statisticsExcluded: true }])
+    expect(apiServiceMock.updateUser).toHaveBeenCalledWith('u-1', { name: '李四' })
+    expect(store.users).toEqual([{ id: 'u-1', name: '李四' }])
   })
 
   test('fetchUserById ???????????', async () => {

@@ -10,7 +10,7 @@ function isDevotionalUser(user) {
 }
 
 function isStatisticsParticipant(user) {
-  return isDevotionalUser(user) && user.statisticsExcluded !== true;
+  return isDevotionalUser(user);
 }
 
 function resolveReminderIdentity(user = {}, normalizedJid = null) {
@@ -205,7 +205,6 @@ export function buildStatistics(users = [], options = {}) {
     frozenUsers: 0,
     readUsers: 0,
     unreadUsers: 0,
-    statisticsExcludedUsers: 0,
     remindableUsers: reminderUsers.length,
     mentionableUsers: mentionableUsers.length,
     textOnlyUsers: textOnlyUsers.length,
@@ -214,10 +213,6 @@ export function buildStatistics(users = [], options = {}) {
   for (const user of users) {
     if (user?.frozen) {
       summary.frozenUsers += 1;
-    }
-
-    if (isDevotionalUser(user) && user?.statisticsExcluded === true) {
-      summary.statisticsExcludedUsers += 1;
     }
 
     if (!isStatisticsParticipant(user)) {

@@ -62,8 +62,8 @@
       >
         <div class="locked-panel-header">
           <div>
-            <h4>锁定记录待处理</h4>
-            <p>这些记录不会参与状态重算，需要管理员确认身份或最终裁定。</p>
+            <h4>需要人工裁定的锁定记录</h4>
+            <p>仅显示缺少 WhatsApp 身份的记录；身份完整的读经用户应在用户卡片区改名。</p>
           </div>
           <strong>{{ lockedRecordRows.length }}</strong>
         </div>
@@ -206,6 +206,7 @@ const recordRows = computed(() => (diagnostics.value?.userRecords || [])
 
 const lockedRecordRows = computed(() => (diagnostics.value?.userRecords || [])
   .filter(record => Boolean(record?.locked))
+  .filter(record => !hasUsableWhatsappIdentity(record))
   .map(record => buildRecordRow(record)))
 
 const logRows = computed(() => (logs.value || []).slice(0, 40).map(item => ({
@@ -240,9 +241,21 @@ function formatIssueType(type = '') {
 
 function formatLockedReason(source = '') {
   const normalized = String(source || '')
-  if (normalized.includes('pending-activation')) return '待关联/待启用'
+  if (normalized.includes('pending-activation')) return '待补身份'
   if (normalized.includes('review')) return '待人工复核'
   return '已锁定'
+}
+
+function hasUsableWhatsappIdentity(record = {}) {
+  return Boolean(normalizeWhatsappIdentity(record.whatsappId))
+}
+
+function normalizeWhatsappIdentity(value = '') {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  if (/@(?:lid|s\.whatsapp\.net|c\.us)$/i.test(text)) return text
+  const digits = text.replace(/\D/g, '')
+  return digits ? text : ''
 }
 
 function buildRecordRow(record = {}) {
@@ -280,8 +293,8 @@ const reasonHint = computed(() => {
   if (recordRows.value.length === 0) {
     return '未看到匹配记录：优先检查是否未命中关键词、归一规则、群组监控或发送者绑定。'
   }
-  if ((diagnostics.value?.dayHealth?.lockedRecords || 0) > 0) {
-    return '存在锁定记录：请核对是否属于真正歧义代报或需要最终裁定。'
+  if (lockedRecordRows.value.length > 0) {
+    return '存在缺少 WhatsApp 身份的锁定记录：请核对是否属于真正歧义代报或需要最终裁定。'
   }
   return '当前诊断未发现记录状态错位。'
 })
