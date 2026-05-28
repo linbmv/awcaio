@@ -98,9 +98,23 @@ describe('checkin-detector parse rules', () => {
     }));
   });
 
+  test.each([
+    ['三日已读', null, 3, false],
+    ['李霞三日已读', '李霞', 3, true],
+    ['唯牧三日已读', '唯牧', 3, true],
+  ])('parses day-first already-read report "%s"', (message, userName, days, isProxy) => {
+    const result = parseMessage(message, {});
+    expect(result).toEqual(expect.objectContaining({
+      userName,
+      days,
+      isProxy,
+    }));
+  });
+
   test('does not treat remaining unread text alone as checkin', () => {
     expect(parseMessage('还有一日未读', {})).toBeNull();
     expect(parseMessage('没读三日', {})).toBeNull();
+    expect(parseMessage('三日读经计划', {})).toBeNull();
   });
 
   test('treats "\u4e24\u65e5\u8bfb\u7ecf\u5b8c\u6210" as sender self checkin', async () => {
@@ -273,6 +287,37 @@ describe('checkin-detector parse rules', () => {
       parsedUserName: '杨起圣',
       days: 3,
       line: '杨起圣读了三日',
+    }));
+  });
+
+  test('extracts day-first self and proxy already-read reports from one message', async () => {
+    const sender = { id: 'u-lixia', name: '李霞', whatsapp_lid: '98144398352405@lid' };
+    const proxy = { id: 'u-weimu', name: '唯牧' };
+    const db = { getUsers: async () => [sender, proxy] };
+    const events = await extractCheckinEvents({
+      id: 'm-day-first-combo',
+      chatId: 'group@g.us',
+      from: { id: '98144398352405@lid', name: sender.name },
+      message: '三日已读；唯牧三日已读',
+      timestamp: Date.parse('2026-05-27T20:00:00+08:00'),
+    }, { resetHour: 4, resetMinute: 5 }, db, new Map([
+      ['98144398352405@lid', sender],
+    ]));
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toEqual(expect.objectContaining({
+      user: sender,
+      mode: 'self',
+      parsedUserName: null,
+      days: 3,
+      line: '三日已读',
+    }));
+    expect(events[1]).toEqual(expect.objectContaining({
+      user: proxy,
+      mode: 'proxy',
+      parsedUserName: '唯牧',
+      days: 3,
+      line: '唯牧三日已读',
     }));
   });
 

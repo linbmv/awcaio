@@ -1304,3 +1304,18 @@
   - `npm --prefix frontend run test -- src/components/report/whatsapp-identity-panel-helpers.test.js src/components/report/ReportWhatsappIdentityPanel.test.js src/components/ReportSummaryPanel.test.js` 通过，15 tests。
   - `npm run guard:frozen-modules` 通过。
   - `npm --prefix frontend run build` 通过。
+
+## 2026-05-28 — 修复代报身份污染与“三日已读”漏识别
+
+- 授权：用户明确回复“可以改代码”。
+- 问题定位：
+  - `api/whatsapp-enhanced.js` 自动打卡成功后，会把发送者 `senderId` 自动补到 `result.user`；当 `result.mode === 'proxy'` 时，`result.user` 是被代报读经用户，可能污染在熙/唯牧这类无手机号、由他人代报的用户身份。
+  - `backend/checkin-detector.js` 支持 `已读三日` / `唯牧已读三日`，但不支持 `三日已读` / `唯牧三日已读`，导致这类消息在关键词校验阶段返回 `no_keyword`，不会进入保存链路。
+- 处理：
+  - `api/whatsapp-enhanced.js`：新增 `shouldBackfillSenderIdentity = result.user && result.mode === 'self'`，手机号、LID、手机号 JID 自动补全只允许本人打卡执行。
+  - `backend/checkin-detector.js`：新增“天数在前 + 已读/读完/读了/补读”的保守口语解析，不把 `三日读经计划` 当成打卡。
+  - `tests/backend/db/checkin-detector.test.js`：补充 `三日已读`、`李霞三日已读`、`唯牧三日已读`，以及同一消息中“李霞本人三日已读；唯牧三日已读”的事件提取回归。
+- 数据核对：
+  - 本地 `contacts.json` / `runtime.db` 中李霞已有 LID：`98144398352405@lid`。
+  - 本地 `runtime.db.whatsapp_messages` 当前只到 `2026-05-25T02:35:12.000Z`，没有 2026-05-27 原始消息，无法在本地复核用户提到的 2026-05-27 现场消息。
+- 冻结模块：未修改 AGENTS 列出的受保护路径，`npm run guard:frozen-modules` 通过。

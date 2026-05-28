@@ -1965,3 +1965,17 @@ git diff --check -- backend/runtime-db.js backend/domain/reporting/statistics-se
   - 通过：221 modules transformed。
 - `git diff --check -- .codex/operations-log.md frontend/src/components/ReportSummaryPanel.test.js frontend/src/components/ReportSummaryPanel.vue frontend/src/components/report/ReportWhatsappIdentityPanel.scoped.css frontend/src/components/report/ReportWhatsappIdentityPanel.test.js frontend/src/components/report/ReportWhatsappIdentityPanel.vue frontend/src/components/report/whatsapp-identity-panel-helpers.js frontend/src/components/report/whatsapp-identity-panel-helpers.test.js frontend/src/composables/use-report-operations.js`
   - 通过；仅有 Windows CRLF 工作区提示。
+
+## 2026-05-28 — 代报身份污染与“三日已读”漏识别
+
+- `npm run test:backend -- tests/backend/db/checkin-detector.test.js`
+  - 通过：1 suite / 60 tests。
+  - 覆盖新增语序：`三日已读`、`李霞三日已读`、`唯牧三日已读`。
+  - 覆盖同一消息提取：`三日已读；唯牧三日已读` 分别生成李霞本人 self 事件与唯牧 proxy 事件。
+  - 覆盖负例：`三日读经计划` 不进入打卡。
+- `node --input-type=module -e ... parseMessage(...)`
+  - 通过：`三日已读` / `李霞三日已读` / `唯牧三日已读` 可解析；`还有一日未读` / `三日读经计划` 返回 `null`。
+- `npm run guard:frozen-modules`
+  - 通过。
+- `npm run lint:backend`
+  - 通过：0 errors，35 existing warnings。

@@ -869,9 +869,10 @@ class EnhancedWhatsAppService {
         const coveredDays = Number.isFinite(Number(result.days)) ? Number(result.days) : 1;
         console.log(`✅[自动打卡分析 - ${source}] [${logTime}] chat=${chatId} messageId=${messageId} user=${result.userName} mode=${result.mode || 'self'} records=${result.saved || 0} days=${coveredDays}`);
 
+        const shouldBackfillSenderIdentity = result.user && result.mode === 'self';
         // 自动补充 whatsapp_phone：如果用户通过 @s.whatsapp.net 格式发送消息
-        // 且该用户的 whatsapp_phone 为空，则自动保存电话号码
-        if (result.user && senderId.includes('@s.whatsapp.net')) {
+        // 且该用户的 whatsapp_phone 为空，则自动保存电话号码。代报不能写到被代报人身上。
+        if (shouldBackfillSenderIdentity && senderId.includes('@s.whatsapp.net')) {
           const phone = senderId.split('@')[0];
           if (phone && !result.user.whatsapp_phone) {
             try {
@@ -883,7 +884,7 @@ class EnhancedWhatsAppService {
           }
         }
         // 自动补充 whatsapp_lid：如果用户通过 @lid 格式发送消息且数据库中尚未存 LID
-        if (result.user && senderId.includes('@lid') && !result.user.whatsapp_lid) {
+        if (shouldBackfillSenderIdentity && senderId.includes('@lid') && !result.user.whatsapp_lid) {
           try {
             const updates = { whatsapp_lid: senderId };
             const resolvedPhone = this.resolvePhoneFromLid(senderId);
@@ -900,7 +901,7 @@ class EnhancedWhatsAppService {
           }
         }
         // 自动补充 whatsapp_contact_id：如果用户通过手机号 JID 发送消息且数据库中尚未存
-        if (result.user && senderId.includes('@s.whatsapp.net') && !result.user.whatsapp_contact_id) {
+        if (shouldBackfillSenderIdentity && senderId.includes('@s.whatsapp.net') && !result.user.whatsapp_contact_id) {
           try {
             await db.updateUser(result.user.id, { whatsapp_contact_id: senderId });
             console.log(`📲 自动补充用户 ${result.user.name} 的手机号 JID: ${senderId}`);

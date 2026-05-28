@@ -101,6 +101,11 @@ function hasKeyword(text, config) {
   if (hasColloquialDayCount) {
     return true;
   }
+  const hasDayFirstColloquialRead = /[0-9零一二三四五六七八九十两〇○]+\s*[日天]\s*(?:已读|读完|读了|补读)/u
+    .test(trimmed);
+  if (hasDayFirstColloquialRead) {
+    return true;
+  }
 
   // 2) ✅ emoji 短消息
   if (trimmed.includes('✅') && trimmed.length < 50) return true;
@@ -224,6 +229,10 @@ const COLLOQUIAL_READ_PATTERN = new RegExp(
   `^(.{0,30}?)(?:读了|已读|读经了|读经|补了|补读了|补读)\\s*(${DAY_COUNT_VALUE_PATTERN})\\s*(?:日|天)(?:\\s*[了啦喽咯])?`,
   'u'
 );
+const COLLOQUIAL_DAY_FIRST_READ_PATTERN = new RegExp(
+  `^(.{0,30}?)(${DAY_COUNT_VALUE_PATTERN})\\s*(?:日|天)\\s*(?:已读|读完|读了|补读)(?:\\s*[了啦喽咯])?`,
+  'u'
+);
 
 function extractRemainingUnreadDays(input) {
   const match = String(input || '').match(REMAINING_UNREAD_PATTERN);
@@ -238,7 +247,8 @@ function applyRemainingUnreadHint(result, text) {
 }
 
 function parseColloquialCompletion(text, result, dateMatch) {
-  const match = text.match(COLLOQUIAL_READ_PATTERN);
+  const match = text.match(COLLOQUIAL_READ_PATTERN)
+    || text.match(COLLOQUIAL_DAY_FIRST_READ_PATTERN);
   if (!match || /(?:没|未|没有|还没)\s*(?:读|补)/u.test(text)) return false;
   const days = chineseToNumber(match[2]);
   if (days && days > 0) result.days = days;
