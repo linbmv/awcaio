@@ -1009,7 +1009,8 @@ export {
   resolveCheckinDate,
   normalizeJid,
   normalizeCheckinTypos,
-  looksLikeCheckinReport
+  looksLikeCheckinReport,
+  hasKeyword
 };
 
 export default {
@@ -1022,5 +1023,6 @@ export default {
   resolveCheckinDate,
   normalizeJid,
   normalizeCheckinTypos,
-  looksLikeCheckinReport
+  looksLikeCheckinReport,
+  hasKeyword
 };

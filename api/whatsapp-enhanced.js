@@ -19,6 +19,7 @@ import { messageBus, BusEvents } from '../backend/messaging/message-bus.js';
 import {
   resolveOperationalDayWindow,
   shiftOperationalDate,
+  recomputeUserStateFromRecordChange,
 } from '../backend/domain/checkin/recompute-service.js';
 
 // 内存缓存限制配置
@@ -722,15 +723,83 @@ class EnhancedWhatsAppService {
         };
 
         if (registry.get('checkinOrchestrator')) {
+          // 编辑事件交由编排器做“撤销旧的 + 重新应用”，不再发 MESSAGE_RECEIVED
+          // （同 messageId 会被编排器去重缓存丢弃，导致编辑不生效）
           messageBus.emit(BusEvents.MESSAGE_EDITED, messageInfo);
-          messageBus.emit(BusEvents.MESSAGE_RECEIVED, messageInfo);
         } else {
-          await this.processAutoCheckin(messageInfo);
+          // 降级路径：先清理该 messageId 的旧记录，再按最新文本重新打卡，避免追加重复
+          const { shouldRebuild, anchorTimestamp } = await this.revokeEditedCheckinRecords(messageInfo);
+          if (shouldRebuild) {
+            // 以旧记录时间为锚重建，避免编辑事件的 Date.now() 把打卡漂移到当前业务日
+            if (anchorTimestamp) messageInfo.timestamp = anchorTimestamp;
+            await this.processAutoCheckin(messageInfo);
+          }
         }
         refreshConnectionActivity('incoming-message-update');
       } catch (error) {
         console.error('处理编辑消息时出错', error);
       }
+    }
+  }
+
+  // 降级路径：编辑事件到达时，先撤销该 messageId 派生的旧打卡记录并回滚用户状态，
+  // 随后由调用方按最新文本重新打卡。返回 { shouldRebuild, anchorTimestamp }：
+  // 存在锁定/窗口外旧记录时不重建（保护人工裁决与历史统计）。
+  async revokeEditedCheckinRecords(messageInfo) {
+    const messageId = messageInfo?.id;
+    if (!messageId) return { shouldRebuild: false, anchorTimestamp: null };
+    const chatId = messageInfo?.chatId || null;
+
+    try {
+      const config = await db.getAutoCheckinConfig();
+      const oldRecords = await db.getCheckinRecords({ messageId, chatId: chatId || undefined });
+      const anchorTimestamp = oldRecords[0]?.timestamp ?? null;
+
+      const todayWindow = resolveOperationalDayWindow(Date.now(), config);
+      const floorDate = todayWindow.businessDate
+        ? shiftOperationalDate(todayWindow.businessDate, -1)
+        : null;
+      const inWindow = (record) => !floorDate || !record.date || record.date >= floorDate;
+
+      const outOfWindowOld = oldRecords.filter(record => !inWindow(record));
+      const inWindowOld = oldRecords.filter(inWindow);
+      const lockedOld = inWindowOld.filter(record => record.locked);
+      const deletableOld = inWindowOld.filter(record => !record.locked);
+
+      const byUser = new Map();
+      for (const record of deletableOld) {
+        const key = record.userId || '__null__';
+        if (!byUser.has(key)) byUser.set(key, []);
+        byUser.get(key).push(record);
+      }
+
+      for (const [userKey, records] of byUser.entries()) {
+        const deleteIds = new Set(records.map(record => record.id));
+        if (userKey === '__null__') {
+          for (const id of deleteIds) await db.deleteCheckinRecord(id);
+          continue;
+        }
+        const userId = userKey;
+        const beforeRecords = await db.getCheckinRecords({ userId });
+        for (const id of deleteIds) await db.deleteCheckinRecord(id);
+        const afterRecords = beforeRecords.filter(record => !deleteIds.has(record.id));
+        await recomputeUserStateFromRecordChange({
+          db,
+          userId,
+          beforeRecords,
+          afterRecords,
+          affectedRecords: records,
+          config,
+          referenceTime: Date.now(),
+        });
+      }
+
+      // 存在受保护旧记录（锁定或窗口外）时不重建，避免绕过保护新增记录
+      const protectedOld = lockedOld.length > 0 || outOfWindowOld.length > 0;
+      return { shouldRebuild: !protectedOld, anchorTimestamp };
+    } catch (error) {
+      console.warn('撤销编辑前旧打卡记录失败:', error.message);
+      return { shouldRebuild: false, anchorTimestamp: null };
     }
   }
 

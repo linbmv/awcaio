@@ -1,8 +1,14 @@
 import { BusEvents } from '../../messaging/message-bus.js'
 import { buildUserLookupMap } from '../../../api/_lib/user-mapping.js'
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js'
+import {
+  recomputeUserStateFromRecordChange,
+  resolveOperationalDayWindow,
+  shiftOperationalDate,
+} from './recompute-service.js'
+import { publishCheckinLiveSync } from './live-sync-service.js'
 
-const { detectAndSave } = await import('../../checkin-detector.js')
+const { detectAndSave, hasKeyword } = await import('../../checkin-detector.js')
 
 export class CheckinOrchestrator {
   constructor({ db, messageBus, linkReadingUser } = {}) {
@@ -11,6 +17,8 @@ export class CheckinOrchestrator {
     this.linkReadingUser = linkReadingUser
     this.dedupCache = new Map()
     this.dedupTTL = 6 * 60 * 60 * 1000
+    // 编辑事件串行队列：串到主链路之后，避免与 MESSAGE_RECEIVED 及快速连编竞态
+    this._editQueue = Promise.resolve()
   }
 
   start() {
@@ -18,6 +26,11 @@ export class CheckinOrchestrator {
       this.processAutoCheckin(msgInfo).catch(err => {
         console.error('自动打卡处理失败:', err)
       })
+    })
+    this.messageBus.on(BusEvents.MESSAGE_EDITED, (msgInfo) => {
+      this._editQueue = this._editQueue
+        .then(() => this.applyEditedCheckin(msgInfo))
+        .catch(err => console.error('编辑打卡处理失败:', err))
     })
     console.log('✅ 打卡编排器已启动')
   }
@@ -97,5 +110,174 @@ export class CheckinOrchestrator {
     }
 
     return result
+  }
+
+  // 处理消息编辑：以 messageId 为锚做“撤销旧的 + 重新应用”，
+  // 保证重复编辑收敛到最新文本，且不叠加、不残留旧版本。
+  async applyEditedCheckin(messageInfo) {
+    const messageId = messageInfo?.id
+    const chatId = messageInfo?.chatId || null
+    if (!messageId) return { success: false, reason: 'missing_message_id' }
+
+    const config = await this.db.getAutoCheckinConfig()
+    if (!config || !config.enabled) return { success: false, reason: 'disabled' }
+
+    const oldRecords = await this.db.getCheckinRecords({ messageId, chatId: chatId || undefined })
+
+    // 业务日窗口：仅处理 yesterday+today 之内的记录，已结算历史不动统计
+    const todayWindow = resolveOperationalDayWindow(Date.now(), config)
+    const floorDate = todayWindow.businessDate
+      ? shiftOperationalDate(todayWindow.businessDate, -1)
+      : null
+    const inWindow = (record) => {
+      if (!floorDate) return true
+      const recordDate = record?.date || null
+      return recordDate ? recordDate >= floorDate : true
+    }
+
+    const outOfWindowOld = oldRecords.filter(record => !inWindow(record))
+    const inWindowOld = oldRecords.filter(inWindow)
+    const lockedOld = inWindowOld.filter(record => record.locked)
+    const deletableOld = inWindowOld.filter(record => !record.locked)
+
+    if (outOfWindowOld.length > 0) {
+      this._appendEditAudit(messageInfo, {
+        result: 'ignored',
+        reason: 'edit_out_of_window',
+        details: { skipped: outOfWindowOld.map(record => record.id) },
+      })
+    }
+    if (lockedOld.length > 0) {
+      this._appendEditAudit(messageInfo, {
+        result: 'ignored',
+        reason: 'edit_skipped_locked',
+        details: { skipped: lockedOld.map(record => record.id) },
+      })
+    }
+
+    const hasKw = hasKeyword(messageInfo.message, config)
+
+    // 第一步：撤销可删的旧记录（删除 + 回滚用户状态）
+    await this._revokeOldCheckinRecords({
+      deletableOld,
+      chatId,
+      config,
+      reason: hasKw ? 'edit_rebuilt' : 'edit_revoked',
+    })
+
+    // 第二步：重建。存在锁定/窗口外旧记录时不重建——这些是受保护的人工裁决或
+    // 已结算历史，编辑不得绕过保护新增记录。失关键词同样不重建（即撤销）。
+    const protectedOld = lockedOld.length > 0 || outOfWindowOld.length > 0
+    const shouldRebuild = hasKw && !protectedOld
+    let rebuildResult = null
+    if (shouldRebuild) {
+      // 以旧记录时间为锚避免业务日漂移；全新消息（无旧记录）用编辑事件时间
+      const anchorTimestamp = oldRecords[0]?.timestamp ?? messageInfo.timestamp ?? Date.now()
+      const messageObj = {
+        id: messageId,
+        chatId,
+        from: { id: messageInfo.from?.id, name: messageInfo.from?.name },
+        message: messageInfo.message,
+        timestamp: anchorTimestamp,
+      }
+      const users = await this.db.getUsers()
+      const userMap = buildUserLookupMap(users)
+      rebuildResult = await detectAndSave(messageObj, config, this.db, userMap, {
+        onAutoPromote: async (user) => {
+          if (!user?.id || typeof this.linkReadingUser !== 'function') return
+          await this.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null)
+        },
+      })
+    }
+
+    this._appendEditAudit(messageInfo, {
+      result: 'processed',
+      reason: shouldRebuild ? 'edit_rebuilt' : 'edit_revoked',
+      userId: rebuildResult?.user?.id || rebuildResult?.results?.[0]?.userId || null,
+      userName: rebuildResult?.userName || null,
+      details: {
+        revoked: deletableOld.map(record => record.id),
+        rebuilt: shouldRebuild,
+        saved: rebuildResult?.saved || 0,
+      },
+    })
+
+    // 清理原始消息处理时写入的去重键，保持缓存一致
+    if (chatId) this.dedupCache.delete(`${chatId}:${messageId}`)
+
+    return { success: true, revoked: deletableOld.length, rebuilt: shouldRebuild }
+  }
+
+  // 删除旧打卡记录并按用户回滚状态；userId=null 的待审核记录仅删除并刷新前端
+  async _revokeOldCheckinRecords({ deletableOld, chatId, config, reason }) {
+    if (!Array.isArray(deletableOld) || deletableOld.length === 0) return
+
+    const byUser = new Map()
+    for (const record of deletableOld) {
+      const key = record.userId || '__null__'
+      if (!byUser.has(key)) byUser.set(key, [])
+      byUser.get(key).push(record)
+    }
+
+    for (const [userKey, records] of byUser.entries()) {
+      const deleteIds = new Set(records.map(record => record.id))
+
+      if (userKey === '__null__') {
+        for (const id of deleteIds) await this.db.deleteCheckinRecord(id)
+        publishCheckinLiveSync({
+          type: 'checkin_record_edited',
+          scope: 'devotional_checkin',
+          reason,
+          groupId: chatId,
+          groupIds: chatId ? [chatId] : [],
+          source: 'whatsapp-edit',
+        })
+        continue
+      }
+
+      const userId = userKey
+      const beforeRecords = await this.db.getCheckinRecords({ userId })
+      for (const id of deleteIds) await this.db.deleteCheckinRecord(id)
+      const afterRecords = beforeRecords.filter(record => !deleteIds.has(record.id))
+
+      await recomputeUserStateFromRecordChange({
+        db: this.db,
+        userId,
+        beforeRecords,
+        afterRecords,
+        affectedRecords: records,
+        config,
+        referenceTime: Date.now(),
+      })
+
+      publishCheckinLiveSync({
+        type: 'checkin_record_edited',
+        scope: 'devotional_checkin',
+        reason,
+        userId,
+        userName: records[0]?.userName || null,
+        groupId: chatId,
+        groupIds: chatId ? [chatId] : [],
+        businessDate: records[0]?.date || null,
+        source: 'whatsapp-edit',
+      })
+    }
+  }
+
+  _appendEditAudit(messageInfo, { result, reason, userId = null, userName = null, details = {} }) {
+    appendAutoCheckinAuditLog({
+      type: 'auto_checkin_message',
+      phase: 'edit',
+      groupId: messageInfo?.chatId || null,
+      messageId: messageInfo?.id || null,
+      senderId: messageInfo?.from?.id || null,
+      senderName: messageInfo?.from?.name || null,
+      rawText: messageInfo?.message || null,
+      userId,
+      userName,
+      result,
+      reason,
+      details,
+    }).catch(err => console.warn('写入编辑打卡诊断日志失败:', err.message))
   }
 }
