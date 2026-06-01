@@ -52,6 +52,17 @@ describe('Local Database', () => {
     expect(saved.isDevotionalUser).toBe(true);
   });
 
+  test('连续创建用户不会生成重复 ID', async () => {
+    const first = await db.addUser({ name: '连续用户一' });
+    const second = await db.addUser({ name: '连续用户二' });
+
+    expect(first.id).not.toBe(second.id);
+    expect(first.contactId).not.toBe(second.contactId);
+
+    const users = await db.getUsers();
+    expect(users.map(user => user.id)).toEqual(expect.arrayContaining([first.id, second.id]));
+  });
+
   test('updateUser persists display name without changing reading identity', async () => {
     const user = await db.addUser({ name: 'OldName', isRead: false, unreadDays: 1 });
 

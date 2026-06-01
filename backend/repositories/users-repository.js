@@ -1,5 +1,6 @@
 // 用户数据仓库：用户 CRUD 与每日状态重置
 // 方案 X 迁移后：从 contacts 表读取 is_reading_user=1 的行，映射为 user 对象
+import { randomUUID } from 'node:crypto';
 import { getRuntimeDb } from '../runtime-db.js';
 import {
   normalizeJid, normalizePhoneValue, phoneFromJid,
@@ -211,7 +212,7 @@ async function addUser(userData) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const now = new Date().toISOString();
-      const contactId = `ct_user_${Date.now()}`;
+      const contactId = `ct_user_${randomUUID()}`;
       const newUser = {
         id: contactId, // 新用户直接用 contact.id 作为 userId
         contactId,
