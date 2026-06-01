@@ -493,6 +493,75 @@ describe('Local Database', () => {
     }));
   });
 
+  test('writeContacts 不覆盖已有读经用户状态字段', async () => {
+    await db.writeContacts({
+      contacts: [
+        {
+          id: 'ct_user_preserve_state',
+          displayName: '状态保护用户',
+          isReadingUser: true,
+          legacyUserId: 'u-preserve-state',
+          primaryGroupId: 'group-old@g.us',
+          isRead: true,
+          unreadDays: 0,
+          maxUnreadDays: 7,
+          frozen: false,
+          isDevotionalUser: true,
+          phones: [],
+          whatsappJids: [],
+        },
+      ],
+      tags: [],
+    });
+
+    await db.modifyUser('u-preserve-state', () => ({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+      primaryGroupId: 'group-current@g.us',
+    }));
+
+    await db.writeContacts({
+      contacts: [
+        {
+          id: 'ct_user_preserve_state',
+          displayName: '状态保护用户新名',
+          isReadingUser: true,
+          legacyUserId: 'u-preserve-state',
+          primaryGroupId: 'group-stale@g.us',
+          isRead: false,
+          unreadDays: 3,
+          maxUnreadDays: 7,
+          frozen: true,
+          isDevotionalUser: true,
+          phones: [{ number: '6590000000', type: 'mobile' }],
+          whatsappJids: [{ jid: '6590000000@s.whatsapp.net', source: 'sync' }],
+        },
+      ],
+      tags: [],
+    });
+
+    const contactsData = await db.readContacts();
+    const contact = contactsData.contacts.find(item => item.id === 'ct_user_preserve_state');
+    const user = await db.getUserById('u-preserve-state');
+
+    expect(contact).toEqual(expect.objectContaining({
+      displayName: '状态保护用户新名',
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+      primaryGroupId: 'group-current@g.us',
+      phones: [expect.objectContaining({ number: '6590000000' })],
+      whatsappJids: [expect.objectContaining({ jid: '6590000000@s.whatsapp.net' })],
+    }));
+    expect(user).toEqual(expect.objectContaining({
+      isRead: true,
+      unreadDays: 0,
+      frozen: false,
+      primaryGroupId: 'group-current@g.us',
+    }));
+  });
+
   test('getContacts 支持按 WhatsApp 群筛选未加入群组联系人', async () => {
     await db.writeContacts({
       contacts: [

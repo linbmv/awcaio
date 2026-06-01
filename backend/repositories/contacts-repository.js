@@ -213,11 +213,52 @@ async function readContactsFromRuntimeDb() {
   };
 }
 
+function collectExistingReadingState(runtimeDb) {
+  const rows = runtimeDb.prepare(`
+    SELECT id, legacy_user_id, is_reading_user, primary_group_id, is_read, unread_days, max_unread_days,
+      frozen, is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by,
+      devotional_source, reading_user_created_at, checkin_proxy_contact_id
+    FROM contacts
+    WHERE is_reading_user = 1
+  `).all();
+  const stateByKey = new Map();
+  for (const row of rows) {
+    stateByKey.set(String(row.id), row);
+    if (row.legacy_user_id) stateByKey.set(String(row.legacy_user_id), row);
+  }
+  return stateByKey;
+}
+
+function preserveExistingReadingState(contact = {}, stateByKey = new Map()) {
+  const preserved = stateByKey.get(String(contact.id))
+    || (contact.legacyUserId ? stateByKey.get(String(contact.legacyUserId)) : null);
+  if (!preserved) return contact;
+
+  return {
+    ...contact,
+    isReadingUser: true,
+    legacyUserId: preserved.legacy_user_id || contact.legacyUserId,
+    primaryGroupId: preserved.primary_group_id,
+    isRead: Boolean(preserved.is_read),
+    unreadDays: Number(preserved.unread_days) || 0,
+    maxUnreadDays: preserved.max_unread_days == null ? null : Number(preserved.max_unread_days),
+    frozen: Boolean(preserved.frozen),
+    isDevotionalUser: Boolean(preserved.is_devotional_user),
+    devotionalEvidence: preserved.devotional_evidence,
+    devotionalMarkedAt: preserved.devotional_marked_at,
+    devotionalMarkedBy: preserved.devotional_marked_by,
+    devotionalSource: preserved.devotional_source,
+    readingUserCreatedAt: preserved.reading_user_created_at,
+    checkinProxyContactId: preserved.checkin_proxy_contact_id,
+  };
+}
+
 async function writeContactsToRuntimeDb(data = {}) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) return false;
 
   return runSqliteTransaction(runtimeDb, () => {
+    const existingReadingState = collectExistingReadingState(runtimeDb);
     runtimeDb.exec('DELETE FROM contacts');
     const insert = runtimeDb.prepare(`
       INSERT OR REPLACE INTO contacts(
@@ -231,7 +272,7 @@ async function writeContactsToRuntimeDb(data = {}) {
     `);
 
     for (const contact of (data.contacts || [])) {
-      const normalized = withContactDefaults(contact);
+      const normalized = withContactDefaults(preserveExistingReadingState(contact, existingReadingState));
       insert.run(
         normalized.id,
         normalized.displayName || '',
