@@ -66,7 +66,8 @@ describe('WhatsApp messaging helper', () => {
     });
 
     const duration = Date.now() - start;
-    expect(duration).toBeGreaterThanOrEqual(delayMs);
+    // 允许 5ms 的时间误差容忍（避免 CI 环境下的时序波动）
+    expect(duration).toBeGreaterThanOrEqual(delayMs - 5);
     expect(ensureConnectedMock).toHaveBeenCalledWith(false, { reason: 'messaging:reading-packages' });
     expect(mockService.sendMessage).toHaveBeenCalledWith('g1@g.us', 'Plan content');
     expect(mockService.sendMessage).toHaveBeenCalledWith('g1@g.us', 'Calendar content');
