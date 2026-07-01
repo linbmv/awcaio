@@ -36,7 +36,7 @@ ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 
 # 复制 package 文件并安装生产依赖
-COPY package.json package-lock.json* ./
+COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && \
     npm cache clean --force
 
@@ -44,8 +44,11 @@ RUN npm ci --omit=dev --no-audit --no-fund && \
 RUN addgroup -g 1001 -S nodejs &&\
     adduser -S nextjs -u 1001
 
-# 复制应用代码
-COPY --chown=nextjs:nodejs . .
+# 复制应用代码（backend 目录内容）
+COPY --chown=nextjs:nodejs backend/ .
+
+# 复制数据目录
+COPY --chown=nextjs:nodejs data/ ./data/
 
 # 从构建阶段复制前端构建产物
 COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
