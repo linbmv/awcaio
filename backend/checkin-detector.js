@@ -163,49 +163,50 @@ function parseMessage(message, config = {}) {
  * 解析用户（自己/代打卡）
  * @param {string} senderJid - 发送者JID
  * @param {string} extractedName - 提取的用户名
- * @param {Map} userMap - 用户映射（JID -> user）
+ * @param {Map} userMap - 用户映射（JID -> user[]，支持一对多）
  * @param {Object} db - 数据库对象 (可选，用于模糊匹配)
- * @returns {Object} { user, mode }
+ * @returns {Object} { users, mode } - users 是数组，支持多用户
  */
 async function resolveUser(senderJid, extractedName, userMap, db = null) {
   const normalizedSender = normalizeJid(senderJid);
-  let found = null;
+  let foundUsers = [];
   let mode = 'self';
 
   if (extractedName) {
     // 代打卡模式：按姓名查找
     mode = 'proxy';
 
-    // 首先尝试精确匹配
-    for (const user of userMap.values()) {
-      const candidates = [user.name, user.username, user.nickname].filter(Boolean);
-      if (candidates.some(n => String(n).trim() === String(extractedName).trim())) {
-        found = user;
-        break;
+    // 首先尝试精确匹配（遍历所有用户数组）
+    for (const userList of userMap.values()) {
+      for (const user of userList) {
+        const candidates = [user.name, user.username, user.nickname].filter(Boolean);
+        if (candidates.some(n => String(n).trim() === String(extractedName).trim())) {
+          foundUsers.push(user);
+        }
       }
     }
 
     // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配（连续两个字）
-    if (!found && db && extractedName.length >= 2) {
+    if (foundUsers.length === 0 && db && extractedName.length >= 2) {
       try {
         const allUsers = await db.getUsers();
         for (const user of allUsers) {
           if (user.name && user.name.length >= 2) {
             // 检查extractedName是否是user.name的连续子串（至少2个字）
             if (user.name.includes(extractedName)) {
-              found = user;
+              foundUsers.push(user);
               console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (连续子串)`);
               break;
             }
             // 检查user.name是否是extractedName的连续子串（至少2个字）
             if (extractedName.includes(user.name)) {
-              found = user;
+              foundUsers.push(user);
               console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (反向连续子串)`);
               break;
             }
           }
         }
-        if (!found) {
+        if (foundUsers.length === 0) {
           console.warn(`[模糊匹配] 未找到用户: ${extractedName}`);
         }
       } catch (error) {
@@ -213,11 +214,12 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
       }
     }
   } else {
-    // 自己打卡模式：按JID查找
-    found = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+    // 自己打卡模式：按JID查找（可能找到多个用户）
+    const usersForJid = userMap.get(normalizedSender) || userMap.get(senderJid) || [];
+    foundUsers = Array.isArray(usersForJid) ? usersForJid : [usersForJid].filter(Boolean);
   }
 
-  return { user: found, mode };
+  return { users: foundUsers, mode };
 }
 
 /**
@@ -260,24 +262,27 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap) {
     const parsed = parseMessage(line, config);
     if (!parsed) continue;
 
-    const { user, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
+    const { users, mode } = await resolveUser(messageObj.from.id, parsed.userName, userMap, db);
 
     const baseDate = parsed.date || toISODate(messageObj.timestamp || Date.now());
     const days = Math.max(1, parsed.days || 1);
 
-    events.push({
-      user,
-      mode,
-      line,
-      date: baseDate,
-      days,
-      parsedUserName: parsed.userName || null,
-      senderJid: normalizeJid(messageObj.from.id),
-      senderName: messageObj.from?.name || null,
-      messageId: messageObj.id,
-      chatId: messageObj.chatId || null,
-      timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
-    });
+    // 为每个找到的用户生成一个事件
+    for (const user of users) {
+      events.push({
+        user,
+        mode,
+        line,
+        date: baseDate,
+        days,
+        parsedUserName: parsed.userName || null,
+        senderJid: normalizeJid(messageObj.from.id),
+        senderName: messageObj.from?.name || null,
+        messageId: messageObj.id,
+        chatId: messageObj.chatId || null,
+        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now()
+      });
+    }
   }
 
   return events;

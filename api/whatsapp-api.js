@@ -670,7 +670,10 @@ router.post('/auto-checkin/detect', requireAdminAuth, async (req, res) => {
 
     users.forEach(user => {
       if (user.whatsapp_contact_id) {
-        userMap.set(user.whatsapp_contact_id, user);
+        if (!userMap.has(user.whatsapp_contact_id)) {
+          userMap.set(user.whatsapp_contact_id, []);
+        }
+        userMap.get(user.whatsapp_contact_id).push(user);
       }
     });
 

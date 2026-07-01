@@ -77,13 +77,16 @@ class AutoCheckinService {
         console.log('⚠️  WhatsApp未连接，跳过消息拉取，使用本地缓存消息');
       }
 
-      // 步骤2：获取所有用户并建立映射
+      // 步骤2：获取所有用户并建立映射（支持一对多：一个WhatsApp联系人对应多个读经用户）
       const users = await this.db.getUsers();
       const userMap = new Map();
 
       users.forEach(user => {
         if (user.whatsapp_contact_id) {
-          userMap.set(user.whatsapp_contact_id, user);
+          if (!userMap.has(user.whatsapp_contact_id)) {
+            userMap.set(user.whatsapp_contact_id, []);
+          }
+          userMap.get(user.whatsapp_contact_id).push(user);
         }
       });
 

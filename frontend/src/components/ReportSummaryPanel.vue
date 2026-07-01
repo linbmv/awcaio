@@ -140,6 +140,54 @@
 
     </main>
 
+    <!-- 用户关联管理 -->
+    <section class="user-link-section">
+      <div class="section-header-collapsible" @click="toggleUserLinkSection">
+        <h3>👤 用户关联管理</h3>
+        <span class="collapse-icon">{{ showUserLinkSection ? '▼' : '▶' }}</span>
+      </div>
+      <div v-show="showUserLinkSection">
+        <div class="user-link-toolbar">
+          <button @click="loadUsersForLinking" class="btn-secondary" :disabled="linkUsersLoading">
+            {{ linkUsersLoading ? '加载中...' : '🔄 刷新用户列表' }}
+          </button>
+        </div>
+        <div v-if="linkUsersError" class="error">{{ linkUsersError }}</div>
+        <div v-if="!linkUsers.length && !linkUsersLoading" class="empty">暂无用户数据</div>
+        <div v-else class="user-link-list">
+          <div v-for="user in linkUsers" :key="user.id" class="user-link-item">
+            <div class="user-info">
+              <div class="user-name">
+                <strong>{{ user.name }}</strong>
+                <span v-if="user.whatsapp_contact_id" class="badge linked">✓ 已关联</span>
+                <span v-else class="badge unlinked">未关联</span>
+              </div>
+              <div v-if="user.whatsapp_contact_id" class="user-contact">
+                <span class="contact-label">WhatsApp:</span>
+                <span class="contact-value">{{ user.whatsapp_contact_id }}</span>
+              </div>
+            </div>
+            <div class="user-actions">
+              <button
+                v-if="!user.whatsapp_contact_id"
+                @click="openLinkModal(user)"
+                class="link-btn"
+              >
+                关联联系人
+              </button>
+              <button
+                v-else
+                @click="unlinkUserContact(user)"
+                class="unlink-btn"
+              >
+                取消关联
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 设备管理 -->
     <section class="device-section">
       <h3>🔐 设备管理</h3>
@@ -255,6 +303,12 @@ const fixLoading = ref(false);
 const devices = ref([]);
 const devicesLoading = ref(false);
 const devicesError = ref('');
+
+// 用户关联管理相关
+const linkUsers = ref([]);
+const linkUsersLoading = ref(false);
+const linkUsersError = ref('');
+const showUserLinkSection = ref(false); // 默认折叠
 
 const canQuery = computed(() => !!selectedGroupId.value);
 
@@ -1145,11 +1199,72 @@ function formatDeviceTime(isoString) {
   return date.toLocaleDateString('zh-CN');
 }
 
+// 用户关联管理函数
+function toggleUserLinkSection() {
+  showUserLinkSection.value = !showUserLinkSection.value;
+}
+
+async function loadUsersForLinking() {
+  linkUsersLoading.value = true;
+  linkUsersError.value = '';
+  try {
+    const res = await fetch(`${baseURL}/users`, {
+      headers: getAuthHeaders()
+    });
+    if (res.ok) {
+      const data = await res.json();
+      linkUsers.value = data.users || [];
+    } else {
+      linkUsersError.value = '加载用户列表失败';
+    }
+  } catch (error) {
+    console.error('加载用户列表失败:', error);
+    linkUsersError.value = '加载失败: ' + error.message;
+  } finally {
+    linkUsersLoading.value = false;
+  }
+}
+
+async function openLinkModal(user) {
+  selectedUser.value = user;
+  showMappingModal.value = true;
+  await loadContacts();
+}
+
+async function unlinkUserContact(user) {
+  if (!confirm(`确定要取消 "${user.name}" 与 WhatsApp 的关联吗？`)) {
+    return;
+  }
+
+  try {
+    const res = await fetch(`${baseURL}/whatsapp/link-contact`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders()
+      },
+      body: JSON.stringify({ readingUserId: user.id })
+    });
+
+    if (res.ok) {
+      alert(`已取消 "${user.name}" 的关联`);
+      await loadUsersForLinking();
+    } else {
+      const error = await res.json();
+      alert(error.error || '取消关联失败');
+    }
+  } catch (error) {
+    console.error('取消关联失败:', error);
+    alert('取消关联失败: ' + error.message);
+  }
+}
+
 onMounted(async () => {
   await loadUsers(); // 先加载用户列表
   await loadGroups();
   await loadKeywords(); // 加载关键词
   await loadDevices(); // 加载设备列表
+  await loadUsersForLinking(); // 加载用户关联列表
   if (canQuery.value) {
     await checkAndRefresh(); // 检查并加载自动统计结果
     await loadRecords(); // 加载打卡记录
@@ -2179,6 +2294,152 @@ button:disabled {
 .device-section h3 {
   margin-bottom: 15px;
   color: #2c3e50;
+}
+
+/* 用户关联管理样式 */
+.user-link-section {
+  margin-top: 30px;
+  padding: 20px;
+  background: #f0f8ff;
+  border-radius: 8px;
+}
+
+.user-link-section h3 {
+  margin: 0;
+  color: #2c3e50;
+}
+
+.section-header-collapsible {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+  padding: 5px 0;
+  margin-bottom: 15px;
+}
+
+.section-header-collapsible:hover {
+  opacity: 0.8;
+}
+
+.collapse-icon {
+  font-size: 14px;
+  color: #666;
+  transition: transform 0.2s;
+}
+
+.user-link-toolbar {
+  margin-bottom: 15px;
+}
+
+.user-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.user-link-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 15px;
+  background: white;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  transition: box-shadow 0.2s;
+}
+
+.user-link-item:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.user-info {
+  flex: 1;
+}
+
+.user-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.user-name strong {
+  font-size: 16px;
+  color: #2c3e50;
+}
+
+.badge {
+  padding: 4px 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.badge.linked {
+  background: #4CAF50;
+  color: white;
+}
+
+.badge.unlinked {
+  background: #9e9e9e;
+  color: white;
+}
+
+.user-contact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #666;
+}
+
+.contact-label {
+  font-weight: 500;
+  color: #555;
+}
+
+.contact-value {
+  font-family: monospace;
+  background: #f5f5f5;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.user-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.link-btn {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #4CAF50;
+  color: white;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background 0.2s;
+}
+
+.link-btn:hover {
+  background: #45a049;
+}
+
+.unlink-btn {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #ff9800;
+  color: white;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background 0.2s;
+}
+
+.unlink-btn:hover {
+  background: #e68900;
 }
 
 .device-list {

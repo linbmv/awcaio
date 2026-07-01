@@ -538,12 +538,15 @@ class EnhancedWhatsAppService {
         timestamp: processedTimestamp
       };
 
-      // 构建用户映射
+      // 构建用户映射（支持一对多：一个WhatsApp联系人对应多个读经用户）
       const users = await db.getUsers();
       const userMap = new Map();
       users.forEach(u => {
         if (u.whatsapp_contact_id) {
-          userMap.set(u.whatsapp_contact_id, u);
+          if (!userMap.has(u.whatsapp_contact_id)) {
+            userMap.set(u.whatsapp_contact_id, []);
+          }
+          userMap.get(u.whatsapp_contact_id).push(u);
         }
       });
 
