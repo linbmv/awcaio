@@ -496,18 +496,10 @@ async function handleUnlinkWhatsApp({ userId, userName }) {
   if (!confirm(`确认解除用户"${userName}"的 WhatsApp 绑定？`)) return
 
   try {
-    const response = await fetch(`/api/whatsapp/users/${userId}/unlink-whatsapp`, {
-      method: 'DELETE',
-      headers: {
-        'Authorization': `Bearer ${localStorage.getItem('authToken')}`,
-        'Content-Type': 'application/json'
-      }
-    })
+    const response = await apiService.delete(`/whatsapp/users/${userId}/unlink-whatsapp`)
 
-    const result = await response.json()
-
-    if (!response.ok || !result.success) {
-      throw new Error(result.error || '解绑失败')
+    if (!response.data?.success) {
+      throw new Error(response.data?.error || '解绑失败')
     }
 
     await loadUsers()
@@ -515,7 +507,8 @@ async function handleUnlinkWhatsApp({ userId, userName }) {
     feedback.success(`已解除"${userName}"的 WhatsApp 绑定`)
   } catch (error) {
     console.error('解绑 WhatsApp 失败:', error)
-    feedback.error(error.message || '解绑失败')
+    const message = error.response?.data?.error || error.message || '解绑失败'
+    feedback.error(message)
   }
 }
 
