@@ -52,26 +52,44 @@ export function buildUserLookupMap(users = []) {
   for (const user of users) {
     if (!user) continue;
 
+    // 辅助函数：添加用户到 JID 映射（支持多个用户绑定同一个 JID）
+    const addUserToJid = (jid) => {
+      if (!jid) return;
+      const existing = lookup.get(jid);
+      if (!existing) {
+        lookup.set(jid, [user]);
+      } else if (Array.isArray(existing)) {
+        if (!existing.some(u => u.id === user.id)) {
+          existing.push(user);
+        }
+      } else {
+        // 兼容旧代码：如果现有值不是数组，转换为数组
+        if (existing.id !== user.id) {
+          lookup.set(jid, [existing, user]);
+        }
+      }
+    };
+
     if (user.whatsapp_contact_id) {
       const normalizedContactJid = normalizeJid(user.whatsapp_contact_id) || user.whatsapp_contact_id;
-      lookup.set(normalizedContactJid, user);
-      lookup.set(user.whatsapp_contact_id, user);
+      addUserToJid(normalizedContactJid);
+      addUserToJid(user.whatsapp_contact_id);
       const lidAlias = lidAliasFromPhoneJid(normalizedContactJid);
-      if (lidAlias) lookup.set(lidAlias, user);
+      if (lidAlias) addUserToJid(lidAlias);
     }
 
     if (user.whatsapp_lid) {
       const normalizedLid = normalizeJid(user.whatsapp_lid) || user.whatsapp_lid;
-      lookup.set(normalizedLid, user);
-      lookup.set(user.whatsapp_lid, user);
+      addUserToJid(normalizedLid);
+      addUserToJid(user.whatsapp_lid);
     }
 
     const phone = normalizePhoneForMapping(user.whatsapp_phone || user.phone);
     if (phone) {
       const phoneJid = `${phone}@s.whatsapp.net`;
-      lookup.set(phoneJid, user);
+      addUserToJid(phoneJid);
       const lidAlias = lidAliasFromPhoneJid(phoneJid);
-      if (lidAlias) lookup.set(lidAlias, user);
+      if (lidAlias) addUserToJid(lidAlias);
     }
   }
 
@@ -109,15 +127,33 @@ export class UserMappingManager {
         phone
       });
 
+      // 辅助函数：添加 userId 到 JID 映射（支持多用户）
+      const addUserIdToJid = (jid) => {
+        if (!jid) return;
+        const existing = this.jidToUserIdMap.get(jid);
+        if (!existing) {
+          this.jidToUserIdMap.set(jid, [user.id]);
+        } else if (Array.isArray(existing)) {
+          if (!existing.includes(user.id)) {
+            existing.push(user.id);
+          }
+        } else {
+          // 兼容旧数据：转换为数组
+          if (existing !== user.id) {
+            this.jidToUserIdMap.set(jid, [existing, user.id]);
+          }
+        }
+      };
+
       if (normalizedJid) {
-        this.jidToUserIdMap.set(normalizedJid, user.id);
+        addUserIdToJid(normalizedJid);
         const lidAlias = lidAliasFromPhoneJid(normalizedJid);
         if (lidAlias) {
-          this.jidToUserIdMap.set(lidAlias, user.id);
+          addUserIdToJid(lidAlias);
         }
       }
       if (normalizedLid) {
-        this.jidToUserIdMap.set(normalizedLid, user.id);
+        addUserIdToJid(normalizedLid);
       }
 
       if (user.name && (normalizedJid || normalizedLid)) {
@@ -144,10 +180,27 @@ export class UserMappingManager {
       phone
     });
 
-    this.jidToUserIdMap.set(normalizedJid, userId);
+    // 支持多用户绑定同一个 JID
+    const addUserIdToJid = (jid) => {
+      if (!jid) return;
+      const existing = this.jidToUserIdMap.get(jid);
+      if (!existing) {
+        this.jidToUserIdMap.set(jid, [userId]);
+      } else if (Array.isArray(existing)) {
+        if (!existing.includes(userId)) {
+          existing.push(userId);
+        }
+      } else {
+        if (existing !== userId) {
+          this.jidToUserIdMap.set(jid, [existing, userId]);
+        }
+      }
+    };
+
+    addUserIdToJid(normalizedJid);
     const lidAlias = lidAliasFromPhoneJid(normalizedJid);
     if (lidAlias) {
-      this.jidToUserIdMap.set(lidAlias, userId);
+      addUserIdToJid(lidAlias);
     }
 
     if (username) {
@@ -161,15 +214,33 @@ export class UserMappingManager {
     const mapping = this.userMapping.get(userId);
     if (!mapping) return;
 
+    // 从 JID 映射中移除此用户（支持多用户数组）
+    const removeUserIdFromJid = (jid) => {
+      if (!jid) return;
+      const existing = this.jidToUserIdMap.get(jid);
+      if (!existing) return;
+
+      if (Array.isArray(existing)) {
+        const filtered = existing.filter(id => id !== userId);
+        if (filtered.length === 0) {
+          this.jidToUserIdMap.delete(jid);
+        } else {
+          this.jidToUserIdMap.set(jid, filtered);
+        }
+      } else if (existing === userId) {
+        this.jidToUserIdMap.delete(jid);
+      }
+    };
+
     if (mapping.whatsappId) {
-      this.jidToUserIdMap.delete(mapping.whatsappId);
+      removeUserIdFromJid(mapping.whatsappId);
       const lidAlias = lidAliasFromPhoneJid(mapping.whatsappId);
       if (lidAlias) {
-        this.jidToUserIdMap.delete(lidAlias);
+        removeUserIdFromJid(lidAlias);
       }
     }
     if (mapping.lid) {
-      this.jidToUserIdMap.delete(mapping.lid);
+      removeUserIdFromJid(mapping.lid);
     }
 
     this.userMapping.delete(userId);
@@ -183,13 +254,19 @@ export class UserMappingManager {
 
   findPhoneJidForContact(contactJid) {
     const normalized = normalizeJid(contactJid) || contactJid;
-    const userId = this.jidToUserIdMap.get(normalized);
-    if (!userId) return null;
+    const userIds = this.jidToUserIdMap.get(normalized);
+    if (!userIds) return null;
 
-    const mapping = this.userMapping.get(userId);
-    if (!mapping?.phone) return null;
+    // 支持多用户：取第一个有 phone 的用户
+    const ids = Array.isArray(userIds) ? userIds : [userIds];
+    for (const userId of ids) {
+      const mapping = this.userMapping.get(userId);
+      if (mapping?.phone) {
+        return `${mapping.phone}@s.whatsapp.net`;
+      }
+    }
 
-    return `${mapping.phone}@s.whatsapp.net`;
+    return null;
   }
 
   exportMappings() {

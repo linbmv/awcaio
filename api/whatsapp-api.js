@@ -2164,42 +2164,92 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
         continue;
       }
 
-      const mappedUser = record.userId
-        ? users.find(user => String(user.id) === String(record.userId))
-        : userMap.get(normalizedWhatsappId) || null;
+      const mappedUsers = record.userId
+        ? [users.find(user => String(user.id) === String(record.userId))].filter(Boolean)
+        : (() => {
+            const mapped = userMap.get(normalizedWhatsappId);
+            if (!mapped) return [];
+            return Array.isArray(mapped) ? mapped : [mapped];
+          })();
 
-      const ingestResult = await ingestWhatsAppCheckinEvent({
-        db,
-        config: configData,
-        event: {
-          user: mappedUser,
-          mode: mappedUser ? 'self' : 'unmapped',
-          line: record.content || 'manual_import',
-          date: record.date,
-          days: Number.isFinite(Number(record.days)) ? Number(record.days) : 1,
-          parsedUserName: record.userName || mappedUser?.name || null,
-          needsAdminReview: !mappedUser,
-          senderJid: normalizedWhatsappId,
-          senderName: record.userName || mappedUser?.name || null,
-          messageId: record.messageId || record.id || null,
-          chatId: groupId,
-          timestamp: record.timestamp || Date.now(),
-          source: record.autoDetected === false ? 'manual-import' : 'whatsapp-auto-import',
-        },
-      });
+      // 如果没有映射用户，创建一个 unmapped 事件
+      if (mappedUsers.length === 0) {
+        const ingestResult = await ingestWhatsAppCheckinEvent({
+          db,
+          config: configData,
+          event: {
+            user: null,
+            mode: 'unmapped',
+            line: record.content || 'manual_import',
+            date: record.date,
+            days: Number.isFinite(Number(record.days)) ? Number(record.days) : 1,
+            parsedUserName: record.userName || null,
+            needsAdminReview: true,
+            senderJid: normalizedWhatsappId,
+            senderName: record.userName || null,
+            messageId: record.messageId || record.id || null,
+            chatId: groupId,
+            timestamp: record.timestamp || Date.now(),
+            source: record.autoDetected === false ? 'manual-import' : 'whatsapp-auto-import',
+          },
+        });
 
-      if (ingestResult?.success && ingestResult.saved) {
-        savedCount++;
-      } else if (ingestResult?.success && ingestResult.saved === false) {
-        skippedCount++;
+        if (ingestResult?.success) {
+          savedCount++;
+          results.push({ date: record.date, whatsappId: normalizedWhatsappId, saved: true });
+        } else {
+          skippedCount++;
+          results.push({
+            date: record.date,
+            whatsappId: normalizedWhatsappId,
+            saved: false,
+            reason: ingestResult?.reason || 'unknown',
+          });
+        }
+        continue;
       }
 
-      results.push({
-        date: record.date,
-        whatsappId: normalizedWhatsappId,
-        saved: Boolean(ingestResult?.saved),
-        reason: ingestResult?.reason || null,
-      });
+      // 为每个映射的用户创建打卡事件
+      for (const mappedUser of mappedUsers) {
+        const ingestResult = await ingestWhatsAppCheckinEvent({
+          db,
+          config: configData,
+          event: {
+            user: mappedUser,
+            mode: 'self',
+            line: record.content || 'manual_import',
+            date: record.date,
+            days: Number.isFinite(Number(record.days)) ? Number(record.days) : 1,
+            parsedUserName: record.userName || mappedUser?.name || null,
+            needsAdminReview: false,
+            senderJid: normalizedWhatsappId,
+            senderName: record.userName || mappedUser?.name || null,
+            messageId: record.messageId || record.id || null,
+            chatId: groupId,
+            timestamp: record.timestamp || Date.now(),
+            source: record.autoDetected === false ? 'manual-import' : 'whatsapp-auto-import',
+          },
+        });
+
+        if (ingestResult?.success) {
+          savedCount++;
+          results.push({
+            date: record.date,
+            whatsappId: normalizedWhatsappId,
+            userId: mappedUser.id,
+            saved: true
+          });
+        } else {
+          skippedCount++;
+          results.push({
+            date: record.date,
+            whatsappId: normalizedWhatsappId,
+            userId: mappedUser.id,
+            saved: false,
+            reason: ingestResult?.reason || 'unknown',
+          });
+        }
+      }
     }
 
     if (savedCount > 0 || skippedCount > 0) {

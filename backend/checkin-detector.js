@@ -425,7 +425,7 @@ function parseMessage(message, config = {}) {
  */
 async function resolveUser(senderJid, extractedName, userMap, db = null) {
   const normalizedSender = normalizeJid(senderJid);
-  let found = null;
+  let found = [];
   let mode = 'self';
 
   if (extractedName) {
@@ -433,35 +433,39 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
     mode = 'proxy';
 
     // 首先尝试精确匹配
-    for (const user of userMap.values()) {
-      const candidates = [user.name, user.username, user.nickname].filter(Boolean);
-      if (candidates.some(n => String(n).trim() === String(extractedName).trim())) {
-        found = user;
-        break;
+    for (const users of userMap.values()) {
+      const userList = Array.isArray(users) ? users : [users];
+      for (const user of userList) {
+        const candidates = [user.name, user.username, user.nickname].filter(Boolean);
+        if (candidates.some(n => String(n).trim() === String(extractedName).trim())) {
+          found.push(user);
+          break;
+        }
       }
+      if (found.length > 0) break;
     }
 
     // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配（连续两个字）
-    if (!found && db && extractedName.length >= 2) {
+    if (found.length === 0 && db && extractedName.length >= 2) {
       try {
         const allUsers = await db.getUsers();
         for (const user of allUsers) {
           if (user.name && user.name.length >= 2) {
             // 检查extractedName是否是user.name的连续子串（至少2个字）
             if (user.name.includes(extractedName)) {
-              found = user;
+              found.push(user);
               console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (连续子串)`);
               break;
             }
             // 检查user.name是否是extractedName的连续子串（至少2个字）
             if (extractedName.includes(user.name)) {
-              found = user;
+              found.push(user);
               console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (反向连续子串)`);
               break;
             }
           }
         }
-        if (!found) {
+        if (found.length === 0) {
           console.warn(`[模糊匹配] 未找到用户: ${extractedName}`);
         }
       } catch (error) {
@@ -469,18 +473,19 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
       }
     }
 
-    if (!found) {
-      const senderBoundUser = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
-      if (senderBoundUser) {
-        found = senderBoundUser;
+    if (found.length === 0) {
+      const senderBoundUsers = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+      if (senderBoundUsers) {
+        found = Array.isArray(senderBoundUsers) ? senderBoundUsers : [senderBoundUsers];
         mode = 'self';
-        console.log(`[resolveUser] 姓名未命中，回退到发送者已绑定用户: ${senderBoundUser.name} (${normalizedSender})`);
+        console.log(`[resolveUser] 姓名未命中，回退到发送者已绑定用户: ${found.map(u => u.name).join(', ')} (${normalizedSender})`);
       } else if (db && normalizedSender) {
         try {
-          found = await db.getUserByWhatsappContactId(normalizedSender) || null;
-          if (found) {
+          const dbUser = await db.getUserByWhatsappContactId(normalizedSender) || null;
+          if (dbUser) {
+            found = [dbUser];
             mode = 'self';
-            console.log(`[resolveUser] 姓名未命中，DB 回退命中发送者绑定用户: ${found.name} (${normalizedSender})`);
+            console.log(`[resolveUser] 姓名未命中，DB 回退命中发送者绑定用户: ${dbUser.name} (${normalizedSender})`);
           }
         } catch (err) {
           console.warn('[resolveUser] proxy 分支 DB fallback 查询失败:', err.message);
@@ -489,14 +494,18 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
     }
   } else {
     // 自己打卡模式：按JID查找
-    found = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+    const mappedUsers = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
+    if (mappedUsers) {
+      found = Array.isArray(mappedUsers) ? mappedUsers : [mappedUsers];
+    }
 
     // userMap 未命中时回落到 DB 查询（处理前端手动新建、尚未同步到 map 的用户）
-    if (!found && db && normalizedSender) {
+    if (found.length === 0 && db && normalizedSender) {
       try {
-        found = await db.getUserByWhatsappContactId(normalizedSender) || null;
-        if (found) {
-          console.log(`[resolveUser] userMap miss → DB fallback 命中: ${found.name} (${normalizedSender})`);
+        const dbUser = await db.getUserByWhatsappContactId(normalizedSender) || null;
+        if (dbUser) {
+          found = [dbUser];
+          console.log(`[resolveUser] userMap miss → DB fallback 命中: ${dbUser.name} (${normalizedSender})`);
         }
       } catch (err) {
         console.warn('[resolveUser] DB fallback 查询失败:', err.message);
@@ -504,7 +513,7 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
     }
   }
 
-  return { user: found, mode };
+  return { users: found, mode };
 }
 
 /**
@@ -641,56 +650,59 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
     const targetNames = nameCandidates.length > 0 ? nameCandidates : [parsed.userName || null];
 
     for (const targetName of targetNames) {
-      const { user, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
+      const { users, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
 
-      // 全量补读：用用户当前的未读天数作为打卡天数
-      let eventDays = days;
-      if (parsed.allCatchUp && user) {
-        const userRecords = typeof db?.getCheckinRecords === 'function'
-          ? await db.getCheckinRecords({ userId: user.id })
-          : [];
-        const stateEvents = typeof db?.listReadingStateEvents === 'function'
-          ? await db.listReadingStateEvents({ userId: user.id, final: true })
-          : [];
-        eventDays = deriveOutstandingUnreadDaysFromHistory({
-          currentUser: user,
-          userId: user.id,
-          records: userRecords,
-          stateEvents,
-          config,
-          referenceTime: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+      // 为每个用户生成独立的打卡事件
+      for (const user of users) {
+        // 全量补读：用用户当前的未读天数作为打卡天数
+        let eventDays = days;
+        if (parsed.allCatchUp && user) {
+          const userRecords = typeof db?.getCheckinRecords === 'function'
+            ? await db.getCheckinRecords({ userId: user.id })
+            : [];
+          const stateEvents = typeof db?.listReadingStateEvents === 'function'
+            ? await db.listReadingStateEvents({ userId: user.id, final: true })
+            : [];
+          eventDays = deriveOutstandingUnreadDaysFromHistory({
+            currentUser: user,
+            userId: user.id,
+            records: userRecords,
+            stateEvents,
+            config,
+            referenceTime: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+          });
+        }
+
+        const quality = evaluateCheckinQuality({
+          type: 'checkin_event',
+          parsed,
+          userId: user?.id || null,
+          targetNames,
+          days: eventDays,
+          needsAdminReview: parsed?.needsAdminReview,
+        });
+
+        events.push({
+          user,
+          mode,
+          line,
+          date: baseDate,
+          dateSource: resolveParsedDateSource(parsed),
+          days: eventDays,
+          remainingUnreadDays: parsed.remainingUnreadDays,
+          semanticHints: {
+            remainingUnreadDays: parsed.remainingUnreadDays,
+          },
+          parsedUserName: targetName || null,
+          needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),
+          senderJid: normalizeJid(messageObj.from.id),
+          senderName: messageObj.from?.name || null,
+          messageId: messageObj.id,
+          chatId: messageObj.chatId || null,
+          timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
+          quality,
         });
       }
-
-      const quality = evaluateCheckinQuality({
-        type: 'checkin_event',
-        parsed,
-        userId: user?.id || null,
-        targetNames,
-        days: eventDays,
-        needsAdminReview: parsed?.needsAdminReview,
-      });
-
-      events.push({
-        user,
-        mode,
-        line,
-        date: baseDate,
-        dateSource: resolveParsedDateSource(parsed),
-        days: eventDays,
-        remainingUnreadDays: parsed.remainingUnreadDays,
-        semanticHints: {
-          remainingUnreadDays: parsed.remainingUnreadDays,
-        },
-        parsedUserName: targetName || null,
-        needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),
-        senderJid: normalizeJid(messageObj.from.id),
-        senderName: messageObj.from?.name || null,
-        messageId: messageObj.id,
-        chatId: messageObj.chatId || null,
-        timestamp: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
-        quality,
-      });
     }
   }
 
