@@ -8,6 +8,7 @@ import { jest } from '@jest/globals';
 
 const tempDir = path.join(process.cwd(), 'tests', 'data-message-edit');
 process.env.DATA_DIR = tempDir;
+process.env.AWCAIO_RUNTIME_DB = path.join(tempDir, 'runtime.db');
 jest.setTimeout(20000);
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');

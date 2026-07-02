@@ -1022,11 +1022,53 @@ describe('LID + 手机号 JID 双索引集成测试', () => {
     const userMap = buildUserLookupMap([user]);
 
     // 通过手机号 JID 查找
-    expect(userMap.get('6596119621@s.whatsapp.net')).toEqual(expect.objectContaining({ id: 'u-dual' }));
+    expect(userMap.get('6596119621@s.whatsapp.net')).toEqual([
+      expect.objectContaining({ id: 'u-dual' }),
+    ]);
     // 通过 LID 查找
-    expect(userMap.get('9876543210@lid')).toEqual(expect.objectContaining({ id: 'u-dual' }));
+    expect(userMap.get('9876543210@lid')).toEqual([
+      expect.objectContaining({ id: 'u-dual' }),
+    ]);
     // 通过 whatsapp_phone 推算的 JID 查找
-    expect(userMap.get('6596119621@s.whatsapp.net')).toEqual(expect.objectContaining({ id: 'u-dual' }));
+    expect(userMap.get('6596119621@s.whatsapp.net')).toEqual([
+      expect.objectContaining({ id: 'u-dual' }),
+    ]);
+  });
+
+  test('同一个 WhatsApp 绑定多个用户时为每个用户生成独立打卡', async () => {
+    const users = [
+      { id: 'u-zaixi', name: '在熙', whatsapp_contact_id: '8613800011111@s.whatsapp.net' },
+      { id: 'u-linlilin', name: '林黎临', whatsapp_contact_id: '8613800011111@s.whatsapp.net' },
+    ];
+    const saveCheckinRecord = jest.fn().mockResolvedValue({ checkinId: 'checkin' });
+    const db = {
+      upsertUserJid: jest.fn().mockResolvedValue(null),
+      getCheckinRecords: jest.fn().mockResolvedValue([]),
+      saveCheckinRecord,
+      modifyUser: jest.fn().mockImplementation((id, fn) => {
+        const current = users.find(user => user.id === id);
+        return { ...current, ...fn(current) };
+      }),
+      updateUserReadingStatus: jest.fn().mockResolvedValue(true),
+      getUserByWhatsappContactId: jest.fn().mockResolvedValue(null),
+      getUsers: jest.fn().mockResolvedValue(users),
+    };
+
+    const { buildUserLookupMap } = await import('../../../api/_lib/user-mapping.js');
+    const userMap = buildUserLookupMap(users);
+
+    const result = await detectAndSave({
+      id: 'multi-user-1',
+      chatId: 'group@g.us',
+      from: { id: '8613800011111@s.whatsapp.net', name: '共享号码' },
+      message: '读经完成',
+      timestamp: Date.now(),
+    }, { monitoredGroups: ['group@g.us'] }, db, userMap);
+
+    expect(result.success).toBe(true);
+    expect(result.saved).toBe(2);
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u-zaixi' }));
+    expect(saveCheckinRecord).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u-linlilin' }));
   });
 
   test('userMap 未命中时 DB fallback 能查到用户（LID 格式）', async () => {
@@ -1080,12 +1122,12 @@ describe('LID + 手机号 JID 双索引集成测试', () => {
     expect(count).toBe(2);
 
     // 用户A：手机号 JID 和 LID 都能查到
-    expect(manager.jidToUserIdMap.get('6281234567@s.whatsapp.net')).toBe('u1');
-    expect(manager.jidToUserIdMap.get('6281234567@lid')).toBe('u1');
-    expect(manager.jidToUserIdMap.get('99887766@lid')).toBe('u1');
+    expect(manager.jidToUserIdMap.get('6281234567@s.whatsapp.net')).toEqual(['u1']);
+    expect(manager.jidToUserIdMap.get('6281234567@lid')).toEqual(['u1']);
+    expect(manager.jidToUserIdMap.get('99887766@lid')).toEqual(['u1']);
 
     // 用户B：只有 LID
-    expect(manager.jidToUserIdMap.get('11223344@lid')).toBe('u2');
+    expect(manager.jidToUserIdMap.get('11223344@lid')).toEqual(['u2']);
   });
 
   test('UserMappingManager.linkUser 处理 LID 格式', async () => {
@@ -1094,7 +1136,7 @@ describe('LID + 手机号 JID 双索引集成测试', () => {
 
     manager.linkUser('u3', '55667788@lid', { username: '用户C' });
 
-    expect(manager.jidToUserIdMap.get('55667788@lid')).toBe('u3');
+    expect(manager.jidToUserIdMap.get('55667788@lid')).toEqual(['u3']);
     expect(manager.usernameToJidMap.get('用户C')).toBe('55667788@lid');
 
     const mapping = manager.userMapping.get('u3');
@@ -1107,7 +1149,7 @@ describe('LID + 手机号 JID 双索引集成测试', () => {
     const manager = new UserMappingManager();
 
     manager.linkUser('u4', '44556677@lid', { username: '用户D' });
-    expect(manager.jidToUserIdMap.get('44556677@lid')).toBe('u4');
+    expect(manager.jidToUserIdMap.get('44556677@lid')).toEqual(['u4']);
 
     manager.unlinkUser('u4');
     expect(manager.jidToUserIdMap.get('44556677@lid')).toBeUndefined();

@@ -652,8 +652,10 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
     for (const targetName of targetNames) {
       const { users, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
 
-      // 为每个用户生成独立的打卡事件
-      for (const user of users) {
+      const resolvedUsers = users.length > 0 ? users : [null];
+
+      // 为每个用户生成独立的打卡事件；未绑定发送者保留 user:null 事件进入待审核
+      for (const user of resolvedUsers) {
         // 全量补读：用用户当前的未读天数作为打卡天数
         let eventDays = days;
         if (parsed.allCatchUp && user) {
