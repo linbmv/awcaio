@@ -42,20 +42,34 @@
       @dismiss="handleDismissFromQueue"
     />
 
-    <ReportWhatsappIdentityPanel
-      :users="users"
-      :pending-items="store.queueItems"
-      :groups="groups"
-      :user-group-map="userStore.userGroupMap"
-      :ignored-senders="currentConfig?.ignoredSenders || []"
-      @bind-user="handleBindIdentityUser"
-      @complete-user="handleCompleteIdentityUser"
-      @bind-sender="handleAssociateSenderFromQueue"
-      @create-user="handleCreateUserFromIdentity"
-      @ignore-sender="handleIgnoreIdentitySender"
-      @unignore-sender="handleUnignoreIdentitySender"
-      @update-user-group="handleUpdateIdentityUserGroup"
-    />
+    <section class="whatsapp-identity-shell">
+      <button
+        type="button"
+        class="whatsapp-identity-toggle"
+        :aria-expanded="showWhatsAppIdentity"
+        @click="showWhatsAppIdentity = !showWhatsAppIdentity"
+      >
+        <span>WhatsApp 身份</span>
+        <span class="identity-toggle-count">{{ store.queueItems.length }}</span>
+        <span class="identity-toggle-icon">{{ showWhatsAppIdentity ? '收起' : '展开' }}</span>
+      </button>
+      <ReportWhatsappIdentityPanel
+        v-show="showWhatsAppIdentity"
+        :users="users"
+        :pending-items="store.queueItems"
+        :groups="groups"
+        :user-group-map="userStore.userGroupMap"
+        :ignored-senders="currentConfig?.ignoredSenders || []"
+        @bind-user="handleBindIdentityUser"
+        @unbind-user="handleUnbindIdentityUser"
+        @complete-user="handleCompleteIdentityUser"
+        @bind-sender="handleAssociateSenderFromQueue"
+        @create-user="handleCreateUserFromIdentity"
+        @ignore-sender="handleIgnoreIdentitySender"
+        @unignore-sender="handleUnignoreIdentitySender"
+        @update-user-group="handleUpdateIdentityUserGroup"
+      />
+    </section>
 
     <ReportAutoCheckinDiagnosticsPanel :groups="groups" />
 
@@ -150,6 +164,7 @@ const showTimelineModal = ref(false)
 const timelineUser = ref(null)
 const timelineEntries = ref([])
 const timelineLoading = ref(false)
+const showWhatsAppIdentity = ref(false)
 let reportLiveSyncTimer = null
 
 const healthSummary = computed(() => {
@@ -442,6 +457,13 @@ async function handleCompleteIdentityUser(payload) {
   await refreshAfterIdentityChange('已补全 WhatsApp 身份')
 }
 
+async function handleUnbindIdentityUser({ user } = {}) {
+  if (!user?.id) return
+  if (!(await feedback.confirm(`确认取消「${user.name || user.id}」的 WhatsApp 关联？`, { confirmText: '取消关联' }))) return
+  await ops.unlinkUser(user)
+  await refreshAfterIdentityChange('已取消 WhatsApp 关联')
+}
+
 async function handleCreateUserFromIdentity(item) {
   await ops.markSenderAsReadingUser(item)
   await refreshAfterIdentityChange('已创建读经用户')
@@ -534,4 +556,33 @@ function closeTimelineModal() {
 .modal-actions { display: flex; justify-content: flex-end; margin-top: 1rem; }
 .btn-secondary { padding: 0.5rem 1rem; border: 1px solid #e2e8f0; border-radius: 0.5rem; background: #f1f5f9; color: #475569; cursor: pointer; }
 .devices-modal { max-width: 700px; }
+.whatsapp-identity-shell {
+  display: grid;
+  gap: 0.75rem;
+}
+.whatsapp-identity-toggle {
+  align-items: center;
+  align-self: flex-start;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  color: #1e293b;
+  cursor: pointer;
+  display: inline-flex;
+  font-weight: 700;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem;
+}
+.identity-toggle-count {
+  background: #e0f2fe;
+  border-radius: 999px;
+  color: #0369a1;
+  font-size: 0.75rem;
+  padding: 0.125rem 0.5rem;
+}
+.identity-toggle-icon {
+  color: #64748b;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
 </style>

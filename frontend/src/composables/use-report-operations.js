@@ -4,6 +4,7 @@ import apiService from '../services/api'
 import {
   ensureWhatsappIdentityContact,
   linkContactUser,
+  unlinkContactUser,
 } from '../services/contacts-api'
 
 function extractError(error, fallback) {
@@ -322,6 +323,18 @@ export function useReportOperations() {
     }
   }
 
+  async function unlinkUser(user = {}) {
+    const userId = String(user?.id || '').trim()
+    const contactId = String(user?.linkedContactId || user?.contactId || user?.checkinProxyContactId || '').trim()
+    if (!userId) throw new Error('缺少读经用户 ID')
+    if (!contactId) throw new Error('缺少联系人 ID，无法取消关联')
+    try {
+      return await unlinkContactUser(contactId, userId)
+    } catch (error) {
+      throw new Error(extractError(error, '取消关联失败'))
+    }
+  }
+
   async function markSenderAsReadingUser(item = {}) {
     const groupId = String(item?.groupId || '').trim()
     const senderJid = String(item?.senderId || item?.senderJid || '').trim()
@@ -384,6 +397,7 @@ export function useReportOperations() {
     dismissNoKeywordItems,
     forceCheckinNoKeywordItems,
     linkUser,
+    unlinkUser,
     markSenderAsReadingUser,
     ignoreIdentitySender,
     unignoreIdentitySender,
