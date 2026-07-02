@@ -128,6 +128,7 @@ import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReportOperations } from '../composables/use-report-operations'
 import { useFeedback } from '../composables/use-feedback'
 import apiService from '../services/api'
+import api from '../services/http-client'
 
 const feedback = useFeedback()
 import { useCheckinLiveStore } from '../stores/checkin-live-store'
@@ -496,7 +497,7 @@ async function handleUnlinkWhatsApp({ userId, userName }) {
   if (!confirm(`确认解除用户"${userName}"的 WhatsApp 绑定？`)) return
 
   try {
-    const response = await apiService.delete(`/whatsapp/users/${userId}/unlink-whatsapp`)
+    const response = await api.delete(`/whatsapp/users/${userId}/unlink-whatsapp`)
 
     if (!response.data?.success) {
       throw new Error(response.data?.error || '解绑失败')
