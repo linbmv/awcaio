@@ -158,6 +158,19 @@
   color: #64748b;
 }
 
+.identity-actions .unlink-btn {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #dc2626;
+  font-size: 0.7rem;
+  margin-left: 0.25rem;
+}
+
+.identity-actions .unlink-btn:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+}
+
 .ignored-row .ghost {
   border: 1px solid #e2e8f0;
   color: #475569;

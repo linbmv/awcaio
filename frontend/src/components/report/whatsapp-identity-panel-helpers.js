@@ -177,6 +177,7 @@ function buildUserRow({ user, users, linkedPending, userGroupMap, groupNameById 
   const autoSaveIdentity = identityState.needsSaveObservedIdentity && Boolean(identityState.saveWhatsappId)
   const proxyUser = resolveProxyUser(user, users)
   const hasProxy = Boolean(String(user?.checkinProxyContactId || '').trim())
+  const hasWhatsappBinding = Boolean(base.jid || base.lid || base.phone)
   return {
     id: `user:${user?.id}`,
     kind: 'user',
@@ -202,6 +203,7 @@ function buildUserRow({ user, users, linkedPending, userGroupMap, groupNameById 
     autoSaveIdentity,
     shouldDisplay: needsGroupAssignment,
     saveWhatsappId: identityState.saveWhatsappId,
+    hasWhatsappBinding,
     status: needsGroupAssignment ? '待指定群' : '正确',
     statusTone: needsGroupAssignment ? 'warn' : 'ok',
     sortKey: `${identityState.hasSavedIdentity ? '2' : '0'}:${user?.name || ''}`,

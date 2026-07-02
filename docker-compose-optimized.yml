@@ -3,51 +3,14 @@ services:
     image: ghcr.io/linbmv/awcaio:feature-multi-group-ops-foundation
     container_name: awcaio
     user: "0:0"
+
+    # 从 .env 文件读取所有环境变量
+    env_file:
+      - .env
+
+    # 仅保留必须在 compose 中定义的变量（覆盖 .env）
     environment:
       - NODE_ENV=production
-      - "TZ=${TZ:-Asia/Shanghai}"
-      - "APP_PASSWORD=${APP_PASSWORD:?APP_PASSWORD_required}"
-      - "TIMEZONE=${TIMEZONE:-Asia/Shanghai}"
-      - "MAX_UNREAD_DAYS=${MAX_UNREAD_DAYS:-7}"
-      - "DEVOTIONAL_BOOK=${DEVOTIONAL_BOOK:-kuangye}"
-      - "JWT_SECRET=${JWT_SECRET:?JWT_SECRET_required}"
-
-      # WhatsApp 配置
-      - WHATSAPP_BAILEYS_ENABLED=true
-      - WHATSAPP_BAILEYS_AUTO_INIT=true
-      - "WHATSAPP_BAILEYS_RECIPIENT_PHONE=${WHATSAPP_BAILEYS_RECIPIENT_PHONE:-120363307329726249@g.us}"
-      - WHATSAPP_ON_DEMAND=true
-      - "WHATSAPP_GROUP_1=${WHATSAPP_GROUP_1:-120363307329726249@g.us}"
-      - "WHATSAPP_GROUP_2=${WHATSAPP_GROUP_2:-120363322577252489@g.us}"
-      - "WHATSAPP_GROUP_3=${WHATSAPP_GROUP_3:-120363320187783071@g.us}"
-
-      # 认证和安全
-      - "ADMIN_SECRET=${ADMIN_SECRET:?ADMIN_SECRET_required}"
-      - JWT_ACCESS_TTL=7d
-      - JWT_REFRESH_TTL=30d
-
-      # 优化的日志配置
-      - LOG_LEVEL=info
-      - CONSOLE_LOG_LEVEL=info
-      - LOG_FILE_ENABLED=true
-      - LOG_MAX_SIZE=50m
-      - LOG_MAX_FILES=7
-      - LOG_DATE_PATTERN=YYYY-MM-DD
-
-      # 优化的 WhatsApp 连接配置
-      - WHATSAPP_RETRY_BASE_MS=3000
-      - WHATSAPP_MAX_RETRY=15
-      - WHATSAPP_RETRY_COOLDOWN_MS=180000
-      - WHATSAPP_MAX_BACKOFF_MS=300000
-      - WHATSAPP_LOG_DEDUP_MS=30000
-      - WHATSAPP_ALERT_COOLDOWN_MS=300000
-      - WHATSAPP_HEARTBEAT_MS=180000
-
-      # 连接稳定性配置
-      - WHATSAPP_CONNECTION_TIMEOUT=60000
-      - WHATSAPP_KEEP_ALIVE=true
-      - WHATSAPP_AUTO_RECONNECT=true
-      - WHATSAPP_RECONNECT_DELAY=5000
 
     volumes:
       - ./data:/app/data:rw
@@ -77,11 +40,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
-          cpus: '1.0'
+          memory: ${AWCAIO_MEM_LIMIT:-1G}
+          cpus: '${AWCAIO_CPUS:-1.0}'
         reservations:
-          memory: 256M
-          cpus: '0.25'
+          memory: ${AWCAIO_MEM_RESERVATION:-256M}
+          cpus: '${AWCAIO_DEPLOY_CPUS_RESERVATION:-0.25}'
 
     networks:
       - D_Home

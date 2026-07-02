@@ -68,6 +68,7 @@
         @ignore-sender="handleIgnoreIdentitySender"
         @unignore-sender="handleUnignoreIdentitySender"
         @update-user-group="handleUpdateIdentityUserGroup"
+        @unlink-whatsapp="handleUnlinkWhatsApp"
       />
     </section>
 
@@ -488,6 +489,34 @@ async function handleUnignoreIdentitySender(item) {
   await ops.unignoreIdentitySender(item)
   await reloadConfigAndOverview()
   feedback.success('已取消忽略该发送者')
+}
+
+async function handleUnlinkWhatsApp({ userId, userName }) {
+  if (!userId) return
+  if (!confirm(`确认解除用户"${userName}"的 WhatsApp 绑定？`)) return
+
+  try {
+    const response = await fetch(`/api/whatsapp/users/${userId}/unlink-whatsapp`, {
+      method: 'DELETE',
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('authToken')}`,
+        'Content-Type': 'application/json'
+      }
+    })
+
+    const result = await response.json()
+
+    if (!response.ok || !result.success) {
+      throw new Error(result.error || '解绑失败')
+    }
+
+    await loadUsers()
+    await reloadOverviewIfNeeded()
+    feedback.success(`已解除"${userName}"的 WhatsApp 绑定`)
+  } catch (error) {
+    console.error('解绑 WhatsApp 失败:', error)
+    feedback.error(error.message || '解绑失败')
+  }
 }
 
 function handleAssociateSender(message) {

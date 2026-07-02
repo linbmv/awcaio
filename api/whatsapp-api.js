@@ -8,6 +8,7 @@ import enhancedWhatsAppService from './whatsapp-enhanced.js';
 import { sendText } from './_lib/message-sender.js';
 import { buildUserLookupMap, normalizeJid, normalizePhoneForMapping } from './_lib/user-mapping.js';
 import { ingestWhatsAppCheckinEvent } from '../backend/domain/checkin/event-service.js';
+import { unlinkReadingUserFromAllContacts } from '../backend/services/contacts/reading-user-link-service.js';
 import {
   deriveUserStateFromRecordChange,
   recomputeUserStateFromRecordChange,
@@ -477,6 +478,86 @@ router.post('/groups/:groupId/members/:jid/mark-devotional', requireAdminAuth, a
     });
   } catch (error) {
     logger.error('手工标记读经用户失败:', { error: error.message });
+    return res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// 解绑用户的 WhatsApp 关联
+router.delete('/users/:userId/unlink-whatsapp', requireAdminAuth, async (req, res) => {
+  try {
+    const { userId } = req.params;
+
+    const user = await db.getUserById(userId);
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        error: '用户不存在'
+      });
+    }
+
+    const bindingTypes = [
+      user.whatsapp_contact_id ? 'whatsapp_contact_id' : null,
+      user.whatsapp_lid ? 'whatsapp_lid' : null,
+      user.whatsapp_phone ? 'whatsapp_phone' : null
+    ].filter(Boolean);
+
+    if (bindingTypes.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: '该用户未绑定 WhatsApp'
+      });
+    }
+
+    // 先更新数据库和联系人反向关联；只有持久化成功后才清理运行时映射。
+    const unlinkResult = await unlinkReadingUserFromAllContacts({ db, userId });
+    if (!unlinkResult?.success) {
+      return res.status(unlinkResult?.status || 500).json({
+        success: false,
+        error: unlinkResult?.error || '解绑 WhatsApp 失败'
+      });
+    }
+
+    let runtimeMappingCleared = false;
+    if (enhancedWhatsAppService.isConnected()) {
+      try {
+        enhancedWhatsAppService.unlinkReadingUser(userId);
+        runtimeMappingCleared = true;
+      } catch (runtimeError) {
+        // 运行时映射是派生缓存，数据库已完成解绑；记录失败但不暴露任何绑定详情。
+        logger.warn('用户 WhatsApp 运行时映射清理失败:', {
+          userId,
+          userName: user.name,
+          error: runtimeError.message
+        });
+      }
+    }
+
+    publishAutoCheckinStreamEvent({
+      type: 'user_whatsapp_unlinked',
+      reason: 'manual_unlink',
+      userId,
+      source: 'users/unlink-whatsapp',
+    });
+
+    logger.info('用户 WhatsApp 绑定已解除:', {
+      userId,
+      userName: user.name,
+      removedBindingTypes: bindingTypes,
+      updatedContacts: unlinkResult.updatedContacts || 0,
+      runtimeMappingCleared
+    });
+
+    return res.json({
+      success: true,
+      message: 'WhatsApp 绑定已解除',
+      userId,
+      userName: user.name,
+      removedBindingTypes: bindingTypes,
+      updatedContacts: unlinkResult.updatedContacts || 0,
+      runtimeMappingCleared
+    });
+  } catch (error) {
+    logger.error('解绑 WhatsApp 失败:', { error: error.message });
     return res.status(500).json({ success: false, error: error.message });
   }
 });

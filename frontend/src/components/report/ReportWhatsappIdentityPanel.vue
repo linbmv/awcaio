@@ -41,6 +41,15 @@
         <span class="identity-actions">
           <span v-if="row.needsGroupAssignment" class="identity-done">指定打卡群</span>
           <span v-else class="identity-done">正确</span>
+          <button
+            v-if="row.hasWhatsappBinding"
+            type="button"
+            class="ghost unlink-btn"
+            @click="$emit('unlink-whatsapp', { userId: row.user.id, userName: row.name })"
+            title="解除 WhatsApp 绑定"
+          >
+            解绑
+          </button>
         </span>
       </div>
     </div>
@@ -111,6 +120,7 @@ const emit = defineEmits([
   'ignore-sender',
   'unignore-sender',
   'update-user-group',
+  'unlink-whatsapp',
 ])
 
 const groupNameById = computed(() => buildGroupNameMap(props.groups))
