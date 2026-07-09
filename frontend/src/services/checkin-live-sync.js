@@ -3,10 +3,22 @@ import { getAuthHeaders } from './http-client'
 const baseURL = import.meta.env.VITE_API_BASE || '/api'
 const listeners = new Set()
 
+// 重连退避：固定 3s 会在服务端持续 5xx 或未登录时形成高频空转。
+// 采用指数退避（3s→6s→12s→24s，上限 30s）；未登录（无 token）时用更长的基准，
+// 避免登出后仍每秒重连。真正的重连终止依赖 listeners 清空后调用 stopStream。
+const RECONNECT_BASE_MS = 3000
+const RECONNECT_MAX_MS = 30000
+const NO_AUTH_RECONNECT_MS = 15000
+
 let activeController = null
 let reconnectTimer = null
 let activeStreamPromise = null
 let reconnectAttempts = 0
+
+function computeBackoffDelay(attempts) {
+  const exp = RECONNECT_BASE_MS * Math.pow(2, Math.max(0, attempts - 1))
+  return Math.min(exp, RECONNECT_MAX_MS)
+}
 
 function emitToListeners(payload) {
   listeners.forEach(listener => {
@@ -34,20 +46,21 @@ function stopStream() {
   reconnectAttempts = 0
 }
 
-function scheduleReconnect(delay = 3000) {
+function scheduleReconnect(delay = null) {
   clearReconnectTimer()
   if (listeners.size === 0) return
   reconnectAttempts += 1
+  const effectiveDelay = delay ?? computeBackoffDelay(reconnectAttempts)
   emitToListeners({
     type: 'stream_reconnecting',
     attempts: reconnectAttempts,
-    delay,
+    delay: effectiveDelay,
     timestamp: Date.now(),
   })
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
     void ensureStream()
-  }, delay)
+  }, effectiveDelay)
 }
 
 function normalizeStreamError(error) {
@@ -123,7 +136,7 @@ async function consumeStream(reader, signal) {
 async function openStream() {
   const authHeaders = getAuthHeaders()
   if (!authHeaders.Authorization) {
-    scheduleReconnect(1000)
+    scheduleReconnect(NO_AUTH_RECONNECT_MS)
     return
   }
 

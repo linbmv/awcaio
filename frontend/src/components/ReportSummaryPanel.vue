@@ -124,7 +124,7 @@
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReportOperations } from '../composables/use-report-operations'
 import { useFeedback } from '../composables/use-feedback'
 import apiService from '../services/api'
@@ -324,8 +324,24 @@ watch(
   }
 )
 
-onMounted(async () => {
+// SSE 引用计数守卫：本组件被 <KeepAlive> 包裹，首次挂载会同时触发 onMounted 与 onActivated，
+// 之后每次切回分区还会再触发 onActivated。若无配对的 release，listenerCount 只增不减，
+// 导致离开页面/登出后 SSE 仍在后台重连。用 isRetained 保证每个组件实例至多持有 1 次引用，
+// retain/release 严格配对（onMounted+onActivated 只 retain 一次，onDeactivated+onUnmounted 只 release 一次）。
+let isRetained = false
+function retainLiveSync() {
+  if (isRetained) return
+  isRetained = true
   checkinLiveStore.retain()
+}
+function releaseLiveSync() {
+  if (!isRetained) return
+  isRetained = false
+  checkinLiveStore.release()
+}
+
+onMounted(async () => {
+  retainLiveSync()
   allGroups.value = await ops.loadGroups()
   groups.value = allGroups.value
   await loadUsers()
@@ -335,14 +351,19 @@ onMounted(async () => {
 })
 
 onActivated(async () => {
-  checkinLiveStore.retain()
+  retainLiveSync()
   await loadReadingStateHealth()
   await reloadOverviewIfNeeded()
 })
 
+onDeactivated(() => {
+  clearReportLiveSyncTimer()
+  releaseLiveSync()
+})
+
 onUnmounted(() => {
   clearReportLiveSyncTimer()
-  checkinLiveStore.release()
+  releaseLiveSync()
 })
 
 async function handlePinnedChange(ids) {

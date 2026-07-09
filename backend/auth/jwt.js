@@ -9,6 +9,8 @@ if (!process.env.JWT_SECRET) {
 const JWT_SECRET = process.env.JWT_SECRET;
 const ACCESS_TOKEN_TTL = process.env.JWT_ACCESS_TTL || '15m';
 const REFRESH_TOKEN_TTL = process.env.JWT_REFRESH_TTL || '7d';
+// 固定签名算法，防御算法混淆攻击（如伪造 alg:none 或非对称/对称混用）。
+const JWT_ALGORITHM = 'HS256';
 
 export const TOKEN_TYPES = Object.freeze({
   ACCESS: 'access',
@@ -21,19 +23,19 @@ export function signTokens(payload, options = {}) {
   const accessToken = jwt.sign(
     { ...payload, tokenType: TOKEN_TYPES.ACCESS },
     JWT_SECRET,
-    { expiresIn: accessTokenTtl }
+    { expiresIn: accessTokenTtl, algorithm: JWT_ALGORITHM }
   );
   const refreshToken = jwt.sign(
     { ...payload, tokenType: TOKEN_TYPES.REFRESH },
     JWT_SECRET,
-    { expiresIn: refreshTokenTtl }
+    { expiresIn: refreshTokenTtl, algorithm: JWT_ALGORITHM }
   );
   return { accessToken, refreshToken };
 }
 
 // 校验 access token：拒绝 refresh token 冒用
 export function verifyAccessToken(token) {
-  const payload = jwt.verify(token, JWT_SECRET);
+  const payload = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] });
   if (payload.tokenType && payload.tokenType !== TOKEN_TYPES.ACCESS) {
     const err = new Error('token 类型不匹配：需要 access token');
     err.name = 'JsonWebTokenError';
@@ -44,7 +46,7 @@ export function verifyAccessToken(token) {
 
 // 校验 refresh token：拒绝 access token 冒用
 export function verifyRefreshToken(token) {
-  const payload = jwt.verify(token, JWT_SECRET);
+  const payload = jwt.verify(token, JWT_SECRET, { algorithms: [JWT_ALGORITHM] });
   if (payload.tokenType !== TOKEN_TYPES.REFRESH) {
     const err = new Error('token 类型不匹配：需要 refresh token');
     err.name = 'JsonWebTokenError';

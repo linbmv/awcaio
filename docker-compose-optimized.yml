@@ -1,6 +1,8 @@
 services:
   app:
-    image: ghcr.io/linbmv/awcaio:feature-multi-group-ops-foundation
+    # 镜像 tag 可用 AWCAIO_IMAGE_TAG 覆盖（生产建议钉 digest，如 @sha256:...）。
+    # 默认跟随 release/unified 分支产出的 CI tag（docker/metadata-action 将 release/unified 映射为 release-unified）。
+    image: ghcr.io/linbmv/awcaio:${AWCAIO_IMAGE_TAG:-release-unified}
     container_name: awcaio
     user: "0:0"
 

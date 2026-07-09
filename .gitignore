@@ -21,6 +21,7 @@ whatsapp_auth/
 # 运行时数据文件（每个环境不同）
 data/auto-checkin-config.json
 data/batch-process-state.json
+data/daily-reset-state.json
 data/checkin-records.json
 data/local-data.json
 data/whatsapp-contacts.json
@@ -46,11 +47,15 @@ data/reading-status_*.json
 # 临时文件
 .tmp-*
 *.tgz
+*.bak
 *.xlsx
 auto-checkin-diagnostics-*.json
 auto-checkin-evidence-*.json
 backend/data/
 .claude/
+
+# 本地工具产物
+.mindfs/
 
 # Codex 本地回滚检查点（保留在本机，不进入发布提交）
 .codex/checkpoint-*
