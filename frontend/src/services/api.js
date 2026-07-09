@@ -200,41 +200,10 @@ export const apiService = {
     return await api.get(`/admin/devotional-books/${normalizedBookKey}`)
   },
 
-  // 保存属灵书籍配置
-  async saveDevotionalBook(book = {}) {
-    const normalizedBookKey = normalizeDevotionalBookKey(book.bookKey)
-    if (!normalizedBookKey) {
-      throw new Error('bookKey 不能为空')
-    }
-
-    const normalizedName = normalizeOptionalText(book.name)
-    const normalizedAuthor = normalizeOptionalText(book.author)
-    const normalizedEmoji = normalizeOptionalText(book.emoji)
-    const normalizedSuffix = normalizeOptionalText(book.suffix)
-    const normalizedFile = normalizeOptionalText(book.file)
-    const normalizedNote = normalizeOptionalText(book.note)
-
-    return await api.post('/admin/devotional-books', {
-      bookKey: normalizedBookKey,
-      ...(normalizedName ? { name: normalizedName } : {}),
-      ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
-      ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
-      ...(normalizedSuffix ? { suffix: normalizedSuffix } : {}),
-      ...(normalizedFile ? { file: normalizedFile } : {}),
-      ...(normalizedNote ? { note: normalizedNote } : {})
-    })
-  },
-
   // 导入属灵书籍内容（专用导入接口）
   async importDevotionalBook(payload = {}) {
     const requestBody = buildDevotionalImportPayload(payload)
     return await api.post('/admin/devotional-books/import', requestBody)
-  },
-
-  // 导入属灵书籍内容（按 bookKey 路由）
-  async importDevotionalBookContent(payload = {}) {
-    const requestBody = buildDevotionalImportPayload(payload)
-    return await api.post(`/admin/devotional-books/${requestBody.bookKey}/content`, requestBody)
   },
 
   // 查询某本书某日期内容
@@ -260,18 +229,6 @@ export const apiService = {
   // 校验会话
   async validateSession() {
     return await api.get('/auth/session');
-  },
-
-  // 验证密码（向后兼容）
-  async verifyPassword(password) {
-    return await api.post('/verify-password', { password });
-  },
-
-  // 更新用户每日读经状态
-  async updateUserReadingStatus(userId, date) {
-    return await api.post('/user-reading-status', { date }, {
-      headers: { 'user-id': userId }
-    });
   }
 }
 

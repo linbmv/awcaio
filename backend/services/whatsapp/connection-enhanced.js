@@ -1,4 +1,3 @@
-import cron from 'node-cron';
 import EventEmitter from 'events';
 import { setTimeout as sleep } from 'timers/promises';
 import { DisconnectReason } from 'baileys';
@@ -13,7 +12,6 @@ const DEFAULT_HEARTBEAT_INTERVAL = parseInt(process.env.WHATSAPP_HEARTBEAT_MS ??
 const RETRY_BASE_MS = parseInt(process.env.WHATSAPP_RETRY_BASE_MS ?? '1000', 10);
 const MAX_RETRY_ATTEMPTS = parseInt(process.env.WHATSAPP_MAX_RETRY ?? '10', 10);
 const MAX_BACKOFF_MS = parseInt(process.env.WHATSAPP_MAX_BACKOFF_MS ?? '600000', 10); // 10min
-const DEFAULT_IDLE_DISCONNECT_MS = parseInt(process.env.WHATSAPP_IDLE_DISCONNECT_MS ?? '600000', 10); // 10min
 // M10: lease 默认 TTL 安全网，防止调用方崩溃/忘记 release 导致的连接泄漏。
 // 调用方仍可通过 options.ttlMs 显式指定（如 whatsapp-ops 的 30min 手动连接），
 // 或传 ttlMs: 0 完全禁用 TTL（极少情况）。

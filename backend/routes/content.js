@@ -1,5 +1,4 @@
 ﻿import { Router } from 'express';
-import path from 'path';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 
 function normalizeBookKey(bookKey = '') {
