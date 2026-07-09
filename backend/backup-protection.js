@@ -38,6 +38,7 @@ const VOLATILE_STATE_FILES = [
   'auto-checkin-config.json',
   'reading-report-config.json',
   'batch-process-state.json',
+  'daily-reset-state.json',
   'whatsapp-messages.json',
   ...RUNTIME_DB_FILES,
 ];

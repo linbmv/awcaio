@@ -347,21 +347,33 @@ async function getUserByPhone(phone) {
 }
 
 async function getConfig() {
-  // 简化：config 不再从 local-data.json 读取，使用硬编码默认值
-  // 如需持久化 config，后续可迁移到 SQLite 或独立 JSON 文件
+  // config 主体使用硬编码默认值；仅 lastReset 需要持久化（每日重置幂等闸门）
   return {
     resetHour: 4,
     resetMinute: 5,
     timezone: 'Asia/Shanghai',
     maxUnreadDays: 7,
-    lastReset: null, // TODO: 从 SQLite 或独立文件读取
+    lastReset: await readLastResetDate(),
   };
 }
 
-async function updateLastResetTime() {
-  // TODO: 将 lastReset 写入 SQLite 或独立文件
-  // 当前简化实现：不持久化
-  return;
+// 每日重置幂等状态：持久化"最近一次已重置的业务日"，
+// 供 runCronJob 判断今日是否已重置，避免 cron 抖动/重启补跑/管理员误触发导致全员 unreadDays 重复 +1。
+const DAILY_RESET_STATE_FILE = 'daily-reset-state.json';
+
+async function readLastResetDate() {
+  const { readJSON } = await import('../data-store.js');
+  const state = await readJSON(DAILY_RESET_STATE_FILE, { defaultValue: null });
+  const value = state?.lastResetDate;
+  return typeof value === 'string' && value ? value : null;
+}
+
+async function updateLastResetTime(businessDate = null) {
+  const { writeJSON } = await import('../data-store.js');
+  await writeJSON(DAILY_RESET_STATE_FILE, {
+    lastResetDate: businessDate,
+    updatedAt: new Date().toISOString(),
+  });
 }
 
 async function resetDailyStatus() {

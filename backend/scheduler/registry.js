@@ -59,10 +59,14 @@ class SchedulerRegistry {
     };
 
     task.run = wrappedHandler;
+    // node-cron v4：schedule() 创建后即自动启动，且不再支持 v3 的 `scheduled` 选项。
+    // 因此对 enabled=false 的任务需在创建后显式 stop()，以保持"注册但不运行"的语义。
     task.job = cron.schedule(cronTime, wrappedHandler, {
       timezone,
-      scheduled: enabled,
     });
+    if (!enabled) {
+      task.job.stop();
+    }
 
     this.tasks.set(id, task);
     return this.getTask(id);

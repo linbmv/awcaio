@@ -198,8 +198,10 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
     router.post('/test-cron', requireAdminAuth, async (req, res) => {
         try {
             const { runCronJob } = await import('../../server-cron.js');
-            const result = await runCronJob();
-            res.json({ message: 'Cron job executed successfully', result });
+            // 默认走幂等闸门（今日已重置则跳过）；仅当显式 force=true 时强制重置。
+            const force = req.body?.force === true;
+            const result = await runCronJob({ force });
+            res.json({ message: 'Cron job executed successfully', forced: force, result });
         } catch (error) {
             res.status(500).json({ error: 'Cron job failed' });
         }
