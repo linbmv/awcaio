@@ -178,14 +178,6 @@ export const apiService = {
     return contactsListContacts(params)
   },
 
-  // 手动刷新单群：自动连接 + 增量拉消息 + 自动识别
-  async refreshAutoCheckinGroup({ groupId, limit } = {}) {
-    return await api.post('/whatsapp/auto-checkin/refresh-group', {
-      groupId,
-      ...(limit ? { limit } : {})
-    });
-  },
-
   // 获取属灵书籍列表
   async listDevotionalBooks() {
     return await api.get('/admin/devotional-books')

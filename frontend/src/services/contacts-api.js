@@ -38,10 +38,6 @@ export function listContacts(params = {}) {
   return request(`/contacts?${searchParams.toString()}`, { errorMessage: '加载联系人失败' })
 }
 
-export function getLinkableUsers() {
-  return request('/contacts/linkable-users', { errorMessage: '加载可关联用户失败' })
-}
-
 export function ensureWhatsappIdentityContact({ whatsappId, displayName = '', phone = '' } = {}) {
   return request('/contacts/ensure-whatsapp-identity', {
     method: 'POST',

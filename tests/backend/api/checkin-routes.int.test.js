@@ -579,11 +579,8 @@ describe('checkin routes integrations', () => {
     ]));
   });
 
-  it('refresh-group 已删除批量补扫，不再调用自动打卡服务', async () => {
-    const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
-      success: false,
-      error: 'WhatsApp未连接',
-    });
+  it('refresh-group 路由已随批量补扫功能整体下线', async () => {
+    const processGroupIncrementalMessages = jest.fn();
     registry.set('autoCheckinService', { processGroupIncrementalMessages });
 
     const res = await request(app)
@@ -591,44 +588,8 @@ describe('checkin routes integrations', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ groupId: 'group@g.us' });
 
-    expect(res.status).toBe(410);
+    expect(res.status).toBe(404);
     expect(processGroupIncrementalMessages).not.toHaveBeenCalled();
-    expect(res.body).toEqual(expect.objectContaining({
-      success: false,
-      disabled: true,
-      reason: 'batch_backfill_removed',
-      groupId: 'group@g.us',
-      message: '批量补扫/手动刷新已删除；自动打卡只处理实时群消息事件',
-    }));
-  });
-
-  it('refresh-group 删除后仍保留 limit 入参校验展示', async () => {
-    const processGroupIncrementalMessages = jest.fn().mockResolvedValue({
-      success: true,
-      fetched: 5,
-      saved: 5,
-      processed: 3,
-      detected: 2,
-      skipped: 1,
-      businessDate: '2026-03-11',
-      cursor: { lastMessageId: 'msg-5' },
-    });
-    registry.set('autoCheckinService', { processGroupIncrementalMessages });
-
-    const res = await request(app)
-      .post('/api/whatsapp/auto-checkin/refresh-group')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ groupId: 'group@g.us', limit: 120 });
-
-    expect(res.status).toBe(410);
-    expect(processGroupIncrementalMessages).not.toHaveBeenCalled();
-    expect(res.body).toEqual(expect.objectContaining({
-      success: false,
-      disabled: true,
-      groupId: 'group@g.us',
-      limit: 120,
-      reason: 'batch_backfill_removed',
-    }));
   });
 
   it('no-keyword 队列支持直接确认打卡', async () => {

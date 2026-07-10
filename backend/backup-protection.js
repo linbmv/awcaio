@@ -129,6 +129,22 @@ async function fileExists(filePath) {
   }
 }
 
+// 使用 VACUUM INTO 产出 runtime.db 的单文件一致快照。
+// VACUUM INTO 要求目标不存在，已存在时先删除；返回是否成功产出。
+async function vacuumRuntimeDbInto(sourceDbPath, targetPath) {
+  if (!await fileExists(sourceDbPath)) return false;
+  await fs.rm(targetPath, { force: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const runtimeDb = new DatabaseSync(sourceDbPath);
+  try {
+    runtimeDb.exec('PRAGMA busy_timeout = 5000;');
+    runtimeDb.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}';`);
+    return true;
+  } finally {
+    runtimeDb.close?.();
+  }
+}
+
 async function listBackupCandidates(profile, { dataDir = resolveDataDir() } = {}) {
   const baseFiles = profile === BACKUP_PROFILES.CRITICAL_CONTENT
     ? CRITICAL_CONTENT_FILES
@@ -163,6 +179,17 @@ async function copyFilesToSnapshot({ profile, cadence, files, reason = 'manual',
     const sourcePath = path.join(dataDir, file);
     if (!await fileExists(sourcePath)) {
       missing.push(file);
+      continue;
+    }
+    // runtime.db 用 VACUUM INTO 产出单文件一致快照，避免分次拷贝 db/-wal/-shm 的不一致窗口；
+    // -wal/-shm 无需单独备份（VACUUM 快照已含全部已提交数据），直接跳过。
+    if (file === 'runtime.db') {
+      const snapshotted = await vacuumRuntimeDbInto(sourcePath, path.join(snapshotDir, file));
+      if (snapshotted) copied.push(file);
+      else missing.push(file);
+      continue;
+    }
+    if (file === 'runtime.db-wal' || file === 'runtime.db-shm') {
       continue;
     }
     await fs.copyFile(sourcePath, path.join(snapshotDir, file));

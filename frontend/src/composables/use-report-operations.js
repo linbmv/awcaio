@@ -163,25 +163,25 @@ export function useReportOperations() {
     }
   }
 
-  // 刷新单群数据（自动连接 + 增量拉消息 + 自动检测 + reload 详情 + 重新拉取总览）
+  // 刷新单群数据（批量补扫已下线，改为重新拉取详情 + 总览）
   async function refreshGroup(groupId) {
     store.setLoading(groupId, 'refresh', true)
     store.clearError(groupId)
 
     try {
-      const { data } = await api.post('/whatsapp/auto-checkin/refresh-group', { groupId })
-
-      if (!data?.success) {
-        throw new Error(data?.message || data?.error || '刷新失败')
-      }
-
       await loadGroupDetail(groupId)
+
+      // loadGroupDetail 内部吞错并写入 store：刷新场景需把失败上抛给调用方展示
+      const detailError = store.errorByGroupId[groupId]
+      if (detailError) {
+        throw new Error(detailError)
+      }
 
       if (store.pinnedGroupIds.length > 0) {
         await loadOverview(store.pinnedGroupIds)
       }
 
-      return data
+      return { success: true }
     } catch (e) {
       const message = extractError(e, '刷新失败')
       store.setError(groupId, message)

@@ -666,14 +666,8 @@ async function runUpdateWorkflow() {
 
   updateLoading.value = true
   try {
-    const groupId = await resolveUpdateGroupId()
-    const refreshResponse = await apiService.refreshAutoCheckinGroup({ groupId })
-    const refreshData = refreshResponse?.data || {}
-
-    if (refreshData?.success === false) {
-      throw new Error(refreshData?.message || refreshData?.error || '更新失败')
-    }
-
+    // 批量补扫/手动刷新已下线（后端只处理实时群消息），更新流程直接刷新用户与统计。
+    await resolveUpdateGroupId()
     await userStore.fetchUsers()
 
     // 按当前群组获取统计

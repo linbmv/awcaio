@@ -1000,23 +1000,6 @@ router.post('/auto-checkin/config', requireAdminAuth, validateBodyCollect({
 });
 
 // 批量补扫/手动刷新已删除：自动打卡只处理实时群消息事件。
-router.post('/auto-checkin/refresh-group', requireAdminAuth, async (req, res) => {
-  const { groupId, limit } = req.body || {};
-
-  if (!groupId) {
-    return res.status(400).json({ success: false, error: '缺少groupId参数' });
-  }
-
-  return res.status(410).json({
-    success: false,
-    disabled: true,
-    reason: 'batch_backfill_removed',
-    groupId,
-    limit: Math.min(parseInt(limit || 500, 10) || 500, 500),
-    message: '批量补扫/手动刷新已删除；自动打卡只处理实时群消息事件',
-  });
-});
-
 // 手动触发拉取消息
 router.post('/auto-checkin/fetch-messages', requireAdminAuth, async (req, res) => {
   try {

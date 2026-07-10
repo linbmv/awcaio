@@ -166,12 +166,13 @@ describe('useReportOperations', () => {
     expect(store.loadingByGroupId[groupId]?.detail).toBe(false)
   })
 
-  test('refreshGroup 刷新失败时抛出后端明确错误信息并写入 store', async () => {
+  test('refreshGroup 刷新失败时抛出明确错误信息并写入 store', async () => {
     const store = useReportOpsStore()
     store.setPinnedGroupIds(['group-1@g.us'])
 
-    httpClientMock.post.mockImplementation((url) => {
-      if (url === '/whatsapp/auto-checkin/refresh-group') {
+    // 批量补扫已下线：refreshGroup 现在只重拉详情+总览，失败来自详情接口
+    httpClientMock.get.mockImplementation((url) => {
+      if (String(url).startsWith('/whatsapp/auto-checkin/messages')) {
         return Promise.reject(makeAxiosError(400, {
           success: false,
           message: 'WhatsApp 尚未完成连接，请先扫码登录后再重试刷新'
