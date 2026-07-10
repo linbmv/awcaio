@@ -16,10 +16,10 @@
       <h1>泛亚中文读经</h1>
     </header>
 
-    <!-- 姣忔棩璇荤粡璁″垝 -->
+    <!-- 每日读经计划 -->
     <DailyBiblePlan />
 
-    <!-- 杩愯惀缇ょ粍鏍囩鏍?-->
+    <!-- 运营群组标签栏 -->
     <div v-if="groupTabs.length > 0" class="group-tabs">
       <button
         v-for="tab in groupTabs"
@@ -45,10 +45,10 @@
       </button>
     </div>
 
-    <!-- 娣诲姞鐢ㄦ埛鎸夐挳 -->
+    <!-- 添加用户按钮 -->
     <button v-if="canManageUsers" class="add-user-btn" @click="showAddUserModal = true">+</button>
 
-    <!-- 鐢ㄦ埛鍗＄墖鍖哄煙 -->
+    <!-- 用户卡片区域 -->
     <div class="user-cards" id="userCards">
       <UserCard
         v-for="user in sortedUsers"
@@ -78,18 +78,18 @@
       </div>
     </div>
 
-    <!-- 绠＄悊鍜岀粺璁′俊鎭尯鍩?-->
+    <!-- 管理和统计信息区域 -->
     <div class="admin-stats-section">
       <div class="stats-header">
-        <!-- 鏇存柊鎸夐挳锛氭寔缁湪绾垮悗鏆傛椂闅愯棌锛屽埛鏂版祻瑙堝櫒鍗冲彲鑾峰彇鏈€鏂扮姸鎬?-->
+        <!-- 更新按钮：持续在线后暂时隐藏，刷新浏览器即可获取最新状态 -->
         <!--
         <button
           class="send-stats-btn"
           :disabled="!canRunUpdate || updateLoading"
           @click="runUpdateWorkflow"
-          title="鏇存柊"
+          title="更新"
         >
-          <span class="btn-text">{{ updateLoading ? '鏇存柊涓?..' : '鏇存柊' }}</span>
+          <span class="btn-text">{{ updateLoading ? '更新中...' : '更新' }}</span>
         </button>
         -->
         <button
@@ -108,7 +108,7 @@
     </div>
 
 
-    <!-- 娣诲姞鐢ㄦ埛妯℃€佹 -->
+    <!-- 添加用户模态框 -->
     <AddUserModal
       v-if="canManageUsers"
       :show="showAddUserModal"
@@ -116,7 +116,7 @@
       @add-users="addUsers"
     />
 
-    <!-- 鏈澶╂暟妯℃€佹 -->
+    <!-- 未读天数模态框 -->
     <UnreadDaysModal
       :show="showUnreadDaysModal"
       :current-days="currentUnreadDays"
@@ -124,7 +124,7 @@
       @confirm="confirmUnreadDays"
     />
 
-    <!-- 缁熻闈㈡澘 -->
+    <!-- 统计面板 -->
     <StatisticsPanel
       :users="users"
       :active-group-id="effectiveActiveGroupId"
@@ -173,7 +173,7 @@ const route = useRoute()
 const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
 const canAccessMainApp = computed(() => !isStandaloneRoute.value && isAuthenticated.value && !isDirectoryRole.value)
 
-// 鐘舵€?
+// 状态
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
@@ -256,7 +256,7 @@ watch(canManageUsers, (allowed) => {
   }
 })
 
-// 鍔犺浇鐢ㄦ埛鏁版嵁
+// 加载用户数据
 onMounted(async () => {
   const restored = await authStore.restoreSession()
   if (restored && isDirectoryRole.value) {
@@ -288,7 +288,7 @@ const handleLogin = async (inputPassword) => {
   }
 }
 
-// 鐢ㄦ埛鍒楄〃
+// 用户列表
 const users = computed(() => userStore.users)
 
 const ALL_GROUPS_TAB_ID = '__all__'
@@ -350,7 +350,7 @@ watch(
   }
 )
 
-// 璁＄畻缇ょ粍鏍囩鐨勫凡璇?鏈璁℃暟
+// 计算群组标签的已读/未读计数
 function groupTabCounts(tab) {
   const allUsers = users.value
   const ids = tab.userIds || []
@@ -365,21 +365,21 @@ function groupTabCounts(tab) {
   return { read, unread, total }
 }
 
-// 鏍规嵁鐢ㄦ埛鎵€灞炵兢缁勮В鏋愬崱鐗囧簳鑹诧紙鏈鐘舵€佺敤锛?
+// 根据用户所属群组解析卡片底色（未读状态用）
 function resolveUserGroupColor(userId) {
   const colors = userStore.groupColors
   if (!colors || Object.keys(colors).length === 0) return ''
-  // 閫変腑鍏蜂綋缇ょ粍鏃朵紭鍏堜娇鐢ㄥ綋鍓嶇兢缁勯鑹?
+  // 选中具体群组时优先使用当前群组颜色
   if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID && colors[activeGroupId.value]) {
     return colors[activeGroupId.value]
   }
-  // 鏃犳槑纭€変腑缇ょ粍鏃跺洖閫€鍒扮敤鎴锋墍灞炵殑绗竴涓繍钀ョ兢缁勯鑹?
+  // 无明确选中群组时回退到用户所属的第一个运营群组颜色
   const userGroups = userStore.userGroupMap[String(userId)] || userStore.userGroupMap[userId]
   if (!Array.isArray(userGroups) || userGroups.length === 0) return ''
   return colors[userGroups[0]] || ''
 }
 
-// 鎸夊綋鍓嶇兢缁勮繃婊ょ敤鎴?
+// 按当前群组过滤用户
 const filteredUsers = computed(() => {
   if (!activeGroupId.value) return users.value
 
@@ -403,7 +403,7 @@ const sortedUsers = computed(() => {
   })
 })
 
-// 涓烘湭鍒嗙粍鐢ㄦ埛鎸囧畾缇ょ粍
+// 为未分组用户指定群组
 async function assignUserGroup(user, event) {
   const groupId = event.target.value
   if (!groupId) return
@@ -416,7 +416,7 @@ async function assignUserGroup(user, event) {
   }
 }
 
-// 鐢ㄦ埛鐘舵€佸彉鏇村鐞?
+// 用户状态变更处理
 async function handleUserStateChange(user) {
   if (!isAuthenticated.value) return
   if (!canManageUsers.value) {
@@ -425,12 +425,12 @@ async function handleUserStateChange(user) {
   }
   try {
     if (user.isRead) {
-      // 宸茶鐘舵€侊細璁剧疆鏈澶╂暟
+      // 已读状态：设置未读天数
       currentUser.value = user
       currentUnreadDays.value = user.unreadDays || 1
       showUnreadDaysModal.value = true
     } else {
-      // 鏈鐘舵€侊細鍒囨崲涓哄凡璇?
+      // 未读状态：切换为已读
       await userStore.markUserAsReadToday(user.id)
     }
   } catch (error) {
@@ -438,7 +438,7 @@ async function handleUserStateChange(user) {
   }
 }
 
-// 纭鏈澶╂暟
+// 确认未读天数
 async function confirmUnreadDays(days) {
   try {
     if (currentUser.value && days !== null) {
@@ -452,13 +452,13 @@ async function confirmUnreadDays(days) {
   currentUser.value = null
 }
 
-// 鏄剧ず涓婁笅鏂囪彍鍗?
+// 显示上下文菜单
 function showContextMenu(event, user) {
   if (!canManageUsers.value) {
     showError('只有管理员可以管理用户')
     return
   }
-  // 鍒涘缓绉诲姩绔搷浣滆彍鍗?
+  // 创建移动端操作菜单
   const dialogContainer = document.createElement('div')
   dialogContainer.style.cssText = `
     position: fixed;
@@ -630,7 +630,7 @@ async function addUsers(names) {
 }
 
 async function resolveUpdateGroupId() {
-  // 浼樺厛浣跨敤褰撳墠閫変腑鐨勭兢缁勶紙鎺掗櫎鈥滄湭鍒嗙粍鈥濊櫄鎷熸爣绛撅級
+  // 优先使用当前选中的群组（排除“未分组”虚拟标签）
   if (activeGroupId.value && activeGroupId.value !== UNGROUPED_TAB_ID) {
     return activeGroupId.value
   }
@@ -676,7 +676,7 @@ async function runUpdateWorkflow() {
 
     await userStore.fetchUsers()
 
-    // 鎸夊綋鍓嶇兢缁勮幏鍙栫粺璁?
+    // 按当前群组获取统计
     let payload
     if (effectiveActiveGroupId.value) {
       const response = await apiService.getStatisticsPreview(effectiveActiveGroupId.value)
@@ -708,7 +708,7 @@ async function sendStatistics() {
   }
 }
 
-// 閿欒鎻愮ず
+// 错误提示
 function showError(message) {
   console.error(message)
   feedback.error(message)
@@ -716,15 +716,15 @@ function showError(message) {
 
 // 鎴愬姛鎻愮ず
 function showSuccess(message) {
-  // 杩欓噷鍙互瀹炵幇鎴愬姛鎻愮ず閫昏緫
+  // 这里可以实现成功提示逻辑
   console.log(message)
 }
 </script>
 
 <style>
-/* 鏍峰紡灏嗕粠main.css瀵煎叆 */
+/* 样式将从main.css导入 */
 
-/* 绠＄悊闈㈡澘妯℃€佹鏍峰紡 */
+/* 管理面板模态框样式 */
 .modal-overlay {
   position: fixed;
   top: 0;

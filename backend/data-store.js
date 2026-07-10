@@ -213,28 +213,3 @@ export function clearCache(relPath) {
     cache.clear();
   }
 }
-
-// 兼容导出：对外暴露原 local-db 能力，便于平滑迁移
-// 使用懒加载避免与 local-db.js 的循环 import
-let _localDb = null;
-async function getLocalDb() {
-  if (!_localDb) _localDb = (await import('./local-db.js')).default;
-  return _localDb;
-}
-
-export async function getDb() { return (await getLocalDb()).db; }
-export async function getUpsertUserJid() { return (await getLocalDb()).upsertUserJid; }
-export async function getListUserJids() { return (await getLocalDb()).listUserJids; }
-export async function getCleanupOldReadingStatus() { return (await getLocalDb()).cleanupOldReadingStatus; }
-export async function getStopLocalDbTasks() { return (await getLocalDb()).stopLocalDbTasks; }
-
-// 同步兼容导出（供已直接 import data-store default 的调用方使用）
-export default {
-  readJSON,
-  readJSONStrict,
-  readJSONIfMissing,
-  writeJSON,
-  updateJSON,
-  clearCache,
-  get db() { throw new Error('Use: import localDb from "./local-db.js" directly to avoid circular dep'); },
-};

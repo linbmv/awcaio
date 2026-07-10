@@ -1,4 +1,4 @@
-﻿import { Router } from 'express';
+import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 
 function normalizeBookKey(bookKey = '') {
@@ -260,7 +260,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
 
             const bookKey = normalizeBookKey(rawBookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                return res.status(400).json({ error: 'bookKey 无效' });
             }
 
             const source = data ?? text;
@@ -285,7 +285,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 ...result,
             });
         } catch (error) {
-            return res.status(500).json({ error: '瀵煎叆澶辫触', message: error.message });
+            return res.status(500).json({ error: '导入失败', message: error.message });
         }
     });
 
@@ -293,7 +293,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                return res.status(400).json({ error: 'bookKey 无效' });
             }
             const book = await db.getDevotionalBook(bookKey);
             if (!book) {
@@ -310,12 +310,12 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const { bookKey: rawBookKey, ...bookInfo } = req.body || {};
             const bookKey = normalizeBookKey(rawBookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                return res.status(400).json({ error: 'bookKey 无效' });
             }
             const saved = await db.saveDevotionalBook(bookKey, bookInfo);
             return res.status(200).json(saved);
         } catch (error) {
-            return res.status(500).json({ error: '淇濆瓨澶辫触', message: error.message });
+            return res.status(500).json({ error: '保存失败', message: error.message });
         }
     });
 
@@ -324,7 +324,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             const bookKey = normalizeBookKey(req.params.bookKey);
             const date = String(req.query.date || '').trim();
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                return res.status(400).json({ error: 'bookKey 无效' });
             }
             if (!date) {
                 return res.status(400).json({ error: '缺少 date 参数' });
@@ -343,7 +343,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);
             if (!bookKey) {
-                return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                return res.status(400).json({ error: 'bookKey 无效' });
             }
 
             const {
@@ -381,7 +381,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
                 ...result,
             });
         } catch (error) {
-            return res.status(500).json({ error: '瀵煎叆澶辫触', message: error.message });
+            return res.status(500).json({ error: '导入失败', message: error.message });
         }
     });
 
@@ -448,7 +448,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (type === 'devotional-book') {
                 const bookKey = normalizeBookKey(rawBookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                    return res.status(400).json({ error: 'bookKey 无效' });
                 }
                 const result = await db.saveDevotionalBook(bookKey, {
                     name,
@@ -463,7 +463,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (type === 'devotional-calendar' || type === 'devotional-book-import') {
                 const bookKey = normalizeBookKey(rawBookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                    return res.status(400).json({ error: 'bookKey 无效' });
                 }
                 const source = data ?? text;
                 const normalizedItems = normalizeImportedCalendarItems(source, { defaultYear });
@@ -553,7 +553,7 @@ export function buildContentRouter({ db, ingestManualCheckinEvent, buildUserLook
             if (req.query.type === 'devotional-book' && req.query.bookKey) {
                 const bookKey = normalizeBookKey(req.query.bookKey);
                 if (!bookKey) {
-                    return res.status(400).json({ error: 'bookKey 鏃犳晥' });
+                    return res.status(400).json({ error: 'bookKey 无效' });
                 }
                 const book = await db.getDevotionalBook(bookKey);
                 if (!book) {

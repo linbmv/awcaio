@@ -25,38 +25,12 @@ if (!fsSync.existsSync(DATA_DIR)) {
   fsSync.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// local-data.json 读-改-写 互斥锁
-// 所有对 local-data.json 的修改操作必须通过此锁串行化，
-// 避免并发 read-modify-write 导致后写覆盖先写的更新丢失
-let _dataLock = Promise.resolve();
-
-function withDataLock(fn) {
-  let releaseLock;
-  const acquired = new Promise(r => { releaseLock = r; });
-
-  const prevLock = _dataLock;
-  _dataLock = acquired;
-
-  return (async () => {
-    await prevLock;
-    try {
-      return await fn();
-    } finally {
-      releaseLock();
-    }
-  })();
-}
-
 // 读写核心数据文件
 async function readData() {
   return readJSONIfMissing(DATA_FILE, {
     users: [],
     config: { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai', maxUnreadDays: 7, lastReset: null }
   });
-}
-
-async function writeData(users, config) {
-  await writeJSON(DATA_FILE, { users, config });
 }
 
 // 打卡记录读写
@@ -170,9 +144,7 @@ export {
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
   WEEKDAY_NAMES_ZH,
-  withDataLock,
   readData,
-  writeData,
   readCheckinRecords,
   writeCheckinRecords,
   updateCheckinRecords,

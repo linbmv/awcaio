@@ -42,18 +42,9 @@ function trimMapToSize(map, maxSize) {
   }
 }
 
-// 导入数据库模块
-const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
-let db;
-if (isVercel) {
-  // Vercel环境使用Edge Config
-  const dbModule = await import('../backend/db.js');
-  db = dbModule.db;
-} else {
-  // 本地开发环境使用本地数据库
-  const localDbModule = await import('../backend/local-db.js');
-  db = localDbModule.db;
-}
+// 导入数据库模块（自托管环境统一使用本地数据库）
+const localDbModule = await import('../backend/local-db.js');
+const db = localDbModule.db;
 
 // 导入统一打卡检测引擎
 const { detectAndSave } = await import('../backend/checkin-detector.js');
@@ -878,11 +869,6 @@ class EnhancedWhatsAppService {
     }).catch(err => console.warn('写入统计触发诊断日志失败:', err.message));
   }
 
-  // 核心打卡分析与创建函数（可重用）
-  async analyzeAndCreateCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
-    return this.applyAutoCheckin(messageInfo, source, skipEnabledCheck);
-  }
-
   // 自动打卡执行函数
   async applyAutoCheckin(messageInfo, source = '实时', skipEnabledCheck = false) {
     try {
@@ -999,23 +985,6 @@ class EnhancedWhatsAppService {
     return triggers.some(trigger => text.includes(trigger));
   }
 
-  // 批量补扫已删除：自动打卡只由实时群消息驱动。
-  async processBatchCheckins(groupId, referenceTime = Date.now()) {
-    console.log(`[批量处理] 已停用：群组 ${groupId} 不再扫描旧消息`);
-    return {
-      success: false,
-      disabled: true,
-      reason: 'batch_backfill_removed',
-      error: '批量补扫已删除；自动打卡只处理实时群消息',
-      groupId,
-      referenceTime,
-      fetched: 0,
-      processed: 0,
-      detected: 0,
-      skipped: 0,
-    };
-  }
-
   // 构建带@提及的用户名列表（仅对群内成员进行@）
   buildNamesAndMentionsForUsers(users, groupId) {
     const names = [];
@@ -1061,52 +1030,6 @@ class EnhancedWhatsAppService {
       text: names.join(', ') || '暂无',
       mentionedJids: Array.from(mentioned)
     };
-  }
-
-  // 去重清理打卡记录（仅去重，不做撤回判定）
-  async validateAndCleanupCheckins(groupId) {
-    try {
-      console.log(`🔍 开始去重清理打卡记录 (群组: ${groupId})`);
-
-      const recentCheckins = await db.getRecentCheckins(2);
-      console.log(`📊 找到最近2天的打卡记录: ${recentCheckins.length} 条`);
-
-      if (recentCheckins.length === 0) {
-        return { validated: 0, deleted: 0, deduplicated: 0 };
-      }
-
-      // 去重：同一用户同一天只保留最早的记录
-      const userDateMap = new Map();
-      for (const checkin of recentCheckins) {
-        const key = `${checkin.userId}-${checkin.date}`;
-        if (!userDateMap.has(key)) {
-          userDateMap.set(key, []);
-        }
-        userDateMap.get(key).push(checkin);
-      }
-
-      let deduplicatedCount = 0;
-      for (const [, records] of userDateMap.entries()) {
-        if (records.length > 1) {
-          const ref = records[0];
-          const result = await db.deduplicateCheckins(ref.userId, ref.date);
-          if (result.success) {
-            deduplicatedCount += result.deletedCount;
-          }
-        }
-      }
-
-      console.log(`✅ 去重清理完成, 去重 ${deduplicatedCount} 条重复记录`);
-
-      return {
-        validated: recentCheckins.length,
-        deleted: 0,
-        deduplicated: deduplicatedCount
-      };
-    } catch (error) {
-      console.error('验证和清理打卡记录失败', error);
-      return { validated: 0, deleted: 0, deduplicated: 0 };
-    }
   }
 
   // 生成并发送统计
@@ -1156,146 +1079,6 @@ class EnhancedWhatsAppService {
       console.error('批量分析失败:', error);
       throw error;
     }
-  }
-
-  // 生成群组统计
-  async generateGroupStatistic(groupId) {
-    const groupMessages = this.messageHistory.filter(msg => msg.chatId === groupId);
-    const recentMessages = groupMessages.slice(-100); // 最近100条消息
-
-    // 计算用户活跃度
-    const userActivity = {};
-    recentMessages.forEach(msg => {
-      const userId = msg.from.id;
-      if (!userActivity[userId]) {
-        userActivity[userId] = {
-          id: userId, // 保存用户JID用于mentions
-          name: msg.from.name,
-          messageCount: 0,
-          mentionCount: 0
-        };
-      }
-      userActivity[userId].messageCount++;
-    });
-
-    // 计算@用户统计
-    const mentionStats = {};
-    recentMessages.forEach(msg => {
-      msg.mentionedUsers.forEach(mention => {
-        const userKey = mention.username || mention.name || mention.number;
-        if (!mentionStats[userKey]) {
-          mentionStats[userKey] = {
-            mentioned: 0,
-            lastMentioned: msg.timestamp
-          };
-        }
-        mentionStats[userKey].mentioned++;
-      });
-    });
-
-    return {
-      groupId,
-      totalMessages: recentMessages.length,
-      userActivity,
-      mentionStats,
-      generatedAt: new Date()
-    };
-  }
-
-  // 格式化统计消息
-  formatStatisticMessage(statistic) {
-    let message = `📊 *群组统计分析*\n\n`;
-
-    // 用户活跃度排序
-    const topUsers = Object.entries(statistic.userActivity)
-      .sort(([,a], [,b]) => b.messageCount - a.messageCount)
-      .slice(0, 5);
-
-    message += `🏆 *活跃用户TOP5:*\n`;
-    topUsers.forEach(([,user], index) => {
-      message += `${index + 1}. ${user.name} - ${user.messageCount}条消息\n`;
-    });
-
-    // @用户统计
-    const topMentioned = Object.entries(statistic.mentionStats)
-      .sort(([,a], [,b]) => b.mentioned - a.mentioned)
-      .slice(0, 5);
-
-    if (topMentioned.length > 0) {
-      message += `\n🏷️ *@用户统计:*\n`;
-      topMentioned.forEach(([user, stats]) => {
-        message += `@${user} - 被@ ${stats.mentioned}次\n`;
-      });
-    }
-
-    message += `\n📈 总消息数: ${statistic.totalMessages}`;
-    message += `\n⏱️ 生成时间: ${statistic.generatedAt.toLocaleString()}`;
-
-    return message;
-  }
-
-  // 格式化统计消息并收集提及的用户JID
-  formatStatisticMessageWithMentions(statistic) {
-    let message = `📊 *群组统计分析*\n\n`;
-    const mentionedJids = new Set();
-
-    // 用户活跃度排序- 使用回退机制
-    const topUsers = Object.entries(statistic.userActivity)
-      .sort(([,a], [,b]) => b.messageCount - a.messageCount)
-      .slice(0, 5);
-
-    const topUserRecords = topUsers.map(([userId, user]) => ({
-      id: this.jidToUserIdMap.get(userId) || userId,
-      name: user.name || userId.split('@')[0],
-      whatsapp_contact_id: userId
-    }));
-    const topUserMentions = this.buildNamesAndMentionsForUsers(topUserRecords, statistic.groupId);
-    topUserMentions.mentionedJids.forEach(jid => mentionedJids.add(jid));
-
-    message += `🏆 *活跃用户TOP5:*\n`;
-    topUsers.forEach(([userId, user], index) => {
-      const jid = this.normalizeJid(userId);
-      if (jid) {
-        mentionedJids.add(jid);
-        message += `${index + 1}. @${jid.split('@')[0]} - ${user.messageCount}条消息\n`;
-      } else {
-        message += `${index + 1}. ${user.name} - ${user.messageCount}条消息\n`;
-      }
-    });
-
-    // @用户统计 - 使用回退机制
-    const topMentioned = Object.entries(statistic.mentionStats)
-      .sort(([,a], [,b]) => b.mentioned - a.mentioned)
-      .slice(0, 5);
-
-    if (topMentioned.length > 0) {
-      const mentionUsers = topMentioned.map(([user]) => {
-        const contact = this.findContactByUsername(user);
-        return {
-          id: contact?.contact?.id || user,
-          name: user,
-          whatsapp_contact_id: contact?.jid || user
-        };
-      });
-      const mentionFallback = this.buildNamesAndMentionsForUsers(mentionUsers, statistic.groupId);
-      mentionFallback.mentionedJids.forEach(jid => mentionedJids.add(jid));
-
-      message += `\n🏷️ *@用户统计:*\n`;
-      topMentioned.forEach(([user, stats]) => {
-        const matchingContact = this.findContactByUsername(user);
-        if (matchingContact) {
-          mentionedJids.add(matchingContact.jid);
-          message += `@${user} - 被@ ${stats.mentioned}次\n`;
-        } else {
-          message += `@${user} - 被@ ${stats.mentioned}次\n`;
-        }
-      });
-    }
-
-    message += `\n📈 总消息数: ${statistic.totalMessages}`;
-    message += `\n⏱️ 生成时间: ${statistic.generatedAt.toLocaleString()}`;
-
-    return { message, mentionedJids: Array.from(mentionedJids) };
   }
 
   // 根据用户名查找联系人JID
@@ -1897,30 +1680,6 @@ class EnhancedWhatsAppService {
   // 查找联系人的电话号码 JID
   findPhoneJidForContact(jid) {
     return this._mappingManager.findPhoneJidForContact(jid);
-  }
-
-  // 通过 userId 发送消息（支持 phone 或 whatsapp_contact_id）
-  async sendMessageToUser(userId, message) {
-    const user = await db.getUserById(userId);
-    if (!user) {
-      console.warn(`发送消息失败：用户 ${userId} 不存在`);
-      return;
-    }
-
-    // 优先使用 whatsapp_contact_id
-    let targetJid = user.whatsapp_contact_id;
-
-    // 回退：使用 phone 构建 JID
-    if (!targetJid && user.phone) {
-      targetJid = `${user.phone}@s.whatsapp.net`;
-    }
-
-    if (targetJid) {
-      await this.sendMessage(targetJid, message);
-      console.log(`✅ 已向用户 ${user.name} (${targetJid}) 发送消息`);
-    } else {
-      console.warn(`发送消息失败：用户 ${user.name} 没有 phone 或 whatsapp_contact_id`);
-    }
   }
 
   // 直接发送消息（内部方法）
@@ -2581,34 +2340,6 @@ class EnhancedWhatsAppService {
     return results;
   }
 
-  // 只读运行时健康快照：用于监控与排查长时间运行问题
-  getRuntimeHealth() {
-    return {
-      connected: this.isConnected(),
-      sendQueue: {
-        size: this.sendQueue.length,
-        maxSize: this.maxSendQueueSize,
-        isProcessing: this.isProcessingQueue,
-      },
-      caches: {
-        pushNameCache: this.pushNameCache.size,
-        pushNameCacheMax: MAX_PUSH_NAME_CACHE_SIZE,
-        lidPhoneCache: this._lidPhoneCache.size,
-        lidPhoneCacheMax: MAX_LID_PHONE_CACHE_SIZE,
-        groupChats: this.groupChats.size,
-        groupSummaries: this.groupSummaries.size,
-        groupCacheMax: MAX_GROUP_CACHE_SIZE,
-        mentionStats: this.userMentionCounts.size,
-        mentionStatsMax: MAX_MENTION_STATS_ENTRIES,
-        messageHistory: this.messageHistory.length,
-        messageHistoryMax: MAX_HISTORY_MESSAGES,
-      },
-      timestamps: {
-        lastActivity: this._disconnectedAt ? null : Date.now(),
-        disconnectedAt: this._disconnectedAt || null,
-      },
-    };
-  }
 }
 
 // 创建并导出全局实例（单例模式）

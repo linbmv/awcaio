@@ -32,12 +32,6 @@ export const whatsappMessagesSent = new client.Counter({
   labelNames: ['result'] // success / failure
 });
 
-export const dbOperationsCounter = new client.Counter({
-  name: 'db_operations_total',
-  help: '数据库操作统计',
-  labelNames: ['operation']
-});
-
 export const businessUserGauge = new client.Gauge({
   name: 'business_users_total',
   help: '当前用户总数'
@@ -80,12 +74,6 @@ export const whatsappConnectionRetry = new client.Counter({
   labelNames: ['attempt']
 });
 
-export const whatsappConnectionReconnect = new client.Counter({
-  name: 'whatsapp_connection_reconnect_total',
-  help: 'WhatsApp 连接重连次数',
-  labelNames: ['success']
-});
-
 export const whatsappConnectionSuccess = new client.Counter({
   name: 'whatsapp_connection_success_total',
   help: 'WhatsApp 连接成功次数',
@@ -96,17 +84,12 @@ export async function getMetrics() {
   return register.metrics();
 }
 
-export function registerMetric(metric) {
-  register.registerMetric(metric);
-}
-
 // 将所有 metric 注册到 registry
 [
   httpRequestCounter,
   httpRequestDuration,
   whatsappConnectionStatus,
   whatsappMessagesSent,
-  dbOperationsCounter,
   businessUserGauge,
   cronJobCounter,
   cronJobLastSuccessTimestamp,
@@ -114,8 +97,7 @@ export function registerMetric(metric) {
   whatsappHeartbeatFailure,
   whatsappConnectionClosed,
   whatsappConnectionRetry,
-  whatsappConnectionReconnect,
   whatsappConnectionSuccess
-].forEach(metric => registerMetric(metric));
+].forEach(metric => register.registerMetric(metric));
 
 export default register;

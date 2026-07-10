@@ -7,7 +7,6 @@ import {
   whatsappHeartbeatFailure,
   whatsappConnectionClosed,
   whatsappConnectionRetry,
-  whatsappConnectionReconnect,
   whatsappConnectionSuccess
 } from './prometheus.js';
 import logger from '../logger/index.js';
@@ -41,11 +40,6 @@ export function incrementCounter(counterName, labels = {}) {
       case 'whatsapp_connection_retry_total':
         // WhatsApp连接重试计数器
         whatsappConnectionRetry.inc({ attempt: labels.attempt || '1' });
-        break;
-
-      case 'whatsapp_connection_reconnect_total':
-        // WhatsApp连接重连计数器
-        whatsappConnectionReconnect.inc({ success: labels.success || 'true' });
         break;
 
       case 'whatsapp_connection_success_total':

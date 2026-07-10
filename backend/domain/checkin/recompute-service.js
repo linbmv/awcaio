@@ -423,57 +423,6 @@ export function expandRecordCoverageDates(record = {}, config = {}) {
   return dates;
 }
 
-function buildReadingStatusPayload(record = {}) {
-  const timestamp = normalizeTimestamp(record?.timestamp) ?? Date.now();
-  return {
-    is_read: true,
-    completed: true,
-    timestamp,
-    read_time: new Date(timestamp).toISOString(),
-    source: record?.source || null,
-    messageId: record?.messageId || null,
-  };
-}
-
-async function syncReadingStatusFiles({
-  db,
-  userId,
-  records = [],
-  affectedRecords = [],
-  config = {},
-}) {
-  if (typeof db?.updateUserReadingStatus !== 'function') return;
-
-  const impactedDates = new Set();
-  for (const record of affectedRecords) {
-    for (const date of expandRecordCoverageDates(record, config)) {
-      impactedDates.add(date);
-    }
-  }
-
-  if (impactedDates.size === 0) return;
-
-  const unlockedRecords = filterUnlockedRecords(records, userId);
-
-  for (const impactedDate of impactedDates) {
-    const coveringRecords = unlockedRecords
-      .filter(record => expandRecordCoverageDates(record, config).includes(impactedDate));
-
-    if (coveringRecords.length > 0) {
-      const latestRecord = sortRecords(coveringRecords, config).at(-1);
-      await db.updateUserReadingStatus(userId, impactedDate, buildReadingStatusPayload(latestRecord));
-      continue;
-    }
-
-    await db.updateUserReadingStatus(userId, impactedDate, {
-      is_read: false,
-      completed: false,
-      source: null,
-      messageId: null,
-    });
-  }
-}
-
 // 纯函数：基于记录推导用户应有状态，不做持久化
 // 供重复消息补偿路径和完整重算路径共用
 export function deriveUserStateFromRecordChange({

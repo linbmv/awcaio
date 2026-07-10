@@ -71,16 +71,6 @@ class SchedulerRegistry {
     this.tasks.set(id, task);
     return this.getTask(id);
   }
-
-  startTask(id) {
-    const task = this.tasks.get(id);
-    if (!task) return false;
-    task.job?.start();
-    task.enabled = true;
-    task.status = 'scheduled';
-    return true;
-  }
-
   stopTask(id) {
     const task = this.tasks.get(id);
     if (!task) return false;
@@ -89,17 +79,6 @@ class SchedulerRegistry {
     task.status = 'disabled';
     return true;
   }
-
-  async runTaskNow(id) {
-    const task = this.tasks.get(id);
-    if (!task) throw new Error(`任务不存在: ${id}`);
-    if (typeof task.run !== 'function') {
-      throw new Error(`任务不可执行: ${id}`);
-    }
-    await task.run();
-    return this.getTask(id);
-  }
-
   getTask(id) {
     const task = this.tasks.get(id);
     if (!task) return null;
@@ -115,18 +94,6 @@ class SchedulerRegistry {
       lastSuccessAt: task.lastSuccessAt,
       lastError: task.lastError,
     };
-  }
-
-  listTasks() {
-    return Array.from(this.tasks.keys()).map(id => this.getTask(id));
-  }
-
-  stopAll() {
-    for (const task of this.tasks.values()) {
-      task.job?.stop();
-      task.enabled = false;
-      task.status = 'disabled';
-    }
   }
 }
 

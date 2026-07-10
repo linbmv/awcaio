@@ -17,13 +17,9 @@ const db = {
   modifyUser: usersRepo.modifyUser,
   addUser: usersRepo.addUser,
   updateUser: usersRepo.updateUser,
-  /** @deprecated since W1-T1, use reading-state-write-service.applyMutation */
-  applyDerivedReadingState: usersRepo.applyDerivedReadingState,
   deleteUser: usersRepo.deleteUser,
   getUserById: usersRepo.getUserById,
   getUserByPhone: usersRepo.getUserByPhone,
-  /** @deprecated since W1-T1, use reading-state-write-service.applyMutation */
-  resetDailyStatus: usersRepo.resetDailyStatus,
   getConfig: usersRepo.getConfig,
   updateLastResetTime: usersRepo.updateLastResetTime,
 

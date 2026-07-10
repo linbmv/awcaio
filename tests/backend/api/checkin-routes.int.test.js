@@ -73,7 +73,6 @@ jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced
   })),
   injectDependencies: jest.fn(async () => {}),
   scheduleConnectionWindows: jest.fn(() => {}),
-  onStatusChange: jest.fn(() => () => {}),
 }));
 
 jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () => ({
@@ -265,9 +264,6 @@ function createDbStub() {
       if (!updates) return { ...users[index] };
       users[index] = { ...users[index], ...updates };
       return users[index];
-    },
-    async applyDerivedReadingState(userId, updates) {
-      return this.updateUser(userId, updates);
     },
     async listReadingStateEvents(filters = {}) {
       return stateEvents.filter(event => {

@@ -116,12 +116,6 @@ function hasKeyword(text, config) {
   return false;
 }
 
-function shouldRequireAdminReview() {
-  // ??????????? / ????????????????
-  // ???????????????????????????
-  return false;
-}
-
 function normalizeCheckinTypos(input, config = {}) {
   const text = String(input || '');
   const typoWhitelist = [
@@ -298,7 +292,7 @@ function splitCheckinLines(message) {
     .filter(Boolean);
 }
 
-function extractDayCountPrefix(prefix, action, result, context = {}) {
+function extractDayCountPrefix(prefix, action, result) {
   if (action === '读经完成' && /^([1-9]\d)\s*日$/.test(prefix)) {
     result.days = 1;
     return '';
@@ -310,15 +304,6 @@ function extractDayCountPrefix(prefix, action, result, context = {}) {
   const days = chineseToNumber(daysMatch[1]);
   if (days && days > 0) {
     result.days = daysMatch[2] === '日' && days >= 7 ? 1 : days;
-  }
-
-  if (shouldRequireAdminReview({
-    text: context.text,
-    action,
-    days: result.days,
-    config: context.config,
-  })) {
-    result.needsAdminReview = true;
   }
 
   return prefix.slice(0, daysMatch.index).trim();
@@ -370,12 +355,12 @@ function applyDateMatch(result, text) {
   return dateMatch;
 }
 
-function applyCompletionPrefix({ result, match, dateMatch, text, config }) {
+function applyCompletionPrefix({ result, match, dateMatch }) {
   const action = match[2];
   let prefix = applySelfReportPrefix(result, match[1].trim());
   if (/读经(?:已|以)?完成|补读(?:已|以)?完成/.test(prefix)) return;
   if (dateMatch) prefix = prefix.replace(dateMatch[0], '').trim();
-  prefix = extractDayCountPrefix(prefix, action, result, { text, config });
+  prefix = extractDayCountPrefix(prefix, action, result);
   prefix = applySelfReportPrefix(result, prefix);
   prefix = applySelfReportPrefix(result, prefix.replace(/都$/u, '').trim());
   if (/^全部?$/.test(prefix)) {
@@ -411,7 +396,7 @@ function parseMessage(message, config = {}) {
     return result;
   }
 
-  applyCompletionPrefix({ result, match, dateMatch, text, config });
+  applyCompletionPrefix({ result, match, dateMatch });
   return result;
 }
 

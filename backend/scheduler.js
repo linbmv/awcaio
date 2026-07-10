@@ -196,15 +196,6 @@ class MessageScheduler {
     }
     return nextCount;
   }
-
-  // 计算下一次发送日期
-  calculateNextDate(startDate, weeksFromStart) {
-    const start = new Date(startDate);
-    const next = new Date(start);
-    next.setDate(start.getDate() + weeksFromStart * 7);
-    return next;
-  }
-
   // 格式化日期为中文格式
   // 入参为 UTC 午夜锚定的日历日（见 replaceTemplateVariables），使用 UTC getter
   // 保证在任意部署时区下都取到正确的日历日，避免本地时区回退一天
@@ -213,22 +204,6 @@ class MessageScheduler {
     const day = date.getUTCDate();
     return `${month}月${day}日`;
   }
-
-  // 获取星期几的中文
-  getWeekdayChinese(weekday) {
-    const days = ['日', '一', '二', '三', '四', '五', '六'];
-    return days[weekday];
-  }
-
-  // 计算当前是第几周
-  calculateWeeksFromStart(startDate) {
-    const start = new Date(startDate);
-    const now = new Date();
-    const diffTime = now - start;
-    const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-    return Math.floor(diffDays / 7);
-  }
-
   containsTemplatePlaceholder(template = '', placeholder) {
     return typeof template === 'string' && template.includes(placeholder);
   }

@@ -1,12 +1,9 @@
-import EventEmitter from 'events';
 import { setTimeout as sleep } from 'timers/promises';
 import { DisconnectReason } from 'baileys';
 
 import logger from '../../observability/logger/index.js';
 import { incrementCounter } from '../../observability/metrics/counter.js';
 import { sendAlert } from '../../observability/alerts/notifier.js';
-
-const statusEmitter = new EventEmitter();
 
 const DEFAULT_HEARTBEAT_INTERVAL = parseInt(process.env.WHATSAPP_HEARTBEAT_MS ?? '300000', 10); // 5min
 const RETRY_BASE_MS = parseInt(process.env.WHATSAPP_RETRY_BASE_MS ?? '1000', 10);
@@ -336,7 +333,6 @@ const updateState = (partial) => {
   }
 
   Object.assign(connectionState, normalized);
-  statusEmitter.emit('status', { ...connectionState });
 };
 
 const resetHeartbeat = () => {
@@ -438,14 +434,11 @@ function attachServiceHandlers(service) {
 }
 
 /**
- * 依赖注入（db、reportParser、scheduler 等）
+ * 依赖注入（db、scheduler 等）
  */
 export async function injectDependencies(deps = {}) {
   const service = await getService();
 
-  if (deps.readingReportParser) {
-    service.readingReportParser = deps.readingReportParser;
-  }
   if (deps.messageScheduler) {
     deps.messageScheduler.setDependencies(service, deps.db);
   }
@@ -616,15 +609,4 @@ export function getConnectionStatus() {
     qrReady: connectionState.phase === 'qr_ready',
     isConnecting: connectionState.phase === 'connecting' || connectionState.phase === 'qr_ready'
   };
-}
-
-export async function getQRCode() {
-  const service = await getService();
-  return typeof service?.getQRCode === 'function' ? service.getQRCode() : null;
-}
-
-// 监听状态变化
-export function onStatusChange(listener) {
-  statusEmitter.on('status', listener);
-  return () => statusEmitter.off('status', listener);
 }

@@ -32,7 +32,6 @@ import { startScheduler, stopScheduler as stopBackupScheduler } from './backend/
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => (await import('./api/whatsapp-api.js')).default;
 const getMessageSchedulerModule = async () => (await import('./backend/scheduler.js')).default;
-const getReadingReportParserModule = async () => (await import('./backend/reading-report-parser.js')).default;
 const getDebugSchedulerModule = async () => (await import('./backend/debug-scheduler.js')).default;
 
 const utilsModule = await getUtilsModule();
@@ -199,9 +198,6 @@ const instantMessageHandler = await import('./api/instant-message.js');
 app.use('/api/instant-message', requireAdminAuth, instantMessageHandler.default);
 const triggerMessageHandler = await import('./api/trigger-message.js');
 app.post('/api/trigger-message', requireAdminAuth, triggerMessageHandler.default);
-const readingReportConfigHandler = await import('./api/reading-report-config.js');
-app.get('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
-app.put('/api/reading-report-config', requireAdminAuth, readingReportConfigHandler.default);
 
 // 静态文件（带hash的资源长期缓存，index.html 禁止缓存以确保加载最新构建）
 const staticPath = path.join(__dirname, 'frontend/dist');
@@ -312,13 +308,6 @@ async function initializeComponents() {
         console.log(`联系人初始化完成：新增 ${result.created}，更新 ${result.updated}，跳过 ${result.skipped}`);
     });
 
-    await runCritical('readingReportParser', async () => {
-        const ReadingReportParser = await getReadingReportParserModule();
-        const readingReportParser = new ReadingReportParser(dbModule);
-        await readingReportParser.loadConfig();
-        registry.set('readingReportParser', readingReportParser);
-    });
-
     await runCritical('messageScheduler', async () => {
         const MessageScheduler = await getMessageSchedulerModule();
         const messageScheduler = MessageScheduler.getInstance();
@@ -329,15 +318,6 @@ async function initializeComponents() {
         await messageScheduler.start();
         registry.set('messageScheduler', messageScheduler);
     });
-
-    try {
-        const service = await initWhatsAppService();
-        if (service && registry.get('readingReportParser')) {
-            service.readingReportParser = registry.get('readingReportParser');
-        }
-    } catch (error) {
-        console.error('关联 readingReportParser 到 WhatsApp 失败:', error);
-    }
 
     await runCritical('autoCheckinService', async () => {
         const AutoCheckinService = (await import('./backend/auto-checkin-service.js')).default;

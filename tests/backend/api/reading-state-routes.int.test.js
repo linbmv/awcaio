@@ -46,9 +46,6 @@ function createDbStub() {
       Object.assign(user, updates);
       return { ...user };
     },
-    async applyDerivedReadingState(userId, updates) {
-      return this.updateUser(userId, updates);
-    },
     async getCheckinRecords({ userId } = {}) {
       return records.filter(record => !userId || String(record.userId) === String(userId));
     },

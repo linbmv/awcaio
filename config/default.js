@@ -6,7 +6,6 @@ export default {
     dataDir: process.env.DATA_DIR || 'data',
     whatsappAuthDir: process.env.WHATSAPP_AUTH_DIR || 'whatsapp_auth',
     scheduledMessages: 'data/scheduled-messages.json',
-    readingReportConfig: 'data/reading-report-config.json',
     whatsappContacts: 'data/whatsapp-contacts.json',
     localData: 'data/local-data.json',
     runtimeDb: process.env.AWCAIO_RUNTIME_DB || 'data/runtime.db'

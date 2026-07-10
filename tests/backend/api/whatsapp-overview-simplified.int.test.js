@@ -43,7 +43,6 @@ jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced
   })),
   injectDependencies: jest.fn(async () => {}),
   scheduleConnectionWindows: jest.fn(() => {}),
-  onStatusChange: jest.fn(() => () => {}),
 }));
 
 const { default: whatsappRouter } = await import('../../../api/whatsapp-api.js');

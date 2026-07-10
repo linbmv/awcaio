@@ -299,14 +299,6 @@ async function updateUser(userId, updates) {
   return modifyUser(userId, () => ({ ...(updates || {}) }));
 }
 
-async function applyDerivedReadingState(userId, updates) {
-  return modifyUser(userId, () => ({
-    isRead: Boolean(updates?.isRead),
-    unreadDays: Number.isFinite(Number(updates?.unreadDays)) ? Number(updates.unreadDays) : 0,
-    frozen: Boolean(updates?.frozen),
-  }));
-}
-
 async function deleteUser(userId) {
   const db = await getRuntimeDb();
   return new Promise((resolve, reject) => {
@@ -376,78 +368,14 @@ async function updateLastResetTime(businessDate = null) {
   });
 }
 
-async function resetDailyStatus() {
-  const db = await getRuntimeDb();
-  return new Promise((resolve, reject) => {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      // 批量更新所有 is_reading_user=1 且 frozen=0 的 contact
-      const stmt = db.prepare(`
-        UPDATE contacts
-        SET is_read = 0,
-            unread_days = CASE WHEN is_read = 0 THEN unread_days + 1 ELSE unread_days END,
-            updated_at = ?
-        WHERE is_reading_user = 1 AND frozen = 0
-      `);
-      stmt.run(new Date().toISOString());
-      db.exec('COMMIT');
-
-      // 返回更新后的用户列表
-      const users = db.prepare(`
-        SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-          is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
-          reading_user_created_at, checkin_proxy_contact_id
-        FROM contacts
-        WHERE is_reading_user = 1
-      `).all();
-
-      resolve({
-        users: users.map(row => ({
-          id: row.legacy_user_id || row.id,
-          contactId: row.id,
-          name: row.display_name || '',
-          primaryGroupId: row.primary_group_id || null,
-          isRead: Boolean(row.is_read),
-          unreadDays: row.unread_days || 0,
-          maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
-          frozen: Boolean(row.frozen),
-          isDevotionalUser: true,
-          devotionalEvidence: row.devotional_evidence || null,
-          devotionalMarkedAt: row.devotional_marked_at || null,
-          devotionalMarkedBy: row.devotional_marked_by || null,
-          devotionalSource: row.devotional_source || null,
-          createdAt: row.reading_user_created_at || null,
-          checkinProxyContactId: row.checkin_proxy_contact_id || null,
-        })),
-        config: {
-          resetHour: 4,
-          resetMinute: 5,
-          timezone: 'Asia/Shanghai',
-          maxUnreadDays: 7,
-          lastReset: new Date().toISOString(),
-        },
-      });
-    } catch (error) {
-      try {
-        db.exec('ROLLBACK');
-      } catch (rollbackError) {
-        error.rollbackError = rollbackError;
-      }
-      reject(error);
-    }
-  });
-}
-
 export {
   getUsers,
   modifyUser,
   addUser,
   updateUser,
-  applyDerivedReadingState,
   deleteUser,
   getUserById,
   getUserByPhone,
   getConfig,
   updateLastResetTime,
-  resetDailyStatus,
 };

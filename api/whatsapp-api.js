@@ -872,18 +872,9 @@ router.get('/message-history', requireAssistantAuth, async (req, res) => {
   }
 });
 
-// 导入数据库模块
-const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG; // Vercel环境变量
-let db;
-if (isVercel) {
-  // Vercel环境使用Edge Config
-  const dbModule = await import('../backend/db.js');
-  db = dbModule.db;
-} else {
-  // 本地开发环境使用本地数据库
-  const localDbModule = await import('../backend/local-db.js');
-  db = localDbModule.db;
-}
+// 导入数据库模块（自托管环境统一使用本地数据库）
+const localDbModule = await import('../backend/local-db.js');
+const db = localDbModule.db;
 
 // ===== 自动打卡功能 =====
 
@@ -2365,18 +2356,7 @@ router.post('/statistics-session/start', requireAssistantAuth, async (req, res) 
       return res.status(400).json({ success: false, error: '缺少 groupId 参数' });
     }
 
-    let localDbModule = null;
-    let db;
-    {
-      const isVercel = process.env.VERCEL_ENV || process.env.VERCEL || process.env.EDGE_CONFIG;
-      if (isVercel) {
-        const dbModule = await import('../backend/db.js');
-        db = dbModule.db;
-      } else {
-        localDbModule = await import('../backend/local-db.js');
-        db = localDbModule.db;
-      }
-    }
+    // 复用模块级 db / localDbModule（自托管环境统一使用本地数据库）
 
     try {
       const prev = (await db.getBatchProcessState?.()) || {};
