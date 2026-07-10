@@ -7,6 +7,7 @@ import {
   DATA_DIR,
   readCheckinRecords, updateCheckinRecords,
 } from './_shared.js';
+import { updateJSON } from '../data-store.js';
 import {
   resolveOperationalDayWindow,
   shiftOperationalDate,
@@ -451,53 +452,67 @@ async function updateCheckinRecordLock(whatsappId, date, locked) {
 
 // --- 未命中语料管理 ---
 
+// 自动打卡配置文件的原子读-改-写：将读取与写入合并进单一串行队列，
+// 避免并发追加/更新未命中语料时后写覆盖先写。mutator 接收规范化后的配置，
+// 返回下一份配置（写入前再次规范化）。
+async function updateAutoCheckinConfig(mutator) {
+  const configFile = path.join(DATA_DIR, 'auto-checkin-config.json');
+  return updateJSON(configFile, (raw) => {
+    const current = normalizeAutoCheckinConfig(raw || buildDefaultAutoCheckinConfig());
+    const next = mutator(current);
+    return normalizeAutoCheckinConfig(next === undefined ? current : next);
+  }, { defaultValue: buildDefaultAutoCheckinConfig(), useCache: false });
+}
+
 async function appendNoKeywordInbox(items, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
   try {
-    const config = await getAutoCheckinConfigFn();
     const incoming = normalizeNoKeywordInbox(items).map(item => ({ ...item, status: 'pending' }));
     if (!incoming.length) {
+      const config = await getAutoCheckinConfig();
       return { success: true, added: 0, total: (config.noKeywordInbox || []).length };
     }
 
-    const existing = Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : [];
-    const dedupe = new Set(existing.map(item => `${item.groupId}|${item.messageId}|${item.rawText}`));
-    const merged = [...existing];
     let added = 0;
+    let total = 0;
+    await updateAutoCheckinConfig((config) => {
+      const existing = Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : [];
+      const dedupe = new Set(existing.map(item => `${item.groupId}|${item.messageId}|${item.rawText}`));
+      const merged = [...existing];
+      added = 0;
 
-    for (const item of incoming) {
-      const key = `${item.groupId}|${item.messageId}|${item.rawText}`;
-      if (dedupe.has(key)) continue;
-      dedupe.add(key);
-      merged.push(item);
-      added++;
-    }
+      for (const item of incoming) {
+        const key = `${item.groupId}|${item.messageId}|${item.rawText}`;
+        if (dedupe.has(key)) continue;
+        dedupe.add(key);
+        merged.push(item);
+        added++;
+      }
 
-    const pendingByDay = new Map();
-    for (const item of merged) {
-      if (item.status !== 'pending') continue;
-      const key = `${item.groupId}|${item.date}`;
-      const list = pendingByDay.get(key) || [];
-      list.push(item);
-      pendingByDay.set(key, list);
-    }
+      const pendingByDay = new Map();
+      for (const item of merged) {
+        if (item.status !== 'pending') continue;
+        const key = `${item.groupId}|${item.date}`;
+        const list = pendingByDay.get(key) || [];
+        list.push(item);
+        pendingByDay.set(key, list);
+      }
 
-    const trimmedPending = [];
-    for (const list of pendingByDay.values()) {
-      list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-      trimmedPending.push(...list.slice(0, 300));
-    }
+      const trimmedPending = [];
+      for (const list of pendingByDay.values()) {
+        list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        trimmedPending.push(...list.slice(0, 300));
+      }
 
-    const processed = merged.filter(item => item.status === 'processed').slice(-200);
-    const dismissed = merged.filter(item => item.status === 'dismissed').slice(-500);
-    const nextInbox = [...trimmedPending, ...processed, ...dismissed]
-      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      const processed = merged.filter(item => item.status === 'processed').slice(-200);
+      const dismissed = merged.filter(item => item.status === 'dismissed').slice(-500);
+      const nextInbox = [...trimmedPending, ...processed, ...dismissed]
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
-    await saveAutoCheckinConfigFn({
-      ...config,
-      noKeywordInbox: nextInbox,
+      total = nextInbox.length;
+      return { ...config, noKeywordInbox: nextInbox };
     });
 
-    return { success: true, added, total: nextInbox.length };
+    return { success: true, added, total };
   } catch (error) {
     console.error('追加未命中语料失败:', error);
     return { success: false, error: error.message };
@@ -546,22 +561,21 @@ async function markNoKeywordInboxProcessed(ids, getAutoCheckinConfigFn, saveAuto
       return { success: false, error: 'ids_required' };
     }
 
-    const config = await getAutoCheckinConfigFn();
+    // 通过 updateAutoCheckinConfig 原子更新，避免并发读-改-写覆盖
     const idSet = new Set(normalizedIds);
     let updated = 0;
-    const noKeywordInbox = (Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : []).map(item => {
-      if (!idSet.has(item.id)) {
-        return item;
-      }
-      if (item.status !== 'processed') {
-        updated++;
-      }
-      return { ...item, status: 'processed' };
-    });
-
-    await saveAutoCheckinConfigFn({
-      ...config,
-      noKeywordInbox,
+    await updateAutoCheckinConfig((config) => {
+      updated = 0;
+      const noKeywordInbox = (Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : []).map(item => {
+        if (!idSet.has(item.id)) {
+          return item;
+        }
+        if (item.status !== 'processed') {
+          updated++;
+        }
+        return { ...item, status: 'processed' };
+      });
+      return { ...config, noKeywordInbox };
     });
 
     return { success: true, updated };
@@ -573,13 +587,15 @@ async function markNoKeywordInboxProcessed(ids, getAutoCheckinConfigFn, saveAuto
 
 async function dismissNoKeywordInbox(ids, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
   try {
-    const config = await getAutoCheckinConfigFn();
-    const inbox = normalizeNoKeywordInbox(config.noKeywordInbox);
     const idSet = new Set(ids);
-    const updated = inbox.map(item =>
-      idSet.has(item.id) ? { ...item, status: 'dismissed' } : item
-    );
-    await saveAutoCheckinConfigFn({ ...config, noKeywordInbox: updated });
+    // 通过 updateAutoCheckinConfig 原子更新，避免并发读-改-写覆盖
+    await updateAutoCheckinConfig((config) => {
+      const inbox = normalizeNoKeywordInbox(config.noKeywordInbox);
+      const updated = inbox.map(item =>
+        idSet.has(item.id) ? { ...item, status: 'dismissed' } : item
+      );
+      return { ...config, noKeywordInbox: updated };
+    });
     return { success: true, dismissed: ids.length };
   } catch (error) {
     console.error('忽略未命中语料失败:', error);

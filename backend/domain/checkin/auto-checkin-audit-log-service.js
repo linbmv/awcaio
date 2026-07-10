@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
-import { DATA_DIR, fsSync, path, readJSONIfMissing, writeJSON } from '../../repositories/_shared.js';
+import { DATA_DIR, fsSync, path, readJSONIfMissing } from '../../repositories/_shared.js';
+import { updateJSON } from '../../data-store.js';
 import { buildConsistencyIssues } from './checkin-diagnostics-issue-service.js';
 import { expandRecordCoverageDates } from './recompute-service.js';
 
@@ -54,14 +55,24 @@ function normalizeAuditEntry(entry = {}) {
   };
 }
 
+// 记录上次执行全目录清理的日期键，避免每次 append 都 readdir 扫描整个目录，
+// 仅在跨天（首次或日期变化）时清理一次过期审计文件。
+let lastCleanupDayKey = null;
+
 export async function appendAutoCheckinAuditLog(entry = {}) {
   const now = Date.now();
-  await cleanupOldAuditFiles(now);
-  const filePath = auditFilePath(dayKeyFromTime(now));
-  const current = await readJSONIfMissing(filePath, []);
-  const entries = Array.isArray(current) ? current : [];
-  entries.push(normalizeAuditEntry(entry));
-  await writeJSON(filePath, entries.slice(-MAX_ENTRIES_PER_FILE));
+  const dayKey = dayKeyFromTime(now);
+  if (lastCleanupDayKey !== dayKey) {
+    await cleanupOldAuditFiles(now);
+    lastCleanupDayKey = dayKey;
+  }
+  const filePath = auditFilePath(dayKey);
+  // 使用 updateJSON 将读-改-写合并进串行队列，避免并发追加互相覆盖
+  await updateJSON(filePath, (raw) => {
+    const entries = Array.isArray(raw) ? raw : [];
+    entries.push(normalizeAuditEntry(entry));
+    return entries.slice(-MAX_ENTRIES_PER_FILE);
+  }, { defaultValue: [] });
 }
 
 async function readAuditDay(dayKey) {

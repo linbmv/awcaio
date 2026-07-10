@@ -6,6 +6,7 @@ import {
   readJSONIfMissing,
   writeJSON,
 } from './_shared.js';
+import { updateJSON } from '../data-store.js';
 import { normalizeReadingStateEvent } from '../domain/checkin/reading-state-event-model.js';
 
 const EVENTS_FILE = path.join(DATA_DIR, 'reading-state-events.json');
@@ -58,24 +59,31 @@ export async function appendReadingStateEvent(event = {}, config = {}) {
     throw new Error('invalid_reading_state_event');
   }
 
-  const current = await readEvents();
+  // 使用 updateJSON 将「读取-修改-写入」合并进单一串行队列，
+  // 避免并发 append 时后写覆盖先写导致裁定事件丢失。
+  await updateJSON(EVENTS_FILE, (raw) => {
+    const current = Array.isArray(raw)
+      ? raw.map(event => normalizeReadingStateEvent(event)).filter(Boolean)
+      : [];
 
-  // 如果新事件是 final，将同一用户、同一业务日期的旧 final 事件标记为非 final
-  if (nextEvent.final && nextEvent.userId && nextEvent.businessDate) {
-    for (const existingEvent of current) {
-      if (
-        existingEvent.final &&
-        existingEvent.userId === nextEvent.userId &&
-        existingEvent.businessDate === nextEvent.businessDate &&
-        existingEvent.id !== nextEvent.id
-      ) {
-        existingEvent.final = false;
+    // 如果新事件是 final，将同一用户、同一业务日期的旧 final 事件标记为非 final
+    if (nextEvent.final && nextEvent.userId && nextEvent.businessDate) {
+      for (const existingEvent of current) {
+        if (
+          existingEvent.final &&
+          existingEvent.userId === nextEvent.userId &&
+          existingEvent.businessDate === nextEvent.businessDate &&
+          existingEvent.id !== nextEvent.id
+        ) {
+          existingEvent.final = false;
+        }
       }
     }
-  }
 
-  current.push(nextEvent);
-  await writeJSON(EVENTS_FILE, sortEvents(current));
+    current.push(nextEvent);
+    return sortEvents(current);
+  }, { defaultValue: [] });
+
   return nextEvent;
 }
 

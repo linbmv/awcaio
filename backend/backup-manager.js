@@ -58,6 +58,24 @@ async function checkpointRuntimeDbIfPresent() {
   }
 }
 
+// 使用 VACUUM INTO 产出 runtime.db 的单文件一致快照，避免分次拷贝 db/-wal/-shm
+// 造成的不一致窗口。VACUUM INTO 要求目标文件不存在，已存在时先删除。
+async function vacuumRuntimeDbInto(targetPath) {
+  const dbPath = path.join(DATA_DIR, 'runtime.db');
+  if (!await fileExists(dbPath)) return false;
+
+  await fs.rm(targetPath, { force: true });
+  const { DatabaseSync } = await import('node:sqlite');
+  const runtimeDb = new DatabaseSync(dbPath);
+  try {
+    runtimeDb.exec('PRAGMA busy_timeout = 5000;');
+    runtimeDb.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}';`);
+    return true;
+  } finally {
+    runtimeDb.close?.();
+  }
+}
+
 function isValidBackupPath(backupPath) {
   const pathParts = String(backupPath || '').split(/[/\\]/).filter(Boolean);
   return pathParts.length > 0
@@ -114,6 +132,23 @@ async function copyLegacyBackupFiles(backupSubDir) {
   for (const file of IMPORTANT_FILES) {
     const sourcePath = path.join(DATA_DIR, file);
     const destPath = path.join(backupSubDir, file);
+    // runtime.db 使用 VACUUM INTO 产出单文件一致快照；
+    // -wal/-shm 无需单独备份（快照已包含全部已提交数据），直接跳过。
+    if (RUNTIME_DB_FILE_SET.has(file)) {
+      if (file !== 'runtime.db') continue;
+      try {
+        const snapshotted = await vacuumRuntimeDbInto(destPath);
+        if (snapshotted) {
+          backedUpCount++;
+        } else {
+          console.warn(`⚠️ 文件不存在，跳过备份: ${file}`);
+          missingFiles.push(file);
+        }
+      } catch (error) {
+        console.error(`备份文件 ${file} 失败:`, error.message);
+      }
+      continue;
+    }
     try {
       await fs.access(sourcePath);
       await fs.copyFile(sourcePath, destPath);

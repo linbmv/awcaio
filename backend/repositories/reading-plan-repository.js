@@ -9,6 +9,7 @@ import {
   extractArrayData,
   buildDateFormats,
 } from './_shared.js';
+import { updateJSON } from '../data-store.js';
 
 const __filename = import.meta.url;
 const __dirname = path.dirname(new URL(__filename).pathname).replace(/^\/([A-Z]:)/i, '$1');
@@ -681,30 +682,34 @@ async function saveBibleReadingPlans(plans = []) {
     const filePath = path.join(DATA_DIR, 'reading-plans.json');
     await fs.mkdir(path.dirname(filePath), { recursive: true });
 
-    let existing = { data: [] };
-    if (fsSync.existsSync(filePath)) {
-      const raw = JSON.parse(await fs.readFile(filePath, 'utf-8'));
-      existing = Array.isArray(raw) ? { data: raw } : raw;
-    }
+    let added = 0;
+    let total = 0;
+    // 使用 updateJSON 将读取与写入合并进串行队列，避免并发导入互相覆盖
+    await updateJSON(filePath, (raw) => {
+      const existing = Array.isArray(raw) ? { data: raw } : (raw || { data: [] });
+      if (!Array.isArray(existing.data)) existing.data = [];
 
-    const idSet = new Set(existing.data.map(x => x.id || x.date));
-    const toAdd = plans.filter(p => !idSet.has(p.id || p.date));
+      const idSet = new Set(existing.data.map(x => x.id || x.date));
+      const toAdd = plans.filter(p => !idSet.has(p.id || p.date));
+      added = toAdd.length;
 
-    if (toAdd.length > 0) {
-      existing.data = [...existing.data, ...toAdd].sort((a, b) =>
-        (a.id || a.date).localeCompare(b.id || b.date)
-      );
-      existing.total_count = existing.data.length;
-      const currentVersion = Number(existing?.meta?.version || 0) || 0;
-      existing.meta = {
-        version: currentVersion + 1,
-        updated_at: new Date().toISOString(),
-        source: 'api-import'
-      };
-      await writeJSON(filePath, existing);
-    }
+      if (toAdd.length > 0) {
+        existing.data = [...existing.data, ...toAdd].sort((a, b) =>
+          (a.id || a.date).localeCompare(b.id || b.date)
+        );
+        existing.total_count = existing.data.length;
+        const currentVersion = Number(existing?.meta?.version || 0) || 0;
+        existing.meta = {
+          version: currentVersion + 1,
+          updated_at: new Date().toISOString(),
+          source: 'api-import'
+        };
+      }
+      total = existing.data.length;
+      return existing;
+    }, { defaultValue: { data: [] } });
 
-    return { added: toAdd.length, total: existing.data.length };
+    return { added, total };
   } catch (error) {
     console.error('保存读经计划失败:', error);
     throw error;
@@ -759,7 +764,8 @@ async function cleanupOldReadingStatus() {
 
     let deletedCount = 0;
     for (const file of statusFiles) {
-      const match = file.match(/reading-status_\d+_(\d{4}-\d{2}-\d{2})\.json$/);
+      // userId 兼容纯数字旧 ID 与 ct_user_<uuid> 新 ID，写法与 backup-protection.js 的白名单正则一致
+      const match = file.match(/reading-status_[^/\\]+_(\d{4}-\d{2}-\d{2})\.json$/);
       if (match) {
         const fileDate = match[1];
         if (!retainedDates.has(fileDate)) {

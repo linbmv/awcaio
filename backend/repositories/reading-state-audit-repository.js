@@ -3,8 +3,8 @@ import path from 'path';
 import {
   DATA_DIR,
   readJSONIfMissing,
-  writeJSON,
 } from './_shared.js';
+import { updateJSON } from '../data-store.js';
 
 const AUDIT_FILE = path.join(DATA_DIR, 'reading-state-audit-log.json');
 
@@ -30,15 +30,18 @@ export async function listReadingStateAuditEntries(filters = {}) {
 }
 
 export async function appendReadingStateAuditEntry(entry = {}) {
-  const current = await listReadingStateAuditEntries();
   const nextEntry = {
     id: entry?.id || randomUUID(),
     timestamp: Number(entry?.timestamp || Date.now()),
     createdAt: entry?.createdAt || new Date().toISOString(),
     ...entry,
   };
-  current.unshift(nextEntry);
-  await writeJSON(AUDIT_FILE, current.slice(0, 5000));
+  // 使用 updateJSON 合并读-改-写为单一串行操作，避免并发追加互相覆盖。
+  await updateJSON(AUDIT_FILE, (raw) => {
+    const current = Array.isArray(raw) ? raw : [];
+    current.unshift(nextEntry);
+    return current.slice(0, 5000);
+  }, { defaultValue: [] });
   return nextEntry;
 }
 

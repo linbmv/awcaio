@@ -427,6 +427,8 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
   const normalizedSender = normalizeJid(senderJid);
   let found = [];
   let mode = 'self';
+  // 姓名匹配歧义标记：为真时跳过发送者回退，让事件以 user:null 进入待审核路径
+  let ambiguous = false;
 
   if (extractedName) {
     // 代打卡模式：按姓名查找
@@ -446,26 +448,41 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
     }
 
     // 如果精确匹配失败，且提供了数据库实例，则尝试模糊匹配（连续两个字）
+    // 收集全部候选后统一裁决，禁止“找到即绑定”，避免把代报文本错绑到他人
     if (found.length === 0 && db && extractedName.length >= 2) {
       try {
         const allUsers = await db.getUsers();
+        const forwardMatches = []; // 正向包含：extractedName 是 user.name 的连续子串
+        const reverseMatches = []; // 反向包含：user.name 是 extractedName 的连续子串
         for (const user of allUsers) {
-          if (user.name && user.name.length >= 2) {
-            // 检查extractedName是否是user.name的连续子串（至少2个字）
-            if (user.name.includes(extractedName)) {
-              found.push(user);
-              console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (连续子串)`);
-              break;
-            }
-            // 检查user.name是否是extractedName的连续子串（至少2个字）
-            if (extractedName.includes(user.name)) {
-              found.push(user);
-              console.log(`[模糊匹配] 找到用户: ${user.name} <- ${extractedName} (反向连续子串)`);
-              break;
-            }
+          if (!user.name || user.name.length < 2) continue;
+          if (String(user.name).trim() === String(extractedName).trim()) {
+            // DB 中的精确命中优先级最高
+            forwardMatches.unshift(user);
+            continue;
+          }
+          if (user.name.includes(extractedName)) {
+            forwardMatches.push(user);
+          } else if (extractedName.includes(user.name)) {
+            reverseMatches.push(user);
           }
         }
-        if (found.length === 0) {
+
+        const exactMatches = forwardMatches.filter(user => String(user.name).trim() === String(extractedName).trim());
+        if (exactMatches.length === 1) {
+          found.push(exactMatches[0]);
+          console.log(`[模糊匹配] 精确命中用户: ${exactMatches[0].name} <- ${extractedName}`);
+        } else if (exactMatches.length === 0 && forwardMatches.length === 1 && reverseMatches.length === 0) {
+          // 唯一且正向匹配：保持原有自动绑定行为
+          found.push(forwardMatches[0]);
+          console.log(`[模糊匹配] 找到用户: ${forwardMatches[0].name} <- ${extractedName} (连续子串)`);
+        } else if (forwardMatches.length + reverseMatches.length > 0) {
+          // 多候选，或仅反向包含（如“文文爸妈”包含用户“文文”）：
+          // 不自动绑定，标记歧义转人工，走既有 user:null 待审核路径
+          ambiguous = true;
+          const names = [...forwardMatches, ...reverseMatches].map(u => u.name).join(', ');
+          console.warn(`[模糊匹配] 姓名匹配存在歧义，转人工审核: ${extractedName} -> 候选 [${names}]`);
+        } else {
           console.warn(`[模糊匹配] 未找到用户: ${extractedName}`);
         }
       } catch (error) {
@@ -473,7 +490,7 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
       }
     }
 
-    if (found.length === 0) {
+    if (found.length === 0 && !ambiguous) {
       const senderBoundUsers = userMap.get(normalizedSender) || userMap.get(senderJid) || null;
       if (senderBoundUsers) {
         found = Array.isArray(senderBoundUsers) ? senderBoundUsers : [senderBoundUsers];
@@ -513,7 +530,7 @@ async function resolveUser(senderJid, extractedName, userMap, db = null) {
     }
   }
 
-  return { users: found, mode };
+  return { users: found, mode, ambiguous };
 }
 
 /**
@@ -650,7 +667,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
     const targetNames = nameCandidates.length > 0 ? nameCandidates : [parsed.userName || null];
 
     for (const targetName of targetNames) {
-      const { users, mode } = await resolveUser(messageObj.from.id, targetName, userMap, db);
+      const { users, mode, ambiguous } = await resolveUser(messageObj.from.id, targetName, userMap, db);
 
       const resolvedUsers = users.length > 0 ? users : [null];
 
@@ -696,7 +713,7 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
             remainingUnreadDays: parsed.remainingUnreadDays,
           },
           parsedUserName: targetName || null,
-          needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview),
+          needsAdminReview: Boolean(parsed.needsAdminReview) || Boolean(quality.requireManualReview) || Boolean(ambiguous),
           senderJid: normalizeJid(messageObj.from.id),
           senderName: messageObj.from?.name || null,
           messageId: messageObj.id,

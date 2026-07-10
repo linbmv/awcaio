@@ -3,6 +3,7 @@ import path from 'path';
 import { schedulerRegistry } from './scheduler/registry.js';
 import { sendAlert } from './observability/alerts/notifier.js';
 import { updateJSON, writeJSON } from './data-store.js';
+import { getDateInTimezone } from './daily-content-warmup.js';
 
 // 单例实例
 let instance = null;
@@ -205,9 +206,11 @@ class MessageScheduler {
   }
 
   // 格式化日期为中文格式
+  // 入参为 UTC 午夜锚定的日历日（见 replaceTemplateVariables），使用 UTC getter
+  // 保证在任意部署时区下都取到正确的日历日，避免本地时区回退一天
   formatDateChinese(date) {
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
+    const month = date.getUTCMonth() + 1;
+    const day = date.getUTCDate();
     return `${month}月${day}日`;
   }
 
@@ -309,18 +312,21 @@ class MessageScheduler {
     const { requiresReading, requiresSaint } = this.assertDailyTemplateVariablesEnabled(template, variables, messageId);
 
     // 计算聚会日期（而不是今天的日期）
-    const now = new Date();
-    const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+    // 通过 Intl.DateTimeFormat 取北京时间日历日，避免依赖运行环境时区
+    //（容器 TZ=Asia/Shanghai 时手动 +8h 会造成双重偏移）
+    const beijingToday = getDateInTimezone('Asia/Shanghai', 0); // YYYY-MM-DD
+    // 用 UTC 午夜锚定该日历日，后续日期运算全部走 UTC 语义，与本地时区无关
+    const beijingTodayAnchor = new Date(`${beijingToday}T00:00:00Z`);
 
     // 根据meetingDay计算下次聚会日期
     const meetingDayMap = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 0 };
     const targetDay = meetingDayMap[variables.meetingDay] ?? 5; // 默认周五
-    const currentDay = beijingTime.getDay();
+    const currentDay = beijingTodayAnchor.getUTCDay();
     let daysUntilMeeting = targetDay - currentDay;
     if (daysUntilMeeting < 0) daysUntilMeeting += 7; // 只有已过才计算下周
 
-    const meetingDate = new Date(beijingTime);
-    meetingDate.setDate(meetingDate.getDate() + daysUntilMeeting);
+    const meetingDate = new Date(beijingTodayAnchor);
+    meetingDate.setUTCDate(meetingDate.getUTCDate() + daysUntilMeeting);
 
     // 使用聚会日期计算章节（而不是今天）
     let currentChapter = variables.startChapter || 1;
@@ -332,7 +338,8 @@ class MessageScheduler {
       currentChapter = (variables.startChapter || 1) + weeks;
     }
 
-    const currentYear = String(new Date().getFullYear());
+    // {YEAR} 取北京时间年份，与其余占位符时区语义保持一致
+    const currentYear = beijingToday.slice(0, 4);
     let result = String(template || '');
     result = result.replace(/{DATE}/g, this.formatDateChinese(meetingDate));
     result = result.replace(/{WEEKDAY}/g, variables.meetingDay || '五');
@@ -344,7 +351,7 @@ class MessageScheduler {
       .replace(/\$\{YEAR\}/g, currentYear);
 
     if ((requiresReading || requiresSaint) && this.dbModule) {
-      const today = beijingTime.toISOString().split('T')[0];
+      const today = beijingToday;
       let reading = requiresReading ? await this.dbModule.getBibleReadingPlan(today) : null;
       let calendar = requiresSaint ? await this.dbModule.getSaintCalendar(today, { forSend: true }) : null;
 

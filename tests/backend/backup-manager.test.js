@@ -55,6 +55,30 @@ describe('backup-manager', () => {
     expect(row.name).toBe('wal-row');
   });
 
+  it('备份 runtime.db 使用 VACUUM INTO 产出单文件快照，不再拷贝 -wal/-shm', async () => {
+    const { performBackup } = await loadBackupManager(dataDir);
+    const dbPath = path.join(dataDir, 'runtime.db');
+    const runtimeDb = new DatabaseSync(dbPath);
+    runtimeDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE probe(id INTEGER PRIMARY KEY, name TEXT);
+      INSERT INTO probe(name) VALUES ('vacuum-row');
+    `);
+
+    const result = await performBackup();
+    runtimeDb.close();
+
+    expect(result.success).toBe(true);
+    // 备份目录内只应有单文件 runtime.db 快照，-wal/-shm 不再单独拷贝
+    await expect(fs.access(path.join(result.path, 'runtime.db'))).resolves.toBeUndefined();
+    await expect(fs.access(path.join(result.path, 'runtime.db-wal'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(result.path, 'runtime.db-shm'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const backupDb = new DatabaseSync(path.join(result.path, 'runtime.db'));
+    const row = backupDb.prepare('SELECT name FROM probe WHERE id = 1').get();
+    backupDb.close();
+    expect(row.name).toBe('vacuum-row');
+  });
+
   it('恢复 runtime.db 时会清理备份中不存在的旧 WAL/SHM 文件', async () => {
     const { restoreBackup } = await loadBackupManager(dataDir);
     const backupDir = path.join(dataDir, 'backups', '2026-05-14', '01-02-03');

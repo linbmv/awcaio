@@ -352,3 +352,29 @@ describe('MessageScheduler', () => {
     expect(sendAlertMock).not.toHaveBeenCalled();
   });
 });
+
+// P1-5：时区双重偏移修复
+// 部署容器 TZ=Asia/Shanghai 时，旧实现手动 +8h 再用本地 getDay/getDate 会二次偏移，
+// 北京时间 16:00 后 {DATE}/{WEEKDAY} 会错成次日。此处固定一个 UTC 时间戳
+//（对应北京时间当天 20:00），断言计算结果仍为北京时间当天。
+describe('MessageScheduler 时区占位符', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test('北京时间 20:00 计算 {DATE}/{WEEKDAY} 为北京当天而非次日', async () => {
+    // UTC 2026-03-10T12:00:00Z == 北京时间 2026-03-10 20:00（周二）
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-03-10T12:00:00Z'));
+
+    // meetingDay 设为“二”（周二），daysUntilMeeting=0，聚会日=当天
+    const result = await scheduler.replaceTemplateVariables(
+      '日期：{DATE} 星期{WEEKDAY}',
+      { meetingDay: '二' },
+      'tz-test',
+    );
+
+    // 修复前手动 +8h 后 getDate() 在北京当天 20:00 会多算一天 → 错成 3月11日
+    expect(result).toBe('日期：3月10日 星期二');
+  });
+});

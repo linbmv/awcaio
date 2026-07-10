@@ -31,7 +31,12 @@ let idleDisconnectTimer = null;
 let leaseSequence = 0;
 const activeLeases = new Map();
 
-const MAX_DISCONNECT_RETRIES = 3;
+let recoveryProbeTimer = null;
+
+// P1-3：断线重连预算改为 env 可配，默认由 3 提升至 10，退避沿用现有指数+抖动逻辑。
+const MAX_DISCONNECT_RETRIES = parseInt(process.env.WHATSAPP_DISCONNECT_MAX_RETRIES ?? '10', 10);
+// P1-3：重试彻底放弃后，启动低频恢复探测定时器，避免连接"死透"。
+const RECOVERY_PROBE_MS = parseInt(process.env.WHATSAPP_RECOVERY_PROBE_MS ?? '300000', 10); // 5min
 
 const NON_RETRYABLE_CODES = new Set([
   DisconnectReason.loggedOut,           // 401
@@ -59,6 +64,57 @@ function clearIdleDisconnectTimer() {
   if (idleDisconnectTimer) {
     clearTimeout(idleDisconnectTimer);
     idleDisconnectTimer = null;
+  }
+}
+
+// P1-3：清除恢复探测定时器。
+function clearRecoveryProbeTimer() {
+  if (recoveryProbeTimer) {
+    clearInterval(recoveryProbeTimer);
+    recoveryProbeTimer = null;
+  }
+}
+
+// P1-3：后台重试彻底放弃后启动低频恢复探测。
+// 与后台重试循环互斥：仅在重试已放弃（disconnectRetryPromise 已清空）后才启动，
+// 探测到未连接时重新走 connect 流程；恢复成功或有意断开时清除。
+function startRecoveryProbe() {
+  if (recoveryProbeTimer) return; // 幂等，避免重复调度
+  if (!Number.isFinite(RECOVERY_PROBE_MS) || RECOVERY_PROBE_MS <= 0) return;
+
+  logger.info('[WhatsApp] 启动断线恢复探测', { intervalMs: RECOVERY_PROBE_MS });
+  recoveryProbeTimer = setInterval(async () => {
+    // 有意断开或后台重试正在进行时不介入，避免并发互踩
+    if (intentionalDisconnect || disconnectRetryPromise) return;
+
+    const service = serviceInstance;
+    if (!service) return;
+    if (service.isConnected?.()) {
+      clearRecoveryProbeTimer();
+      return;
+    }
+
+    logger.info('[WhatsApp] 恢复探测：检测到未连接，尝试重新连接');
+    try {
+      await service.connect();
+      attachServiceHandlers(service);
+      syncPhaseFromService(service);
+      if (service.isConnected?.()) {
+        logger.info('[WhatsApp] 恢复探测：重连成功');
+        clearRecoveryProbeTimer();
+        await sendAlert({
+          title: 'WhatsApp 连接已自愈',
+          message: '恢复探测重连成功，连接已恢复',
+          severity: 'info',
+        });
+      }
+    } catch (err) {
+      logger.warn('[WhatsApp] 恢复探测重连失败，将在下个周期重试', { error: err.message });
+    }
+  }, RECOVERY_PROBE_MS);
+
+  if (typeof recoveryProbeTimer.unref === 'function') {
+    recoveryProbeTimer.unref();
   }
 }
 
@@ -149,6 +205,7 @@ const handleConnectionUpdate = async (update) => {
     if (intentionalDisconnect) {
       intentionalDisconnect = false;
       disconnectRetryAbortId++; // 中止任何正在进行的重试
+      clearRecoveryProbeTimer(); // 有意断开时不再自动恢复
       return;
     }
 
@@ -167,6 +224,8 @@ const handleConnectionUpdate = async (update) => {
     // 可重试断线：后台指数退避重试
     if (disconnectRetryPromise) return;
     const abortId = ++disconnectRetryAbortId;
+    // 后台重试循环即将接管，先停掉恢复探测避免并发互踩
+    clearRecoveryProbeTimer();
 
     const service = serviceInstance;
     if (!service) return;
@@ -220,11 +279,13 @@ const handleConnectionUpdate = async (update) => {
 
       if (disconnectRetryAbortId !== abortId) return;
       if (heartbeatTimer) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
+      // P1-3：放弃后显式告警，并启动低频恢复探测，避免连接永久"死透"
       await sendAlert({
         title: 'WhatsApp 断线，无法重连',
-        message: `重试 ${MAX_DISCONNECT_RETRIES} 次后仍无法连接，请手动重新扫码`,
-        severity: 'critical',
+        message: `重试 ${MAX_DISCONNECT_RETRIES} 次后仍无法连接，已进入低频恢复探测（每 ${Math.round(RECOVERY_PROBE_MS / 60000)} 分钟）`,
+        severity: 'error',
       });
+      startRecoveryProbe();
     })().catch(err => logger.error('[WhatsApp] 断线重试异常', { error: err.message }))
       .finally(() => {
         if (disconnectRetryAbortId === abortId) disconnectRetryPromise = null;
@@ -475,6 +536,7 @@ async function runConnectWithRetry(service) {
 
 function onConnected() {
   const now = Date.now();
+  clearRecoveryProbeTimer(); // 恢复成功后停止探测
   updateState({
     phase: 'ready_for_send',
     since: now,
@@ -518,6 +580,7 @@ export async function disconnect(options = {}) {
   if (!serviceInstance) return;
   intentionalDisconnect = true;
   clearIdleDisconnectTimer();
+  clearRecoveryProbeTimer(); // 有意断开，停止自动恢复探测
   try {
     if (options.logout && typeof serviceInstance.sock?.logout === 'function') {
       await serviceInstance.sock.logout();

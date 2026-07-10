@@ -1,5 +1,54 @@
 import { jest } from '@jest/globals';
-import { parseMessage, extractCheckinEvents, resolveCheckinDate, detectAndSave } from '../../../backend/checkin-detector.js';
+import { parseMessage, extractCheckinEvents, resolveCheckinDate, detectAndSave, resolveUser } from '../../../backend/checkin-detector.js';
+
+// P1-8：姓名匹配歧义转人工，避免代报文本（如“文文爸妈”）误绑本人用户
+describe('resolveUser 姓名匹配歧义处理', () => {
+  test('“文文爸妈”存在多个子串候选时不自动绑定，转人工', async () => {
+    const db = { getUsers: async () => [{ id: 'u1', name: '文文' }, { id: 'u2', name: '文文妈' }] };
+    const { users, ambiguous } = await resolveUser('sender@lid', '文文爸妈', new Map(), db);
+    expect(users).toHaveLength(0);
+    expect(ambiguous).toBe(true);
+  });
+
+  test('仅反向包含（“文文爸妈”含单个用户“文文”）也不自动绑定', async () => {
+    const db = { getUsers: async () => [{ id: 'u1', name: '文文' }] };
+    const { users, ambiguous } = await resolveUser('sender@lid', '文文爸妈', new Map(), db);
+    expect(users).toHaveLength(0);
+    expect(ambiguous).toBe(true);
+  });
+
+  test('唯一精确匹配仍正常绑定', async () => {
+    const db = { getUsers: async () => [{ id: 'u1', name: '文文' }, { id: 'u2', name: '张三' }] };
+    const { users, mode, ambiguous } = await resolveUser('sender@lid', '文文', new Map(), db);
+    expect(users).toHaveLength(1);
+    expect(users[0].id).toBe('u1');
+    expect(mode).toBe('proxy');
+    expect(ambiguous).toBeFalsy();
+  });
+
+  test('唯一正向子串匹配仍正常绑定', async () => {
+    const db = { getUsers: async () => [{ id: 'u1', name: '王小明' }, { id: 'u2', name: '张三' }] };
+    const { users, ambiguous } = await resolveUser('sender@lid', '小明', new Map(), db);
+    expect(users).toHaveLength(1);
+    expect(users[0].id).toBe('u1');
+    expect(ambiguous).toBeFalsy();
+  });
+
+  test('歧义姓名的打卡事件进入待审核（user:null + needsAdminReview）', async () => {
+    const db = { getUsers: async () => [{ id: 'u1', name: '文文' }, { id: 'u2', name: '文文妈' }] };
+    const messageObj = {
+      id: 'm-ambiguous',
+      chatId: 'group@g.us',
+      from: { id: 'sender@lid', name: '代报人' },
+      message: '文文爸妈读经完成',
+      timestamp: Date.now(),
+    };
+    const events = await extractCheckinEvents(messageObj, {}, db, new Map(), { skipKeywordCheck: true });
+    expect(events).toHaveLength(1);
+    expect(events[0].user).toBeNull();
+    expect(events[0].needsAdminReview).toBe(true);
+  });
+});
 
 
 describe('checkin-detector parse rules', () => {

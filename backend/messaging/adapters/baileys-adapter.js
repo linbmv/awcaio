@@ -24,8 +24,15 @@ export class BaileysAdapter {
 
   async sendMessage(to, text, options = {}) {
     const service = await getService()
-    const payload = typeof text === 'string' ? { text } : text
-    return service.sendMessage(to, payload, options)
+    // C4 修复：底层真实签名为 sendMessage(to, message, maxRetries, timeoutMs, mentionedJids)。
+    // 此前误传对象 payload 到 message 位置、options 到 maxRetries 位置，导致重试逻辑收到对象、
+    // 文本被 String() 成 "[object Object]"。此处解包为底层真实签名。
+    const payload = typeof text === 'string' ? { text } : (text ?? {})
+    const message = typeof payload.text === 'string' ? payload.text : String(payload.text ?? '')
+    const mentionedJids = Array.isArray(options.mentions) ? options.mentions : []
+    const maxRetries = Number.isInteger(options.maxRetries) ? options.maxRetries : 3
+    const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 60000
+    return service.sendMessage(to, message, maxRetries, timeoutMs, mentionedJids)
   }
 
   async fetchMessages(jid, limit = 50, sinceMessageId = null) {

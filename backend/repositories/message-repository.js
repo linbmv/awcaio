@@ -5,6 +5,7 @@ import {
   normalizeTimestamp,
   DATA_DIR,
 } from './_shared.js';
+import { updateJSON } from '../data-store.js';
 import { getRuntimeDb } from '../runtime-db.js';
 import {
   resolveOperationalDayWindow,
@@ -161,22 +162,23 @@ async function cleanupRuntimeMessagesBeforeTimestamp(chatId, beforeTimestamp) {
 
 async function saveMessagesJson(messages = []) {
   const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
-  let existingMessages = [];
+  let saved = 0;
+  let total = 0;
 
-  if (fsSync.existsSync(messagesFile)) {
-    const content = await fs.readFile(messagesFile, 'utf-8');
-    existingMessages = JSON.parse(content);
-  }
+  // 使用 updateJSON 将读取与写入合并进串行队列，避免并发追加互相覆盖
+  await updateJSON(messagesFile, (raw) => {
+    const existingMessages = Array.isArray(raw) ? raw : [];
+    const existingIds = new Set(existingMessages.map(m => m.id));
+    const newMessages = messages.filter(m => !existingIds.has(m.id));
+    saved = newMessages.length;
+    if (newMessages.length > 0) {
+      existingMessages.push(...newMessages.map(normalizeStoredMessage));
+    }
+    total = existingMessages.length;
+    return existingMessages;
+  }, { defaultValue: [] });
 
-  const existingIds = new Set(existingMessages.map(m => m.id));
-  const newMessages = messages.filter(m => !existingIds.has(m.id));
-
-  if (newMessages.length > 0) {
-    existingMessages.push(...newMessages.map(normalizeStoredMessage));
-    await writeJSON(messagesFile, existingMessages);
-  }
-
-  return { success: true, saved: newMessages.length, total: existingMessages.length };
+  return { success: true, saved, total };
 }
 
 async function cleanupMessagesJson() {

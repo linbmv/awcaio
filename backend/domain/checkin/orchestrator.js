@@ -17,15 +17,19 @@ export class CheckinOrchestrator {
     this.linkReadingUser = linkReadingUser
     this.dedupCache = new Map()
     this.dedupTTL = 6 * 60 * 60 * 1000
-    // 编辑事件串行队列：串到主链路之后，避免与 MESSAGE_RECEIVED 及快速连编竞态
+    // 主链路串行队列：MESSAGE_RECEIVED 与 MESSAGE_EDITED 共用同一条队列，
+    // 兑现“编辑串到主链路之后”的承诺，避免与快速连编竞态
     this._editQueue = Promise.resolve()
+    // 处理中（in-flight）Promise 表：按去重键登记，拦截同一 messageId 的重复投递
+    //（Baileys 重连回放会重复派发同一消息），处理失败后仍可重试
+    this._inFlight = new Map()
   }
 
   start() {
     this.messageBus.on(BusEvents.MESSAGE_RECEIVED, (msgInfo) => {
-      this.processAutoCheckin(msgInfo).catch(err => {
-        console.error('自动打卡处理失败:', err)
-      })
+      this._editQueue = this._editQueue
+        .then(() => this.processAutoCheckin(msgInfo))
+        .catch(err => console.error('自动打卡处理失败:', err))
     })
     this.messageBus.on(BusEvents.MESSAGE_EDITED, (msgInfo) => {
       this._editQueue = this._editQueue
@@ -59,8 +63,19 @@ export class CheckinOrchestrator {
   async processAutoCheckin(messageInfo) {
     const key = this.buildKey(messageInfo)
     if (this.isDuplicate(key)) return
-    await this.applyAutoCheckin(messageInfo, '事件驱动')
-    this.markProcessed(key)
+    // 并发去重：同一去重键处理期间收到重复投递时，复用同一个处理 Promise，
+    // 保证 applyAutoCheckin 只执行一次；不提前 markProcessed，失败仍可重试
+    const inFlight = this._inFlight.get(key)
+    if (inFlight) return inFlight
+    const task = (async () => {
+      const result = await this.applyAutoCheckin(messageInfo, '事件驱动')
+      this.markProcessed(key)
+      return result
+    })().finally(() => {
+      this._inFlight.delete(key)
+    })
+    this._inFlight.set(key, task)
+    return task
   }
 
   async applyAutoCheckin(messageInfo, source = '事件驱动', skipEnabledCheck = false) {
