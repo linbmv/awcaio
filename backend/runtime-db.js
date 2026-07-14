@@ -215,6 +215,15 @@ export async function getRuntimeDb() {
       members_json TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS daily_reset_log (
+      user_id TEXT NOT NULL,
+      business_date TEXT NOT NULL,
+      run_id TEXT,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, business_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_reset_log_date ON daily_reset_log(business_date);
+
     CREATE TABLE IF NOT EXISTS __migrations (
       id TEXT PRIMARY KEY,
       applied_at TEXT

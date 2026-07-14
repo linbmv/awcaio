@@ -109,92 +109,17 @@ async function modifyUser(userId, transformFn) {
   return new Promise((resolve, reject) => {
     db.exec('BEGIN IMMEDIATE');
     try {
-      // 查找 contact（按 legacy_user_id 或 id）
-      const row = db.prepare(`
-        SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
-          is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
-          reading_user_created_at, checkin_proxy_contact_id, whatsapp_jids_json, phones_json
-        FROM contacts
-        WHERE is_reading_user = 1 AND (legacy_user_id = ? OR id = ?)
-      `).get(String(userId), String(userId));
-
-      if (!row) {
+      const result = applyUserModificationInTx(db, userId, transformFn);
+      if (result === null) {
         db.exec('ROLLBACK');
         return resolve(null);
       }
-
-      // 映射为 user 对象
-      const currentUser = {
-        id: row.legacy_user_id || row.id,
-        contactId: row.id,
-        name: row.display_name || '',
-        primaryGroupId: row.primary_group_id || null,
-        isRead: Boolean(row.is_read),
-        unreadDays: row.unread_days || 0,
-        maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
-        frozen: Boolean(row.frozen),
-        isDevotionalUser: true,
-        devotionalEvidence: row.devotional_evidence || null,
-        devotionalMarkedAt: row.devotional_marked_at || null,
-        devotionalMarkedBy: row.devotional_marked_by || null,
-        devotionalSource: row.devotional_source || null,
-        createdAt: row.reading_user_created_at || null,
-        checkinProxyContactId: row.checkin_proxy_contact_id || null,
-        ...readWhatsappIdentity(row),
-      };
-
-      // 调用 transformFn 计算更新
-      const config = { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai', maxUnreadDays: 7 }; // 简化：不再从 local-data 读取
-      const updates = transformFn(currentUser, config);
-      if (!updates || Object.keys(updates).length === 0) {
+      if (!result.changed) {
         db.exec('ROLLBACK');
-        return resolve(currentUser);
+        return resolve(result.user);
       }
-
-      // 构建 phones_json 和 whatsapp_jids_json（如果有更新）
-      const currentPhonesJson = row.phones_json || '[]';
-      const currentJidsJson = row.whatsapp_jids_json || '[]';
-
-      let phonesJson = currentPhonesJson;
-      if (updates.whatsapp_phone !== undefined) {
-        phonesJson = updates.whatsapp_phone
-          ? JSON.stringify([{ number: updates.whatsapp_phone, type: 'mobile' }])
-          : JSON.stringify([]);
-      }
-
-      let jidsJson = currentJidsJson;
-      if (updates.whatsapp_contact_id !== undefined || updates.whatsapp_lid !== undefined) {
-        jidsJson = applyJidUpdate(currentJidsJson, updates);
-      }
-
-      // 写入 contacts 表
-      const stmt = db.prepare(`
-        UPDATE contacts
-        SET display_name = ?, primary_group_id = ?, is_read = ?, unread_days = ?, max_unread_days = ?, frozen = ?,
-          is_devotional_user = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
-          devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?
-        WHERE id = ?
-      `);
-      stmt.run(
-        updates.name !== undefined ? updates.name : currentUser.name,
-        updates.primaryGroupId !== undefined ? updates.primaryGroupId : currentUser.primaryGroupId,
-        updates.isRead !== undefined ? (updates.isRead ? 1 : 0) : (currentUser.isRead ? 1 : 0),
-        updates.unreadDays !== undefined ? updates.unreadDays : currentUser.unreadDays,
-        updates.maxUnreadDays !== undefined ? updates.maxUnreadDays : currentUser.maxUnreadDays,
-        updates.frozen !== undefined ? (updates.frozen ? 1 : 0) : (currentUser.frozen ? 1 : 0),
-        updates.isDevotionalUser !== undefined ? (updates.isDevotionalUser ? 1 : 0) : (currentUser.isDevotionalUser ? 1 : 0),
-        updates.devotionalEvidence !== undefined ? (typeof updates.devotionalEvidence === 'string' ? updates.devotionalEvidence : JSON.stringify(updates.devotionalEvidence)) : currentUser.devotionalEvidence,
-        updates.devotionalMarkedAt !== undefined ? updates.devotionalMarkedAt : currentUser.devotionalMarkedAt,
-        updates.devotionalMarkedBy !== undefined ? updates.devotionalMarkedBy : currentUser.devotionalMarkedBy,
-        updates.devotionalSource !== undefined ? updates.devotionalSource : currentUser.devotionalSource,
-        phonesJson,
-        jidsJson,
-        new Date().toISOString(),
-        row.id
-      );
-
       db.exec('COMMIT');
-      resolve({ ...currentUser, ...updates });
+      resolve(result.user);
     } catch (error) {
       try {
         db.exec('ROLLBACK');
@@ -204,6 +129,92 @@ async function modifyUser(userId, transformFn) {
       reject(error);
     }
   });
+}
+
+// 事务内核心：读取-变换-写回，由调用方负责 BEGIN/COMMIT/ROLLBACK。
+// 返回 null 表示用户不存在；否则返回 { user, changed }。
+function applyUserModificationInTx(db, userId, transformFn) {
+  // 查找 contact（按 legacy_user_id 或 id）
+  const row = db.prepare(`
+    SELECT id, display_name, legacy_user_id, primary_group_id, is_read, unread_days, max_unread_days, frozen,
+      is_devotional_user, devotional_evidence, devotional_marked_at, devotional_marked_by, devotional_source,
+      reading_user_created_at, checkin_proxy_contact_id, whatsapp_jids_json, phones_json
+    FROM contacts
+    WHERE is_reading_user = 1 AND (legacy_user_id = ? OR id = ?)
+  `).get(String(userId), String(userId));
+
+  if (!row) return null;
+
+  // 映射为 user 对象
+  const currentUser = {
+    id: row.legacy_user_id || row.id,
+    contactId: row.id,
+    name: row.display_name || '',
+    primaryGroupId: row.primary_group_id || null,
+    isRead: Boolean(row.is_read),
+    unreadDays: row.unread_days || 0,
+    maxUnreadDays: row.max_unread_days == null ? null : Number(row.max_unread_days),
+    frozen: Boolean(row.frozen),
+    isDevotionalUser: true,
+    devotionalEvidence: row.devotional_evidence || null,
+    devotionalMarkedAt: row.devotional_marked_at || null,
+    devotionalMarkedBy: row.devotional_marked_by || null,
+    devotionalSource: row.devotional_source || null,
+    createdAt: row.reading_user_created_at || null,
+    checkinProxyContactId: row.checkin_proxy_contact_id || null,
+    ...readWhatsappIdentity(row),
+  };
+
+  // 调用 transformFn 计算更新
+  const config = { resetHour: 4, resetMinute: 5, timezone: 'Asia/Shanghai', maxUnreadDays: 7 }; // 简化：不再从 local-data 读取
+  const updates = transformFn(currentUser, config);
+  if (!updates || Object.keys(updates).length === 0) {
+    return { user: currentUser, changed: false };
+  }
+
+  // 构建 phones_json 和 whatsapp_jids_json（如果有更新）
+  const currentPhonesJson = row.phones_json || '[]';
+  const currentJidsJson = row.whatsapp_jids_json || '[]';
+
+  let phonesJson = currentPhonesJson;
+  if (updates.whatsapp_phone !== undefined) {
+    phonesJson = updates.whatsapp_phone
+      ? JSON.stringify([{ number: updates.whatsapp_phone, type: 'mobile' }])
+      : JSON.stringify([]);
+  }
+
+  let jidsJson = currentJidsJson;
+  if (updates.whatsapp_contact_id !== undefined || updates.whatsapp_lid !== undefined) {
+    jidsJson = applyJidUpdate(currentJidsJson, updates);
+  }
+
+  // 写入 contacts 表
+  const stmt = db.prepare(`
+    UPDATE contacts
+    SET display_name = ?, primary_group_id = ?, is_read = ?, unread_days = ?, max_unread_days = ?, frozen = ?,
+      is_devotional_user = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
+      devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?
+    WHERE id = ?
+  `);
+  stmt.run(
+    updates.name !== undefined ? updates.name : currentUser.name,
+    updates.primaryGroupId !== undefined ? updates.primaryGroupId : currentUser.primaryGroupId,
+    updates.isRead !== undefined ? (updates.isRead ? 1 : 0) : (currentUser.isRead ? 1 : 0),
+    updates.unreadDays !== undefined ? updates.unreadDays : currentUser.unreadDays,
+    updates.maxUnreadDays !== undefined ? updates.maxUnreadDays : currentUser.maxUnreadDays,
+    updates.frozen !== undefined ? (updates.frozen ? 1 : 0) : (currentUser.frozen ? 1 : 0),
+    updates.isDevotionalUser !== undefined ? (updates.isDevotionalUser ? 1 : 0) : (currentUser.isDevotionalUser ? 1 : 0),
+    updates.devotionalEvidence !== undefined ? (typeof updates.devotionalEvidence === 'string' ? updates.devotionalEvidence : JSON.stringify(updates.devotionalEvidence)) : currentUser.devotionalEvidence,
+    updates.devotionalMarkedAt !== undefined ? updates.devotionalMarkedAt : currentUser.devotionalMarkedAt,
+    updates.devotionalMarkedBy !== undefined ? updates.devotionalMarkedBy : currentUser.devotionalMarkedBy,
+    updates.devotionalSource !== undefined ? updates.devotionalSource : currentUser.devotionalSource,
+    phonesJson,
+    jidsJson,
+    new Date().toISOString(),
+    row.id
+  );
+
+  return { user: { ...currentUser, ...updates }, changed: true };
 }
 
 async function addUser(userData) {
@@ -339,7 +350,8 @@ async function getUserByPhone(phone) {
 }
 
 async function getConfig() {
-  // config 主体使用硬编码默认值；仅 lastReset 需要持久化（每日重置幂等闸门）
+  // config 主体使用硬编码默认值；lastReset 由 daily_reset_log 派生，仅供展示，
+  // 幂等保证由 modifyUserOnceDaily 的每用户/每业务日日志承担。
   return {
     resetHour: 4,
     resetMinute: 5,
@@ -349,33 +361,66 @@ async function getConfig() {
   };
 }
 
-// 每日重置幂等状态：持久化"最近一次已重置的业务日"，
-// 供 runCronJob 判断今日是否已重置，避免 cron 抖动/重启补跑/管理员误触发导致全员 unreadDays 重复 +1。
-const DAILY_RESET_STATE_FILE = 'daily-reset-state.json';
-
 async function readLastResetDate() {
-  const { readJSON } = await import('../data-store.js');
-  const state = await readJSON(DAILY_RESET_STATE_FILE, { defaultValue: null });
-  const value = state?.lastResetDate;
+  const db = await getRuntimeDb();
+  const row = db.prepare('SELECT MAX(business_date) AS last FROM daily_reset_log').get();
+  const value = row?.last;
   return typeof value === 'string' && value ? value : null;
 }
 
-async function updateLastResetTime(businessDate = null) {
-  const { writeJSON } = await import('../data-store.js');
-  await writeJSON(DAILY_RESET_STATE_FILE, {
-    lastResetDate: businessDate,
-    updatedAt: new Date().toISOString(),
+// 每日重置的幂等写入：以 daily_reset_log(user_id, business_date) 主键为闸门，
+// 日志插入与用户状态更新在同一事务内提交，保证"已累加必有日志、有日志必已累加"。
+// 同一业务日重复调用（cron 抖动、重启补跑、部分失败后重跑）对已处理用户直接跳过。
+// force=true 时无视日志强制执行（仅供管理员排障）。
+// 返回 { skipped, user }：skipped=true 表示该用户本业务日已处理过。
+async function modifyUserOnceDaily(userId, businessDate, transformFn, { force = false, runId = null } = {}) {
+  if (typeof businessDate !== 'string' || !businessDate) {
+    throw new Error('modifyUserOnceDaily 需要有效的 businessDate');
+  }
+  const db = await getRuntimeDb();
+  return new Promise((resolve, reject) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const inserted = db.prepare(`
+        INSERT OR IGNORE INTO daily_reset_log(user_id, business_date, run_id, created_at)
+        VALUES (?, ?, ?, ?)
+      `).run(String(userId), businessDate, runId, new Date().toISOString());
+
+      if (inserted.changes === 0 && !force) {
+        db.exec('ROLLBACK');
+        return resolve({ skipped: true, user: null });
+      }
+
+      const result = applyUserModificationInTx(db, userId, transformFn);
+      if (result === null) {
+        // 用户不存在：不留日志，避免污染 lastReset 派生值
+        db.exec('ROLLBACK');
+        return resolve({ skipped: false, user: null });
+      }
+
+      // 即使 transformFn 判定无需变更（如冻结用户），也提交日志：
+      // 该用户本业务日已评估过，重跑无需再碰。
+      db.exec('COMMIT');
+      resolve({ skipped: false, user: result.user });
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch (rollbackError) {
+        error.rollbackError = rollbackError;
+      }
+      reject(error);
+    }
   });
 }
 
 export {
   getUsers,
   modifyUser,
+  modifyUserOnceDaily,
   addUser,
   updateUser,
   deleteUser,
   getUserById,
   getUserByPhone,
   getConfig,
-  updateLastResetTime,
 };

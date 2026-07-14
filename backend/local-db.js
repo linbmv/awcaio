@@ -21,7 +21,7 @@ const db = {
   getUserById: usersRepo.getUserById,
   getUserByPhone: usersRepo.getUserByPhone,
   getConfig: usersRepo.getConfig,
-  updateLastResetTime: usersRepo.updateLastResetTime,
+  modifyUserOnceDaily: usersRepo.modifyUserOnceDaily,
 
   // ===== 灵修书籍 =====
   listDevotionalBooks: readingPlanRepo.listDevotionalBooks,

@@ -49,8 +49,11 @@ Edge Config / Gist 存储属于早期方案，现阶段不作为推荐生产路�
 
 ```bash
 npm install
-npm --prefix frontend install
+pnpm --dir frontend install
 ```
+
+> 前端统一使用 pnpm（Docker/CI 同源），请勿在 frontend/ 内使用 npm install，
+> 以免生成 package-lock.json 造成双锁文件漂移。
 
 ### 2. 准备环境变量
 
