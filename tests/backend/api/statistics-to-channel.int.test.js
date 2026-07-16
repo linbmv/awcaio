@@ -12,6 +12,7 @@ jest.unstable_mockModule('../../../backend/services/whatsapp/messaging.js', () =
 }));
 
 const { buildStatisticsRouter } = await import('../../../backend/routes/statistics.js');
+const { buildStatistics: buildStatisticsActual } = await import('../../../backend/domain/reporting/statistics-service.js');
 const { signTokens } = await import('../../../backend/auth/jwt.js');
 
 function createToken(role = 'admin') {
@@ -36,7 +37,7 @@ function createApp({ getWhatsAppService, dbOverrides = {}, buildStatisticsImpl }
   };
 
   const buildStatistics = jest.fn(buildStatisticsImpl || (() => ({
-    text: '缁熻鍐呭',
+    text: '统计内容',
     summary: { totalUsers: 2, remindableUsers: 0, mentionableUsers: 0, textOnlyUsers: 0 },
     breakdown: [],
     reminderUsers: [],
@@ -52,7 +53,7 @@ function createApp({ getWhatsAppService, dbOverrides = {}, buildStatisticsImpl }
 
   app.use('/api', buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService }));
 
-  app.use((error, req, res, next) => {
+  app.use((error, req, res, _next) => {
     res.status(error?.statusCode || 500).json({
       error: error?.message || '鍐呴儴閿欒',
       code: error?.code
@@ -69,7 +70,7 @@ describe('GET /api/group-tabs', () => {
     process.env.APP_PASSWORD = 'Admin@Pass123!';
   });
 
-  it('鍙繑鍥?monitoredGroups 鐧藉悕鍗曞唴鐨勭兢缁勩€佹槧灏勪笌棰滆壊', async () => {
+  it('只返回 monitoredGroups 白名单内的群组、映射与颜色', async () => {
     const { app } = createApp({
       dbOverrides: {
         getUsers: jest.fn(async () => [
@@ -81,7 +82,7 @@ describe('GET /api/group-tabs', () => {
         listGroupMemberSnapshots: jest.fn(async () => [
           {
             groupId: 'g1@g.us',
-            groupName: '缇ょ粍涓€',
+            groupName: '群组一',
             members: [{ jid: 'alice@s.whatsapp.net' }, { jid: 'nobody@s.whatsapp.net' }]
           },
           {
@@ -113,7 +114,7 @@ describe('GET /api/group-tabs', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       groups: [
-        { groupId: 'g1@g.us', groupName: '缇ょ粍涓€', userIds: ['u-1'] },
+        { groupId: 'g1@g.us', groupName: '群组一', userIds: ['u-1'] },
         { groupId: 'g2@g.us', groupName: '群组二', userIds: ['u-2'] }
       ],
       userGroupMap: {
@@ -137,7 +138,7 @@ describe('GET /api/group-tabs', () => {
         listGroupMemberSnapshots: jest.fn(async () => [
           {
             groupId: 'g1@g.us',
-            groupName: '缇ょ粍涓€',
+            groupName: '群组一',
             members: [{ jid: 'alice@s.whatsapp.net' }]
           }
         ]),
@@ -161,18 +162,18 @@ describe('GET /api/group-tabs', () => {
     });
   });
 
-  it('杩斿洖鏃?WhatsApp 涓旀湭鎸囧畾 primaryGroupId 鐨勬湭鍒嗙粍鐢ㄦ埛鍒楄〃', async () => {
+  it('返回无 WhatsApp 且未指定 primaryGroupId 的未分组用户列表', async () => {
     const { app } = createApp({
       dbOverrides: {
         getUsers: jest.fn(async () => [
-          { id: 'u-1', name: '鍦ㄧ啓', whatsapp_contact_id: null, primaryGroupId: null },
-          { id: 'u-2', name: '鍞墽', whatsapp_contact_id: null },
-          { id: 'u-3', name: '瀹堕暱', whatsapp_contact_id: 'parent@s.whatsapp.net', primaryGroupId: 'g1@g.us' }
+          { id: 'u-1', name: '在熙', whatsapp_contact_id: null, primaryGroupId: null },
+          { id: 'u-2', name: '唯牧', whatsapp_contact_id: null },
+          { id: 'u-3', name: '家长', whatsapp_contact_id: 'parent@s.whatsapp.net', primaryGroupId: 'g1@g.us' }
         ]),
         listGroupMemberSnapshots: jest.fn(async () => [
           {
             groupId: 'g1@g.us',
-            groupName: '缇ょ粍涓€',
+            groupName: '群组一',
             members: [{ jid: 'parent@s.whatsapp.net' }]
           }
         ]),
@@ -190,7 +191,7 @@ describe('GET /api/group-tabs', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       groups: [
-        { groupId: 'g1@g.us', groupName: '缇ょ粍涓€', userIds: ['u-3'] }
+        { groupId: 'g1@g.us', groupName: '群组一', userIds: ['u-3'] }
       ],
       userGroupMap: {
         'u-3': ['g1@g.us']
@@ -367,53 +368,72 @@ describe('GET /api/statistics-preview', () => {
     ]);
   });
 
-  it('与群组标签接口使用同一归属口径，重叠成员只计入首个监控群组', async () => {
-    const buildStatisticsImpl = jest.fn(users => ({
-      text: '统计内容',
-      summary: { totalUsers: users.length, remindableUsers: users.length, mentionableUsers: 0, textOnlyUsers: users.length },
-      breakdown: [],
-      reminderUsers: users.map(user => ({ userId: user.id, name: user.name })),
-      mentionableUsers: [],
-      textOnlyUsers: users.map(user => ({ userId: user.id, name: user.name })),
-      generatedAt: '2026-04-24T12:00:00.000Z'
-    }));
+  it('预览与真实过滤使用同一归属口径，重叠成员只计入首个监控群组', async () => {
+    const groupSnapshots = [
+      {
+        groupId: 'g-b@g.us',
+        groupName: '乙组',
+        members: [
+          { jid: '226297615757551@lid' },
+          { jid: '8613800000000@s.whatsapp.net' },
+        ],
+      },
+      {
+        groupId: 'g-a@g.us',
+        groupName: '甲组',
+        members: [{ jid: '226297615757551@lid' }],
+      },
+    ];
     const { app } = createApp({
       dbOverrides: {
         getUsers: jest.fn(async () => [
-          { id: 'u-1', name: '重叠成员', whatsapp_contact_id: 'shared@s.whatsapp.net' },
-          { id: 'u-2', name: '乙组成员', whatsapp_contact_id: 'only-b@s.whatsapp.net' }
-        ]),
-        listGroupMemberSnapshots: jest.fn(async () => [
           {
-            groupId: 'g-a@g.us',
-            groupName: '甲组',
-            members: [{ jid: 'shared@s.whatsapp.net' }]
+            id: 'u-1',
+            name: '重叠成员',
+            whatsapp_lid: '226297615757551@lid',
+            unreadDays: 1,
+            isRead: false,
           },
           {
-            groupId: 'g-b@g.us',
-            groupName: '乙组',
-            members: [{ jid: 'shared@s.whatsapp.net' }, { jid: 'only-b@s.whatsapp.net' }]
+            id: 'u-2',
+            name: '乙组成员',
+            whatsapp_contact_id: '8613800000000@s.whatsapp.net',
+            unreadDays: 1,
+            isRead: false,
           }
         ]),
+        listGroupMemberSnapshots: jest.fn(async () => groupSnapshots),
+        getGroupMemberSnapshot: jest.fn(async groupId => (
+          groupSnapshots.find(snapshot => snapshot.groupId === groupId) || null
+        )),
         getAutoCheckinConfig: jest.fn(async () => ({
           monitoredGroups: ['g-a@g.us', 'g-b@g.us'],
           groupColors: {}
         }))
       },
-      buildStatisticsImpl
+      buildStatisticsImpl: buildStatisticsActual
     });
 
-    const res = await request(app)
+    const resA = await request(app)
+      .get('/api/statistics-preview')
+      .query({ groupId: 'g-a@g.us' })
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+    const resB = await request(app)
       .get('/api/statistics-preview')
       .query({ groupId: 'g-b@g.us' })
       .set('Authorization', `Bearer ${createToken('assistant')}`);
 
-    expect(res.status).toBe(200);
-    expect(buildStatisticsImpl).toHaveBeenCalledWith(
-      [{ id: 'u-2', name: '乙组成员', whatsapp_contact_id: 'only-b@s.whatsapp.net' }],
-      expect.anything()
-    );
-    expect(res.body.summary.totalUsers).toBe(1);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    expect(resA.body.summary.totalUsers).toBe(1);
+    expect(resA.body.mentionableUsers.map(user => user.mentionJid)).toEqual([
+      '226297615757551@lid',
+    ]);
+    expect(resB.body.summary.totalUsers).toBe(1);
+    expect(resB.body.mentionableUsers.map(user => user.mentionJid)).toEqual([
+      '8613800000000@s.whatsapp.net',
+    ]);
+    expect(resB.body.text).not.toContain('@226297615757551');
   });
 });
 
@@ -563,4 +583,3 @@ describe('POST /api/statistics-to-channels (批量发送)', () => {
     expect(metrics.whatsappMessagesSent.inc).toHaveBeenCalledWith({ result: 'failure' }, 1);
   });
 });
-

@@ -32,7 +32,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  stopLocalDbTasks();
+  await stopLocalDbTasks();
   try {
     await fs.rm(tempDir, { recursive: true, force: true });
   } catch (error) {
@@ -157,22 +157,25 @@ describe('Local Database', () => {
       name: '旷野的筵席',
       author: '倪柝声',
       emoji: '🌿',
-      file: 'kuangye-calendar.json'
+      file: 'kuangye-calendar.json',
+      overwrite: true
     });
 
     expect(result).toEqual(expect.objectContaining({
       bookKey: 'kuangye',
-      file: 'saint-calendar.json',
-      added: 1,
-      total: 1,
+      file: 'kuangye-calendar.json',
+      added: 0,
+      updated: 1,
       parsed: 1,
+      authoritySynced: true,
     }));
 
     const authorityPath = path.join(tempDir, 'saint-calendar.json');
     const authority = JSON.parse(await fs.readFile(authorityPath, 'utf-8'));
-    expect(authority.total_count).toBe(1);
-    expect(authority.data[0]).toEqual(expect.objectContaining({
-      id: '2026-03-11',
+    expect(authority.total_count).toBe(result.total);
+    expect(authority.total_count).toBeGreaterThan(300);
+    expect(authority.data.find(item => item.date === '2026-03-11')).toEqual(expect.objectContaining({
+      id: '3-11',
       date: '2026-03-11',
       source: '旷野的筵席',
       bookKey: 'kuangye',
@@ -182,7 +185,7 @@ describe('Local Database', () => {
     }));
   });
 
-  test('getSaintCalendar forSend=true 只读 saint-calendar 唯一权威源并使用原始书籍元数据生成脚标', async () => {
+  test('getSaintCalendar forSend=true 在投影陈旧时从书主数据重建并生成脚标', async () => {
     const authorityPath = path.join(tempDir, 'saint-calendar.json');
     await fs.writeFile(authorityPath, JSON.stringify({
       data: [
@@ -196,7 +199,13 @@ describe('Local Database', () => {
           author: '倪柝声',
           honorific: '弟兄'
         }
-      ]
+      ],
+      total_count: 1,
+      meta: {
+        version: 1,
+        bookKey: 'kuangye',
+        bookFile: 'kuangye-calendar.json'
+      }
     }), 'utf-8');
 
     const distractingBookPath = path.join(tempDir, 'kuangye-calendar.json');
@@ -205,7 +214,7 @@ describe('Local Database', () => {
         {
           id: '2026-03-11',
           date: '2026-03-11',
-          content: '不应被直接读取的原始书籍文件内容',
+          content: '书籍主数据中的新内容',
           source: '旷野的筵席',
           author: '倪柝声'
         }
@@ -230,16 +239,24 @@ describe('Local Database', () => {
 
     const first = await db.getSaintCalendar('2026-03-11', { forSend: true });
     expect(first).toBeTruthy();
-    expect(first.content).toContain('今日圣徒内容正文');
+    expect(first.content).toContain('书籍主数据中的新内容');
     expect(first.content).toContain('以上内容选自');
     expect(first.content).toContain('倪柝声弟兄的《旷野的筵席》');
     expect(first.content).not.toContain('《圣徒日历》');
-    expect(first.content).not.toContain('不应被直接读取的原始书籍文件内容');
+    expect(first.content).not.toContain('今日圣徒内容正文');
     const footnoteCount = (first.content.match(/以上内容选自/g) || []).length;
     expect(footnoteCount).toBe(1);
+
+    const rebuiltAuthority = JSON.parse(await fs.readFile(authorityPath, 'utf-8'));
+    expect(rebuiltAuthority.total_count).toBeGreaterThan(300);
+    expect(rebuiltAuthority.meta).toEqual(expect.objectContaining({
+      bookKey: 'kuangye',
+      bookFile: 'kuangye-calendar.json',
+      bookTotal: rebuiltAuthority.total_count,
+    }));
   });
 
-  test('getSaintCalendar 未开启 forSend 时保持 saint-calendar 原始内容', async () => {
+  test('getSaintCalendar 未开启 forSend 时返回主书原始内容且不添加脚标', async () => {
     const authorityPath = path.join(tempDir, 'saint-calendar.json');
     await fs.writeFile(authorityPath, JSON.stringify({
       data: [
@@ -253,12 +270,26 @@ describe('Local Database', () => {
           author: '倪柝声',
           honorific: '弟兄'
         }
-      ]
+      ],
+      total_count: 1,
+      meta: {
+        version: 1,
+        bookKey: 'kuangye',
+        bookFile: 'kuangye-calendar.json'
+      }
     }), 'utf-8');
 
+    const staticCalendar = JSON.parse(await fs.readFile(
+      path.join(process.cwd(), 'static-data', 'kuangye-calendar.json'),
+      'utf-8'
+    ));
+    const expectedEntry = staticCalendar.data.find(item => item.date === '2026-03-12');
     const result = await db.getSaintCalendar('2026-03-12');
     expect(result).toBeTruthy();
-    expect(result.content).toBe('仅原始内容');
+    expect(result.content).toBe(expectedEntry.content);
+    expect((result.content.match(/以上内容选自/g) || []).length)
+      .toBe((expectedEntry.content.match(/以上内容选自/g) || []).length);
+    expect(result.content).not.toBe('仅原始内容');
   });
 
   test('getSaintCalendar 在 saint-calendar 缺当天条目时会从书籍源补齐权威源并返回内容', async () => {
@@ -297,7 +328,7 @@ describe('Local Database', () => {
     expect(authority.data.some(item => item.date === '2026-03-13')).toBe(true);
   });
 
-  test('shengtulili 未配置 suffix 时在唯一权威源中仍使用默认脚标模板', async () => {
+  test('非启用书按书文件预览，未配置 suffix 时仍使用默认脚标模板', async () => {
     const runtimeBooksPath = path.join(tempDir, 'devotional-books.json');
     await fs.writeFile(runtimeBooksPath, JSON.stringify({
       shengtulili: {
@@ -306,6 +337,21 @@ describe('Local Database', () => {
         emoji: '🌹',
         file: 'shengtulili-calendar.json'
       }
+    }), 'utf-8');
+
+    const bookPath = path.join(tempDir, 'shengtulili-calendar.json');
+    await fs.writeFile(bookPath, JSON.stringify({
+      data: [
+        {
+          id: '2026-03-13',
+          date: '2026-03-13',
+          content: '默认模板内容',
+          source: '圣徒日历',
+          author: '倪柝声'
+        }
+      ],
+      total_count: 1,
+      meta: { version: 1, bookKey: 'shengtulili' }
     }), 'utf-8');
 
     const authorityPath = path.join(tempDir, 'saint-calendar.json');

@@ -40,6 +40,7 @@ jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced
     isConnecting: false,
   }),
   ensureConnected: jest.fn(),
+  ensureConnectedWithLease: jest.fn(),
   releaseConnection: jest.fn(),
   refreshConnectionActivity: jest.fn(),
 }));
@@ -48,16 +49,30 @@ jest.unstable_mockModule('../../../backend/local-db.js', () => ({
   db: {
     getUsers: async () => [],
     getAutoCheckinConfig: async () => ({ monitoredGroups: [] }),
+    getWhatsAppMessageHistory: async () => ({
+      total: 1,
+      messages: mockEnhancedWhatsAppService.messageHistory,
+    }),
   },
   default: {
     db: {
       getUsers: async () => [],
       getAutoCheckinConfig: async () => ({ monitoredGroups: [] }),
+      getWhatsAppMessageHistory: async () => ({
+        total: 1,
+        messages: mockEnhancedWhatsAppService.messageHistory,
+      }),
     },
   },
 }));
 
-const mockTriggerJob = jest.fn(async () => undefined);
+const mockTriggerJob = jest.fn(async (jobId) => ({
+  success: true,
+  status: 'success',
+  jobId,
+  summary: { total: 1, succeeded: 1, failed: 0 },
+  results: [{ recipient: 'group@g.us', success: true }],
+}));
 jest.unstable_mockModule('../../../backend/service-registry.js', () => ({
   registry: {
     get: (key) => (key === 'messageScheduler' ? { triggerJob: mockTriggerJob } : null),
@@ -93,6 +108,7 @@ describe('R1 sensitive route authentication', () => {
   let app;
 
   beforeEach(() => {
+    process.env.CORS_ALLOWED_ORIGINS = 'https://admin.example.com';
     app = createApp();
     mockSendText.mockReset();
     mockTriggerJob.mockClear();
@@ -131,6 +147,20 @@ describe('R1 sensitive route authentication', () => {
     expect(authenticated.body.error).toBe('缺少message参数');
   });
 
+  it('notification CORS uses only the canonical exact-origin allowlist', async () => {
+    const allowed = await request(app)
+      .options('/api/notification')
+      .set('Origin', 'https://admin.example.com');
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe('https://admin.example.com');
+
+    const denied = await request(app)
+      .options('/api/notification')
+      .set('Origin', 'https://evil.example.com');
+    expect(denied.status).toBe(200);
+    expect(denied.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
   it('keeps WhatsApp status public but protects QR and stats test send', async () => {
     const status = await request(app).get('/api/whatsapp/status');
     expect(status.status).toBe(200);
@@ -152,6 +182,8 @@ describe('R1 sensitive route authentication', () => {
 
     expect(assistant.status).toBe(200);
     expect(assistant.body.success).toBe(true);
+    expect(assistant.body.total).toBe(1);
+    expect(assistant.body.messages[0].id).toBe('msg-1');
   });
 
   it('requires admin auth before triggering scheduled messages', async () => {

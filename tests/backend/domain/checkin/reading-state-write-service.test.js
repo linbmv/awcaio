@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
 import {
   applyMutation,
   MUTATION_TYPES,
@@ -111,6 +111,40 @@ describe('applyMutation admin_command', () => {
     expect(db.events).toHaveLength(1);
     expect(db.audits).toHaveLength(1);
     expect(db.statuses).toHaveLength(1);
+    expect(result.derivedSync).toEqual({ status: 'synchronized', code: null, pendingDates: [] });
+  });
+
+  test('事实提交后的 reading-status I/O 失败返回 pending，不伪装事务失败', async () => {
+    const ioError = Object.assign(new Error('disk unavailable'), { code: 'EIO' });
+    db.updateUserReadingStatus = async () => { throw ioError; };
+    const logSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const result = await applyMutation({
+        db,
+        type: MUTATION_TYPES.ADMIN_COMMAND,
+        payload: { userId: 'u1', action: READING_STATE_ACTIONS.MARK_READ, businessDate: BUSINESS_DATE },
+        source: 'admin_card',
+        referenceTime: BASE_TIME,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.changed).toBe(true);
+      expect(result.nextState.isRead).toBe(true);
+      expect(db.events).toHaveLength(1);
+      expect(db.audits).toHaveLength(1);
+      expect(result.derivedSync).toEqual({
+        status: 'pending_reconciliation',
+        code: 'READING_STATUS_SYNC_PENDING',
+        pendingDates: [BUSINESS_DATE],
+      });
+      expect(logSpy).toHaveBeenCalledWith(
+        'reading-status 派生同步失败，已保留事件等待对账:',
+        ioError,
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   test('SET_UNREAD_DAYS 达到上限自动冻结', async () => {
@@ -148,6 +182,81 @@ describe('applyMutation admin_command', () => {
     expect(db.events).toHaveLength(0);
     expect(db.audits).toHaveLength(0);
   });
+
+  test('共享契约兼容 u-1/reader-* 安全历史 ID', async () => {
+    for (const userId of ['u-1', 'reader-history_1']) {
+      db = createDb({ users: [createUser({ id: userId })] });
+      const result = await applyMutation({
+        db,
+        type: MUTATION_TYPES.ADMIN_COMMAND,
+        payload: {
+          userId,
+          action: READING_STATE_ACTIONS.MARK_READ,
+          businessDate: BUSINESS_DATE,
+        },
+        source: 'admin_card',
+        referenceTime: BASE_TIME,
+      });
+
+      expect(result).toEqual(expect.objectContaining({ success: true, changed: true }));
+      expect(db.events[0].userId).toBe(userId);
+    }
+  });
+
+  test.each([
+    ['非法 userId', MUTATION_TYPES.ADMIN_COMMAND, {
+      userId: '../escape',
+      action: READING_STATE_ACTIONS.MARK_READ,
+      businessDate: BUSINESS_DATE,
+    }, 'INVALID_READING_STATUS_USER_ID'],
+    ['非法管理 businessDate', MUTATION_TYPES.ADMIN_COMMAND, {
+      userId: 'u1',
+      action: READING_STATE_ACTIONS.MARK_READ,
+      businessDate: '2026-02-30',
+    }, 'INVALID_READING_STATUS_DATE'],
+    ['非法打卡记录日期', MUTATION_TYPES.CHECKIN_RECORD_SAVED, {
+      userId: 'u1',
+      record: createRecord({ date: '2026/05/18' }),
+      stateEvents: [],
+    }, 'INVALID_READING_STATUS_DATE'],
+  ])('%s 在事实事务前失败关闭', async (_label, type, payload, expectedCode) => {
+    const calls = { config: 0, getUser: 0, transaction: 0, append: 0, modify: 0 };
+    const guardedDb = {
+      getConfig: async () => {
+        calls.config += 1;
+        return {};
+      },
+      getUserById: async () => {
+        calls.getUser += 1;
+        return createUser();
+      },
+      modifyUser: async () => {
+        calls.modify += 1;
+        return createUser();
+      },
+      applyReadingStateMutation: async () => {
+        calls.transaction += 1;
+        return { found: true, changed: true, user: createUser() };
+      },
+      appendReadingStateEvent: async () => {
+        calls.append += 1;
+      },
+    };
+
+    const result = await applyMutation({
+      db: guardedDb,
+      type,
+      payload,
+      referenceTime: BASE_TIME,
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      success: false,
+      reason: 'invalid_input',
+      code: expectedCode,
+    }));
+    expect(calls).toEqual({ config: 0, getUser: 0, transaction: 0, append: 0, modify: 0 });
+  });
 });
 
 describe('applyMutation checkin_record_saved', () => {
@@ -166,6 +275,43 @@ describe('applyMutation checkin_record_saved', () => {
     expect(db.events[0].action).toBe(READING_STATE_ACTIONS.APPLY_RECORD_STATE);
     expect(db.audits[0].reason).toBe('checkin_record_applied');
     expect(db.statuses.length).toBeGreaterThan(0);
+  });
+
+  test('多日打卡把每个覆盖日期的精确状态作为显式 projection 写入事件', async () => {
+    const record = createRecord({ days: 2, messageId: 'multi-day-message' });
+
+    const result = await applyMutation({
+      db,
+      type: MUTATION_TYPES.CHECKIN_RECORD_SAVED,
+      payload: { userId: 'u1', record, stateEvents: [] },
+      referenceTime: BASE_TIME,
+    });
+
+    expect(result.changed).toBe(true);
+    expect(result.event?.payload).toEqual(expect.objectContaining({
+      readingStatusProjectionVersion: 1,
+      readingStatuses: [
+        {
+          businessDate: '2026-05-18',
+          status: expect.objectContaining({
+            is_read: true,
+            completed: true,
+            messageId: 'multi-day-message',
+          }),
+        },
+        {
+          businessDate: '2026-05-17',
+          status: expect.objectContaining({
+            is_read: true,
+            completed: true,
+            messageId: 'multi-day-message',
+          }),
+        },
+      ],
+    }));
+    expect(db.statuses.map(entry => entry.date)).toEqual(['2026-05-18', '2026-05-17']);
+    expect(db.statuses.map(entry => entry.payload))
+      .toEqual(result.event.payload.readingStatuses.map(entry => entry.status));
   });
 
   test('状态已是当日目标值时短路', async () => {
@@ -289,6 +435,12 @@ describe('applyMutation daily_reset', () => {
     expect(result.success).toBe(true);
     expect(result.nextState.isRead).toBe(false);
     expect(result.nextState.unreadDays).toBe(1);
+    expect(result.event?.payload).toEqual(expect.objectContaining({
+      reason: 'daily_reset',
+      readingStatusProjectionVersion: 1,
+      readingStatuses: [],
+    }));
+    expect(db.statuses).toHaveLength(0);
   });
 
   test('冻结用户保持在上限欠读天数', async () => {

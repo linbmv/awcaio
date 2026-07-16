@@ -42,12 +42,12 @@ describe('WhatsApp tasks', () => {
     expect(releaseConnectionMock).not.toHaveBeenCalled();
   });
 
-  test('scheduleConnectionWarmup releases lease when warmup fails', async () => {
+  test('scheduleConnectionWarmup 失败时不二次按 reason 释放其他并发 lease', async () => {
     ensureConnectedMock.mockRejectedValueOnce(new Error('warmup failed'));
     const job = tasks.scheduleConnectionWarmup({ ttlMs: 60_000 });
 
     await expect(job.handler()).rejects.toThrow('warmup failed');
 
-    expect(releaseConnectionMock).toHaveBeenCalledWith('scheduled-warmup');
+    expect(releaseConnectionMock).not.toHaveBeenCalled();
   });
 });

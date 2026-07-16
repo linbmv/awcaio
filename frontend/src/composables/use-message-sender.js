@@ -3,55 +3,18 @@ import { useTemplateManagement, normalizeTemplatePlaceholders } from './use-temp
 import { useScheduleManagement } from './use-schedule-management';
 import { useSendWorkflow } from './use-send-workflow';
 import {
-  TEMPLATE_PLACEHOLDERS,
-  findUnknownPlaceholders,
-  requiresDailyPlan as templateRequiresDailyPlan,
-} from '../utils/template-placeholders';
+  resolveBroadcastGroupRecipients,
+  resolveMessageRecipients,
+  validateScheduleTemplate,
+} from '../utils/schedule-message';
 
 export { normalizeTemplatePlaceholders };
-
-export function resolveBroadcastGroupRecipients(groupKey = '', groupsMap = {}) {
-  if (groupKey && Array.isArray(groupsMap?.[groupKey])) {
-    return groupsMap[groupKey];
-  }
-
-  return [];
-}
-
-export function resolveMessageRecipients(task = {}, groupsMap = {}) {
-  if (Array.isArray(task.recipients) && task.recipients.length > 0) {
-    return task.recipients;
-  }
-
-  return resolveBroadcastGroupRecipients(task.broadcastGroup, groupsMap);
-}
-
-export function validateScheduleTemplate(template = '', variables = {}) {
-  const unknownPlaceholders = findUnknownPlaceholders(template);
-
-  if (unknownPlaceholders.length > 0) {
-    return {
-      valid: false,
-      reason: `模板包含未支持的占位符：${unknownPlaceholders.join('、')}`
-    }
-  }
-
-  if (templateRequiresDailyPlan(template) && variables?.includeDailyPlan !== true) {
-    return {
-      valid: false,
-      reason: `模板使用了 ${TEMPLATE_PLACEHOLDERS.READING} 或 ${TEMPLATE_PLACEHOLDERS.SAINT}，请启用 includeDailyPlan`
-    }
-  }
-
-  return { valid: true, reason: '' }
-}
+export { resolveBroadcastGroupRecipients, resolveMessageRecipients, validateScheduleTemplate };
 
 export function useMessageSender() {
-  const baseURL = import.meta.env.VITE_API_BASE || '/api';
-
-  const send = useSendWorkflow(baseURL);
-  const tpl = useTemplateManagement(baseURL);
-  const sched = useScheduleManagement(baseURL);
+  const send = useSendWorkflow();
+  const tpl = useTemplateManagement();
+  const sched = useScheduleManagement();
 
   // 桥接：applyTemplate 需要写入 send.messageToSend
   const applyTemplate = () => tpl.applyTemplate(send.messageToSend);
@@ -64,6 +27,8 @@ export function useMessageSender() {
     groups: send.groups,
     selectedGroupIds: send.selectedGroupIds,
     messageToSend: send.messageToSend,
+    sending: send.sending,
+    lastSendResult: send.lastSendResult,
     loadGroups: send.loadGroups,
     sendMessageToGroups,
 
@@ -73,6 +38,8 @@ export function useMessageSender() {
     showTemplateModal: tpl.showTemplateModal,
     editingTemplate: tpl.editingTemplate,
     templateForm: tpl.templateForm,
+    savingTemplate: tpl.savingTemplate,
+    templateMutating: tpl.templateMutating,
     loadTemplatesLocal: tpl.loadTemplatesLocal,
     applyTemplate,
     openTemplateEditor: tpl.openTemplateEditor,
@@ -86,6 +53,7 @@ export function useMessageSender() {
     showScheduleModal: sched.showScheduleModal,
     editingScheduleId: sched.editingScheduleId,
     scheduleForm: sched.scheduleForm,
+    scheduleSaving: sched.scheduleSaving,
     loadScheduledMessages: sched.loadScheduledMessages,
     getBroadcastGroupRecipients: sched.getBroadcastGroupRecipients,
     addBroadcastGroupMember: sched.addBroadcastGroupMember,
@@ -94,7 +62,11 @@ export function useMessageSender() {
     saveSchedule: sched.saveSchedule,
     deleteSchedule: sched.deleteSchedule,
     toggleSchedule: sched.toggleSchedule,
+    isScheduleMutating: sched.isScheduleMutating,
+    isScheduleTriggering: sched.isScheduleTriggering,
+    getLastScheduleTriggerResult: sched.getLastScheduleTriggerResult,
     triggerSchedule: sched.triggerSchedule,
+    instantMessageSending: sched.instantMessageSending,
     sendInstantMessage: sched.sendInstantMessage,
 
     // 验证工具

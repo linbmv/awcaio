@@ -47,6 +47,8 @@ describe('precommit-pollution-scan', () => {
     expect(findBlockedPathMatch('data/contacts.json')?.pattern).toBe('data/contacts.json')
     expect(findBlockedPathMatch('data/runtime.db-wal')?.pattern).toBe('data/runtime.db*')
     expect(findBlockedPathMatch('data/backups/runtime.zip')?.pattern).toBe('data/backups/**')
+    expect(findBlockedPathMatch('data/api-tokens.json')?.pattern).toBe('**/api-tokens.json')
+    expect(findBlockedPathMatch('custom-runtime/api-tokens.json')?.pattern).toBe('**/api-tokens.json')
     expect(findBlockedPathMatch('Asiawide Contact List - 2025.xlsx')?.pattern).toBe('*.xlsx')
     expect(findBlockedPathMatch('static-data/devotional-books.json')).toBeNull()
   })
@@ -59,6 +61,25 @@ describe('precommit-pollution-scan', () => {
 
     const results = await scanFiles({ files: [filePath], cwd: dir })
     expect(results).toEqual([])
+  })
+
+  test('scanFiles 阻止任意 DATA_DIR 下的 API Token 存储进入提交', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pollution-scan-api-token-'))
+    tempDirs.push(dir)
+    const runtimeDir = path.join(dir, 'custom-runtime')
+    await fs.mkdir(runtimeDir, { recursive: true })
+    const filePath = path.join(runtimeDir, 'api-tokens.json')
+    await fs.writeFile(filePath, '{"tokens":[]}\n', 'utf8')
+
+    const results = await scanFiles({ files: ['custom-runtime/api-tokens.json'], cwd: dir })
+
+    expect(results).toEqual([expect.objectContaining({
+      filePath,
+      matches: [expect.objectContaining({
+        pattern: '**/api-tokens.json',
+        type: 'blocked_path',
+      })],
+    })])
   })
 
   test('scanFiles 阻止运行时数据文件进入提交', async () => {

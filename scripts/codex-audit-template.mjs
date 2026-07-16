@@ -3,7 +3,7 @@ import path from 'node:path';
 
 const PROJECT_DIR = process.cwd();
 const BRIDGE_PATH = path.join(
-  process.env.USERPROFILE || 'C:/Users/LinHome',
+  process.env.HOME || process.env.USERPROFILE || '/root',
   '.claude',
   'skills',
   'collaborating-with-codex',

@@ -5,6 +5,8 @@ import { getRuntimeDb } from '../runtime-db.js';
 import {
   normalizeJid, normalizePhoneValue, phoneFromJid,
 } from './_shared.js';
+import { insertReadingStateEventInTx } from './reading-state-event-repository.js';
+import { insertReadingStateAuditEntryInTx } from './reading-state-audit-repository.js';
 
 function parseJsonArray(value) {
   if (!value) return [];
@@ -413,10 +415,62 @@ async function modifyUserOnceDaily(userId, businessDate, transformFn, { force = 
   });
 }
 
+// 读经状态变更的统一事务协调器：
+// 在单一 BEGIN IMMEDIATE 内读取用户状态 → 运行 transformFn 判定 → 若 changed 则
+// 更新用户 + 写事件 + 写审计，全部原子提交；任一步抛错整体回滚。
+// transformFn(currentUser, config) 为纯函数，返回更新对象或 null（无变更）。
+// buildEvent(nextUser) / buildAudit(nextUser) 在事务内、确认 changed 后调用，
+// 返回要写入的事件/审计负载（返回 falsy 表示跳过对应写入）。
+// 派生视图（reading-status JSON）、live-sync 等外部副作用必须由调用方在事务提交后处理。
+async function applyReadingStateMutation(userId, transformFn, { buildEvent = null, buildAudit = null, config = null } = {}) {
+  const db = await getRuntimeDb();
+  return new Promise((resolve, reject) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = applyUserModificationInTx(db, userId, transformFn);
+      if (result === null) {
+        db.exec('ROLLBACK');
+        return resolve({ found: false, changed: false, user: null, event: null, audit: null });
+      }
+      if (!result.changed) {
+        // no-change：不写事件/审计，立即回滚释放锁
+        db.exec('ROLLBACK');
+        return resolve({ found: true, changed: false, user: result.user, event: null, audit: null });
+      }
+
+      let event = null;
+      if (typeof buildEvent === 'function') {
+        const payload = buildEvent(result.user);
+        if (payload) {
+          event = insertReadingStateEventInTx(db, payload, config || {});
+        }
+      }
+      let audit = null;
+      if (typeof buildAudit === 'function') {
+        const payload = buildAudit(result.user, event);
+        if (payload) {
+          audit = insertReadingStateAuditEntryInTx(db, payload);
+        }
+      }
+
+      db.exec('COMMIT');
+      resolve({ found: true, changed: true, user: result.user, event, audit });
+    } catch (error) {
+      try {
+        db.exec('ROLLBACK');
+      } catch (rollbackError) {
+        error.rollbackError = rollbackError;
+      }
+      reject(error);
+    }
+  });
+}
+
 export {
   getUsers,
   modifyUser,
   modifyUserOnceDaily,
+  applyReadingStateMutation,
   addUser,
   updateUser,
   deleteUser,

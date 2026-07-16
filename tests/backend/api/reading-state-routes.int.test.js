@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { jest } from '@jest/globals';
 import { signTokens } from '../../../backend/auth/jwt.js';
 import { buildReadingStateRouter } from '../../../backend/routes/reading-state.js';
 import { buildUsersRouter } from '../../../backend/routes/users.js';
@@ -119,6 +120,43 @@ describe('reading state routes integrations', () => {
     }));
   });
 
+  it('事实已提交但 reading-status I/O 失败时返回 pending 对账而不是整体 500', async () => {
+    const ioError = Object.assign(new Error('disk unavailable'), { code: 'EIO' });
+    db.updateUserReadingStatus = async () => { throw ioError; };
+    const logSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const res = await request(app)
+        .post('/api/reading-state/commands')
+        .set('Authorization', `Bearer ${createToken('admin')}`)
+        .send({
+          userId: 'u1',
+          action: 'mark_read',
+          source: 'admin_card',
+          businessDate: '2026-05-18',
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(expect.objectContaining({
+        success: true,
+        changed: true,
+        derivedSync: {
+          status: 'pending_reconciliation',
+          code: 'READING_STATUS_SYNC_PENDING',
+          pendingDates: ['2026-05-18'],
+        },
+      }));
+      expect(db.users[0].isRead).toBe(true);
+      expect(db.stateEvents).toHaveLength(1);
+      expect(logSpy).toHaveBeenCalledWith(
+        'reading-status 派生同步失败，已保留事件等待对账:',
+        ioError,
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it('正式状态命令接口兼容 number 类型 userId，并统一按字符串处理', async () => {
     db.users.unshift({ id: 1777000977985, name: '数字ID用户', isRead: false, unreadDays: 1, frozen: false });
 
@@ -171,6 +209,68 @@ describe('reading state routes integrations', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('用户编号无效，请刷新页面后重试');
     expect(res.body.details).toContain('用户编号无效，请刷新页面后重试');
+  });
+
+  it.each([
+    '../escape',
+    'reader/escape',
+    'reader.has-dot',
+    'reader\nescape',
+    'r'.repeat(89),
+  ])('命令入口拒绝不安全 userId 且不产生事实写入：%p', async (userId) => {
+    const res = await request(app)
+      .post('/api/reading-state/commands')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ userId, action: 'mark_read', businessDate: '2026-04-23' });
+
+    expect(res.status).toBe(400);
+    expect(db.users[0]).toEqual(expect.objectContaining({ isRead: false, unreadDays: 2 }));
+    expect(db.stateEvents).toHaveLength(0);
+    expect(db.auditEntries).toHaveLength(0);
+  });
+
+  it.each([
+    '2026-02-30',
+    '2026/04/23',
+    '2026-04-23T00:00:00Z',
+    ' 2026-04-23',
+  ])('单条命令在 execute 前拒绝非法 businessDate：%p', async (businessDate) => {
+    const res = await request(app)
+      .post('/api/reading-state/commands')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({ userId: 'u1', action: 'mark_read', businessDate });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('YYYY-MM-DD');
+    expect(db.users[0]).toEqual(expect.objectContaining({ isRead: false, unreadDays: 2 }));
+    expect(db.stateEvents).toHaveLength(0);
+    expect(db.auditEntries).toHaveLength(0);
+  });
+
+  it('batch 整批预检，后续坏命令不会让前面的合法命令先提交', async () => {
+    const res = await request(app)
+      .post('/api/reading-state/commands/batch')
+      .set('Authorization', `Bearer ${createToken('admin')}`)
+      .send({
+        commands: [
+          { userId: 'u1', action: 'mark_read', businessDate: '2026-04-23' },
+          { userId: 'reader/escape', action: 'mark_read', businessDate: '2026-04-23' },
+        ],
+      });
+
+    expect(res.status).toBe(400);
+    expect(db.users[0]).toEqual(expect.objectContaining({ isRead: false, unreadDays: 2 }));
+    expect(db.stateEvents).toHaveLength(0);
+    expect(db.auditEntries).toHaveLength(0);
+  });
+
+  it('timeline 使用相同 userId 契约并在数据库查询前返回 400', async () => {
+    const res = await request(app)
+      .get('/api/reading-state/timeline/reader.has-dot')
+      .set('Authorization', `Bearer ${createToken('assistant')}`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('用户编号无效，请刷新页面后重试');
   });
 
   it('用户直改接口拒绝读经状态字段直写', async () => {

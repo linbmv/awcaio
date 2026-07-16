@@ -9,7 +9,6 @@ const FROZEN_PATHS = [
   'frontend/src/components/DevotionalBookImportPanel.vue',
   'frontend/src/components/MessageSenderPanel.vue',
   'frontend/src/components/MessageSenderPanel.scoped.css',
-  'frontend/src/components/ScheduledMessagesPanel.vue',
   'frontend/src/composables/use-message-sender.js',
   'frontend/src/composables/use-schedule-management.js',
   'frontend/src/composables/use-send-workflow.js',
@@ -22,7 +21,6 @@ const FROZEN_PATHS = [
   'api/_lib/message-sender.js',
   // 自动统计（2026-05-21 用户确认稳定后再次冻结）
   'backend/routes/statistics.js',
-  'backend/domain/reporting/statistics-orchestrator.js',
   'backend/domain/reporting/statistics-service.js',
 ];
 

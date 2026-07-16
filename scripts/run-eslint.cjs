@@ -27,7 +27,11 @@ function findEslintBin() {
 }
 
 const binPath = findEslintBin();
-const eslintArgs = ['--no-error-on-unmatched-pattern', ...process.argv.slice(2)];
+const eslintArgs = [
+  '--no-error-on-unmatched-pattern',
+  '--max-warnings=0',
+  ...process.argv.slice(2),
+];
 
 const result = spawnSync(process.execPath, [binPath, ...eslintArgs], {
   stdio: 'inherit',

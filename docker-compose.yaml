@@ -1,6 +1,29 @@
 services:
+  permissions-init:
+    build: .
+    user: "0:0"
+    entrypoint: ["/usr/local/bin/docker-init-permissions.sh"]
+    volumes:
+      - ./data:/app/data
+      - ./whatsapp_auth:/app/whatsapp_auth
+      - ./logs:/app/logs
+      - ./static-data:/app/static-data
+    restart: "no"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+
   app:
     build: .
+    user: "1001:1001"
+    depends_on:
+      permissions-init:
+        condition: service_completed_successfully
     ports:
       - "3001:3001"
     env_file:
@@ -17,9 +40,6 @@ services:
 
     cap_drop:
       - ALL
-    cap_add:
-      - CHOWN
-      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
 
@@ -51,4 +71,3 @@ services:
 # networks:
 #   D_Home:
 #     external: true
-

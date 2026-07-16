@@ -10,14 +10,14 @@ Edge Config / Gist 存储属于早期方案，现阶段不作为推荐生产路�
 
 ## 核心功能
 
-- 用户与联系人管理：用户状态、冻结/解冻、联系人资料、目录视图。
+- 读经用户管理：用户状态、冻结/解冻和 WhatsApp 身份绑定。
 - 每日读经状态：按业务日维护已读/未读状态和连续未读天数。
 - 每日内容：读经计划、圣徒日历/属灵书籍内容预热与展示。
 - WhatsApp 集成：Baileys 登录、连接状态、消息发送、消息拉取。
 - 自动打卡：识别群内读经完成报告，并写入读经状态。
 - 定时消息：通过 `data/scheduled-messages.json` 配置每日/每周消息。
 - 每日统计：生成统计报告并通过配置的消息链路发送。
-- 权限控制：管理员、助理、目录完整视图、目录公开视图四类角色。
+- 权限控制：管理员与助理两类角色。
 
 生产稳定性约束：
 
@@ -106,6 +106,10 @@ docker-compose up -d --build
 docker-compose logs -f
 ```
 
+Compose 会先运行一次 `permissions-init` 收敛持久化目录所有权，正式 `app` 容器固定以
+`1001:1001` 非 root 用户运行并丢弃全部 Linux capabilities。详细目录权限和 rootless
+Docker 处理见 `DEPLOY_GUIDE.md`。
+
 默认挂载目录：
 
 - `./data:/app/data`
@@ -161,7 +165,7 @@ POST /api/auth/login
 { "password": "your-password" }
 ```
 
-返回 `accessToken`、`refreshToken` 和 `role`。后续 API 使用：
+返回短期 `accessToken` 和 `role`，不签发 refresh token。Token 到期或服务端返回 401 后，前端会清理本地会话并要求重新登录。后续 API 使用：
 
 ```http
 Authorization: Bearer <accessToken>
@@ -173,8 +177,9 @@ Authorization: Bearer <accessToken>
 |---|---|
 | `admin` | 完整管理权限，可管理配置、Token、设备、发送相关能力 |
 | `assistant` | 助理权限，可处理日常管理和部分只读/维护接口 |
-| `directory_full` | 目录完整视图 |
-| `directory_public` | 目录公开视图，仅返回公开字段 |
+
+联系人/名册产品入口已停用。联系人表和资料仓储仅作为 WhatsApp 身份绑定与历史兼容层，
+不再提供独立 directory 登录角色或 `/api/directory` 产品 API。
 
 ---
 

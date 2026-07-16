@@ -12,7 +12,6 @@
 - `frontend/src/components/DevotionalBookImportPanel.vue`
 - `frontend/src/components/MessageSenderPanel.vue`
 - `frontend/src/components/MessageSenderPanel.scoped.css`
-- `frontend/src/components/ScheduledMessagesPanel.vue`
 - `frontend/src/composables/use-message-sender.js`
 - `frontend/src/composables/use-schedule-management.js`
 - `frontend/src/composables/use-send-workflow.js`

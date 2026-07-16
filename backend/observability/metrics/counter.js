@@ -9,7 +9,6 @@ import {
   whatsappConnectionRetry,
   whatsappConnectionSuccess
 } from './prometheus.js';
-import logger from '../logger/index.js';
 
 /**
  * 增加计数器

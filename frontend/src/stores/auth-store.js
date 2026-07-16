@@ -1,6 +1,6 @@
 ﻿import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
-import apiService, { AUTH_STORAGE_KEYS } from '../services/api'
+import { ref, computed, onScopeDispose } from 'vue'
+import apiService, { AUTH_EXPIRED_EVENT, AUTH_STORAGE_KEYS } from '../services/api'
 
 const {
   access: ACCESS_TOKEN_KEY,
@@ -31,9 +31,7 @@ export const useAuthStore = defineStore('auth', () => {
       // 向后兼容：同时写入旧的 key，供旧组件使用
       localStorage.setItem('adminAccessToken', tokens.accessToken)
     }
-    if (tokens.refreshToken) {
-      localStorage.setItem(REFRESH_TOKEN_KEY, tokens.refreshToken)
-    }
+    localStorage.removeItem(REFRESH_TOKEN_KEY)
     // 清理其他遗留的 key（但保留 adminAccessToken 用于向后兼容）
     LEGACY_ACCESS_KEYS.forEach(key => {
       if (key !== ACCESS_TOKEN_KEY && key !== 'adminAccessToken') {
@@ -63,6 +61,12 @@ export const useAuthStore = defineStore('auth', () => {
     authenticated.value = false
   }
 
+  const handleAuthExpired = () => clearStoredTokens()
+  if (typeof window !== 'undefined') {
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired)
+    onScopeDispose(() => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired))
+  }
+
   const login = async (password) => {
     submitting.value = true
     try {
@@ -88,7 +92,7 @@ export const useAuthStore = defineStore('auth', () => {
       persistRole(session.data?.admin?.role || currentRole.value || 'admin')
       authenticated.value = true
       return true
-    } catch (error) {
+    } catch {
       clearStoredTokens()
       return false
     } finally {
@@ -103,6 +107,7 @@ export const useAuthStore = defineStore('auth', () => {
     isSubmitting: computed(() => submitting.value),
     login,
     restoreSession,
+    logout: clearStoredTokens,
     clearSession: clearStoredTokens,
     persistTokens
   }

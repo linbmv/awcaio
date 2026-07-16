@@ -34,7 +34,7 @@ function createApp({ dbOverrides = {}, validateUser = jest.fn(() => true) } = {}
     validateUser,
   }));
 
-  app.use((error, req, res, next) => {
+  app.use((error, req, res, _next) => {
     res.status(error?.statusCode || 500).json({
       error: error?.message || '内部错误',
       code: error?.code,

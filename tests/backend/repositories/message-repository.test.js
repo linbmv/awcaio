@@ -65,6 +65,9 @@ describe('message-repository runtime DB primary storage', () => {
   });
 
   it('JSON 兼容副本写入失败不影响 runtime DB 主写入', async () => {
+    // 先在 JSON 源不存在时完成严格的一次性迁移；随后制造的目录只用于验证
+    // 在线兼容镜像写失败，不能被误当作损坏的启动迁移源。
+    await runtime.getRuntimeDb();
     await fs.mkdir(path.join(dataDir, 'whatsapp-messages.json'));
 
     const result = await repository.saveWhatsAppMessages([testMessage('runtime-only')]);
@@ -83,5 +86,21 @@ describe('message-repository runtime DB primary storage', () => {
     `).get();
 
     expect(row.name).toBe('idx_whatsapp_messages_ts');
+  });
+
+  it('历史 API 查询只读 SQLite，并返回精确总数与最新消息倒序', async () => {
+    await repository.saveWhatsAppMessages([
+      testMessage('older', 1000),
+      testMessage('newer', 3000),
+      { ...testMessage('other-group', 4000), chatId: 'other@g.us' },
+    ]);
+
+    const history = await repository.getWhatsAppMessageHistory({
+      chatId: 'group@g.us',
+      limit: 1,
+    });
+
+    expect(history.total).toBe(2);
+    expect(history.messages.map(message => message.id)).toEqual(['newer']);
   });
 });

@@ -134,6 +134,34 @@ async function readMessagesFromRuntimeDb(filters = {}) {
   return runtimeDb.prepare(sql).all(...values).map(mapRuntimeMessage);
 }
 
+async function readMessageHistoryFromRuntimeDb({ chatId, limit = 100 } = {}) {
+  const runtimeDb = await openRuntimeDb();
+  if (!runtimeDb) throw new Error('runtime_db_unavailable');
+
+  const normalizedChatId = typeof chatId === 'string' ? chatId.trim() : '';
+  const normalizedLimit = Math.min(500, Math.max(1, Math.floor(Number(limit) || 100)));
+  const whereClause = normalizedChatId ? 'WHERE chat_id = ?' : '';
+  const values = normalizedChatId ? [normalizedChatId] : [];
+
+  const totalRow = runtimeDb.prepare(`
+    SELECT COUNT(*) AS count
+    FROM whatsapp_messages
+    ${whereClause}
+  `).get(...values);
+  const rows = runtimeDb.prepare(`
+    SELECT id, chat_id, from_json, message, ts, mentioned_users_json, raw_json
+    FROM whatsapp_messages
+    ${whereClause}
+    ORDER BY ts DESC, id DESC
+    LIMIT ?
+  `).all(...values, normalizedLimit);
+
+  return {
+    total: Number(totalRow?.count) || 0,
+    messages: rows.map(mapRuntimeMessage),
+  };
+}
+
 async function cleanupRuntimeMessages() {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) throw new Error('runtime_db_unavailable');
@@ -274,6 +302,15 @@ async function getWhatsAppMessages(filters = {}) {
   }
 }
 
+async function getWhatsAppMessageHistory(filters = {}) {
+  try {
+    return await readMessageHistoryFromRuntimeDb(filters);
+  } catch (error) {
+    console.error('获取WhatsApp消息历史失败:', error);
+    throw error;
+  }
+}
+
 async function cleanupOldMessages() {
   try {
     const runtimeResult = await cleanupRuntimeMessages();
@@ -305,6 +342,7 @@ export {
   saveWhatsAppMessage,
   saveWhatsAppMessages,
   getWhatsAppMessages,
+  getWhatsAppMessageHistory,
   cleanupOldMessages,
   cleanupMessagesBeforeTimestamp,
 };

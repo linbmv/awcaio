@@ -1,6 +1,10 @@
 import { deriveUserStateFromRecordChange } from './recompute-service.js';
 import { applyMutation, MUTATION_TYPES } from './reading-state-write-service.js';
 import { READING_STATE_ACTIONS } from './reading-state-event-model.js';
+import {
+  normalizeReadingStateUserId,
+  ReadingStateInputError,
+} from './reading-state-input.js';
 export { READING_STATE_ACTIONS };
 
 function buildOperatorInfo(operator = {}) {
@@ -20,9 +24,17 @@ export async function executeReadingStateCommand({
   referenceTime = Date.now(),
   operator = {},
 }) {
-  const normalizedUserId = String(userId ?? '').trim();
-  if (!db || !normalizedUserId || !action) {
+  if (!db || !action) {
     return { success: false, reason: 'invalid_input' };
+  }
+  let normalizedUserId;
+  try {
+    normalizedUserId = normalizeReadingStateUserId(userId);
+  } catch (error) {
+    if (error instanceof ReadingStateInputError) {
+      return { success: false, reason: 'invalid_input', code: error.code, field: error.field };
+    }
+    throw error;
   }
 
   const result = await applyMutation({
@@ -51,6 +63,7 @@ export async function executeReadingStateCommand({
     previousState: result.previousState,
     nextState: result.nextState,
     affectedDates: result.affectedDates,
+    derivedSync: result.derivedSync,
   };
 }
 
@@ -63,9 +76,17 @@ export async function applyReadingStateFromRecord({
   referenceTime = Date.now(),
   operator = {},
 }) {
-  const normalizedUserId = String(userId ?? '').trim();
-  if (!db || !normalizedUserId || !record) {
+  if (!db || !record) {
     return { success: false, reason: 'invalid_input' };
+  }
+  let normalizedUserId;
+  try {
+    normalizedUserId = normalizeReadingStateUserId(userId);
+  } catch (error) {
+    if (error instanceof ReadingStateInputError) {
+      return { success: false, reason: 'invalid_input', code: error.code, field: error.field };
+    }
+    throw error;
   }
 
   const user = await db.getUserById?.(normalizedUserId);

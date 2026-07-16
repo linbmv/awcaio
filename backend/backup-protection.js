@@ -2,6 +2,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import fsSync from 'fs';
+import { randomUUID } from 'node:crypto';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const BACKUP_PROFILES = Object.freeze({
@@ -13,6 +14,8 @@ const VOLATILE_DAILY_KEEP_DAYS = 3;
 const VOLATILE_ROLLING_KEEP_DAYS = 3;
 const CRITICAL_ROLLING_KEEP_DAYS = 30;
 const SNAPSHOT_MANIFEST_FILE = 'manifest.json';
+const COPY_BUFFER_SIZE = 64 * 1024;
+const NOFOLLOW_FLAG = fsSync.constants.O_NOFOLLOW ?? 0;
 
 const RUNTIME_DB_FILES = ['runtime.db', 'runtime.db-wal', 'runtime.db-shm'];
 
@@ -128,20 +131,137 @@ async function fileExists(filePath) {
   }
 }
 
+function unsafeBackupSourceError(filePath, reason = 'not-regular-file') {
+  const error = new Error(`unsafe_backup_source:${path.basename(filePath)}:${reason}`);
+  error.code = 'UNSAFE_BACKUP_SOURCE';
+  return error;
+}
+
+async function openRegularFileNoFollow(filePath) {
+  let pathStat;
+  try {
+    pathStat = await fs.lstat(filePath, { bigint: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!pathStat.isFile()) throw unsafeBackupSourceError(filePath);
+
+  let handle;
+  try {
+    handle = await fs.open(filePath, fsSync.constants.O_RDONLY | NOFOLLOW_FLAG);
+    const handleStat = await handle.stat({ bigint: true });
+    if (!handleStat.isFile()
+      || handleStat.dev !== pathStat.dev
+      || handleStat.ino !== pathStat.ino) {
+      throw unsafeBackupSourceError(filePath, 'changed-during-open');
+    }
+    return { handle, stat: handleStat };
+  } catch (error) {
+    await handle?.close().catch(() => {});
+    if (error.code === 'ELOOP') throw unsafeBackupSourceError(filePath, 'symbolic-link');
+    throw error;
+  }
+}
+
+async function assertRegularFileSource(filePath) {
+  const opened = await openRegularFileNoFollow(filePath);
+  if (!opened) return null;
+  await opened.handle.close();
+  return opened.stat;
+}
+
+async function resolveFileDescriptorPath(fd) {
+  const candidates = [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`];
+  for (const candidate of candidates) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  const error = new Error('secure_file_descriptor_path_unavailable');
+  error.code = 'SECURE_FD_PATH_UNAVAILABLE';
+  throw error;
+}
+
+async function withRegularFileDescriptorPath(filePath, operation) {
+  const opened = await openRegularFileNoFollow(filePath);
+  if (!opened) return { exists: false, value: null };
+  try {
+    const descriptorPath = await resolveFileDescriptorPath(opened.handle.fd);
+    return { exists: true, value: await operation(descriptorPath) };
+  } finally {
+    await opened.handle.close();
+  }
+}
+
+async function copyRegularFileNoFollow(sourcePath, targetPath) {
+  const opened = await openRegularFileNoFollow(sourcePath);
+  if (!opened) return false;
+
+  const tempPath = path.join(
+    path.dirname(targetPath),
+    `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`,
+  );
+  const sourceMode = Number(opened.stat.mode & 0o777n);
+  let targetHandle;
+  let renamed = false;
+  try {
+    targetHandle = await fs.open(
+      tempPath,
+      fsSync.constants.O_WRONLY
+        | fsSync.constants.O_CREAT
+        | fsSync.constants.O_EXCL
+        | NOFOLLOW_FLAG,
+      sourceMode,
+    );
+
+    const buffer = Buffer.allocUnsafe(COPY_BUFFER_SIZE);
+    while (true) {
+      const { bytesRead } = await opened.handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      let written = 0;
+      while (written < bytesRead) {
+        const result = await targetHandle.write(buffer, written, bytesRead - written, null);
+        if (result.bytesWritten === 0) throw new Error('backup_copy_zero_byte_write');
+        written += result.bytesWritten;
+      }
+    }
+    await targetHandle.sync();
+    await targetHandle.close();
+    targetHandle = null;
+    await opened.handle.close();
+    opened.handle = null;
+
+    // rename 替换的是目录项本身；目标若为 symlink，不会写入其外部指向。
+    await fs.rename(tempPath, targetPath);
+    renamed = true;
+    return true;
+  } finally {
+    await targetHandle?.close().catch(() => {});
+    await opened.handle?.close().catch(() => {});
+    if (!renamed) await fs.rm(tempPath, { force: true }).catch(() => {});
+  }
+}
+
 // 使用 VACUUM INTO 产出 runtime.db 的单文件一致快照。
 // VACUUM INTO 要求目标不存在，已存在时先删除；返回是否成功产出。
 async function vacuumRuntimeDbInto(sourceDbPath, targetPath) {
-  if (!await fileExists(sourceDbPath)) return false;
-  await fs.rm(targetPath, { force: true });
   const { DatabaseSync } = await import('node:sqlite');
-  const runtimeDb = new DatabaseSync(sourceDbPath);
-  try {
-    runtimeDb.exec('PRAGMA busy_timeout = 5000;');
-    runtimeDb.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}';`);
-    return true;
-  } finally {
-    runtimeDb.close?.();
-  }
+  const result = await withRegularFileDescriptorPath(sourceDbPath, async descriptorPath => {
+    await fs.rm(targetPath, { force: true });
+    const runtimeDb = new DatabaseSync(descriptorPath);
+    try {
+      runtimeDb.exec('PRAGMA busy_timeout = 5000;');
+      runtimeDb.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}';`);
+      return true;
+    } finally {
+      runtimeDb.close?.();
+    }
+  });
+  return result.exists ? result.value : false;
 }
 
 async function listBackupCandidates(profile, { dataDir = resolveDataDir() } = {}) {
@@ -175,10 +295,10 @@ async function copyFilesToSnapshot({ profile, cadence, files, reason = 'manual',
   const copied = [];
   const missing = [];
   for (const file of files) {
-    const sourcePath = path.join(dataDir, file);
-    if (!await fileExists(sourcePath)) {
-      missing.push(file);
-      continue;
+    const sourcePath = path.resolve(dataDir, String(file));
+    const normalizedFileName = dataFileNameFromPath(sourcePath, path.resolve(dataDir));
+    if (normalizedFileName !== file || !getProfilesForDataFileName(file).includes(profile)) {
+      throw new Error(`invalid_backup_source_file:${String(file)}`);
     }
     // runtime.db 用 VACUUM INTO 产出单文件一致快照，避免分次拷贝 db/-wal/-shm 的不一致窗口；
     // -wal/-shm 无需单独备份（VACUUM 快照已含全部已提交数据），直接跳过。
@@ -189,10 +309,11 @@ async function copyFilesToSnapshot({ profile, cadence, files, reason = 'manual',
       continue;
     }
     if (file === 'runtime.db-wal' || file === 'runtime.db-shm') {
+      if (!await assertRegularFileSource(sourcePath)) missing.push(file);
       continue;
     }
-    await fs.copyFile(sourcePath, path.join(snapshotDir, file));
-    copied.push(file);
+    if (await copyRegularFileNoFollow(sourcePath, path.join(snapshotDir, file))) copied.push(file);
+    else missing.push(file);
   }
 
   const manifest = { version: 1, profile, cadence, reason, createdAt: iso, files: copied, missing };
@@ -207,7 +328,7 @@ async function snapshotBeforeProtectedDataWrite(filePath, { reason = 'data-store
 
   const profiles = getProfilesForDataFileName(fileName);
   if (profiles.length === 0) return null;
-  if (!await fileExists(path.join(dataDir, fileName))) {
+  if (!await assertRegularFileSource(path.join(dataDir, fileName))) {
     return { skipped: 'missing-source', fileName, profiles };
   }
 
@@ -318,4 +439,8 @@ export {
   validateProtectedDataWrite,
   cleanupLayeredBackups,
   isRestorableDataFile,
+  assertRegularFileSource,
+  copyRegularFileNoFollow,
+  resolveFileDescriptorPath,
+  withRegularFileDescriptorPath,
 };

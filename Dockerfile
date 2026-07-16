@@ -38,9 +38,9 @@ RUN npm ci --omit=dev --no-audit --no-fund --ignore-scripts && \
     rm -rf node_modules/sharp node_modules/@img && \
     npm cache clean --force
 
-# 创建非 root 用户
-RUN addgroup -g 1001 -S nodejs &&\
-    adduser -S nextjs -u 1001
+# 创建固定 UID/GID 的非 root 用户
+RUN addgroup -g 1001 -S nodejs && \
+    adduser -S nextjs -u 1001 -G nodejs
 
 # 复制应用代码
 COPY --chown=nextjs:nodejs . .
@@ -51,15 +51,18 @@ COPY --chown=nextjs:nodejs static-data/ ./static-data/
 # 从构建阶段复制前端构建产物
 COPY --from=frontend-builder --chown=nextjs:nodejs /app/frontend/dist ./frontend/dist
 
-# 复制启动脚本
-COPY docker-entrypoint.sh /usr/local/bin/
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+# 复制启动与一次性权限初始化脚本
+COPY docker-entrypoint.sh docker-init-permissions.sh /usr/local/bin/
+RUN chmod 755 /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-init-permissions.sh
 
 # 暴露端口
 EXPOSE 3001
 
 # 健康检查（与 docker-compose-optimized.yml 对齐）
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 CMD ["node", "-e", "fetch('http://localhost:3001/api/whatsapp/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
+# 正式业务进程永远以固定非 root 用户运行。挂载目录权限由一次性 init 容器处理。
+USER nextjs:nodejs
 
 # 使用启动脚本
 ENTRYPOINT ["docker-entrypoint.sh"]

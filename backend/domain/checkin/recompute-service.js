@@ -1,5 +1,4 @@
 import { applyCheckinRecordToCard, applyDailyUnreadProgress, normalizeMaxUnreadDays as engineNormalizeMaxUnreadDays } from './checkin-state-engine.js';
-import { publishCheckinLiveSync } from './live-sync-service.js';
 import { normalizeTimestamp } from '../../utils/normalize-timestamp.js';
 import { normalizeReadingStateSnapshot } from './reading-state-event-model.js';
 

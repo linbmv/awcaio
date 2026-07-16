@@ -1,5 +1,10 @@
-import api, { AUTH_STORAGE_KEYS, getAuthHeaders } from './http-client'
+import api, { AUTH_EXPIRED_EVENT, AUTH_STORAGE_KEYS, getAuthHeaders } from './http-client'
 import { listContacts as contactsListContacts } from './contacts-api'
+
+const MAX_DEVOTIONAL_BOOK_KEY_LENGTH = 64
+const MAX_DEVOTIONAL_FILE_LENGTH = 128
+const DEVOTIONAL_FILE_PATTERN = /^[a-z0-9][a-z0-9_-]*-calendar\.json$/
+const RESERVED_DEVOTIONAL_FILES = new Set(['saint-calendar.json'])
 
 export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
   const monitoredGroups = Array.isArray(config?.monitoredGroups)
@@ -17,10 +22,13 @@ export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
 }
 
 export function normalizeDevotionalBookKey(bookKey = '') {
-  return String(bookKey || '')
+  const normalized = String(bookKey || '')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '')
+  return normalized.length <= MAX_DEVOTIONAL_BOOK_KEY_LENGTH
+    && /^[a-z0-9][a-z0-9_-]*$/.test(normalized)
+    ? normalized
+    : ''
 }
 
 function normalizeOptionalText(value) {
@@ -50,7 +58,16 @@ export function buildDevotionalImportPayload(payload = {}) {
 
   const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
   if (!normalizedBookKey) {
-    throw new Error('bookKey 不能为空')
+    throw new Error('bookKey 必须是长度不超过 64 的安全标识符')
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'overwrite') && typeof overwrite !== 'boolean') {
+    throw new Error('overwrite 必须是布尔值')
+  }
+  if (
+    defaultYear !== undefined
+    && (!Number.isInteger(defaultYear) || defaultYear < 1900 || defaultYear > 2999)
+  ) {
+    throw new Error('defaultYear 必须是 1900-2999 的整数')
   }
 
   const normalizedName = normalizeOptionalText(name)
@@ -61,10 +78,21 @@ export function buildDevotionalImportPayload(payload = {}) {
   const normalizedNote = normalizeOptionalText(note)
   const normalizedText = normalizeOptionalText(text)
 
+  if (
+    normalizedFile
+    && (
+      normalizedFile.length > MAX_DEVOTIONAL_FILE_LENGTH
+      || !DEVOTIONAL_FILE_PATTERN.test(normalizedFile)
+      || RESERVED_DEVOTIONAL_FILES.has(normalizedFile)
+    )
+  ) {
+    throw new Error('file 必须是不超过 128 字符的安全 *-calendar.json 文件名')
+  }
+
   const requestBody = {
     bookKey: normalizedBookKey,
     overwrite: overwrite === true,
-    ...(defaultYear ? { defaultYear: Number(defaultYear) } : {}),
+    ...(defaultYear !== undefined ? { defaultYear } : {}),
     ...(normalizedName ? { name: normalizedName } : {}),
     ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
     ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
@@ -224,6 +252,6 @@ export const apiService = {
   }
 }
 
-export { AUTH_STORAGE_KEYS, getAuthHeaders }
+export { AUTH_EXPIRED_EVENT, AUTH_STORAGE_KEYS, getAuthHeaders }
 
 export default apiService

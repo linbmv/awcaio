@@ -4,17 +4,16 @@
     <section class="groups-section">
       <h3>选择接收者</h3>
       <div class="recipient-tabs">
-        <button @click="recipientType = 'groups'" :class="{ active: recipientType === 'groups' }">群组</button>
-        <button @click="recipientType = 'contacts'" :class="{ active: recipientType === 'contacts' }">个人</button>
+        <button :disabled="sending" @click="recipientType = 'groups'" :class="{ active: recipientType === 'groups' }">群组</button>
+        <button :disabled="sending" @click="recipientType = 'contacts'" :class="{ active: recipientType === 'contacts' }">个人</button>
       </div>
       <div class="group-actions">
-        <button @click="selectAll">全选</button>
-        <button @click="clearAll">清空</button>
-        <button @click="showPhoneManager = true" class="manage-btn" aria-label="管理联系人手机号" aria-haspopup="dialog">📱 管理手机号</button>
+        <button :disabled="sending" @click="selectAll">全选</button>
+        <button :disabled="sending" @click="clearAll">清空</button>
       </div>
       <div v-if="recipientType === 'groups'" class="groups-list">
         <label v-for="g in groups" :key="g.id" class="group-item">
-          <input type="checkbox" :value="g.id" v-model="selectedGroupIds" />
+          <input type="checkbox" :value="g.id" v-model="selectedGroupIds" :disabled="sending" />
           <span class="name">{{ g.name }}</span>
           <span class="id" @click.stop="copyToClipboard(g.id)" title="点击复制JID">{{ g.id }}</span>
         </label>
@@ -22,7 +21,7 @@
       </div>
       <div v-else class="groups-list">
         <label v-for="c in contacts" :key="c.jid" class="group-item">
-          <input type="checkbox" :value="c.jid" v-model="selectedGroupIds" />
+          <input type="checkbox" :value="c.jid" v-model="selectedGroupIds" :disabled="sending" />
           <span class="name">{{ c.notify || c.pushname || c.name || c.waid }}</span>
           <span class="id" @click.stop="copyToClipboard(getWhatsAppNumber(c))" title="点击复制号码">{{ getWhatsAppNumber(c) }}</span>
         </label>
@@ -33,18 +32,23 @@
     <section class="template-section">
       <h3>消息模板</h3>
       <div class="template-controls">
-        <select v-model="selectedTemplate" class="template-select">
+        <select v-model="selectedTemplate" class="template-select" :disabled="sending">
           <option value="">选择模板...</option>
           <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }}</option>
         </select>
-        <button @click="applyTemplate" class="apply-btn">应用模板</button>
+        <button @click="applyTemplate" class="apply-btn" :disabled="sending">应用模板</button>
         <button @click="openTemplateEditor()" class="manage-btn">管理模板</button>
       </div>
-      <textarea v-model="messageToSend" rows="8" placeholder="输入要发送的消息" class="message-input"></textarea>
+      <textarea v-model="messageToSend" rows="8" placeholder="输入要发送的消息" class="message-input" :disabled="sending"></textarea>
     </section>
 
     <section class="send-section">
-      <button class="send-btn" @click="sendMessageToGroups">发送到选中群组</button>
+      <p v-if="sendRecipientLimitExceeded" class="send-limit-warning" role="alert">
+        每次最多发送给 {{ MAX_SEND_RECIPIENTS }} 个接收者；当前已选择 {{ normalizedSendRecipientCount }} 个。
+      </p>
+      <button class="send-btn" :disabled="sending || sendRecipientLimitExceeded" :aria-busy="sending" @click="sendMessageToGroups">
+        {{ sending ? '发送中…' : '发送到选中接收者' }}
+      </button>
     </section>
 
     <!-- 即时发送区域 -->
@@ -55,31 +59,37 @@
       <div class="instant-send-form">
         <div class="form-row column">
           <label>消息内容</label>
-          <textarea v-model="instantMessage.content" rows="5" placeholder="输入要发送的消息内容"></textarea>
+          <textarea v-model="instantMessage.content" rows="5" placeholder="输入要发送的消息内容" :disabled="instantMessageSending"></textarea>
         </div>
         <div class="form-row column">
           <label>接收群组</label>
           <div class="recipients-input">
             <div v-for="(recipient, index) in instantMessage.recipients" :key="`instant-${index}`" class="recipient-row">
-              <select v-model="instantMessage.recipients[index]" @change="handleInstantRecipientSelect(index)">
+              <select v-model="instantMessage.recipients[index]" :disabled="instantMessageSending" @change="handleInstantRecipientSelect(index)">
                 <option value="">选择群组或输入自定义ID</option>
                 <option v-for="g in groups" :key="g.id || g.jid" :value="g.id || g.jid">
                   {{ g.name || g.subject || g.id || g.jid }}
                 </option>
-                <option value="custom">手动输入群组ID或变量</option>
+                <option value="custom">手动输入 WhatsApp JID/LID</option>
               </select>
               <input
                 v-if="isInstantRecipientCustom(index)"
                 v-model="instantMessage.recipients[index]"
                 type="text"
-                placeholder="输入群组JID或 ${WHATSAPP_GROUP_1}"
+                placeholder="输入群组、联系人 JID 或 LID"
+                :disabled="instantMessageSending"
               />
-              <button v-if="instantMessage.recipients.length > 1" type="button" class="btn-remove" @click="removeInstantRecipient(index)">-</button>
+              <button v-if="instantMessage.recipients.length > 1" type="button" class="btn-remove" :disabled="instantMessageSending" @click="removeInstantRecipient(index)">-</button>
             </div>
-            <button type="button" class="btn-small" @click="addInstantRecipient">+ 添加群组</button>
+            <button type="button" class="btn-small" :disabled="instantMessageSending || instantMessage.recipients.length >= MAX_SEND_RECIPIENTS" @click="addInstantRecipient">+ 添加接收者</button>
           </div>
+          <p v-if="instantRecipientLimitExceeded" class="send-limit-warning" role="alert">
+            每次最多发送给 {{ MAX_SEND_RECIPIENTS }} 个接收者。
+          </p>
         </div>
-        <button class="send-instant-btn" type="button" @click="handleSendInstantMessage">发送即时消息</button>
+        <button class="send-instant-btn" type="button" :disabled="instantMessageSending || instantRecipientLimitExceeded" :aria-busy="instantMessageSending" @click="handleSendInstantMessage">
+          {{ instantMessageSending ? '发送中…' : '发送即时消息' }}
+        </button>
       </div>
     </section>
 
@@ -168,12 +178,20 @@
           <div class="task-header">
             <h4>{{ task.name }}</h4>
             <div class="task-actions">
-              <button type="button" :class="task.enabled ? 'btn-disable' : 'btn-enable'" @click="toggleSchedule(task)">
+              <button type="button" :class="task.enabled ? 'btn-disable' : 'btn-enable'" :disabled="isScheduleMutating(task.id)" @click="toggleSchedule(task)">
                 {{ task.enabled ? '禁用' : '启用' }}
               </button>
-              <button type="button" class="btn-edit" @click="handleOpenScheduleEditor(task)">编辑</button>
-              <button type="button" class="btn-trigger" @click="triggerSchedule(task.id)">立即触发</button>
-              <button type="button" class="btn-delete" @click="deleteSchedule(task.id)">删除</button>
+              <button type="button" class="btn-edit" :disabled="isScheduleMutating(task.id)" @click="handleOpenScheduleEditor(task)">编辑</button>
+              <button
+                type="button"
+                class="btn-trigger"
+                :disabled="isScheduleMutating(task.id)"
+                :aria-busy="isScheduleTriggering(task.id)"
+                @click="triggerSchedule(task.id)"
+              >
+                {{ isScheduleTriggering(task.id) ? '触发中…' : '立即触发' }}
+              </button>
+              <button type="button" class="btn-delete" :disabled="isScheduleMutating(task.id)" @click="deleteSchedule(task.id)">删除</button>
             </div>
           </div>
           <div class="task-info">
@@ -186,10 +204,20 @@
               当前任务使用共享广播群组配置，成员数量与实际发送对象会随共享组同步更新。
             </p>
             <p>
-              <strong>状态：</strong>
+              <strong>启用状态：</strong>
               <span :class="task.enabled ? 'status-enabled' : 'status-disabled'">
                 {{ task.enabled ? '已启用' : '已禁用' }}
               </span>
+            </p>
+            <p class="schedule-last-result" aria-live="polite">
+              <strong>最近执行：</strong>
+              <span
+                v-if="getLastScheduleTriggerResult(task.id)"
+                :class="getScheduleTriggerResultClass(task.id)"
+              >
+                {{ formatScheduleTriggerResult(task.id) }}
+              </span>
+              <span v-else class="schedule-result-none">本页尚无执行记录</span>
             </p>
           </div>
         </div>
@@ -249,11 +277,16 @@
             </div>
             <div class="form-group">
               <label>消息模板</label>
-              <textarea v-model="scheduleForm.template" rows="6" placeholder="支持变量：{DATE} {WEEKDAY} {CHAPTER} {MEETING_DAY}"></textarea>
+              <textarea v-model="scheduleForm.template" rows="6" placeholder="支持变量：{DATE} {WEEKDAY} {CHAPTER} {YEAR} {READING} {SAINT}"></textarea>
+              <p class="hint">每日内容变量 {READING}/{SAINT} 需要同时启用下方“读取每日内容”。</p>
             </div>
             <div class="form-group">
               <label>变量配置</label>
               <div class="variables-grid">
+                <label class="toggle-label var-item">
+                  <input v-model="scheduleForm.variables.includeDailyPlan" type="checkbox" />
+                  <span>读取每日内容（用于 {READING}/{SAINT}）</span>
+                </label>
                 <div class="var-item">
                   <span>起始日期</span>
                   <input v-model="scheduleForm.variables.startDate" type="date" />
@@ -307,28 +340,38 @@
           </div>
         </div>
         <div class="modal-actions">
-          <button type="button" class="save-btn" @click="handleSaveSchedule">保存</button>
-          <button type="button" class="cancel-btn" @click="closeScheduleModal">取消</button>
+          <button
+            type="button"
+            class="save-btn"
+            :disabled="scheduleSaving || Boolean(editingScheduleId && isScheduleMutating(editingScheduleId))"
+            :aria-busy="scheduleSaving"
+            @click="handleSaveSchedule"
+          >
+            {{ scheduleSaving ? '保存中…' : '保存' }}
+          </button>
+          <button type="button" class="cancel-btn" :disabled="scheduleSaving" @click="closeScheduleModal">取消</button>
         </div>
       </div>
     </div>
 
     <!-- 模板编辑模态框 -->
-    <div v-if="showTemplateModal" ref="templateModalRef" role="dialog" aria-modal="true" aria-labelledby="template-modal-title" tabindex="-1" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showTemplateModal=false" @keydown.esc="showTemplateModal=false">
-      <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
+    <div v-if="showTemplateModal" ref="templateModalRef" class="modal-overlay modal-overlay-priority" role="dialog" aria-modal="true" aria-labelledby="template-modal-title" tabindex="-1" @click.self="closeTemplateModal" @keydown.esc="closeTemplateModal">
+      <div class="utility-modal" @click.stop>
         <h3 id="template-modal-title">{{ editingTemplate ? '编辑模板' : '新增模板' }}</h3>
         <div class="form-row">
           <label>名称</label>
-          <input v-model="templateForm.name" type="text" placeholder="模板名称" />
+          <input v-model="templateForm.name" type="text" placeholder="模板名称" :disabled="templateMutating" />
         </div>
         <div class="form-row">
           <label>内容</label>
-          <textarea v-model="templateForm.content" rows="8" placeholder="模板内容，支持变量：{DATE} {WEEKDAY} {CHAPTER}"></textarea>
+          <textarea v-model="templateForm.content" rows="8" placeholder="模板内容，支持变量：{DATE} {WEEKDAY} {CHAPTER}" :disabled="templateMutating"></textarea>
           <p class="hint">提示：使用 {CHAPTER} 变量可以自动递增章节号</p>
         </div>
         <div class="actions">
-          <button @click="saveTemplate" class="save-btn">保存</button>
-          <button @click="showTemplateModal=false" class="cancel-btn">取消</button>
+          <button type="button" class="save-btn" :disabled="templateMutating" :aria-busy="savingTemplate" @click="saveTemplate">
+            {{ savingTemplate ? '保存中…' : '保存' }}
+          </button>
+          <button type="button" class="cancel-btn" :disabled="templateMutating" @click="closeTemplateModal">取消</button>
         </div>
         <div class="tpl-list" v-if="templates.length">
           <h4>现有模板</h4>
@@ -338,63 +381,27 @@
               <small>{{ (t.content || '').slice(0, 50) }}...</small>
             </div>
             <div class="ops">
-              <button @click="openTemplateEditor(t)" class="edit-btn">编辑</button>
-              <button @click="deleteTemplate(t.id)" class="delete-btn">删除</button>
+              <button type="button" class="edit-btn" :disabled="templateMutating" @click="openTemplateEditor(t)">编辑</button>
+              <button type="button" class="delete-btn" :disabled="templateMutating" @click="deleteTemplate(t.id)">删除</button>
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- 手机号管理模态框 -->
-    <div v-if="showPhoneManager" ref="phoneManagerRef" role="dialog" aria-modal="true" aria-labelledby="phone-manager-title" tabindex="-1" style="position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 99999; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center;" @click.self="showPhoneManager=false" @keydown.esc="showPhoneManager=false">
-      <div @click.stop style="background: white; padding: 30px; border-radius: 8px; max-width: 700px; width: 90%; max-height: 80vh; overflow-y: auto; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-        <h3 id="phone-manager-title">📱 手机号管理</h3>
-        <p class="hint">为联系人添加手机号，以便使用标准格式发送消息（更可靠）</p>
-        <p v-if="!contacts.length" style="color: red; font-size: 20px; font-weight: bold;">暂无联系人数据，请先切换到"个人"标签页加载联系人</p>
-
-        <div class="phone-list">
-          <div v-for="c in contacts" :key="c.jid" class="phone-item">
-            <div class="contact-info">
-              <div class="contact-name">
-                <strong>{{ c.notify || c.pushname || c.name || c.waid || c.jid.split('@')[0] }}</strong>
-                <small class="jid-display">({{ c.jid }})</small>
-              </div>
-            </div>
-            <div class="phone-input-group">
-              <input
-                v-model="phoneNumbers[c.jid]"
-                type="tel"
-                placeholder="输入手机号（如：6588989678）"
-                @input="markPhoneChanged(c.jid)"
-                class="phone-input"
-              />
-              <button
-                v-if="phoneNumbers[c.jid] && phoneNumbers[c.jid].trim()"
-                @click="savePhoneNumber(c.jid)"
-                class="save-phone-btn"
-                :disabled="!phoneChanged[c.jid]"
-              >
-                {{ phoneChanged[c.jid] ? '保存' : '✓' }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="actions">
-          <button @click="showPhoneManager=false" class="cancel-btn">关闭</button>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useMessageSender, resolveMessageRecipients } from '../composables/use-message-sender';
 import { useFocusTrap } from '../composables/use-focus-trap';
 import { useFeedback } from '../composables/use-feedback';
 import api from '../services/http-client';
+import {
+  getFailedSendRecipients,
+  MAX_SEND_RECIPIENTS,
+} from '../utils/send-result';
 
 const feedback = useFeedback();
 
@@ -402,17 +409,20 @@ const {
   groups,
   selectedGroupIds,
   messageToSend,
+  sending,
   selectedTemplate,
   templates,
   showTemplateModal,
   editingTemplate,
   templateForm,
+  savingTemplate,
+  templateMutating,
   scheduledMessages,
   broadcastGroups,
   showScheduleModal,
   editingScheduleId,
   scheduleForm,
-  loadGroups,
+  scheduleSaving,
   loadTemplatesLocal,
   loadScheduledMessages,
   getBroadcastGroupRecipients,
@@ -426,7 +436,11 @@ const {
   saveSchedule,
   deleteSchedule,
   toggleSchedule,
+  isScheduleMutating,
+  isScheduleTriggering,
+  getLastScheduleTriggerResult,
   triggerSchedule,
+  instantMessageSending,
   sendInstantMessage,
   sendMessageToGroups,
   normalizeTemplatePlaceholders,
@@ -435,7 +449,6 @@ const {
 
 const recipientType = ref('groups');
 const contacts = ref([]);
-const baseURL = import.meta.env.VITE_API_BASE || '/api';
 const dailyBroadcastGroupKey = 'daily';
 
 const getResolvedRecipients = (task) => {
@@ -462,6 +475,41 @@ const getRecipientsLabel = (task) => {
     return `${getResolvedRecipientsCount(task)} 个（共享群组 ${task.broadcastGroup}）`;
   }
   return `${getResolvedRecipientsCount(task)} 个`;
+};
+
+const getScheduleTriggerResultClass = (id) => {
+  const status = getLastScheduleTriggerResult(id)?.status;
+  return `schedule-result-${['success', 'partial', 'failed'].includes(status) ? status : 'failed'}`;
+};
+
+const formatScheduleTriggerResult = (id) => {
+  const result = getLastScheduleTriggerResult(id);
+  if (!result) return '';
+
+  const { total = 0, succeeded = 0, failed = 0 } = result.summary || {};
+  if (result.deliveryUnknown) {
+    const unknownCount = Math.min(Number(result.unknownCount) || failed, failed);
+    if (succeeded > 0) {
+      return `部分完成：已确认成功 ${succeeded}/${total}，投递状态未知 ${unknownCount}`;
+    }
+    if (total > 0) {
+      return `投递结果未知：${unknownCount}/${total} 个目标状态未知`;
+    }
+    return `执行结果未知：${result.message || '请求中断，请先核对接收端'}`;
+  }
+  if (result.code === 'PERSISTENCE_FAILED') {
+    const detail = result.message ? `：${result.message}` : '';
+    return `消息已发送，但状态持久化失败${detail}`;
+  }
+  if (result.status === 'success') {
+    return `成功 ${succeeded}/${total}`;
+  }
+  if (result.status === 'partial') {
+    return `部分完成：成功 ${succeeded}/${total}，失败 ${failed}`;
+  }
+
+  const detail = result.message || (total > 0 ? `失败 ${failed}/${total}` : '未发送任何消息');
+  return `执行失败：${detail}`;
 };
 
 const isSharedBroadcastTask = (task) => Boolean(task?.broadcastGroup);
@@ -552,19 +600,12 @@ const dailyBroadcastMemberMode = ref('select');
 const dailyBroadcastMemberDraft = ref('');
 const dailyBroadcastMemberSubmitting = ref(false);
 
-// 手机号管理
-const showPhoneManager = ref(false);
-const phoneNumbers = ref({});
-const phoneChanged = ref({});
-
 // 模态框焦点管理（焦点陷阱 composable 统一处理 Tab 循环与还原焦点）
 const scheduleModalRef = ref(null);
 const templateModalRef = ref(null);
-const phoneManagerRef = ref(null);
 
 useFocusTrap(showScheduleModal, scheduleModalRef);
 useFocusTrap(showTemplateModal, templateModalRef);
-useFocusTrap(showPhoneManager, phoneManagerRef);
 
 async function loadContacts() {
   try {
@@ -585,7 +626,6 @@ async function loadContacts() {
     } catch (e) {
       console.error('加载消息记录失败:', e?.response?.status);
       contacts.value = contactsData.contacts || [];
-      loadPhoneNumbers();
       return;
     }
 
@@ -627,58 +667,9 @@ async function loadContacts() {
         console.error('保存联系人失败:', e);
       }
     }
-
-    loadPhoneNumbers();
   } catch (e) {
     console.error('加载联系人失败:', e);
   }
-}
-
-function loadPhoneNumbers() {
-  const saved = localStorage.getItem('contactPhoneNumbers');
-  if (saved) {
-    try {
-      phoneNumbers.value = JSON.parse(saved);
-    } catch (e) {
-      console.error('加载手机号失败:', e);
-    }
-  }
-}
-
-function markPhoneChanged(jid) {
-  phoneChanged.value[jid] = true;
-}
-
-async function savePhoneNumber(jid) {
-  let phone = phoneNumbers.value[jid]?.trim();
-  if (!phone) return;
-
-  // 校验手机号格式：只允许数字和可选的+号
-  if (!/^[\d+]+$/.test(phone)) {
-    feedback.error('手机号格式错误：只能包含数字和+号');
-    return;
-  }
-
-  // 标准化：去除+号，确保是纯数字
-  phone = phone.replace(/\+/g, '');
-
-  // 长度校验：国际号码通常7-15位
-  if (phone.length < 7 || phone.length > 15) {
-    feedback.error('手机号长度错误：应为7-15位数字');
-    return;
-  }
-
-  // 更新为标准化后的号码
-  phoneNumbers.value[jid] = phone;
-
-  // 保存到localStorage
-  const saved = { ...phoneNumbers.value };
-  localStorage.setItem('contactPhoneNumbers', JSON.stringify(saved));
-
-  // 标记为已保存
-  phoneChanged.value[jid] = false;
-
-  console.log(`✅ 已保存手机号: ${jid} -> ${phone}@s.whatsapp.net`);
 }
 
 async function copyToClipboard(text) {
@@ -696,8 +687,7 @@ async function copyToClipboard(text) {
  * @returns {string} 纯数字格式的电话号码
  */
 function getWhatsAppNumber(c) {
-  // 优先级：已保存的映射 > waid 字段 > 从 jid 提取
-  const raw = phoneNumbers.value?.[c.jid] || c.waid || (c.jid || '').replace(/@.+$/, '') || '';
+  const raw = c.waid || (c.jid || '').replace(/@.+$/, '') || '';
   // 返回纯数字格式（移除所有非数字字符）
   return String(raw).replace(/\D/g, '');
 }
@@ -708,8 +698,29 @@ const instantMessage = ref({
   recipients: [''],
 });
 
+const normalizedSendRecipientCount = computed(() => new Set(
+  selectedGroupIds.value
+    .map(recipient => typeof recipient === 'string' ? recipient.trim() : '')
+    .filter(Boolean),
+).size);
+const sendRecipientLimitExceeded = computed(
+  () => normalizedSendRecipientCount.value > MAX_SEND_RECIPIENTS,
+);
+const instantRecipientCount = computed(() => new Set(
+  instantMessage.value.recipients
+    .map(recipient => typeof recipient === 'string' ? recipient.trim() : '')
+    .filter(Boolean),
+).size);
+const instantRecipientLimitExceeded = computed(
+  () => instantRecipientCount.value > MAX_SEND_RECIPIENTS,
+);
+
 // 辅助函数
-const addInstantRecipient = () => instantMessage.value.recipients.push('');
+const addInstantRecipient = () => {
+  if (instantMessage.value.recipients.length < MAX_SEND_RECIPIENTS) {
+    instantMessage.value.recipients.push('');
+  }
+};
 const removeInstantRecipient = (index) => {
   if (instantMessage.value.recipients.length === 1) {
     instantMessage.value.recipients[0] = '';
@@ -718,7 +729,6 @@ const removeInstantRecipient = (index) => {
   }
 };
 
-const addScheduleRecipient = () => scheduleForm.value.recipients.push('');
 const removeScheduleRecipient = (index) => {
   if (scheduleForm.value.recipients.length === 1) {
     scheduleForm.value.recipients[0] = '';
@@ -734,31 +744,33 @@ const handleInstantRecipientSelect = (index) => {
   }
 };
 
-const handleScheduleRecipientSelect = (index) => {
-  if (scheduleForm.value.recipients[index] === 'custom') {
-    scheduleForm.value.recipients[index] = '';
-  }
-};
-
 const findGroupById = (value) => groups.value.some(g => (g.id || g.jid) === value);
 const isInstantRecipientCustom = (index) => {
   const value = instantMessage.value.recipients[index];
   return !value || !findGroupById(value);
 };
-const isScheduleRecipientCustom = (index) => {
-  const value = scheduleForm.value.recipients[index];
-  return !value || !findGroupById(value);
-};
-
 const handleSendInstantMessage = async () => {
-  const recipients = instantMessage.value.recipients.map(r => (r || '').trim()).filter(Boolean);
-  await sendInstantMessage(instantMessage.value.content, recipients);
-  instantMessage.value.content = '';
-  instantMessage.value.recipients = [''];
+  const draftSnapshot = {
+    content: instantMessage.value.content,
+    recipients: [...instantMessage.value.recipients],
+  };
+  const recipients = draftSnapshot.recipients.map(r => (r || '').trim()).filter(Boolean);
+  const result = await sendInstantMessage(draftSnapshot.content, recipients);
+  const draftUnchanged = instantMessage.value.content === draftSnapshot.content
+    && instantMessage.value.recipients.length === draftSnapshot.recipients.length
+    && instantMessage.value.recipients.every((value, index) => value === draftSnapshot.recipients[index]);
+  if (!result || !draftUnchanged) return;
+
+  if (result.status === 'success') {
+    instantMessage.value.content = '';
+    instantMessage.value.recipients = [''];
+  } else {
+    instantMessage.value.recipients = getFailedSendRecipients(result, recipients);
+  }
 };
 
 const handleOpenScheduleEditor = (task = null) => {
-  openScheduleEditor(task);
+  if (openScheduleEditor(task) === false) return;
 
   // 预填充：如果是新建任务且有当前消息内容，则预填充（规范化变量）
   if (!task && messageToSend.value.trim()) {
@@ -793,7 +805,12 @@ const handleSaveSchedule = async () => {
 };
 
 const closeScheduleModal = () => {
+  if (scheduleSaving.value) return;
   showScheduleModal.value = false;
+};
+
+const closeTemplateModal = () => {
+  if (!templateMutating.value) showTemplateModal.value = false;
 };
 
 const getGroupName = (jid) => {
@@ -841,7 +858,6 @@ const selectAll = () => {
   }
 };
 const clearAll = () => { selectedGroupIds.value = []; };
-
-// 已删除 saveAsScheduled 函数（死代码）</script>
+</script>
 
 <style scoped src="./MessageSenderPanel.scoped.css"></style>

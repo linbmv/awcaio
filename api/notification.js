@@ -1,8 +1,8 @@
-/* eslint-disable no-undef */
 // /api/notification.js - 消息推送API
 
 import { sendText } from './_lib/message-sender.js';
 import { requireAdminAuth } from '../backend/middleware/auth.js';
+import { resolveCorsOrigin } from '../backend/middleware/http-security.js';
 import logger, { getCurrentTraceId } from '../backend/observability/logger/index.js';
 
 class NotificationService {
@@ -145,16 +145,7 @@ class NotificationService {
 export { NotificationService };
 
 function resolveAllowedOrigin(req) {
-    const origin = req.headers?.origin;
-    if (!origin) return null;
-    const configuredOrigins = (process.env.ALLOWED_ORIGINS || process.env.CORS_ORIGIN || '')
-        .split(',')
-        .map(item => item.trim())
-        .filter(Boolean);
-    if (configuredOrigins.includes('*') || configuredOrigins.includes(origin)) {
-        return origin;
-    }
-    return null;
+    return resolveCorsOrigin(req.headers?.origin);
 }
 
 function setCorsHeaders(req, res) {

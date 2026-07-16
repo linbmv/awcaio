@@ -4,20 +4,14 @@ import { AppError } from '../observability/errors/error-types.js';
 
 export const AUTH_ROLES = Object.freeze({
   ADMIN: 'admin',
-  ASSISTANT: 'assistant',
-  DIRECTORY_FULL: 'directory_full',
-  DIRECTORY_PUBLIC: 'directory_public'
+  ASSISTANT: 'assistant'
 });
 
 const ADMIN_ROLES = [AUTH_ROLES.ADMIN];
 const ASSISTANT_ROLES = [AUTH_ROLES.ADMIN, AUTH_ROLES.ASSISTANT];
-const DIRECTORY_ROLES = [
-  AUTH_ROLES.ADMIN,
-  AUTH_ROLES.ASSISTANT,
-  AUTH_ROLES.DIRECTORY_FULL,
-  AUTH_ROLES.DIRECTORY_PUBLIC
-];
-const KNOWN_ROLES = [...new Set([...ASSISTANT_ROLES, ...DIRECTORY_ROLES])];
+const KNOWN_ROLES = ASSISTANT_ROLES;
+const API_TOKEN_READ_METHODS = new Set(['GET', 'HEAD']);
+const API_TOKEN_PERMISSIONS = new Set(['read', 'write']);
 
 const UNAUTHENTICATED_ERROR = new AppError({
   message: '未登录',
@@ -99,6 +93,22 @@ function createRoleGuard(allowedRoles) {
         });
       }
 
+      if (payload.method === 'api-token') {
+        const requiredPermission = API_TOKEN_READ_METHODS.has(String(req.method || '').toUpperCase())
+          ? 'read'
+          : 'write';
+        const permissionsValid = Array.isArray(payload.permissions)
+          && payload.permissions.length > 0
+          && payload.permissions.every(permission => API_TOKEN_PERMISSIONS.has(permission));
+        if (!permissionsValid || !payload.permissions.includes(requiredPermission)) {
+          throw new AppError({
+            message: `API Token 缺少 ${requiredPermission} 权限`,
+            statusCode: 403,
+            code: 'INSUFFICIENT_SCOPE'
+          });
+        }
+      }
+
       req.admin = payload;
       next();
     } catch (error) {
@@ -109,7 +119,6 @@ function createRoleGuard(allowedRoles) {
 
 export const requireAdminAuth = createRoleGuard(ADMIN_ROLES);
 export const requireAssistantAuth = createRoleGuard(ASSISTANT_ROLES);
-export const requireDirectoryAuth = createRoleGuard(DIRECTORY_ROLES);
 export const requireKnownAuth = createRoleGuard(KNOWN_ROLES);
 
 export function requireAuthBearer(req, res, next) {

@@ -1,8 +1,8 @@
 import { jest } from '@jest/globals';
 
 const getUsersMock = jest.fn();
-const buildStatisticsMock = jest.fn();
-const filterUsersByGroupMembershipMock = jest.fn();
+const getAutoCheckinConfigMock = jest.fn();
+const listGroupMemberSnapshotsMock = jest.fn();
 const resolvePreferredGroupMemberSnapshotMock = jest.fn();
 const appendAutoCheckinAuditLogMock = jest.fn(async () => {});
 
@@ -19,8 +19,18 @@ jest.unstable_mockModule('baileys', () => ({
 }));
 
 jest.unstable_mockModule('../../../backend/local-db.js', () => ({
-  db: { getUsers: getUsersMock },
-  default: { db: { getUsers: getUsersMock } },
+  db: {
+    getUsers: getUsersMock,
+    getAutoCheckinConfig: getAutoCheckinConfigMock,
+    listGroupMemberSnapshots: listGroupMemberSnapshotsMock,
+  },
+  default: {
+    db: {
+      getUsers: getUsersMock,
+      getAutoCheckinConfig: getAutoCheckinConfigMock,
+      listGroupMemberSnapshots: listGroupMemberSnapshotsMock,
+    },
+  },
 }));
 
 jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
@@ -48,11 +58,6 @@ jest.unstable_mockModule('../../../backend/checkin-detector.js', () => ({
   detectAndSave: jest.fn(),
 }));
 
-jest.unstable_mockModule('../../../backend/domain/reporting/statistics-service.js', () => ({
-  buildStatistics: buildStatisticsMock,
-  filterUsersByGroupMembership: filterUsersByGroupMembershipMock,
-}));
-
 jest.unstable_mockModule('../../../backend/domain/checkin/auto-checkin-audit-log-service.js', () => ({
   appendAutoCheckinAuditLog: appendAutoCheckinAuditLogMock,
 }));
@@ -60,74 +65,105 @@ jest.unstable_mockModule('../../../backend/domain/checkin/auto-checkin-audit-log
 const { default: service } = await import(`../../../api/whatsapp-enhanced.js?test=${Date.now()}`);
 
 describe('whatsapp-enhanced statistics mentions', () => {
+  const groupA = 'group-a@g.us';
+  const groupB = 'group-b@g.us';
+  const sharedLid = '226297615757551@lid';
+  const onlyBJid = '8613800000000@s.whatsapp.net';
+  const ambiguousLocal = '15550000000';
+
   beforeEach(() => {
     jest.clearAllMocks();
     getUsersMock.mockResolvedValue([
-      { id: 'u1', name: '林小芳', whatsapp_lid: '226297615757551@lid' },
-      { id: 'u2', name: '李四', whatsapp_contact_id: '8613800000000@s.whatsapp.net' },
-    ]);
-    resolvePreferredGroupMemberSnapshotMock.mockResolvedValue({
-      groupMembers: [
-        { jid: '226297615757551@lid' },
-        { jid: '8613800000000@s.whatsapp.net' },
-      ],
-    });
-    filterUsersByGroupMembershipMock.mockImplementation(({ users }) => users);
-    buildStatisticsMock.mockReturnValue({
-      text: '@226297615757551 @8613800000000\n今日未读',
-      summary: { remindableUsers: 2 },
-      mentionableUsers: [
-        { userId: 'u1', mentionJid: '226297615757551@lid' },
-        { userId: 'u2', mentionJid: '8613800000000@s.whatsapp.net' },
-      ],
-    });
-  });
-
-  test('发送统计时把 mentionJid 数组传给 WhatsApp sendMessage，而不是只发送文本 @', async () => {
-    const sendMessageSpy = jest.spyOn(service, 'sendMessage').mockResolvedValue({ success: true });
-
-    await service.generateAndSendStatistic('group@g.us', 'regression-test');
-
-    expect(buildStatisticsMock).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 'u1' }),
-        expect.objectContaining({ id: 'u2' }),
-      ]),
       {
-        groupMembers: [
-          { jid: '226297615757551@lid' },
-          { jid: '8613800000000@s.whatsapp.net' },
+        id: 'shared',
+        name: '重叠 LID 成员',
+        whatsapp_lid: sharedLid,
+        unreadDays: 1,
+        isRead: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'only-b',
+        name: '乙组 JID 成员',
+        whatsapp_contact_id: onlyBJid,
+        unreadDays: 1,
+        isRead: false,
+        isDevotionalUser: true,
+      },
+      {
+        id: 'ambiguous-text-only',
+        name: '同号歧义成员',
+        whatsapp_contact_id: `${ambiguousLocal}@c.us`,
+        primaryGroupId: groupB,
+        unreadDays: 1,
+        isRead: false,
+        isDevotionalUser: true,
+      },
+    ]);
+    getAutoCheckinConfigMock.mockResolvedValue({
+      monitoredGroups: [groupA, groupB],
+    });
+    // 刻意让持久化快照顺序与 monitoredGroups 相反，证明归属只服从配置顺序。
+    listGroupMemberSnapshotsMock.mockResolvedValue([
+      {
+        groupId: groupB,
+        members: [
+          { jid: sharedLid },
+          { jid: onlyBJid },
+          { jid: `${ambiguousLocal}@lid` },
+          { jid: `${ambiguousLocal}@s.whatsapp.net` },
         ],
       },
-    );
-    expect(sendMessageSpy).toHaveBeenCalledWith(
-      'group@g.us',
-      '@226297615757551 @8613800000000\n今日未读',
-      3,
-      60000,
-      ['226297615757551@lid', '8613800000000@s.whatsapp.net'],
-    );
+      {
+        groupId: groupA,
+        members: [{ jid: sharedLid }],
+      },
+    ]);
+    resolvePreferredGroupMemberSnapshotMock.mockImplementation(async ({ groupId }) => ({
+      groupMembers: groupId === groupA
+        ? [{ jid: sharedLid }]
+        : [
+            { jid: sharedLid },
+            { jid: onlyBJid },
+            { jid: `${ambiguousLocal}@lid` },
+            { jid: `${ambiguousLocal}@s.whatsapp.net` },
+          ],
+    }));
   });
 
-  test('发送统计时过滤空 mentionJid，避免把文本 @ 用户伪装成真实 mention', async () => {
-    buildStatisticsMock.mockReturnValue({
-      text: '@226297615757551 @文本用户\n今日未读',
-      summary: { remindableUsers: 2 },
-      mentionableUsers: [
-        { userId: 'u1', mentionJid: '226297615757551@lid' },
-        { userId: 'text-only', mentionJid: null },
-      ],
-    });
+  test('真实过滤链按监控顺序把重叠成员只发送到甲组，并保留 exact LID mention', async () => {
     const sendMessageSpy = jest.spyOn(service, 'sendMessage').mockResolvedValue({ success: true });
 
-    await service.generateAndSendStatistic('group@g.us', 'regression-test');
+    await service.generateAndSendStatistic(groupA, 'regression-test');
 
     expect(sendMessageSpy).toHaveBeenCalledWith(
-      'group@g.us',
-      '@226297615757551 @文本用户\n今日未读',
+      groupA,
+      expect.stringContaining('@226297615757551'),
       3,
       60000,
-      ['226297615757551@lid'],
+      [sharedLid],
     );
+    expect(sendMessageSpy.mock.calls[0][1]).not.toContain('乙组 JID 成员');
+    expect(sendMessageSpy.mock.calls[0][1]).not.toContain('同号歧义成员');
+  });
+
+  test('真实过滤链不会在乙组重复发送重叠成员，exact JID 保真且 textOnly 不进入 mentions', async () => {
+    const sendMessageSpy = jest.spyOn(service, 'sendMessage').mockResolvedValue({ success: true });
+
+    await service.generateAndSendStatistic(groupB, 'regression-test');
+
+    expect(sendMessageSpy).toHaveBeenCalledWith(
+      groupB,
+      expect.stringContaining('@同号歧义成员'),
+      3,
+      60000,
+      [onlyBJid],
+    );
+    const sentText = sendMessageSpy.mock.calls[0][1];
+    expect(sentText).toContain('@8613800000000');
+    expect(sentText).not.toContain('@226297615757551');
+    expect(sendMessageSpy.mock.calls[0][4]).not.toContain(sharedLid);
+    expect(sendMessageSpy.mock.calls[0][4]).not.toContain(`${ambiguousLocal}@lid`);
+    expect(sendMessageSpy.mock.calls[0][4]).not.toContain(`${ambiguousLocal}@s.whatsapp.net`);
   });
 });

@@ -59,14 +59,17 @@ function phoneJid(phone) {
 
 function addIndex(index, key, jid) {
   const normalizedKey = String(key || '').trim();
-  if (!normalizedKey || index.localToJid.has(normalizedKey)) return;
-  index.localToJid.set(normalizedKey, jid);
+  if (!normalizedKey || !jid) return;
+
+  const matchingJids = index.localToJids.get(normalizedKey) || new Set();
+  matchingJids.add(jid);
+  index.localToJids.set(normalizedKey, matchingJids);
 }
 
 function buildGroupMemberIdentityIndex(groupMembers = []) {
   const index = {
     exactJids: new Set(),
-    localToJid: new Map(),
+    localToJids: new Map(),
   };
   for (const member of groupMembers) {
     const normalizedJid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
@@ -95,11 +98,128 @@ function resolveGroupMentionJid(user = {}, groupMemberIndex) {
   }
 
   for (const jid of candidates) {
-    const matched = groupMemberIndex.localToJid.get(jidLocalPart(jid));
-    if (matched) return matched;
+    const matchingJids = groupMemberIndex.localToJids.get(jidLocalPart(jid));
+    if (matchingJids?.size === 1) {
+      return matchingJids.values().next().value;
+    }
   }
 
   return null;
+}
+
+function normalizeGroupId(groupId) {
+  return String(groupId || '').trim();
+}
+
+function normalizeMonitoredGroupIds(groupIds = []) {
+  const normalized = [];
+  const seen = new Set();
+
+  for (const groupId of Array.isArray(groupIds) ? groupIds : []) {
+    const value = normalizeGroupId(groupId);
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    normalized.push(value);
+  }
+
+  return normalized;
+}
+
+function addLocalGroup(localToGroups, key, groupId) {
+  const normalizedKey = String(key || '').trim();
+  if (!normalizedKey) return;
+
+  const groups = localToGroups.get(normalizedKey) || new Set();
+  groups.add(groupId);
+  localToGroups.set(normalizedKey, groups);
+}
+
+/**
+ * 构建监控群唯一归属索引。monitoredGroupIds 的原始顺序就是业务优先级：
+ * 同一 exact LID/JID 同时出现在多个群时，只归属到顺序中的第一个群。
+ * 本地号/手机号别名若跨群命中则保留歧义，不擅自选择归属。
+ */
+export function buildStatisticsGroupOwnershipContext({
+  monitoredGroupIds = [],
+  groupSnapshots = [],
+} = {}) {
+  const normalizedGroupIds = normalizeMonitoredGroupIds(monitoredGroupIds);
+  const snapshotByGroupId = new Map(
+    (Array.isArray(groupSnapshots) ? groupSnapshots : [])
+      .map(snapshot => [normalizeGroupId(snapshot?.groupId), snapshot])
+      .filter(([groupId]) => Boolean(groupId)),
+  );
+  const exactJidToGroup = new Map();
+  const localToGroups = new Map();
+
+  for (const groupId of normalizedGroupIds) {
+    const memberIndex = buildGroupMemberIdentityIndex(snapshotByGroupId.get(groupId)?.members || []);
+    for (const jid of memberIndex.exactJids) {
+      if (!exactJidToGroup.has(jid)) {
+        exactJidToGroup.set(jid, groupId);
+      }
+    }
+    for (const key of memberIndex.localToJids.keys()) {
+      addLocalGroup(localToGroups, key, groupId);
+    }
+  }
+
+  return {
+    monitoredGroupIds: normalizedGroupIds,
+    monitoredSet: new Set(normalizedGroupIds),
+    exactJidToGroup,
+    localToGroups,
+  };
+}
+
+function resolveStatisticsUserGroupOwnership(user = {}, ownershipContext) {
+  const primaryGroupId = normalizeGroupId(user?.primaryGroupId);
+  if (primaryGroupId) {
+    return { groupId: primaryGroupId, source: 'primary', ambiguous: false };
+  }
+
+  const candidates = buildMentionCandidates(user);
+  for (const jid of candidates) {
+    const groupId = ownershipContext.exactJidToGroup.get(jid);
+    if (groupId) {
+      return { groupId, source: 'exact', ambiguous: false };
+    }
+  }
+
+  const matchingGroups = new Set();
+  for (const jid of candidates) {
+    const groups = ownershipContext.localToGroups.get(jidLocalPart(jid));
+    for (const groupId of groups || []) {
+      matchingGroups.add(groupId);
+    }
+  }
+
+  if (matchingGroups.size === 1) {
+    return {
+      groupId: matchingGroups.values().next().value,
+      source: 'local',
+      ambiguous: false,
+    };
+  }
+
+  return {
+    groupId: null,
+    source: matchingGroups.size > 1 ? 'ambiguous' : 'unresolved',
+    ambiguous: matchingGroups.size > 1,
+  };
+}
+
+export function resolveStatisticsUserGroup(user = {}, ownershipContext) {
+  const context = ownershipContext || buildStatisticsGroupOwnershipContext();
+  return resolveStatisticsUserGroupOwnership(user, context).groupId;
+}
+
+function isUserRepresentedInGroup(user = {}, groupMemberIndex) {
+  const candidates = buildMentionCandidates(user);
+  if (candidates.some(jid => groupMemberIndex.exactJids.has(jid))) {
+    return true;
+  }
+  return candidates.some(jid => groupMemberIndex.localToJids.has(jidLocalPart(jid)));
 }
 
 function buildReminderRecipients(users = [], { groupMembers = [] } = {}) {
@@ -271,22 +391,40 @@ export function buildStatistics(users = [], options = {}) {
 /**
  * 按群组成员名单过滤用户：
  * - 若 user.primaryGroupId 存在，仅当与 groupId 一致才纳入
- * - 否则按 whatsapp_contact_id 是否落在群成员 JID 集合内纳入
+ * - 否则先按 monitoredGroupIds 顺序和全群快照确定唯一归属
+ * - 全群快照没有归属证据时，才回退当前群成员名单
  *
  * 抽出以便 routes/statistics.js#/statistics-preview 与
  * api/whatsapp-enhanced.js#generateAndSendStatistic 共用同一份用户过滤逻辑，
  * 避免预览人数与实际发送 mention 不一致。
  */
-export function filterUsersByGroupMembership({ users = [], groupId, groupMembers = [], normalizeJid }) {
-  if (!groupId || typeof normalizeJid !== 'function') return [];
+export function filterUsersByGroupMembership({
+  users = [],
+  groupId,
+  groupMembers = [],
+  monitoredGroupIds = [],
+  groupSnapshots = [],
+  ownershipContext,
+} = {}) {
+  const normalizedGroupId = normalizeGroupId(groupId);
+  if (!normalizedGroupId) return [];
+
+  const context = ownershipContext || buildStatisticsGroupOwnershipContext({
+    monitoredGroupIds,
+    groupSnapshots,
+  });
   const memberIndex = buildGroupMemberIdentityIndex(groupMembers);
   return users.filter(user => {
-    if (user?.primaryGroupId) return user.primaryGroupId === groupId;
-    return Boolean(resolveGroupMentionJid(user, memberIndex));
+    const ownership = resolveStatisticsUserGroupOwnership(user, context);
+    if (ownership.groupId) return ownership.groupId === normalizedGroupId;
+    if (ownership.ambiguous) return false;
+    return isUserRepresentedInGroup(user, memberIndex);
   });
 }
 
 export default {
   buildStatistics,
+  buildStatisticsGroupOwnershipContext,
   filterUsersByGroupMembership,
+  resolveStatisticsUserGroup,
 };

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import fs from 'fs/promises';
 import path from 'path';
 import {
+  JSON_NO_CHANGE,
   clearCache,
   readJSONStrict,
   updateJSON,
@@ -86,5 +87,64 @@ describe('updateJSON atomic read-modify-write', () => {
 
     const final = await readJSONStrict(filePath, { useCache: false });
     expect(final.log).toEqual(['a', 'b', 'c']);
+  });
+
+  test('JSON_NO_CHANGE returns the current value without replacing the file', async () => {
+    const filePath = path.join(tempDir, 'no-change.json');
+    const initial = { value: 'stable', nested: { count: 1 } };
+    await writeJSON(filePath, initial, { useCache: false });
+    const before = await fs.stat(filePath, { bigint: true });
+
+    const result = await updateJSON(filePath, (current) => {
+      expect(current).toEqual(initial);
+      return JSON_NO_CHANGE;
+    }, { useCache: false });
+
+    const after = await fs.stat(filePath, { bigint: true });
+    expect(result).toEqual(initial);
+    expect(after.ino).toBe(before.ino);
+    expect(after.mtimeNs).toBe(before.mtimeNs);
+    await expect(readJSONStrict(filePath, { useCache: false })).resolves.toEqual(initial);
+  });
+
+  test('JSON_NO_CHANGE does not create a missing file from defaultValue', async () => {
+    const filePath = path.join(tempDir, 'no-change-missing.json');
+
+    const result = await updateJSON(filePath, (current) => {
+      expect(current).toEqual({ tokens: [] });
+      return JSON_NO_CHANGE;
+    }, {
+      defaultValue: { tokens: [] },
+      useCache: false,
+    });
+
+    expect(result).toEqual({ tokens: [] });
+    await expect(fs.access(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('writeJSON and updateJSON apply an explicit restrictive file mode', async () => {
+    const filePath = path.join(tempDir, 'mode.json');
+
+    await writeJSON(filePath, { value: 1 }, { useCache: false, mode: 0o600 });
+    let stat = await fs.stat(filePath);
+    expect(stat.mode & 0o777).toBe(0o600);
+
+    await fs.chmod(filePath, 0o666);
+    await updateJSON(filePath, current => ({ value: current.value + 1 }), {
+      useCache: false,
+      mode: 0o600,
+    });
+
+    stat = await fs.stat(filePath);
+    expect(stat.mode & 0o777).toBe(0o600);
+    await expect(readJSONStrict(filePath, { useCache: false })).resolves.toEqual({ value: 2 });
+  });
+
+  test.each([-1, 0o1000, 0.5, '0600'])('rejects invalid mode %p without creating a file', async (mode) => {
+    const filePath = path.join(tempDir, `invalid-mode-${String(mode)}.json`);
+
+    await expect(writeJSON(filePath, { value: 1 }, { useCache: false, mode }))
+      .rejects.toThrow('JSON file mode must be an integer between 0 and 0o777');
+    await expect(fs.access(filePath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

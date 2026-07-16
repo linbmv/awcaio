@@ -24,6 +24,7 @@ data/contacts.json
 data/contact-profiles.json
 data/contact-photos
 data/devices.json
+**/api-tokens.json
 data/group-memberships.json
 data/local-data.json
 data/pushname-cache.json
@@ -38,6 +39,7 @@ nul
 .codex
 .claude
 .mindfs
+.ccg
 *.bak
 tests/data
 tests/data-local-db

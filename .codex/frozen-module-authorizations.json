@@ -1,28 +1,132 @@
 {
   "authorizations": [
     {
-      "path": "backend/domain/reporting/statistics-service.js",
+      "path": "api/_lib/message-sender.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-05-27T03:35:00+08:00",
-      "expiresAt": "2026-06-03T23:59:59+08:00",
-      "reason": "用户继续推进读经统计恢复：读经用户默认进入统计提醒，并保留 WhatsApp JID/LID mention 真实 @ 逻辑",
-      "diffSha256": "e92620eaa44f1eff724dc2e7bc7f08fd16f84f106bb8b2b1474d811ab660b015"
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "d13da86bdffef2cb5701cc89901f889d56e89053dc904a1d7364c5e24ba1ecb7"
     },
     {
-      "path": "backend/routes/statistics.js",
+      "path": "api/instant-message.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-05-27T03:35:00+08:00",
-      "expiresAt": "2026-06-03T23:59:59+08:00",
-      "reason": "用户明确要求解决 WhatsApp JID/LID mention 与已绑定/未绑定歧义",
-      "diffSha256": "24e839c697efa8d5f17cb46f6ad58af6d345cce556abcca63aa328588863d871"
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "8ca55160e42c7dc3302f981d0aeefbf48da869c55867972010767cecd9053110"
+    },
+    {
+      "path": "api/scheduled-messages-routes.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "853c83d017090ba4e725a31e3b7e6696defb84a14f5599572a52ff80481cb8b4"
+    },
+    {
+      "path": "api/trigger-message.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "cbb3bd417883fdfe38222c6c38b96f6a9239240ffab6f46a5aebfcd8b9fc3b72"
+    },
+    {
+      "path": "backend/daily-content-warmup.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "3341dad12b3f619b511e11393983e33408ac4fba12e1de48320141cff9da838d"
+    },
+    {
+      "path": "backend/domain/reporting/statistics-service.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "c84fa7a382a78157fd79f8a9fbea4a3574ad19552abef3bf4ec2af000763f1d9"
     },
     {
       "path": "backend/repositories/reading-plan-repository.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-10T18:30:00+08:00",
-      "expiresAt": "2026-07-17T23:59:59+08:00",
-      "reason": "用户批准执行审计整改 P1-1/P1-6：saveBibleReadingPlans 读-改-写迁入 updateJSON 串行队列消除并发覆盖；cleanupOldReadingStatus 正则放宽以匹配 ct_user_<uuid> 新格式用户，修复状态文件无限泄漏",
-      "diffSha256": "014acdff1fccb2cff57c335aedff074549d95c7f3050cc76aaabaf31819cc313"
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "0efeef84d16c1958d2cb59d967947a4e49281fcb2d37d104e2f7ab3822188c01"
+    },
+    {
+      "path": "backend/routes/statistics.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T17:32:42+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户明确要求继续直到计划任务全部完成；D4 删除无效 DebugScheduler 时同步移除该冻结统计路由中仅服务于僵尸调试链的两个端点，本记录绑定最终逐文件 diff",
+      "diffSha256": "4ed371c685aa1d452a1c19843f3de71b4c09cfc1f22994f586d1d1abfefe9bb2"
+    },
+    {
+      "path": "frontend/src/components/DailyBiblePlan.vue",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "7226e968a54f565e6748ed4f966c8babe64cdb7b60dca840e72002ed93a2f1ed"
+    },
+    {
+      "path": "frontend/src/components/DevotionalBookImportPanel.vue",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "9426d80a42ff8f02e8eedde6410524a2f22f933cea57c7d12de46ddb6d92221f"
+    },
+    {
+      "path": "frontend/src/components/MessageSenderPanel.scoped.css",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "c1c29cc3d1b42123dcfb6fd83bd1d1aad70aa661a48d9a458033c2f2903ee8cc"
+    },
+    {
+      "path": "frontend/src/components/MessageSenderPanel.vue",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "6971ac92b244c0af35c414ff78805efae1cf53d7b01243106bc4464db6343b6b"
+    },
+    {
+      "path": "frontend/src/composables/use-message-sender.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "7e05319781e89b1e26fe124d74eb2a14b940c67bbab463892cdc458b1b8c3c8f"
+    },
+    {
+      "path": "frontend/src/composables/use-schedule-management.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "052dcd5c7b3185752eebe0a935df26752822e094716bb55cda93a36e2a12974d"
+    },
+    {
+      "path": "frontend/src/composables/use-send-workflow.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "97b1a89646a2c92b54828cc815db15186e95772ec87774c622b8eda70a8f6143"
+    },
+    {
+      "path": "frontend/src/composables/use-template-management.js",
+      "authorizedBy": "user",
+      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "expiresAt": "2026-07-23T23:59:59+08:00",
+      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
+      "diffSha256": "d719d8fdc09a4c09bb9ffd738657746e4cf8101bac18e8c2a32d5a9e016f9a2b"
     }
   ]
 }

@@ -1,11 +1,16 @@
 #!/bin/sh
 set -e
+umask 027
 
-# 确保数据目录存在并有正确权限
+# 挂载目录应由 permissions-init 预先交给 UID/GID 1001；正式进程只验证可用性。
 mkdir -p /app/data /app/whatsapp_auth /app/logs
-if [ "$(id -u)" = "0" ]; then
-  chmod -R 755 /app/data /app/whatsapp_auth /app/logs
-fi
+for dir in /app/data /app/whatsapp_auth /app/logs /app/static-data; do
+  if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then
+    echo "持久化目录不可写: $dir (uid=$(id -u), gid=$(id -g))" >&2
+    echo "请先运行 permissions-init 或按部署手册修复宿主机目录所有权。" >&2
+    exit 1
+  fi
+done
 
 # 初始化自动打卡配置文件（如果不存在）
 if [ ! -f /app/data/auto-checkin-config.json ]; then

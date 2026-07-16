@@ -12,8 +12,17 @@
   <!-- Main app - always shown for non-standalone routes -->
   <div v-if="canAccessMainApp" class="container">
     <!-- 头部 -->
-    <header>
+    <header class="app-header">
       <h1>泛亚中文读经</h1>
+      <button
+        type="button"
+        class="app-logout-button"
+        title="退出登录"
+        aria-label="退出登录"
+        @click="handleLogout"
+      >
+        <i class="fas fa-sign-out-alt" aria-hidden="true"></i>
+      </button>
     </header>
 
     <!-- 每日读经计划 -->
@@ -130,6 +139,15 @@
       :active-group-id="effectiveActiveGroupId"
       @update-statistics="liveStatistics = $event"
     />
+
+    <UserActionDialog
+      v-if="contextMenuUser"
+      :user="contextMenuUser"
+      @close="contextMenuUser = null"
+      @rename="renameContextUser"
+      @toggle-freeze="toggleContextUserFreeze"
+      @delete="deleteContextUser"
+    />
   </div>
 
   <FeedbackOverlay />
@@ -145,6 +163,7 @@ import StatisticsPanel from './components/StatisticsPanel.vue'
 import DailyBiblePlan from './components/DailyBiblePlan.vue'
 import LoginModal from './components/LoginModal.vue'
 import FeedbackOverlay from './components/FeedbackOverlay.vue'
+import UserActionDialog from './components/UserActionDialog.vue'
 import { useFeedback } from './composables/use-feedback'
 import { useUserStore } from './stores/user-store'
 import { useAuthStore } from './stores/auth-store'
@@ -156,28 +175,24 @@ const authStore = useAuthStore()
 const checkinLiveStore = useCheckinLiveStore()
 const feedback = useFeedback()
 
-const DIRECTORY_ROLES = new Set(['directory_full', 'directory_public'])
-
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const userRole = computed(() => authStore.role)
-const isDirectoryRole = computed(() => DIRECTORY_ROLES.has(authStore.role))
 const canManageUsers = computed(() => authStore.role === 'admin')
 const canSendStatistics = computed(() => ['admin', 'assistant'].includes(authStore.role))
 const canRunUpdate = computed(() => ['admin', 'assistant'].includes(authStore.role))
-const loginHint = computed(() => isDirectoryRole.value
-  ? '名册入口已停用，请使用管理员或助理账号登录'
-  : '请使用管理员或助理账号登录')
+const loginHint = '请使用管理员或助理账号登录'
 
 // Route state
 const route = useRoute()
 const isStandaloneRoute = computed(() => ['admin'].includes(route.name))
-const canAccessMainApp = computed(() => !isStandaloneRoute.value && isAuthenticated.value && !isDirectoryRole.value)
+const canAccessMainApp = computed(() => !isStandaloneRoute.value && isAuthenticated.value)
 
 // 状态
 const showAddUserModal = ref(false)
 const showUnreadDaysModal = ref(false)
 const currentUnreadDays = ref(1)
 const currentUser = ref(null)
+const contextMenuUser = ref(null)
 const liveStatistics = ref('')
 const updateLoading = ref(false)
 const currentUpdateGroupId = ref('')
@@ -190,7 +205,7 @@ function clearAppLiveSyncTimer() {
 }
 
 async function refreshMainPageLiveData(event = null) {
-  if (!authStore.isAuthenticated || isStandaloneRoute.value || isDirectoryRole.value) return
+  if (!authStore.isAuthenticated || isStandaloneRoute.value) return
   try {
     const eventUserId = event?.userId ? String(event.userId).trim() : ''
     const shouldPatchSingleUser = ['reading_state_command_applied', 'user_state_recomputed'].includes(String(event?.type || ''))
@@ -218,7 +233,7 @@ function scheduleMainPageLiveRefresh(event = null, delay = 200) {
 watch(
   () => authStore.isAuthenticated,
   async (loggedIn) => {
-    if (loggedIn && !isDirectoryRole.value && !isStandaloneRoute.value) {
+    if (loggedIn && !isStandaloneRoute.value) {
       await userStore.fetchUsers()
     } else {
       userStore.users = []
@@ -229,7 +244,7 @@ watch(
 watch(
   () => [authStore.isAuthenticated, isStandaloneRoute.value],
   ([loggedIn, standalone]) => {
-    if (loggedIn && !standalone && !isDirectoryRole.value) {
+    if (loggedIn && !standalone) {
       checkinLiveStore.retain()
       return
     }
@@ -244,7 +259,7 @@ watch(
     lastEvent: checkinLiveStore.lastEvent,
   }),
   ({ version, lastEvent }, previousValue) => {
-    if (!authStore.isAuthenticated || isStandaloneRoute.value || isDirectoryRole.value) return
+    if (!authStore.isAuthenticated || isStandaloneRoute.value) return
     if (version === previousValue?.version) return
     scheduleMainPageLiveRefresh(lastEvent, checkinLiveStore.connectionStatus === 'connected' ? 0 : 200)
   }
@@ -259,10 +274,6 @@ watch(canManageUsers, (allowed) => {
 // 加载用户数据
 onMounted(async () => {
   const restored = await authStore.restoreSession()
-  if (restored && isDirectoryRole.value) {
-    authStore.clearSession()
-    return
-  }
   if (restored && !isStandaloneRoute.value) {
     await userStore.fetchUsers()
   }
@@ -276,16 +287,15 @@ onUnmounted(() => {
 const handleLogin = async (inputPassword) => {
   try {
     await authStore.login(inputPassword)
-    if (isDirectoryRole.value) {
-      authStore.clearSession()
-      showError('名册入口已停用，请使用管理员或助理账号登录')
-      return
-    }
     await userStore.fetchUsers()
   } catch (error) {
     showError(error?.response?.data?.error || '登录失败，请稍后再试')
     throw error
   }
+}
+
+function handleLogout() {
+  authStore.logout()
 }
 
 // 用户列表
@@ -453,163 +463,57 @@ async function confirmUnreadDays(days) {
 }
 
 // 显示上下文菜单
-function showContextMenu(event, user) {
+function showContextMenu(_event, user) {
   if (!canManageUsers.value) {
     showError('只有管理员可以管理用户')
     return
   }
-  // 创建移动端操作菜单
-  const dialogContainer = document.createElement('div')
-  dialogContainer.style.cssText = `
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(0,0,0,0.5);
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    z-index: 1000;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-    touch-action: none;
-  `
+  contextMenuUser.value = user
+}
 
-  const dialog = document.createElement('div')
-  dialog.style.cssText = `
-    background: white;
-    border-radius: 12px;
-    width: 80%;
-    max-width: 300px;
-    padding: 20px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-    touch-action: none;
-  `
-
-  const renameBtn = document.createElement('button')
-  renameBtn.textContent = '改名'
-  renameBtn.style.cssText = `
-    flex: 1;
-    padding: 10px;
-    border: none;
-    border-radius: 6px;
-    background: #64748b;
-    color: white;
-    font-size: 16px;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  `
-
-  const deleteBtn = document.createElement('button')
-  deleteBtn.textContent = '删除'
-  deleteBtn.style.cssText = `
-    flex: 1;
-    padding: 10px;
-    border: none;
-    border-radius: 6px;
-    background: #f44336;
-    color: white;
-    font-size: 16px;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  `
-
-  const freezeBtn = document.createElement('button')
-  freezeBtn.textContent = user.frozen ? '解冻' : '冻结'
-  freezeBtn.style.cssText = `
-    flex: 1;
-    padding: 10px;
-    border: none;
-    border-radius: 6px;
-    background: #2196F3;
-    color: white;
-    font-size: 16px;
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  `
-
-  // Function to close the context menu
-  function closeContextMenu() {
-    dialogContainer.remove()
-    document.removeEventListener('keydown', handleEscKey)
+async function deleteContextUser() {
+  const user = contextMenuUser.value
+  if (!user) return
+  const confirmed = await feedback.confirm(`确定要删除“${user.name}”吗？`, { variant: 'danger', confirmText: '删除' })
+  if (!confirmed) return
+  try {
+    await userStore.deleteUser(user.id)
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '删除失败')
   }
+}
 
-  // Handle ESC key press
-  function handleEscKey(event) {
-    if (event.key === 'Escape') {
-      closeContextMenu()
-    }
-  }
-
-  // Add event listener for ESC key
-  document.addEventListener('keydown', handleEscKey)
-
-  deleteBtn.onclick = async () => {
-    closeContextMenu()
-    const confirmed = await feedback.confirm(`确定要删除“${user.name}”吗？`, { variant: 'danger', confirmText: '删除' })
-    if (confirmed) {
-      try {
-        await userStore.deleteUser(user.id)
-      } catch (error) {
-        showError(error?.response?.data?.error || error?.message || '删除失败')
-      }
-    }
-  }
-
-  freezeBtn.onclick = async () => {
-    closeContextMenu()
-    try {
-      if (user.frozen) {
-        await userStore.unfreezeUser(user.id)
-        return
-      }
-      await userStore.freezeUser(user.id)
-    } catch (error) {
-      showError(error?.response?.data?.error || error?.message || (user.frozen ? '解冻失败' : '冻结失败'))
-    }
-  }
-
-  renameBtn.onclick = async () => {
-    closeContextMenu()
-    const currentName = String(user?.name || '').trim()
-    const nextName = window.prompt('请输入新的读经姓名', currentName)
-    if (nextName === null) return
-    const normalizedName = nextName.trim()
-    if (!normalizedName) {
-      showError('姓名不能为空')
+async function toggleContextUserFreeze() {
+  const user = contextMenuUser.value
+  if (!user) return
+  try {
+    if (user.frozen) {
+      await userStore.unfreezeUser(user.id)
       return
     }
-    if (normalizedName === currentName) return
-
-    try {
-      await userStore.renameUser(user.id, normalizedName)
-    } catch (error) {
-      showError(error?.response?.data?.error || error?.message || '改名失败')
-    }
+    await userStore.freezeUser(user.id)
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || (user.frozen ? '解冻失败' : '冻结失败'))
   }
+}
 
-  dialog.appendChild(deleteBtn)
-  dialog.appendChild(freezeBtn)
-  dialog.appendChild(renameBtn)
-  dialogContainer.appendChild(dialog)
-  document.body.appendChild(dialogContainer)
-
-  dialogContainer.addEventListener('touchstart', (e) => {
-    if (e.target === dialogContainer) {
-      e.preventDefault()
-      closeContextMenu()
-    }
-  })
+async function renameContextUser() {
+  const user = contextMenuUser.value
+  if (!user) return
+  const currentName = String(user.name || '').trim()
+  const nextName = window.prompt('请输入新的读经姓名', currentName)
+  if (nextName === null) return
+  const normalizedName = nextName.trim()
+  if (!normalizedName) {
+    showError('姓名不能为空')
+    return
+  }
+  if (normalizedName === currentName) return
+  try {
+    await userStore.renameUser(user.id, normalizedName)
+  } catch (error) {
+    showError(error?.response?.data?.error || error?.message || '改名失败')
+  }
 }
 
 // 添加用户
@@ -715,142 +619,4 @@ function showSuccess(message) {
 }
 </script>
 
-<style>
-/* 样式将从main.css导入 */
-
-/* 管理面板模态框样式 */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: white;
-  border-radius: 12px;
-  width: 90%;
-  max-width: 800px;
-  max-height: 90vh;
-  overflow-y: auto;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
-  animation: modalSlideIn 0.3s ease-out;
-}
-
-@keyframes modalSlideIn {
-  from {
-    transform: translateY(-50px);
-    opacity: 0;
-  }
-  to {
-    transform: translateY(0);
-    opacity: 1;
-  }
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 20px 0 20px;
-  border-bottom: 2px solid #eee;
-}
-
-.modal-header h3 {
-  margin: 0;
-  color: #2c3e50;
-  font-size: 1.5em;
-}
-
-.close-btn {
-  background: none;
-  border: none;
-  font-size: 1.5em;
-  cursor: pointer;
-  color: #7f8c8d;
-  padding: 0;
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  transition: background-color 0.2s;
-}
-
-.close-btn:hover {
-  background-color: #f8f9fa;
-  color: #2c3e50;
-}
-
-.modal-body {
-  padding: 20px;
-}
-
-.send-stats-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.group-tabs {
-  display: flex;
-  gap: 8px;
-  padding: 8px 0;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.group-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.group-tab {
-  flex-shrink: 0;
-  padding: 6px 14px;
-  border: 1px solid #ddd;
-  border-radius: 20px;
-  background: #f8f9fa;
-  color: #555;
-  font-size: 13px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.2s;
-}
-
-.group-tab:hover {
-  background: #e9ecef;
-}
-
-.group-tab.active {
-  background: #4CAF50;
-  color: white;
-  border-color: #4CAF50;
-}
-
-.tab-unread {
-  color: #dc2626;
-  font-weight: 700;
-}
-
-.tab-read {
-  color: #16a34a;
-  font-weight: 700;
-}
-
-.group-tab.active .tab-unread {
-  color: #fca5a5;
-}
-
-.group-tab.active .tab-read {
-  color: #bbf7d0;
-}
-
-</style>
-
+<style src="./App.css"></style>

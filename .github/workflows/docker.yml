@@ -36,6 +36,21 @@ jobs:
       - name: Check runtime SQLite support
         run: npm run check:runtime-sqlite
 
+      - name: Run dynamic import smoke
+        run: npm run smoke:imports
+
+      - name: Run migration dry-run
+        run: npm run smoke:migrations
+
+      - name: Run backup restore smoke
+        run: npm run smoke:backup-restore
+
+      - name: Verify Baileys patch features
+        run: npm run check:baileys-patch
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+
       - name: Run sensitive file scan
         shell: bash
         run: |
@@ -65,18 +80,28 @@ jobs:
       - name: Run auth and permission regression tests
         run: npm run test:permissions
 
-      - name: Run backend tests
-        run: npm run test:backend
+      - name: Run backend tests with coverage gate
+        run: npm run test:backend:coverage
 
-      - name: Run frontend tests
-        run: pnpm --dir frontend run test
+      - name: Run frontend tests with coverage gate
+        run: pnpm --dir frontend run test:coverage
 
       - name: Build frontend assets
         run: pnpm --dir frontend run build
 
-  build-and-push:
+  docker-smoke:
     runs-on: ubuntu-latest
     needs: validate
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify non-root runtime and writable persistent directories
+        run: npm run smoke:docker-nonroot
+
+  build-and-push:
+    runs-on: ubuntu-latest
+    needs: [validate, docker-smoke]
     permissions:
       contents: read
       packages: write

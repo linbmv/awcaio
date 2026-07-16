@@ -2,13 +2,31 @@
 import { ref } from 'vue';
 import api from '../services/http-client';
 import { useFeedback } from './use-feedback';
+import {
+  createSendFingerprint,
+  formatSendFeedback,
+  getFailedSendRecipients,
+  normalizeSendResult,
+  recordUnknownDeliveryFingerprints,
+  validateSendContent,
+  validateSendRecipients,
+} from '../utils/send-result';
 
-// baseURL 参数保留以兼容历史调用，实际请求统一走 http-client 的 axios 实例
-export function useSendWorkflow(_baseURL) {
+function arraysEqual(left, right) {
+  return Array.isArray(left)
+    && Array.isArray(right)
+    && left.length === right.length
+    && left.every((value, index) => value === right[index]);
+}
+
+export function useSendWorkflow() {
   const feedback = useFeedback();
   const groups = ref([]);
   const selectedGroupIds = ref([]);
   const messageToSend = ref('');
+  const sending = ref(false);
+  const lastSendResult = ref(null);
+  const blockedUnknownDeliveryFingerprints = new Set();
 
   const loadGroups = async () => {
     try {
@@ -21,61 +39,102 @@ export function useSendWorkflow(_baseURL) {
   };
 
   const sendMessageToGroups = async (selectedTemplateRef) => {
+    if (sending.value) return null;
+
+    const draftSnapshot = {
+      content: messageToSend.value,
+      recipients: [...selectedGroupIds.value],
+      template: selectedTemplateRef?.value,
+    };
+    const contentValidation = validateSendContent(draftSnapshot.content);
+    const messageContent = contentValidation.content;
+    const recipientValidation = validateSendRecipients(draftSnapshot.recipients);
+    const recipients = recipientValidation.recipients;
+    const requestFingerprint = createSendFingerprint(messageContent, recipients);
+    const draftIsUnchanged = () => messageToSend.value === draftSnapshot.content
+      && arraysEqual(selectedGroupIds.value, draftSnapshot.recipients)
+      && (!selectedTemplateRef || selectedTemplateRef.value === draftSnapshot.template);
+
+    if (!contentValidation.valid) {
+      feedback.error(contentValidation.error);
+      return null;
+    }
+    if (!recipientValidation.valid) {
+      feedback.error(recipientValidation.error);
+      return null;
+    }
+
+    sending.value = true;
+    let requestStarted = false;
     try {
-      if (selectedGroupIds.value.length === 0 || !messageToSend.value.trim()) {
-        feedback.error('请选择接收者并输入消息内容');
-        return;
+      if (blockedUnknownDeliveryFingerprints.has(requestFingerprint)) {
+        const confirmed = await feedback.confirm(
+          '同一消息上次存在未确认投递，直接重发可能造成重复。请先核对接收端；仍要重发吗？',
+          { confirmText: '确认重发' },
+        );
+        if (!confirmed) return null;
+        blockedUnknownDeliveryFingerprints.delete(requestFingerprint);
       }
 
-      const total = selectedGroupIds.value.length;
-      const messageContent = messageToSend.value;
-      const recipients = [...selectedGroupIds.value];
+      requestStarted = true;
+      const { data } = await api.post(
+        '/instant-message/send-instant-message',
+        { content: messageContent, recipients },
+        { timeout: 300000 },
+      );
+      const result = normalizeSendResult(data, { fallbackRecipients: recipients });
+      lastSendResult.value = result;
 
-      messageToSend.value = '';
-      selectedGroupIds.value = [];
-      if (selectedTemplateRef) selectedTemplateRef.value = '';
-
-      console.log(`开始后台发送消息到 ${total} 个接收者...`);
-
-      (async () => {
-        let success = 0, fail = 0;
-        const BATCH_SIZE = 5;
-
-        const phoneNumbers = JSON.parse(localStorage.getItem('contactPhoneNumbers') || '{}');
-
-        for (let i = 0; i < recipients.length; i += BATCH_SIZE) {
-          const batch = recipients.slice(i, i + BATCH_SIZE);
-          const promises = batch.map(async (gid) => {
-            try {
-              let targetJid = gid;
-              if (gid.includes('@lid') && phoneNumbers[gid]) {
-                targetJid = `${phoneNumbers[gid]}@s.whatsapp.net`;
-                console.log(`🔄 使用标准JID: ${gid} -> ${targetJid}`);
-              }
-
-              await api.post('/whatsapp/send', { to: targetJid, message: messageContent });
-              return true;
-            } catch {
-              return false;
-            }
-          });
-
-          const results = await Promise.all(promises);
-          success += results.filter(r => r).length;
-          fail += results.filter(r => !r).length;
-
-          console.log(`发送进度: ${success + fail}/${total} (成功: ${success}, 失败: ${fail})`);
-
-          if (i + BATCH_SIZE < recipients.length) {
-            await new Promise(r => setTimeout(r, 500));
+      if (result.status === 'success') {
+        if (draftIsUnchanged()) {
+          messageToSend.value = '';
+          selectedGroupIds.value = [];
+          if (selectedTemplateRef) selectedTemplateRef.value = '';
+        }
+        feedback.success(formatSendFeedback(result));
+      } else {
+        if (draftIsUnchanged()) {
+          const retryRecipients = getFailedSendRecipients(result, recipients);
+          selectedGroupIds.value = retryRecipients;
+          if (result.deliveryUnknown) {
+            recordUnknownDeliveryFingerprints(
+              blockedUnknownDeliveryFingerprints,
+              requestFingerprint,
+              createSendFingerprint(messageContent, retryRecipients),
+            );
           }
         }
-
-        console.log(`✅ 发送完成！成功: ${success}, 失败: ${fail}`);
-      })();
-
+        feedback.error(formatSendFeedback(result));
+      }
+      return result;
     } catch (e) {
       console.error('发送失败:', e);
+      if (!requestStarted) {
+        feedback.error(`重发确认失败：${e?.message || '未知错误'}`);
+        return null;
+      }
+      const result = normalizeSendResult(e?.response?.data, {
+        requestFailed: true,
+        deliveryUnknown: !e?.response,
+        fallbackMessage: e?.response?.data?.error || e?.message || '未知错误',
+        fallbackRecipients: recipients,
+      });
+      lastSendResult.value = result;
+      if (draftIsUnchanged()) {
+        const retryRecipients = getFailedSendRecipients(result, recipients);
+        selectedGroupIds.value = retryRecipients;
+        if (result.deliveryUnknown) {
+          recordUnknownDeliveryFingerprints(
+            blockedUnknownDeliveryFingerprints,
+            requestFingerprint,
+            createSendFingerprint(messageContent, retryRecipients),
+          );
+        }
+      }
+      feedback.error(formatSendFeedback(result));
+      return result;
+    } finally {
+      sending.value = false;
     }
   };
 
@@ -83,6 +142,8 @@ export function useSendWorkflow(_baseURL) {
     groups,
     selectedGroupIds,
     messageToSend,
+    sending,
+    lastSendResult,
     loadGroups,
     sendMessageToGroups,
   };

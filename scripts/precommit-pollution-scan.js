@@ -23,6 +23,7 @@ const BLOCKED_PATH_RULES = [
   { pattern: 'data/contact-profiles.json', test: p => p === 'data/contact-profiles.json' },
   { pattern: 'data/group-memberships.json', test: p => p === 'data/group-memberships.json' },
   { pattern: 'data/devices.json', test: p => p === 'data/devices.json' },
+  { pattern: '**/api-tokens.json', test: p => /(?:^|\/)api-tokens\.json$/u.test(p) },
   { pattern: 'data/pushname-cache.json', test: p => p === 'data/pushname-cache.json' },
   { pattern: 'data/reading-state-events.json', test: p => p === 'data/reading-state-events.json' },
   { pattern: 'data/auto-checkin-audit-*.json', test: p => /^data\/auto-checkin-audit-.+\.json$/u.test(p) },

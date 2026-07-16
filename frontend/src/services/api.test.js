@@ -33,8 +33,10 @@ describe('buildStatisticsChannelPayload', () => {
 })
 
 describe('normalizeDevotionalBookKey', () => {
-  test('移除非法字符并转为小写', () => {
-    expect(normalizeDevotionalBookKey(' KuangYe@2026 ')).toBe('kuangye2026')
+  test('合法 key 去空白并转为小写，非法字符不再被清洗成另一 key', () => {
+    expect(normalizeDevotionalBookKey(' KuangYe-2026 ')).toBe('kuangye-2026')
+    expect(normalizeDevotionalBookKey(' KuangYe@2026 ')).toBe('')
+    expect(normalizeDevotionalBookKey('../kuangye')).toBe('')
   })
 
   test('空值返回空字符串', () => {
@@ -48,7 +50,7 @@ describe('buildDevotionalImportPayload', () => {
       bookKey: ' KuangYe ',
       text: '3月11日\n今日内容',
       overwrite: true,
-      defaultYear: '2026',
+      defaultYear: 2026,
       name: '荒漠甘泉',
       author: '考门夫人',
       emoji: 'book',
@@ -86,12 +88,35 @@ describe('buildDevotionalImportPayload', () => {
   test('缺少 bookKey 时抛错', () => {
     expect(() => buildDevotionalImportPayload({
       text: '3月11日\n今日内容'
-    })).toThrow('bookKey 不能为空')
+    })).toThrow('bookKey 必须是长度不超过 64 的安全标识符')
   })
 
   test('缺少导入内容时抛错', () => {
     expect(() => buildDevotionalImportPayload({
       bookKey: 'kuangye'
     })).toThrow('请提供导入内容')
+  })
+
+  test('拒绝字符串年份、非布尔 overwrite 与不安全文件名', () => {
+    expect(() => buildDevotionalImportPayload({
+      bookKey: 'kuangye',
+      text: '正文',
+      defaultYear: '2026'
+    })).toThrow('defaultYear')
+    expect(() => buildDevotionalImportPayload({
+      bookKey: 'kuangye',
+      text: '正文',
+      overwrite: 'true'
+    })).toThrow('overwrite')
+    expect(() => buildDevotionalImportPayload({
+      bookKey: 'kuangye',
+      text: '正文',
+      file: 'saint-calendar.json'
+    })).toThrow('file')
+    expect(() => buildDevotionalImportPayload({
+      bookKey: 'kuangye',
+      text: '正文',
+      file: 'kuangye.v2-calendar.json'
+    })).toThrow('file')
   })
 })

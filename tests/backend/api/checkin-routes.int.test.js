@@ -61,6 +61,11 @@ jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
 
 jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
   ensureConnected: mockEnsureConnected,
+  ensureConnectedWithLease: jest.fn(async (...args) => ({
+    service: await mockEnsureConnected(...args),
+    leaseId: 'checkin-test-lease',
+    release: mockReleaseConnection,
+  })),
   refreshConnectionActivity: mockRefreshConnectionActivity,
   releaseConnection: mockReleaseConnection,
   disconnect: mockDisconnect,
@@ -90,12 +95,17 @@ const initWhatsAppServiceStub = jest.fn(async () => ({
   isConnected: () => false,
 }));
 
-const ensureConnectedStub = jest.fn(async () => ({
-  isConnected: () => false,
-}));
-
 const disconnectStub = jest.fn(async () => {});
-const releaseConnectionStub = jest.fn();
+const manualLeaseHandles = [];
+const ensureConnectedWithLeaseStub = jest.fn(async () => {
+  const handle = {
+    service: { isConnected: () => true },
+    leaseId: `manual-test-lease-${manualLeaseHandles.length + 1}`,
+    release: jest.fn(),
+  };
+  manualLeaseHandles.push(handle);
+  return handle;
+});
 
 function createMockConnectedClient() {
   return {
@@ -106,21 +116,20 @@ function createMockConnectedClient() {
   };
 }
 
-function createApp(db) {
+function createApp(db, contentOptions = {}) {
   const app = express();
   app.use(express.json());
   app.use('/api/whatsapp', buildWhatsAppOpsRouter({
     initWhatsAppService: initWhatsAppServiceStub,
-    ensureConnected: ensureConnectedStub,
+    ensureConnectedWithLease: ensureConnectedWithLeaseStub,
     disconnect: disconnectStub,
-    releaseConnection: releaseConnectionStub,
     metrics: metricsStub,
   }));
   app.use('/api/whatsapp', whatsappRouter);
   app.use('/api', buildContentRouter({
     db,
     ingestManualCheckinEvent,
-    buildUserLookupMap: users => new Map(users.map(user => [user.whatsapp_contact_id, user])),
+    ...contentOptions,
   }));
   return app;
 }
@@ -434,8 +443,21 @@ function createDbStub() {
     async saveDevotionalBook(bookKey, bookInfo) {
       return { key: bookKey, ...bookInfo };
     },
-    async saveDevotionalCalendar(bookKey, _items, options = {}) {
-      return { bookKey, added: 0, updated: 0, total: 0, parsed: 0, ...options };
+    async saveDevotionalCalendar(bookKey, items, options = {}) {
+      return {
+        bookKey,
+        file: `${bookKey}-calendar.json`,
+        added: items.length,
+        updated: 0,
+        skipped: 0,
+        total: items.length,
+        parsed: items.length,
+        rejected: 0,
+        duplicates: 0,
+        authoritySynced: true,
+        authorityTotal: items.length,
+        ...options,
+      };
     },
   };
 }
@@ -467,9 +489,17 @@ describe('checkin routes integrations', () => {
     mockMetricInc.mockReset();
     mockMetricSet.mockReset();
     initWhatsAppServiceStub.mockReset().mockResolvedValue({ isConnected: () => false });
-    ensureConnectedStub.mockReset().mockResolvedValue({ isConnected: () => false });
+    manualLeaseHandles.length = 0;
+    ensureConnectedWithLeaseStub.mockReset().mockImplementation(async () => {
+      const handle = {
+        service: { isConnected: () => true },
+        leaseId: `manual-test-lease-${manualLeaseHandles.length + 1}`,
+        release: jest.fn(),
+      };
+      manualLeaseHandles.push(handle);
+      return handle;
+    });
     disconnectStub.mockReset().mockResolvedValue(undefined);
-    releaseConnectionStub.mockReset();
 
     delete process.env.WHATSAPP_GROUP_1;
     delete process.env.WHATSAPP_GROUP_2;
@@ -687,12 +717,110 @@ describe('checkin routes integrations', () => {
     ]);
   });
 
-  it('send-daily-plan 通过统一发送服务下发每日内容', async () => {
+  it('GET user-reading-status 将 repository 非法 userId 映射为结构化 400', async () => {
+    const repositoryError = Object.assign(new Error('userId 必须是安全标识符'), {
+      name: 'ReadingStatusRepositoryError',
+      code: 'INVALID_READING_STATUS_USER_ID',
+      statusCode: 400,
+    });
+    db.getUserReadingStatus = jest.fn().mockRejectedValue(repositoryError);
+
+    const res = await request(app)
+      .get('/api/user-reading-status')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('user-id', '../escape')
+      .query({ date: '2026-03-11' });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'INVALID_READING_STATUS_USER_ID',
+      error: 'userId 必须是安全标识符',
+    });
+    expect(db.getUserReadingStatus).toHaveBeenCalledWith('../escape', '2026-03-11');
+  });
+
+  it.each([
+    [new SyntaxError('damaged JSON at /secret/data/status.json'), 'READING_STATUS_OPERATION_FAILED', '读经状态操作失败'],
+    [Object.assign(new Error('unsafe source /secret/data/status.json'), {
+      code: 'READING_STATUS_SOURCE_UNSAFE',
+      statusCode: 500,
+    }), 'READING_STATUS_SOURCE_UNSAFE', '读经状态数据源不安全'],
+  ])('GET user-reading-status 净化坏源或 I/O 500，不能泄露内部消息', async (repositoryError, code, message) => {
+    db.getUserReadingStatus = jest.fn().mockRejectedValue(repositoryError);
+
+    const res = await request(app)
+      .get('/api/user-reading-status')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('user-id', '123')
+      .query({ date: '2026-03-11' });
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({ success: false, code, error: message });
+    expect(JSON.stringify(res.body)).not.toContain('/secret/data');
+  });
+
+  it('POST user-reading-status 在用户查询和写入前执行 repository 目标预检并映射 400', async () => {
+    const repositoryError = Object.assign(new Error('userId 必须是安全标识符'), {
+      code: 'INVALID_READING_STATUS_USER_ID',
+      statusCode: 400,
+    });
+    db.getUserReadingStatus = jest.fn().mockRejectedValue(repositoryError);
+    db.getUserById = jest.fn();
+    const ingestSpy = jest.fn();
+    app = createApp(db, { ingestManualCheckinEvent: ingestSpy });
+
+    const res = await request(app)
+      .post('/api/user-reading-status')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('user-id', '../escape')
+      .send({ date: '2026-03-11', days: 1 });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('INVALID_READING_STATUS_USER_ID');
+    expect(db.getUserReadingStatus).toHaveBeenCalledTimes(1);
+    expect(db.getUserById).not.toHaveBeenCalled();
+    expect(ingestSpy).not.toHaveBeenCalled();
+  });
+
+  it('POST user-reading-status 预检坏源时净化 500 且不产生写入副作用', async () => {
+    const repositoryError = Object.assign(new Error('invalid source /secret/data/status.json'), {
+      code: 'READING_STATUS_SOURCE_INVALID',
+      statusCode: 500,
+    });
+    db.getUserReadingStatus = jest.fn().mockRejectedValue(repositoryError);
+    db.getUserById = jest.fn();
+    const ingestSpy = jest.fn();
+    app = createApp(db, { ingestManualCheckinEvent: ingestSpy });
+
+    const res = await request(app)
+      .post('/api/user-reading-status')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .set('user-id', '123')
+      .send({ date: '2026-03-11', days: 1 });
+
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'READING_STATUS_SOURCE_INVALID',
+      error: '读经状态数据源无效',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('/secret/data');
+    expect(db.getUserById).not.toHaveBeenCalled();
+    expect(ingestSpy).not.toHaveBeenCalled();
+  });
+
+  it('send-daily-plan 使用上海业务日并在发送前按该日期渲染 YEAR', async () => {
     process.env.WHATSAPP_GROUP_1 = 'group-1@g.us';
     process.env.WHATSAPP_GROUP_2 = 'group-2@g.us';
+    process.env.WHATSAPP_GROUP_3 = 'invalid-group';
 
     db.getBibleReadingPlan = jest.fn(async () => ({ content: '读经计划 {YEAR}' }));
-    db.getSaintCalendar = jest.fn(async () => ({ content: '圣徒日历内容' }));
+    db.getSaintCalendar = jest.fn(async () => ({ content: '圣徒日历 {year}' }));
+    app = createApp(db, {
+      timezone: 'Asia/Shanghai',
+      now: () => new Date('2025-12-31T16:05:00.000Z'),
+    });
 
     const res = await request(app)
       .post('/api/send-daily-plan')
@@ -700,15 +828,17 @@ describe('checkin routes integrations', () => {
       .send({});
 
     expect(res.status).toBe(200);
-    expect(db.getSaintCalendar).toHaveBeenCalledWith(expect.any(String), { forSend: true });
+    expect(db.getBibleReadingPlan).toHaveBeenCalledWith('2026-01-01');
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-01-01', { forSend: true });
     expect(mockSendReadingPackages).toHaveBeenCalledWith({
       groups: ['group-1@g.us', 'group-2@g.us'],
-      planContent: '读经计划 {YEAR}',
-      calendarContent: '圣徒日历内容',
+      planContent: '读经计划 2026',
+      calendarContent: '圣徒日历 2026',
       delayMs: 2000,
     });
     expect(res.body).toEqual({
       success: true,
+      date: '2026-01-01',
       results: [
         { groupId: 'group-1@g.us', status: 'success' },
         { groupId: 'group-2@g.us', status: 'success' },
@@ -716,10 +846,62 @@ describe('checkin routes integrations', () => {
     });
   });
 
+  it('send-daily-plan 无有效群配置时返回 503 且不读取内容或连接发送', async () => {
+    process.env.WHATSAPP_GROUP_1 = 'not-a-group';
+    db.getBibleReadingPlan = jest.fn();
+    db.getSaintCalendar = jest.fn();
+    app = createApp(db, {
+      timezone: 'Asia/Shanghai',
+      now: () => new Date('2026-03-10T16:05:00.000Z'),
+    });
+
+    const res = await request(app)
+      .post('/api/send-daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'DAILY_PLAN_GROUPS_UNAVAILABLE',
+      error: '未配置有效的每日内容发送群组',
+      date: '2026-03-11',
+    });
+    expect(db.getBibleReadingPlan).not.toHaveBeenCalled();
+    expect(db.getSaintCalendar).not.toHaveBeenCalled();
+    expect(mockSendReadingPackages).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['读经计划', null, { content: '圣徒日历' }, ['reading']],
+    ['圣徒日历', { content: '读经计划' }, { content: '   ' }, ['calendar']],
+  ])('send-daily-plan 缺少%s时返回 503 且不调用发送服务', async (_label, reading, calendar, missing) => {
+    process.env.WHATSAPP_GROUP_1 = 'group@g.us';
+    db.getBibleReadingPlan = jest.fn(async () => reading);
+    db.getSaintCalendar = jest.fn(async () => calendar);
+    app = createApp(db, {
+      timezone: 'Asia/Shanghai',
+      now: () => new Date('2026-03-10T16:05:00.000Z'),
+    });
+
+    const res = await request(app)
+      .post('/api/send-daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'DAILY_PLAN_CONTENT_NOT_READY',
+      error: '每日内容尚未就绪',
+      date: '2026-03-11',
+      missing,
+    });
+    expect(mockSendReadingPackages).not.toHaveBeenCalled();
+  });
+
   it('/connect 在未连接时通过显式入口建连并更新指标', async () => {
     initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => false });
-    ensureConnectedStub.mockResolvedValue({ isConnected: () => false });
-
     const res = await request(app)
       .post('/api/whatsapp/connect')
       .set(createAdminAuthHeaders())
@@ -728,13 +910,15 @@ describe('checkin routes integrations', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, message: '连接成功' });
     expect(initWhatsAppServiceStub).toHaveBeenCalledTimes(1);
-    expect(ensureConnectedStub).toHaveBeenCalledWith(true, {
+    expect(ensureConnectedWithLeaseStub).toHaveBeenCalledWith(true, {
       reason: 'manual-connect',
       ttlMs: 30 * 60 * 1000,
     });
     expect(mockMetricInc).toHaveBeenCalledWith({ connection_type: 'manual' });
     expect(mockMetricSet).toHaveBeenCalledWith(1);
     expect(mockEnhancedConnect).not.toHaveBeenCalled();
+    expect(manualLeaseHandles).toHaveLength(1);
+    expect(manualLeaseHandles[0].release).not.toHaveBeenCalled();
   });
 
   it('/connect 在已连接时仅续租连接且不重复累计指标', async () => {
@@ -748,13 +932,78 @@ describe('checkin routes integrations', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, message: '已经连接' });
     expect(initWhatsAppServiceStub).toHaveBeenCalledTimes(1);
-    expect(ensureConnectedStub).toHaveBeenCalledWith(false, {
+    expect(ensureConnectedWithLeaseStub).toHaveBeenCalledWith(false, {
       reason: 'manual-connect',
       ttlMs: 30 * 60 * 1000,
     });
     expect(mockMetricInc).not.toHaveBeenCalled();
     expect(mockMetricSet).not.toHaveBeenCalled();
     expect(mockEnhancedConnect).not.toHaveBeenCalled();
+    expect(manualLeaseHandles).toHaveLength(1);
+    expect(manualLeaseHandles[0].release).not.toHaveBeenCalled();
+  });
+
+  it('/connect 重复成功时用新 handle 续租并且只释放旧 handle', async () => {
+    initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => true });
+
+    const first = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+    const second = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(manualLeaseHandles).toHaveLength(2);
+    expect(manualLeaseHandles[0].release).toHaveBeenCalledTimes(1);
+    expect(manualLeaseHandles[1].release).not.toHaveBeenCalled();
+  });
+
+  it('/connect 续租失败时保留旧 manual handle', async () => {
+    initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => true });
+    const first = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+    expect(first.status).toBe(200);
+    const originalLease = manualLeaseHandles[0];
+
+    ensureConnectedWithLeaseStub.mockRejectedValueOnce(new Error('renew failed'));
+    const failedRenewal = await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(failedRenewal.status).toBe(500);
+    expect(failedRenewal.body).toEqual({ success: false, error: 'renew failed' });
+    expect(originalLease.release).not.toHaveBeenCalled();
+    expect(manualLeaseHandles).toHaveLength(1);
+    expect(mockMetricSet).not.toHaveBeenCalled();
+  });
+
+  it('/logout 先释放 router 自身 manual handle 再断开', async () => {
+    initWhatsAppServiceStub.mockResolvedValue({ isConnected: () => true });
+    await request(app)
+      .post('/api/whatsapp/connect')
+      .set(createAdminAuthHeaders())
+      .send({});
+    const manualLease = manualLeaseHandles[0];
+
+    const response = await request(app)
+      .post('/api/whatsapp/logout')
+      .set(createAdminAuthHeaders())
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ success: true, message: '已断开连接' });
+    expect(manualLease.release).toHaveBeenCalledTimes(1);
+    expect(disconnectStub).toHaveBeenCalledWith({ logout: true, reason: 'manual-logout' });
+    expect(manualLease.release.mock.invocationCallOrder[0])
+      .toBeLessThan(disconnectStub.mock.invocationCallOrder[0]);
+    expect(mockMetricSet).toHaveBeenCalledWith(0);
   });
 
   it('/status 使用统一连接状态语义返回 qr_ready', async () => {
@@ -778,7 +1027,7 @@ describe('checkin routes integrations', () => {
       mode: 'enhanced-service'
     });
     expect(mockEnhancedGetConnectionStatus).not.toHaveBeenCalled();
-    expect(ensureConnectedStub).not.toHaveBeenCalled();
+    expect(ensureConnectedWithLeaseStub).not.toHaveBeenCalled();
   });
 
   it('/qr 返回已有二维码且不再隐式触发 connect', async () => {
@@ -803,7 +1052,7 @@ describe('checkin routes integrations', () => {
       message: '二维码已生成，请使用 WhatsApp 扫描'
     });
     expect(mockEnhancedConnect).not.toHaveBeenCalled();
-    expect(ensureConnectedStub).not.toHaveBeenCalled();
+    expect(ensureConnectedWithLeaseStub).not.toHaveBeenCalled();
     expect(mockMetricInc).not.toHaveBeenCalled();
     expect(mockMetricSet).not.toHaveBeenCalled();
   });
@@ -1330,6 +1579,111 @@ describe('checkin routes integrations', () => {
     }));
   });
 
+  it('daily-plan 默认日期在上海午夜跨年后立即使用新业务日', async () => {
+    db.getBibleReadingPlan = jest.fn(async date => ({ id: date, content: '读经计划' }));
+    db.getSaintCalendar = jest.fn(async date => ({ id: date, content: '圣徒日历' }));
+    app = createApp(db, {
+      timezone: 'Asia/Shanghai',
+      now: () => new Date('2025-12-31T16:00:00.000Z'),
+    });
+
+    const res = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(db.getBibleReadingPlan).toHaveBeenCalledWith('2026-01-01');
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-01-01');
+    expect(res.body).toEqual({
+      readingPlan: { id: '2026-01-01', content: '读经计划' },
+      saintCalendar: { id: '2026-01-01', content: '圣徒日历' },
+    });
+  });
+
+  it.each(['2026-02-29', '2026-2-28', 'not-a-date'])('daily-plan 拒绝非严格真实日期 %s', async date => {
+    db.getBibleReadingPlan = jest.fn();
+    db.getSaintCalendar = jest.fn();
+
+    const res = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ date });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(expect.objectContaining({
+      success: false,
+      code: 'INVALID_DAILY_CONTENT_DATE',
+    }));
+    expect(db.getBibleReadingPlan).not.toHaveBeenCalled();
+    expect(db.getSaintCalendar).not.toHaveBeenCalled();
+  });
+
+  it('daily-plan 拒绝非法 type 和显式非法 bookKey，不得静默回退 active 书籍', async () => {
+    db.getBibleReadingPlan = jest.fn();
+    db.getSaintCalendar = jest.fn();
+    db.getDevotionalCalendarByBook = jest.fn();
+
+    const invalidType = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type: 'unknown', date: '2026-03-11' });
+    expect(invalidType.status).toBe(400);
+    expect(invalidType.body.code).toBe('INVALID_DAILY_CONTENT_TYPE');
+
+    const invalidBook = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type: 'calendar', date: '2026-03-11', bookKey: '../kuangye' });
+    expect(invalidBook.status).toBe(400);
+    expect(invalidBook.body.code).toBe('INVALID_BOOK_KEY');
+    expect(db.getBibleReadingPlan).not.toHaveBeenCalled();
+    expect(db.getSaintCalendar).not.toHaveBeenCalled();
+    expect(db.getDevotionalCalendarByBook).not.toHaveBeenCalled();
+  });
+
+  it('daily-plan 组合查询两项都缺失时返回 404 而不是 truthy 空对象', async () => {
+    db.getBibleReadingPlan = jest.fn(async () => null);
+    db.getSaintCalendar = jest.fn(async () => null);
+
+    const res = await request(app)
+      .get('/api/daily-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ date: '2026-03-11' });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: '未找到指定日期内容' });
+  });
+
+  it('admin/week-plan 使用安全日期运算跨年生成连续七天并拒绝无效起始日', async () => {
+    db.getBibleReadingPlan = jest.fn(async date => ({ id: date, content: date }));
+
+    const valid = await request(app)
+      .post('/api/admin/week-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ startDate: '2026-12-29' });
+
+    expect(valid.status).toBe(200);
+    expect(db.getBibleReadingPlan.mock.calls.map(([date]) => date)).toEqual([
+      '2026-12-29',
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+      '2027-01-04',
+    ]);
+    expect(valid.body.count).toBe(7);
+
+    db.getBibleReadingPlan.mockClear();
+    const invalid = await request(app)
+      .post('/api/admin/week-plan')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ startDate: '2026-02-29' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('INVALID_WEEK_PLAN_START_DATE');
+    expect(db.getBibleReadingPlan).not.toHaveBeenCalled();
+  });
+
   it('daily-plan 按 bookKey 查询圣徒日历时走按书读取函数', async () => {
     db.getDevotionalCalendarByBook = jest.fn(async () => ({ id: '2026-03-11', content: '荒漠甘泉内容' }));
 
@@ -1346,13 +1700,68 @@ describe('checkin routes integrations', () => {
     }));
   });
 
+  it.each(['bible-reading-plan', 'saint-calendar'])('admin/content %s 拒绝非真实严格日期', async type => {
+    db.getBibleReadingPlan = jest.fn();
+    db.getSaintCalendar = jest.fn();
+
+    const res = await request(app)
+      .get('/api/admin/content')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type, date: '2026-02-29' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('INVALID_DAILY_CONTENT_DATE');
+    expect(db.getBibleReadingPlan).not.toHaveBeenCalled();
+    expect(db.getSaintCalendar).not.toHaveBeenCalled();
+  });
+
+  it('admin/content saint-calendar 拒绝非法显式 bookKey，合法 key 才按书查询', async () => {
+    db.getSaintCalendar = jest.fn(async () => ({ id: '2026-03-11', content: '按书内容' }));
+
+    const invalid = await request(app)
+      .get('/api/admin/content')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type: 'saint-calendar', date: '2026-03-11', bookKey: '../kuangye' });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.code).toBe('INVALID_BOOK_KEY');
+    expect(db.getSaintCalendar).not.toHaveBeenCalled();
+
+    const valid = await request(app)
+      .get('/api/admin/content')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type: 'saint-calendar', date: '2026-03-11', bookKey: ' KuangYe ' });
+    expect(valid.status).toBe(200);
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', { bookKey: 'kuangye' });
+  });
+
+  it.each([
+    ['bible-reading-plan', 'getBibleReadingPlan'],
+    ['saint-calendar', 'getSaintCalendar'],
+  ])('admin/content %s 未命中时返回 404 而不是 200 空对象', async (type, method) => {
+    db[method] = jest.fn(async () => null);
+
+    const res = await request(app)
+      .get('/api/admin/content')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .query({ type, date: '2026-03-11' });
+
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: '未找到指定日期内容' });
+  });
+
   it('admin/devotional-books/import 支持 text 文本导入并透传元信息', async () => {
     db.saveDevotionalCalendar = jest.fn(async (_bookKey, items) => ({
       bookKey: 'kuangye',
+      file: 'kuangye-calendar.json',
       added: items.length,
       updated: 0,
+      skipped: 0,
       total: items.length,
       parsed: items.length,
+      rejected: 0,
+      duplicates: 0,
+      authoritySynced: true,
+      authorityTotal: items.length,
     }));
 
     const res = await request(app)

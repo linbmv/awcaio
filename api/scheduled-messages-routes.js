@@ -1,35 +1,99 @@
 // api/scheduled-messages-routes.js
 // 定时消息路由 - 使用标准Express路由结构和统一验证
 import express from 'express';
+import { randomUUID } from 'node:crypto';
 import { requireAdminAuth, requireAssistantAuth } from '../backend/middleware/auth.js';
-import { readJSON, writeJSON } from '../backend/data-store.js';
+import { JSON_NO_CHANGE, readJSON, updateJSON } from '../backend/data-store.js';
+import {
+  ScheduleDefinitionError,
+  validateScheduledMessagesConfig,
+} from '../backend/domain/scheduling/scheduled-message-definition.js';
 import logger from '../backend/observability/logger/enhanced.js';
 import { isInConnectionWindow, nextWindowInfo } from '../backend/services/whatsapp/connection-windows.js';
 import { registry } from '../backend/service-registry.js';
+import {
+  buildTriggerFailureResult,
+  normalizeTriggerResult,
+  sendTriggerResponse,
+  triggerErrorToResult,
+} from './_lib/scheduler-trigger-response.js';
 
 const router = express.Router();
+const CONFIG_PATH = 'data/scheduled-messages.json';
+const DEFAULT_CONFIG = Object.freeze({
+  messages: [],
+  templates: [],
+  broadcastGroups: {},
+});
 const DEFAULT_BROADCAST_GROUP_KEY = 'daily';
 const DEFAULT_SHARED_GROUP_MESSAGE_IDS = new Set([
   'daily-reading-plan',
   'daily-saint-calendar',
 ]);
+let configMutationQueue = Promise.resolve();
 
-async function loadConfig() {
-  const config = await readJSON('data/scheduled-messages.json', {
-    defaultValue: { messages: [], templates: [], broadcastGroups: {} }
-  });
+class ScheduledMessagesRouteError extends Error {
+  constructor(status, code, message, details = undefined) {
+    super(message);
+    this.name = 'ScheduledMessagesRouteError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+class SchedulerReloadError extends Error {
+  constructor(cause, rollbackStatus) {
+    super('调度器重新加载失败');
+    this.name = 'SchedulerReloadError';
+    this.code = 'SCHEDULER_RELOAD_FAILED';
+    this.cause = cause;
+    this.rollbackStatus = rollbackStatus;
+  }
+}
+
+function cloneJSON(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function normalizeConfig(config) {
+  const source = config && typeof config === 'object' && !Array.isArray(config)
+    ? config
+    : {};
 
   return {
-    messages: Array.isArray(config.messages) ? config.messages : [],
-    templates: Array.isArray(config.templates) ? config.templates : [],
-    broadcastGroups: config.broadcastGroups && typeof config.broadcastGroups === 'object' && !Array.isArray(config.broadcastGroups)
-      ? config.broadcastGroups
+    ...source,
+    messages: Array.isArray(source.messages) ? source.messages : [],
+    templates: Array.isArray(source.templates) ? source.templates : [],
+    broadcastGroups: source.broadcastGroups
+      && typeof source.broadcastGroups === 'object'
+      && !Array.isArray(source.broadcastGroups)
+      ? source.broadcastGroups
       : {},
   };
 }
 
-async function saveConfig(config) {
-  await writeJSON('data/scheduled-messages.json', config);
+function configsMatch(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function enqueueConfigMutation(operation) {
+  const queued = configMutationQueue.catch(() => {}).then(operation);
+  configMutationQueue = queued;
+  return queued.finally(() => {
+    if (configMutationQueue === queued) {
+      configMutationQueue = Promise.resolve();
+    }
+  });
+}
+
+async function loadConfig() {
+  const rawConfig = await readJSON(CONFIG_PATH, {
+    defaultValue: DEFAULT_CONFIG,
+  });
+  const config = rawConfig === null ? DEFAULT_CONFIG : rawConfig;
+  validateConfigForPersistence(config);
+  return normalizeConfig(config);
 }
 
 function buildConnectionWindowPayload() {
@@ -42,7 +106,11 @@ function buildConnectionWindowPayload() {
 
 function normalizeRecipientsInput(recipients, fieldName = 'recipients') {
   if (!Array.isArray(recipients)) {
-    throw new Error(`${fieldName} 必须是数组`);
+    throw new ScheduledMessagesRouteError(
+      400,
+      'INVALID_RECIPIENTS',
+      `${fieldName} 必须是数组`,
+    );
   }
 
   const normalizedRecipients = [...new Set(
@@ -52,8 +120,12 @@ function normalizeRecipientsInput(recipients, fieldName = 'recipients') {
   )];
 
   const invalidRecipient = normalizedRecipients.find(recipient => typeof recipient !== 'string');
-  if (invalidRecipient) {
-    throw new Error(`${fieldName} 只能包含字符串`);
+  if (invalidRecipient !== undefined) {
+    throw new ScheduledMessagesRouteError(
+      400,
+      'INVALID_RECIPIENTS',
+      `${fieldName} 只能包含字符串`,
+    );
   }
 
   return normalizedRecipients;
@@ -65,6 +137,13 @@ function shouldUseDefaultBroadcastGroup(message = {}) {
 
 function normalizeMessageForSave(message = {}) {
   const normalizedMessage = { ...message };
+
+  if (!Object.prototype.hasOwnProperty.call(normalizedMessage, 'timezone')) {
+    normalizedMessage.timezone = 'Asia/Shanghai';
+  }
+  if (!Object.prototype.hasOwnProperty.call(normalizedMessage, 'variables')) {
+    normalizedMessage.variables = {};
+  }
 
   if (typeof normalizedMessage.broadcastGroup === 'string') {
     normalizedMessage.broadcastGroup = normalizedMessage.broadcastGroup.trim();
@@ -79,6 +158,10 @@ function normalizeMessageForSave(message = {}) {
 
   if (!normalizedMessage.broadcastGroup && shouldUseDefaultBroadcastGroup(normalizedMessage)) {
     normalizedMessage.broadcastGroup = DEFAULT_BROADCAST_GROUP_KEY;
+  }
+
+  // 共享群组是唯一接收者权威；禁止同时持久化一份容易过期的 recipients 副本。
+  if (normalizedMessage.broadcastGroup) {
     delete normalizedMessage.recipients;
   }
 
@@ -87,14 +170,119 @@ function normalizeMessageForSave(message = {}) {
 
 function validateBroadcastGroupExists(config, groupKey) {
   if (!config.broadcastGroups[groupKey]) {
-    throw new Error(`共享广播群组不存在: ${groupKey}`);
+    throw new ScheduledMessagesRouteError(
+      404,
+      'BROADCAST_GROUP_NOT_FOUND',
+      `共享广播群组不存在: ${groupKey}`,
+    );
   }
 }
 
 async function reloadSchedulerIfNeeded() {
-  if (registry.get('messageScheduler')) {
-    await registry.get('messageScheduler').reload();
+  const scheduler = registry.get('messageScheduler');
+  if (scheduler && typeof scheduler.reload === 'function') {
+    await scheduler.reload();
   }
+}
+
+async function mutateConfigAndReload(mutator) {
+  return enqueueConfigMutation(async () => {
+    let previousConfig = cloneJSON(DEFAULT_CONFIG);
+    let committedConfig = null;
+
+    const persistedConfig = await updateJSON(CONFIG_PATH, async (rawConfig) => {
+      const currentConfig = rawConfig === null ? DEFAULT_CONFIG : rawConfig;
+      // 先验证原始持久化形态，禁止把损坏配置静默归一化为空结构后覆盖证据。
+      validateConfigForPersistence(currentConfig);
+      previousConfig = cloneJSON(currentConfig);
+      const workingConfig = normalizeConfig(cloneJSON(currentConfig));
+      const candidateConfig = await mutator(workingConfig);
+      // 所有 CRUD（包括 DELETE）统一在真正写入前经过同一权威校验。
+      validateConfigForPersistence(candidateConfig);
+      const normalizedCandidate = normalizeConfig(candidateConfig);
+      committedConfig = cloneJSON(normalizedCandidate);
+      return normalizedCandidate;
+    }, { defaultValue: DEFAULT_CONFIG });
+
+    try {
+      await reloadSchedulerIfNeeded();
+      return normalizeConfig(persistedConfig);
+    } catch (reloadError) {
+      let rollbackStatus = 'skipped';
+      let rollbackError = null;
+
+      try {
+        await updateJSON(CONFIG_PATH, (currentConfig) => {
+          if (!configsMatch(currentConfig, committedConfig)) {
+            return JSON_NO_CHANGE;
+          }
+          rollbackStatus = 'restored';
+          return previousConfig;
+        }, { defaultValue: DEFAULT_CONFIG });
+      } catch (error) {
+        rollbackStatus = 'failed';
+        rollbackError = error;
+      }
+
+      // reload() 可能已停止旧任务；回滚后尽力恢复旧配置对应的内存任务。
+      try {
+        await reloadSchedulerIfNeeded();
+      } catch (recoveryError) {
+        logger.error('定时消息配置回滚后恢复调度器失败:', {
+          error: recoveryError?.message || String(recoveryError),
+        });
+      }
+
+      logger.error('定时消息配置已写入但调度器重载失败:', {
+        error: reloadError?.message || String(reloadError),
+        rollbackStatus,
+        rollbackError: rollbackError?.message,
+      });
+      throw new SchedulerReloadError(reloadError, rollbackStatus);
+    }
+  });
+}
+
+function validateConfigForPersistence(config) {
+  return validateScheduledMessagesConfig(config, { allowEnvPlaceholders: true });
+}
+
+function sendRouteError(res, error) {
+  if (error instanceof ScheduleDefinitionError || error?.code === 'SCHEDULE_VALIDATION_FAILED') {
+    return res.status(422).json({
+      success: false,
+      error: '输入校验失败',
+      code: 'SCHEDULE_VALIDATION_FAILED',
+      details: Array.isArray(error.details) ? error.details : [],
+    });
+  }
+
+  if (error instanceof ScheduledMessagesRouteError) {
+    return res.status(error.status).json({
+      success: false,
+      error: error.message,
+      code: error.code,
+      ...(error.details === undefined ? {} : { details: error.details }),
+    });
+  }
+
+  if (error instanceof SchedulerReloadError) {
+    return res.status(500).json({
+      success: false,
+      error: '调度器重新加载失败',
+      code: error.code,
+      rollback: error.rollbackStatus,
+    });
+  }
+
+  logger.error('定时消息配置 API 错误:', {
+    error: error?.message || String(error),
+  });
+  return res.status(500).json({
+    success: false,
+    error: '定时消息配置操作失败',
+    code: 'CONFIG_OPERATION_FAILED',
+  });
 }
 
 // 定时消息 template 字段为唯一权威；W2-T9 后下线了 content 兼容字段
@@ -108,41 +296,54 @@ router.get('/', requireAssistantAuth, async (req, res) => {
       connectionWindow: buildConnectionWindowPayload(),
     });
   } catch (error) {
-    logger.error('API 错误:', { error: error.message });
-    res.status(500).json({ error: error.message });
+    sendRouteError(res, error);
   }
 });
 
 // PUT - 更新模板 / 消息 / 共享广播群组（需要管理员权限）
 router.put('/', requireAdminAuth, async (req, res) => {
   try {
-    const config = await loadConfig();
-
     if (req.query?.scope === 'templates') {
       const { templates } = req.body || {};
       if (!Array.isArray(templates)) {
-        return res.status(400).json({ error: 'templates 必须是数组' });
+        throw new ScheduledMessagesRouteError(
+          400,
+          'INVALID_TEMPLATES',
+          'templates 必须是数组',
+        );
       }
-      config.templates = templates;
-      await saveConfig(config);
+
+      const config = await mutateConfigAndReload((currentConfig) => {
+        const candidateConfig = { ...currentConfig, templates: cloneJSON(templates) };
+        return validateConfigForPersistence(candidateConfig);
+      });
       return res.json({ success: true, templates: config.templates });
     }
 
     if (req.query?.scope === 'broadcast-groups') {
       const { broadcastGroups } = req.body || {};
       if (!broadcastGroups || typeof broadcastGroups !== 'object' || Array.isArray(broadcastGroups)) {
-        return res.status(400).json({ error: 'broadcastGroups 必须是对象' });
+        throw new ScheduledMessagesRouteError(
+          400,
+          'INVALID_BROADCAST_GROUPS',
+          'broadcastGroups 必须是对象',
+        );
       }
 
-      config.broadcastGroups = Object.fromEntries(
+      const normalizedBroadcastGroups = Object.fromEntries(
         Object.entries(broadcastGroups).map(([groupKey, recipients]) => [
-          groupKey,
+          groupKey.trim(),
           normalizeRecipientsInput(recipients, `broadcastGroups.${groupKey}`),
         ])
       );
 
-      await saveConfig(config);
-      await reloadSchedulerIfNeeded();
+      const config = await mutateConfigAndReload((currentConfig) => {
+        const candidateConfig = {
+          ...currentConfig,
+          broadcastGroups: normalizedBroadcastGroups,
+        };
+        return validateConfigForPersistence(candidateConfig);
+      });
       return res.json({
         success: true,
         broadcastGroups: config.broadcastGroups,
@@ -153,34 +354,50 @@ router.put('/', requireAdminAuth, async (req, res) => {
     if (req.query?.scope === 'broadcast-group-members') {
       const groupKey = typeof req.query.groupKey === 'string' ? req.query.groupKey.trim() : '';
       if (!groupKey) {
-        return res.status(400).json({ error: '缺少群组键名 groupKey' });
+        throw new ScheduledMessagesRouteError(
+          400,
+          'MISSING_BROADCAST_GROUP_KEY',
+          '缺少群组键名 groupKey',
+        );
       }
 
       const action = req.query.action;
-      validateBroadcastGroupExists(config, groupKey);
-
-      if (action === 'add') {
-        const { recipient } = req.body || {};
-        if (!recipient || typeof recipient !== 'string') {
-          return res.status(400).json({ error: 'recipient 必填且必须是字符串' });
-        }
-        config.broadcastGroups[groupKey] = normalizeRecipientsInput([
-          ...config.broadcastGroups[groupKey],
-          recipient,
-        ], `broadcastGroups.${groupKey}`);
-      } else if (action === 'remove') {
-        const { recipient } = req.body || {};
-        if (!recipient || typeof recipient !== 'string') {
-          return res.status(400).json({ error: 'recipient 必填且必须是字符串' });
-        }
-        config.broadcastGroups[groupKey] = config.broadcastGroups[groupKey]
-          .filter(item => item !== recipient.trim());
-      } else {
-        return res.status(400).json({ error: 'action 仅支持 add 或 remove' });
+      if (action !== 'add' && action !== 'remove') {
+        throw new ScheduledMessagesRouteError(
+          400,
+          'INVALID_BROADCAST_GROUP_ACTION',
+          'action 仅支持 add 或 remove',
+        );
       }
 
-      await saveConfig(config);
-      await reloadSchedulerIfNeeded();
+      const { recipient } = req.body || {};
+      if (typeof recipient !== 'string' || !recipient.trim()) {
+        throw new ScheduledMessagesRouteError(
+          400,
+          'INVALID_RECIPIENT',
+          'recipient 必填且必须是非空字符串',
+        );
+      }
+
+      const normalizedRecipient = recipient.trim();
+      const config = await mutateConfigAndReload((currentConfig) => {
+        validateBroadcastGroupExists(currentConfig, groupKey);
+        const currentRecipients = currentConfig.broadcastGroups[groupKey];
+        const nextRecipients = action === 'add'
+          ? normalizeRecipientsInput(
+            [...currentRecipients, normalizedRecipient],
+            `broadcastGroups.${groupKey}`,
+          )
+          : currentRecipients.filter(item => item !== normalizedRecipient);
+        const candidateConfig = {
+          ...currentConfig,
+          broadcastGroups: {
+            ...currentConfig.broadcastGroups,
+            [groupKey]: nextRecipients,
+          },
+        };
+        return validateConfigForPersistence(candidateConfig);
+      });
       return res.json({
         success: true,
         groupKey,
@@ -189,41 +406,55 @@ router.put('/', requireAdminAuth, async (req, res) => {
       });
     }
 
-    const { id } = req.query;
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     if (!id) {
-      return res.status(400).json({ error: '缺少消息ID' });
+      throw new ScheduledMessagesRouteError(400, 'MISSING_MESSAGE_ID', '缺少消息ID');
     }
 
-    const index = config.messages.findIndex(m => m.id === id);
-
-    if (index === -1) {
-      return res.status(404).json({ error: '消息不存在' });
-    }
-
-    const updates = { ...req.body };
+    const updates = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? { ...req.body }
+      : {};
 
     if ('content' in updates) {
-      return res.status(400).json({
-        error: 'content 字段已下线，请改用 template',
-      });
+      throw new ScheduledMessagesRouteError(
+        400,
+        'CONTENT_FIELD_NOT_SUPPORTED',
+        'content 字段已下线，请改用 template',
+      );
+    }
+    if ('id' in updates) {
+      throw new ScheduledMessagesRouteError(
+        400,
+        'MESSAGE_ID_IMMUTABLE',
+        'id 字段不可修改',
+      );
     }
 
-    const mergedMessage = normalizeMessageForSave({ ...config.messages[index], ...updates });
-    if (mergedMessage.broadcastGroup) {
-      validateBroadcastGroupExists(config, mergedMessage.broadcastGroup);
-    }
-    config.messages[index] = mergedMessage;
-    await saveConfig(config);
-    await reloadSchedulerIfNeeded();
+    let savedMessage = null;
+    const config = await mutateConfigAndReload((currentConfig) => {
+      const index = currentConfig.messages.findIndex(message => message.id === id);
+      if (index === -1) {
+        throw new ScheduledMessagesRouteError(404, 'MESSAGE_NOT_FOUND', '消息不存在');
+      }
+
+      savedMessage = normalizeMessageForSave({
+        ...currentConfig.messages[index],
+        ...updates,
+        id,
+      });
+      const messages = currentConfig.messages.slice();
+      messages[index] = savedMessage;
+      const candidateConfig = { ...currentConfig, messages };
+      return validateConfigForPersistence(candidateConfig);
+    });
 
     res.json({
       success: true,
-      message: config.messages[index],
+      message: config.messages.find(message => message.id === savedMessage.id),
       connectionWindow: buildConnectionWindowPayload(),
     });
   } catch (error) {
-    logger.error('API 错误:', { error: error.message });
-    res.status(500).json({ error: error.message });
+    sendRouteError(res, error);
   }
 });
 
@@ -231,115 +462,128 @@ router.put('/', requireAdminAuth, async (req, res) => {
 router.post('/', requireAdminAuth, async (req, res) => {
   try {
     if (req.query?.action === 'trigger') {
-      const { id } = req.query;
+      const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
       if (!id) {
-        return res.status(400).json({ error: '缺少任务ID' });
+        return sendTriggerResponse(
+          res,
+          buildTriggerFailureResult(null, 'MISSING_JOB_ID', '缺少任务ID'),
+        );
       }
 
-      if (registry.get('messageScheduler')) {
-        try {
-          await registry.get('messageScheduler').triggerJob(id);
-          return res.json({ success: true, message: '任务已触发' });
-        } catch (error) {
-          return res.status(500).json({ error: error.message });
-        }
+      const scheduler = registry.get('messageScheduler');
+      if (!scheduler || typeof scheduler.triggerJob !== 'function') {
+        return sendTriggerResponse(
+          res,
+          buildTriggerFailureResult(id, 'SCHEDULER_UNAVAILABLE', '调度器未初始化'),
+        );
       }
-      return res.status(503).json({ error: '调度器未初始化' });
+
+      try {
+        const result = normalizeTriggerResult(await scheduler.triggerJob(id), id);
+        return sendTriggerResponse(res, result);
+      } catch (error) {
+        logger.error('触发定时任务失败:', {
+          jobId: id,
+          error: error?.message || String(error),
+        });
+        return sendTriggerResponse(res, triggerErrorToResult(error, id));
+      }
     }
 
-    const { name, weekday, time, recipients, template } = req.body;
-
-    if ('content' in (req.body || {})) {
-      return res.status(400).json({
-        error: 'content 字段已下线，请改用 template',
-      });
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body
+      : {};
+    if ('content' in body) {
+      throw new ScheduledMessagesRouteError(
+        400,
+        'CONTENT_FIELD_NOT_SUPPORTED',
+        'content 字段已下线，请改用 template',
+      );
     }
 
-    if (!name || typeof name !== 'string') {
-      return res.status(400).json({ error: '输入校验失败', details: ['name 必填且必须是字符串'] });
-    }
-    if (weekday === undefined || (typeof weekday !== 'number' && weekday !== '*')) {
-      return res.status(400).json({ error: '输入校验失败', details: ['weekday 必填且必须是数字或 *'] });
-    }
-    if (!time || !/^\d{2}:\d{2}$/.test(time)) {
-      return res.status(400).json({ error: '输入校验失败', details: ['time 必填且必须是 HH:MM 格式'] });
-    }
+    const newMessage = normalizeMessageForSave({
+      ...body,
+      id: typeof body.id === 'string' && body.id.trim()
+        ? body.id.trim()
+        : `msg-${randomUUID()}`,
+      ...(
+        Object.prototype.hasOwnProperty.call(body, 'enabled')
+          ? {}
+          : { enabled: false }
+      ),
+    });
 
-    if (!template || typeof template !== 'string') {
-      return res.status(400).json({ error: '输入校验失败', details: ['template 必填且必须是字符串'] });
-    }
+    const config = await mutateConfigAndReload((currentConfig) => {
+      const candidateConfig = {
+        ...currentConfig,
+        messages: [...currentConfig.messages, newMessage],
+      };
+      return validateConfigForPersistence(candidateConfig);
+    });
+    const savedMessage = config.messages.find(message => message.id === newMessage.id);
 
-    const config = await loadConfig();
-    const newMessage = { ...req.body };
-    newMessage.id = newMessage.id || `msg-${Date.now()}`;
-
-    const usesSharedGroup = typeof newMessage.broadcastGroup === 'string' && newMessage.broadcastGroup.trim();
-    if (!usesSharedGroup && !Array.isArray(recipients)) {
-      return res.status(400).json({ error: '输入校验失败', details: ['recipients 必填且必须是数组，或提供 broadcastGroup'] });
-    }
-
-    const normalizedMessage = normalizeMessageForSave(newMessage);
-    if (normalizedMessage.broadcastGroup) {
-      validateBroadcastGroupExists(config, normalizedMessage.broadcastGroup);
-    }
-
-    config.messages.push(normalizedMessage);
-    await saveConfig(config);
-    await reloadSchedulerIfNeeded();
-
-    return res.json({
+    return res.status(201).json({
       success: true,
-      message: normalizedMessage,
+      message: savedMessage,
       connectionWindow: buildConnectionWindowPayload(),
     });
   } catch (error) {
-    logger.error('API 错误:', { error: error.message });
-    res.status(500).json({ error: error.message });
+    sendRouteError(res, error);
   }
 });
 
 // DELETE - 删除消息或共享广播群组（需要管理员权限）
 router.delete('/', requireAdminAuth, async (req, res) => {
   try {
-    const config = await loadConfig();
-
     if (req.query?.scope === 'broadcast-groups') {
       const groupKey = typeof req.query.groupKey === 'string' ? req.query.groupKey.trim() : '';
       if (!groupKey) {
-        return res.status(400).json({ error: '缺少群组键名 groupKey' });
-      }
-      validateBroadcastGroupExists(config, groupKey);
-
-      const inUse = config.messages.some(message => message.broadcastGroup === groupKey);
-      if (inUse) {
-        return res.status(400).json({ error: `共享广播群组仍被消息引用: ${groupKey}` });
+        throw new ScheduledMessagesRouteError(
+          400,
+          'MISSING_BROADCAST_GROUP_KEY',
+          '缺少群组键名 groupKey',
+        );
       }
 
-      delete config.broadcastGroups[groupKey];
-      await saveConfig(config);
-      await reloadSchedulerIfNeeded();
+      const config = await mutateConfigAndReload((currentConfig) => {
+        validateBroadcastGroupExists(currentConfig, groupKey);
+        const inUse = currentConfig.messages.some(
+          message => message.broadcastGroup === groupKey,
+        );
+        if (inUse) {
+          throw new ScheduledMessagesRouteError(
+            400,
+            'BROADCAST_GROUP_IN_USE',
+            `共享广播群组仍被消息引用: ${groupKey}`,
+          );
+        }
+
+        const broadcastGroups = { ...currentConfig.broadcastGroups };
+        delete broadcastGroups[groupKey];
+        return { ...currentConfig, broadcastGroups };
+      });
       return res.json({ success: true, broadcastGroups: config.broadcastGroups });
     }
 
-    const { id } = req.query;
+    const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     if (!id) {
-      return res.status(400).json({ error: '缺少消息ID' });
+      throw new ScheduledMessagesRouteError(400, 'MISSING_MESSAGE_ID', '缺少消息ID');
     }
 
-    const index = config.messages.findIndex(m => m.id === id);
-
-    if (index === -1) {
-      return res.status(404).json({ error: '消息不存在' });
-    }
-
-    config.messages.splice(index, 1);
-    await saveConfig(config);
-    await reloadSchedulerIfNeeded();
+    await mutateConfigAndReload((currentConfig) => {
+      const index = currentConfig.messages.findIndex(message => message.id === id);
+      if (index === -1) {
+        throw new ScheduledMessagesRouteError(404, 'MESSAGE_NOT_FOUND', '消息不存在');
+      }
+      return {
+        ...currentConfig,
+        messages: currentConfig.messages.filter((_, messageIndex) => messageIndex !== index),
+      };
+    });
 
     res.json({ success: true });
   } catch (error) {
-    logger.error('API 错误:', { error: error.message });
-    res.status(500).json({ error: error.message });
+    sendRouteError(res, error);
   }
 });
 

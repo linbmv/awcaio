@@ -9,6 +9,7 @@ const { authStoreMock } = vi.hoisted(() => ({
     role: 'admin',
     restoreSession: vi.fn(async () => true),
     login: vi.fn(async () => ({ role: 'admin' })),
+    logout: vi.fn(),
   }
 }))
 
@@ -91,6 +92,7 @@ describe('AdminPage 壳层导航与深链', () => {
     authStoreMock.isAuthenticated = true
     authStoreMock.role = 'admin'
     authStoreMock.restoreSession.mockReset().mockResolvedValue(true)
+    authStoreMock.logout.mockReset()
 
     localStorage.clear()
 
@@ -221,5 +223,17 @@ describe('AdminPage 壳层导航与深链', () => {
     const login = wrapper.findComponent({ name: 'LoginModal' })
     expect(login.exists()).toBe(true)
     expect(login.props('show')).toBe(true)
+  })
+
+  test('点击退出按钮会清理当前会话', async () => {
+    const router = await createTestRouter('/lh')
+    const wrapper = mount(AdminPage, {
+      global: { plugins: [router] }
+    })
+
+    await flushPromises()
+    await wrapper.find('.logout-button').trigger('click')
+
+    expect(authStoreMock.logout).toHaveBeenCalledTimes(1)
   })
 })

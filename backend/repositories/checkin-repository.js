@@ -464,7 +464,7 @@ async function updateAutoCheckinConfig(mutator) {
   }, { defaultValue: buildDefaultAutoCheckinConfig(), useCache: false });
 }
 
-async function appendNoKeywordInbox(items, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
+async function appendNoKeywordInbox(items) {
   try {
     const incoming = normalizeNoKeywordInbox(items).map(item => ({ ...item, status: 'pending' }));
     if (!incoming.length) {
@@ -552,7 +552,7 @@ async function listNoKeywordInbox(filters, getAutoCheckinConfigFn) {
   }
 }
 
-async function markNoKeywordInboxProcessed(ids, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
+async function markNoKeywordInboxProcessed(ids) {
   try {
     const normalizedIds = Array.isArray(ids)
       ? ids.map(id => String(id || '').trim()).filter(Boolean)
@@ -585,7 +585,7 @@ async function markNoKeywordInboxProcessed(ids, getAutoCheckinConfigFn, saveAuto
   }
 }
 
-async function dismissNoKeywordInbox(ids, getAutoCheckinConfigFn, saveAutoCheckinConfigFn) {
+async function dismissNoKeywordInbox(ids) {
   try {
     const idSet = new Set(ids);
     // 通过 updateAutoCheckinConfig 原子更新，避免并发读-改-写覆盖

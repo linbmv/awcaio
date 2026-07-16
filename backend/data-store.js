@@ -17,6 +17,10 @@ const RENAME_RETRY_DELAY_MS = 50;
 const RENAME_MAX_ATTEMPTS = 20;
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 
+// updateJSON mutator 可返回该哨兵表示“读取已完成，但无需落盘”。用于高频认证等
+// 场景，既保留同文件串行化，又避免为了不变的数据反复 rename。
+export const JSON_NO_CHANGE = Symbol('JSON_NO_CHANGE');
+
 const resolvePath = (p) => path.isAbsolute(p) ? p : path.join(process.cwd(), p);
 
 function isMissingFileError(error) {
@@ -61,6 +65,14 @@ async function cleanupTempFile(tempFile, cause) {
   } catch (cleanupError) {
     cause.cleanupError = cleanupError;
   }
+}
+
+function normalizeFileMode(mode) {
+  if (mode == null) return null;
+  if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) {
+    throw new TypeError('JSON file mode must be an integer between 0 and 0o777');
+  }
+  return mode;
 }
 
 // 内存缓存读
@@ -123,17 +135,27 @@ export async function readJSONIfMissing(relPath, defaultValue, { useCache = true
 }
 
 // 原子写：先写临时文件，再 rename，保证单文件串行
-export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAULT_TTL_MS } = {}) {
+export async function writeJSON(relPath, data, {
+  useCache = true,
+  ttlMs = DEFAULT_TTL_MS,
+  mode = null,
+} = {}) {
   const filePath = resolvePath(relPath);
   const dir = path.dirname(filePath);
+  const fileMode = normalizeFileMode(mode);
 
   const task = async () => {
     validateProtectedDataWrite(filePath, data);
     await snapshotBeforeProtectedDataWrite(filePath, { reason: 'writeJSON' });
     const tempFile = buildTempFilePath(filePath);
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(tempFile, JSON.stringify(data, null, 2), 'utf8');
     try {
+      await fs.writeFile(tempFile, JSON.stringify(data, null, 2), {
+        encoding: 'utf8',
+        ...(fileMode == null ? {} : { mode: fileMode }),
+      });
+      // chmod removes any umask-dependent ambiguity before the atomic rename.
+      if (fileMode != null) await fs.chmod(tempFile, fileMode);
       await renameWithRetry(tempFile, filePath);
     } catch (error) {
       await cleanupTempFile(tempFile, error);
@@ -161,10 +183,12 @@ export async function writeJSON(relPath, data, { useCache = true, ttlMs = DEFAUL
 export async function updateJSON(relPath, mutator, {
   defaultValue = null,
   useCache = true,
-  ttlMs = DEFAULT_TTL_MS
+  ttlMs = DEFAULT_TTL_MS,
+  mode = null,
 } = {}) {
   const filePath = resolvePath(relPath);
   const dir = path.dirname(filePath);
+  const fileMode = normalizeFileMode(mode);
 
   const task = async () => {
     let current;
@@ -177,13 +201,21 @@ export async function updateJSON(relPath, mutator, {
     }
 
     const nextValue = await mutator(current);
+    if (nextValue === JSON_NO_CHANGE) {
+      if (useCache) setCache(filePath, current, ttlMs);
+      return current;
+    }
     validateProtectedDataWrite(filePath, nextValue);
     await snapshotBeforeProtectedDataWrite(filePath, { reason: 'updateJSON' });
 
     const tempFile = buildTempFilePath(filePath);
     await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(tempFile, JSON.stringify(nextValue, null, 2), 'utf8');
     try {
+      await fs.writeFile(tempFile, JSON.stringify(nextValue, null, 2), {
+        encoding: 'utf8',
+        ...(fileMode == null ? {} : { mode: fileMode }),
+      });
+      if (fileMode != null) await fs.chmod(tempFile, fileMode);
       await renameWithRetry(tempFile, filePath);
     } catch (error) {
       await cleanupTempFile(tempFile, error);

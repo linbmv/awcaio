@@ -1,11 +1,10 @@
 ﻿// backend/routes/auth-login.js
-import { signTokens } from '../auth/jwt.js'
+import { signAccessToken } from '../auth/jwt.js'
 import { AUTH_ROLES } from '../middleware/auth.js'
 import { validateEnvOrExit, checkPasswordStrength } from '../../config/env-validator.js'
 
 const ASSISTANT_PASSWORD_SPLIT_REGEX = /[\n,;]/
 const STRONG_PASSWORD_ERROR = '口令不满足强度要求（至少12位，含大小写、数字、特殊字符）'
-const DIRECTORY_ROLES = new Set([AUTH_ROLES.DIRECTORY_FULL, AUTH_ROLES.DIRECTORY_PUBLIC])
 
 // 启动时立即校验必需口令，防止弱口令/缺失配置
 validateEnvOrExit()
@@ -37,23 +36,9 @@ export function getAssistantPasswords() {
   return passwords
 }
 
-export function getDirectoryFullPasswords() {
-  const passwords = parsePasswordList('DIRECTORY_FULL_PASSWORDS')
-  assertStrongPasswords('DIRECTORY_FULL_PASSWORDS', passwords)
-  return passwords
-}
-
-export function getDirectoryPublicPasswords() {
-  const passwords = parsePasswordList('DIRECTORY_PUBLIC_PASSWORDS')
-  assertStrongPasswords('DIRECTORY_PUBLIC_PASSWORDS', passwords)
-  return passwords
-}
-
 export function validateConfiguredLoginPasswords() {
   getAdminPasswords()
   getAssistantPasswords()
-  getDirectoryFullPasswords()
-  getDirectoryPublicPasswords()
 }
 
 export function resolveRoleByPassword(password) {
@@ -66,33 +51,16 @@ export function resolveRoleByPassword(password) {
   if (assistantPasswords.includes(password)) {
     return AUTH_ROLES.ASSISTANT
   }
-  const directoryFullPasswords = getDirectoryFullPasswords()
-  if (directoryFullPasswords.includes(password)) {
-    return AUTH_ROLES.DIRECTORY_FULL
-  }
-  const directoryPublicPasswords = getDirectoryPublicPasswords()
-  if (directoryPublicPasswords.includes(password)) {
-    return AUTH_ROLES.DIRECTORY_PUBLIC
-  }
   return null
 }
 
 function resolveLoginMethod(role) {
   if (role === AUTH_ROLES.ADMIN) return 'password'
-  if (role === AUTH_ROLES.ASSISTANT) return 'assistant-password'
-  return `${role}-password`
+  return 'assistant-password'
 }
 
-function resolveTokenOptions(role) {
-  if (!DIRECTORY_ROLES.has(role)) return {}
-  return {
-    accessTtl: process.env.DIRECTORY_JWT_ACCESS_TTL || process.env.JWT_ACCESS_TTL || '15m',
-    refreshTtl: process.env.DIRECTORY_JWT_REFRESH_TTL || process.env.JWT_REFRESH_TTL || '7d'
-  }
-}
-
-function resolveAccessTokenTtl(role) {
-  return resolveTokenOptions(role).accessTtl || process.env.JWT_ACCESS_TTL || '15m'
+function resolveAccessTokenTtl() {
+  return process.env.JWT_ACCESS_TTL || '15m'
 }
 
 validateConfiguredLoginPasswords()
@@ -112,6 +80,11 @@ export async function loginHandler(req, res) {
       return res.status(401).json({ valid: false, error: '密码错误' })
     }
 
+    res.set({
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache'
+    })
+
     // 注册设备
     const { registerDevice } = await import('./device-manager.js')
     const deviceInfo = await registerDevice(req, role)
@@ -122,25 +95,23 @@ export async function loginHandler(req, res) {
         valid: true,
         role,
         accessToken: deviceInfo.longTermToken,
-        refreshToken: deviceInfo.longTermToken,
         expiresIn: 'never',
         deviceTrusted: true
       })
     }
 
-    // 否则返回普通 JWT Token
-    const { accessToken, refreshToken } = signTokens({
+    // 普通登录只签发短期 access token；不提供无法持久撤销的 refresh token。
+    const accessToken = signAccessToken({
       role,
       method: resolveLoginMethod(role),
       issuedAt: Date.now()
-    }, resolveTokenOptions(role))
+    })
 
     res.json({
       valid: true,
       role,
       accessToken,
-      refreshToken,
-      expiresIn: resolveAccessTokenTtl(role),
+      expiresIn: resolveAccessTokenTtl(),
       deviceTrusted: false,
       deviceId: deviceInfo.deviceId
     })

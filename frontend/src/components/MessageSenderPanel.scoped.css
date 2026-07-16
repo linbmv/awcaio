@@ -8,8 +8,7 @@
 
 .groups-section,
 .template-section,
-.send-section,
-.schedule-section {
+.send-section {
   background: white;
   padding: 20px;
   border-radius: 8px;
@@ -190,6 +189,13 @@
   text-align: center;
 }
 
+.send-limit-warning {
+  margin: 0 0 10px;
+  color: #b42318;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .send-btn {
   padding: 12px 32px;
   background: #28a745;
@@ -206,7 +212,14 @@
   background: #218838;
 }
 
-/* 已删除孤儿 CSS：.schedule-toggle, .schedule-form, .vars, .save-schedule-btn */
+.send-btn:disabled,
+.send-instant-btn:disabled,
+.group-actions button:disabled,
+.recipient-tabs button:disabled,
+.template-controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
 
 .modal-overlay {
   position: fixed;
@@ -216,6 +229,10 @@
   align-items: center;
   justify-content: center;
   z-index: 9999;
+}
+
+.modal-overlay-priority {
+  z-index: 99999;
 }
 
 .modal {
@@ -228,20 +245,22 @@
   overflow-y: auto;
 }
 
+.utility-modal {
+  background: white;
+  padding: 30px;
+  border-radius: 8px;
+  width: 90%;
+  max-width: 700px;
+  max-height: 80vh;
+  overflow-y: auto;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+}
+
 .modal h3 {
   margin-top: 0;
   color: #2c3e50;
   border-bottom: 2px solid #3498db;
   padding-bottom: 10px;
-}
-
-.modal .form-row {
-  flex-direction: column;
-  align-items: flex-start;
-}
-
-.modal .form-row label {
-  margin-bottom: 5px;
 }
 
 /* 即时发送和定时任务区域 */
@@ -319,7 +338,6 @@
 
 .send-instant-btn:disabled {
   background: #95a5a6;
-  cursor: not-allowed;
 }
 
 /* 任务列表 */
@@ -467,8 +485,14 @@
   color: white;
 }
 
-.btn-trigger:hover {
+.btn-trigger:hover:not(:disabled) {
   background: #e67e22;
+}
+
+.btn-trigger:disabled {
+  background: #bdc3c7;
+  cursor: not-allowed;
+  opacity: 0.75;
 }
 
 .btn-delete {
@@ -482,18 +506,46 @@
 
 .task-info {
   display: flex;
+  flex-wrap: wrap;
   gap: 15px;
   font-size: 13px;
   color: #666;
 }
 
-.status-enabled {
-  color: #27ae60;
+.task-info p {
+  margin: 0;
+}
+
+.schedule-last-result {
+  flex-basis: 100%;
+}
+
+.schedule-result-success {
+  color: #1e8449;
   font-weight: bold;
 }
 
+.schedule-result-partial {
+  color: #b26a00;
+  font-weight: bold;
+}
+
+.schedule-result-failed {
+  color: #c0392b;
+  font-weight: bold;
+}
+
+.schedule-result-none {
+  color: #7f8c8d;
+}
+
+.status-enabled {
+  color: #4CAF50;
+  font-weight: 600;
+}
+
 .status-disabled {
-  color: #e74c3c;
+  color: #999;
   font-weight: bold;
 }
 
@@ -666,15 +718,6 @@
   min-height: 80px;
 }
 
-.status-enabled {
-  color: #4CAF50;
-  font-weight: 600;
-}
-
-.status-disabled {
-  color: #999;
-}
-
 .shared-group-hint {
   margin: 8px 0 0;
   color: #8a6d3b;
@@ -734,32 +777,6 @@
   background: #c0392b;
 }
 
-.variables-config {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.variable-item {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-
-.variable-item label {
-  min-width: 100px;
-  font-size: 14px;
-  color: #555;
-}
-
-.variable-item input {
-  flex: 1;
-  padding: 8px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 14px;
-}
-
 .form-row.column {
   flex-direction: column;
   align-items: flex-start;
@@ -788,11 +805,6 @@
   border-top: 1px solid #eee;
 }
 
-.modal .form-row input,
-.modal .form-row textarea {
-  width: 100%;
-}
-
 .modal textarea {
   padding: 10px;
   border: 1px solid #ddd;
@@ -800,33 +812,6 @@
   font-size: 14px;
   font-family: Arial, sans-serif;
   resize: vertical;
-}
-
-.weekly {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  width: 100%;
-}
-
-.day {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.day span {
-  min-width: 40px;
-  font-weight: bold;
-  color: #2c3e50;
-}
-
-.day input {
-  flex: 1;
-  padding: 6px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 13px;
 }
 
 .actions {
@@ -935,98 +920,4 @@
 
 .delete-btn:hover {
   background: #c82333;
-}
-
-/* 手机号管理样式 */
-.phone-manager-modal {
-  max-width: 700px;
-  max-height: 80vh;
-  overflow-y: auto;
-}
-
-.phone-manager-modal .hint {
-  color: #666;
-  font-size: 14px;
-  margin-bottom: 20px;
-  padding: 10px;
-  background: #f8f9fa;
-  border-left: 3px solid #3498db;
-}
-
-.phone-list {
-  display: flex;
-  flex-direction: column;
-  gap: 15px;
-  margin-bottom: 20px;
-}
-
-.phone-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px;
-  border: 1px solid #ddd;
-  border-radius: 5px;
-  background: #f9f9f9;
-}
-
-.contact-info {
-  flex: 1;
-}
-
-.contact-name {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.contact-info strong {
-  color: #2c3e50;
-  font-size: 14px;
-}
-
-.jid-display {
-  color: #999;
-  font-size: 11px;
-  font-family: monospace;
-}
-
-.phone-input-group {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.phone-input {
-  width: 200px;
-  padding: 6px 10px;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 14px;
-}
-
-.phone-input:focus {
-  outline: none;
-  border-color: #3498db;
-}
-
-.save-phone-btn {
-  padding: 6px 12px;
-  background: #28a745;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 13px;
-  transition: all 0.2s;
-}
-
-.save-phone-btn:hover:not(:disabled) {
-  background: #218838;
-}
-
-.save-phone-btn:disabled {
-  background: #6c757d;
-  cursor: not-allowed;
-  opacity: 0.6;
 }

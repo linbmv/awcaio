@@ -1,14 +1,13 @@
 ﻿import { Router } from 'express';
 import { requireAdminAuth, requireAssistantAuth } from '../middleware/auth.js';
 import { resolvePreferredGroupMemberSnapshot } from '../services/whatsapp/group-members.js';
-import { normalizeJid, normalizePhoneForMapping } from '../../api/_lib/user-mapping.js';
+import { normalizeJid } from '../../api/_lib/user-mapping.js';
+import {
+  buildStatisticsGroupOwnershipContext,
+  filterUsersByGroupMembership,
+  resolveStatisticsUserGroup,
+} from '../domain/reporting/statistics-service.js';
 import { registry } from '../service-registry.js';
-
-function normalizeMonitoredGroupIds(config = {}) {
-  return (config?.monitoredGroups || [])
-    .map(groupId => String(groupId).trim())
-    .filter(Boolean);
-}
 
 function buildFilteredMonitoredSnapshots(snapshots = [], monitoredGroupIds = []) {
   const snapshotMap = new Map(
@@ -20,59 +19,6 @@ function buildFilteredMonitoredSnapshots(snapshots = [], monitoredGroupIds = [])
   return monitoredGroupIds
     .map(groupId => snapshotMap.get(groupId))
     .filter(Boolean);
-}
-
-function buildJidFirstGroupMap(filteredSnapshots = []) {
-  const jidFirstGroup = new Map();
-
-  for (const snapshot of filteredSnapshots) {
-    for (const member of snapshot.members || []) {
-      const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-      for (const key of buildIdentityKeys({ jid, phone: member?.phone })) {
-        if (!jidFirstGroup.has(key)) {
-          jidFirstGroup.set(key, snapshot.groupId);
-        }
-      }
-    }
-  }
-
-  return jidFirstGroup;
-}
-
-function jidLocalPart(jid) {
-  return String(jid || '').split('@')[0].split(':')[0].replace(/\D/g, '');
-}
-
-function buildIdentityKeys({ jid, lid, phone } = {}) {
-  const keys = new Set();
-  for (const value of [jid, lid]) {
-    const normalizedJid = normalizeJid(value);
-    if (!normalizedJid) continue;
-    keys.add(`jid:${normalizedJid}`);
-    const local = jidLocalPart(normalizedJid);
-    if (local) keys.add(`local:${local}`);
-  }
-  const normalizedPhone = normalizePhoneForMapping(phone);
-  if (normalizedPhone) keys.add(`phone:${normalizedPhone}`);
-  return [...keys];
-}
-
-function resolveUserOwnedGroup(user, monitoredSet, jidFirstGroup) {
-  const primaryGroupId = String(user?.primaryGroupId || '').trim();
-  if (primaryGroupId && monitoredSet.has(primaryGroupId)) {
-    return primaryGroupId;
-  }
-
-  for (const key of buildIdentityKeys({
-    jid: user?.whatsapp_contact_id,
-    lid: user?.whatsapp_lid,
-    phone: user?.whatsapp_phone || user?.phone,
-  })) {
-    const groupId = jidFirstGroup.get(key);
-    if (groupId) return groupId;
-  }
-
-  return null;
 }
 
 export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAppService } = {}) {
@@ -87,22 +33,26 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
         db.getAutoCheckinConfig(),
       ]);
 
-      const monitoredGroupIds = normalizeMonitoredGroupIds(config);
-      const monitoredSet = new Set(monitoredGroupIds);
+      const ownershipContext = buildStatisticsGroupOwnershipContext({
+        monitoredGroupIds: config?.monitoredGroups,
+        groupSnapshots: snapshots,
+      });
+      const { monitoredGroupIds, monitoredSet } = ownershipContext;
       const filteredSnapshots = buildFilteredMonitoredSnapshots(snapshots, monitoredGroupIds);
-      const jidFirstGroup = buildJidFirstGroupMap(filteredSnapshots);
       const groupUserIds = new Map();
       const userGroupMap = {};
       const ungroupedUserIds = [];
 
       for (const user of users) {
-        const ownerGroup = resolveUserOwnedGroup(user, monitoredSet, jidFirstGroup);
+        const ownerGroup = resolveStatisticsUserGroup(user, ownershipContext);
         if (ownerGroup) {
-          userGroupMap[user.id] = [ownerGroup];
-          if (!groupUserIds.has(ownerGroup)) {
-            groupUserIds.set(ownerGroup, []);
+          if (monitoredSet.has(ownerGroup)) {
+            userGroupMap[user.id] = [ownerGroup];
+            if (!groupUserIds.has(ownerGroup)) {
+              groupUserIds.set(ownerGroup, []);
+            }
+            groupUserIds.get(ownerGroup).push(user.id);
           }
-          groupUserIds.get(ownerGroup).push(user.id);
           continue;
         }
 
@@ -161,30 +111,15 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
         getWhatsAppService,
       });
 
-      const memberKeys = new Set();
-      for (const member of groupMembers) {
-        const jid = normalizeJid(member?.jid || member?.id || member?.whatsappId);
-        for (const key of buildIdentityKeys({ jid, phone: member?.phone })) {
-          memberKeys.add(key);
-        }
-      }
-
-      const monitoredGroupIds = normalizeMonitoredGroupIds(config);
-      const monitoredSet = new Set(monitoredGroupIds);
-      const filteredSnapshots = buildFilteredMonitoredSnapshots(snapshots, monitoredGroupIds);
-      const jidFirstGroup = buildJidFirstGroupMap(filteredSnapshots);
-
-      const users = allUsers.filter(user => {
-        const ownerGroup = resolveUserOwnedGroup(user, monitoredSet, jidFirstGroup);
-        if (ownerGroup) {
-          return ownerGroup === groupId;
-        }
-
-        return buildIdentityKeys({
-          jid: user?.whatsapp_contact_id,
-          lid: user?.whatsapp_lid,
-          phone: user?.whatsapp_phone || user?.phone,
-        }).some(key => memberKeys.has(key));
+      const ownershipContext = buildStatisticsGroupOwnershipContext({
+        monitoredGroupIds: config?.monitoredGroups,
+        groupSnapshots: snapshots,
+      });
+      const users = filterUsersByGroupMembership({
+        users: allUsers,
+        groupId,
+        groupMembers,
+        ownershipContext,
       });
 
       const statistics = buildStatistics(users, { groupMembers });
@@ -266,25 +201,6 @@ export function buildStatisticsRouter({ db, buildStatistics, metrics, getWhatsAp
       const status = error?.code === 'WHATSAPP_NOT_READY_FOR_SEND' ? 503 : 500;
       res.status(status).json({ error: error.message, phase: error?.phase });
     }
-  });
-
-  router.get('/debug/status', requireAdminAuth, (_req, res) => {
-    const debugScheduler = registry.get('debugScheduler');
-    if (!debugScheduler) return res.status(503).json({ error: '调试器服务未启动' });
-    const next = debugScheduler.getNextSchedule();
-    res.json({ enabled: debugScheduler.debugEnabled, currentSchedule: debugScheduler.currentSchedule, nextSchedule: next });
-  });
-
-  router.post('/debug/toggle', requireAdminAuth, (req, res) => {
-    const debugScheduler = registry.get('debugScheduler');
-    if (!debugScheduler) return res.status(503).json({ error: '调试器服务未启动' });
-    const { enabled } = req.body;
-    if (enabled) {
-      debugScheduler.enableDebug({ reason: '手动启用', start: 'N/A', end: 'N/A', priority: 'manual' }, true);
-    } else {
-      debugScheduler.disableDebug(true);
-    }
-    res.json({ success: true, enabled: debugScheduler.debugEnabled, manualOverride: debugScheduler.manualOverride });
   });
 
   router.post('/auto-checkin/enable', requireAdminAuth, async (_req, res) => {

@@ -1,18 +1,23 @@
 <template>
-  <div class="daily-bible-plan">
+  <div class="daily-bible-plan" :aria-busy="loading">
     <!-- 显示加载状态 -->
-    <div v-if="loading" class="loading">
-      <div class="loading-spinner"></div>
+    <div v-if="loading" class="loading" role="status" aria-live="polite">
+      <div class="loading-spinner" aria-hidden="true"></div>
       <span class="loading-text">正在加载读经计划...</span>
+    </div>
+
+    <!-- 显示错误状态；失败后不继续展示上一业务日内容 -->
+    <div v-else-if="errorMessage" class="error-message" role="alert" aria-live="assertive">
+      <span>{{ errorMessage }}</span>
     </div>
 
     <!-- 显示读经计划 -->
     <div v-else-if="readingPlan" class="reading-plan">
-      <span class="content">❤️{{ currentYear }}读经计划❤️ {{ formatDate(readingPlan.date) }} {{ readingPlanChapters }}</span>
+      <span class="content">❤️{{ currentYear }}读经计划❤️ {{ formattedPlanDate }} {{ readingPlanChapters }}</span>
     </div>
 
     <!-- 无数据状态 -->
-    <div v-else class="no-data">
+    <div v-else class="no-data" role="status">
       <span>暂无读经计划</span>
     </div>
   </div>
@@ -21,122 +26,197 @@
 <script>
 import { ref, onMounted, computed, onUnmounted } from 'vue'
 import api from '../services/http-client'
+import { getShanghaiDateString } from '../utils/shanghai-date'
+
+const DATE_CHECK_INTERVAL_MS = 60 * 1000
+const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+
+function buildDateParts(year, month, day) {
+  const candidate = new Date(Date.UTC(year, month - 1, day))
+  if (
+    !Number.isInteger(year)
+    || !Number.isInteger(month)
+    || !Number.isInteger(day)
+    || candidate.getUTCFullYear() !== year
+    || candidate.getUTCMonth() !== month - 1
+    || candidate.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return { year, month, day, weekdayIndex: candidate.getUTCDay() }
+}
+
+function parseFullDate(dateStr) {
+  const match = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) return null
+  return buildDateParts(Number(match[1]), Number(match[2]), Number(match[3]))
+}
+
+function responseMatchesDate(data, requestDate) {
+  const requestDateParts = parseFullDate(requestDate)
+  if (!requestDateParts) return false
+
+  let confirmed = false
+  for (const rawIdentity of [data?.date, data?.id]) {
+    if (rawIdentity === undefined || rawIdentity === null || rawIdentity === '') continue
+
+    const fullDate = parseFullDate(rawIdentity)
+    if (fullDate) {
+      if (
+        fullDate.year !== requestDateParts.year
+        || fullDate.month !== requestDateParts.month
+        || fullDate.day !== requestDateParts.day
+      ) {
+        return false
+      }
+      confirmed = true
+      continue
+    }
+
+    const recurringMatch = String(rawIdentity).trim().match(/^(\d{1,2})-(\d{1,2})$/)
+    const recurringDate = recurringMatch
+      ? buildDateParts(
+        requestDateParts.year,
+        Number(recurringMatch[1]),
+        Number(recurringMatch[2])
+      )
+      : null
+    if (
+      !recurringDate
+      || recurringDate.month !== requestDateParts.month
+      || recurringDate.day !== requestDateParts.day
+    ) {
+      return false
+    }
+    confirmed = true
+  }
+  return confirmed
+}
+
+function normalizeChapters(chapters) {
+  if (!Array.isArray(chapters) || chapters.length === 0) return null
+  const normalized = []
+  for (const chapter of chapters) {
+    if (typeof chapter !== 'string' || !chapter.trim()) return null
+    normalized.push(chapter.trim())
+  }
+  return normalized
+}
+
+function normalizePlanDisplay(data) {
+  const chapters = normalizeChapters(data?.chapters)
+  if (chapters) {
+    return { chapters, text: chapters.join(' ') }
+  }
+
+  const content = typeof data?.content === 'string' ? data.content.trim() : ''
+  if (!content) return null
+  return { chapters: [], text: content }
+}
 
 export default {
   name: 'DailyBiblePlan',
   setup() {
     const readingPlan = ref(null)
     const loading = ref(false)
-    const currentDate = ref(new Date().toISOString().split('T')[0]) // 添加当前日期引用
+    const errorMessage = ref('')
+    const loadedDate = ref(null)
+    const pendingDate = ref(null)
 
-    // 计算属性：获取当前年份
-    const currentYear = computed(() => {
-      return new Date().getFullYear()
+    const displayedDate = computed(() => parseFullDate(loadedDate.value))
+    const currentYear = computed(() => displayedDate.value?.year || '')
+    const formattedPlanDate = computed(() => {
+      const date = displayedDate.value
+      if (!date) return ''
+      return `${date.month}月${date.day}日 (${weekdays[date.weekdayIndex]})`
     })
 
-    // 格式化日期（使用北京时间，与后端保持一致）
-    const formatDate = (dateStr) => {
-      let month, day, weekdayIndex
-      if (dateStr && dateStr.includes('-')) {
-        const parts = dateStr.split('-')
-        if (parts.length === 3) {
-          // YYYY-MM-DD 格式
-          month = parseInt(parts[1], 10)
-          day = parseInt(parts[2], 10)
-          const date = new Date(Date.UTC(parseInt(parts[0], 10), month - 1, day))
-          weekdayIndex = date.getUTCDay()
-        } else if (parts.length === 2) {
-          // MM-DD 格式（数据库格式）
-          month = parseInt(parts[0], 10)
-          day = parseInt(parts[1], 10)
-          const year = new Date().getFullYear()
-          const date = new Date(Date.UTC(year, month - 1, day))
-          weekdayIndex = date.getUTCDay()
-        }
-      }
-      if (!month || !day || weekdayIndex === undefined) {
-        // 获取当前北京时间
-        const now = new Date()
-        const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
-        month = beijingTime.getUTCMonth() + 1
-        day = beijingTime.getUTCDate()
-        weekdayIndex = beijingTime.getUTCDay()
-      }
-      const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-      return `${month}月${day}日 (${weekdays[weekdayIndex]})`
-    }
-
-    // 计算属性：获取读经章节
     const readingPlanChapters = computed(() => {
-      if (!readingPlan.value || !readingPlan.value.chapters) {
-        return ''
-      }
-      return readingPlan.value.chapters.join(' ')
+      return readingPlan.value?.displayText || ''
     })
 
-    // 获取北京时间日期字符串
-    const getBeijingDateStr = () => {
-      const now = new Date()
-      const beijingTime = new Date(now.getTime() + 8 * 60 * 60 * 1000)
-      return beijingTime.toISOString().split('T')[0]
-    }
-
-    const loadPlan = async () => {
-      loading.value = true
-      try {
-        const dateStr = getBeijingDateStr()
-        currentDate.value = dateStr
-
-        try {
-          const { data } = await api.get('/daily-plan', {
-            params: { date: dateStr, type: 'reading' },
-            timeout: 30000
-          });
-          readingPlan.value = data
-          console.log('读经计划已更新:', dateStr)
-        } catch (error) {
-          if (error?.code !== 'ERR_CANCELED') {
-            console.error('获取读经计划失败:', error?.message)
-          }
-        } finally {
-          loading.value = false
-        }
-      } catch (error) {
-        console.error('加载读经计划失败:', error)
-        loading.value = false
-      }
-    }
-
-    // 检查日期是否变化的函数（使用北京时间）
-    const checkDateChange = () => {
-      const today = getBeijingDateStr()
-      if (currentDate.value !== today) {
-        loadPlan()
-      }
-    }
-
-    // 定时检查日期变化（每分钟检查一次）
+    let requestSequence = 0
+    let unmounted = false
     let dateCheckInterval = null
 
+    const loadPlanForDate = async (dateSnapshot) => {
+      const requestId = ++requestSequence
+      pendingDate.value = dateSnapshot
+      loading.value = true
+      errorMessage.value = ''
+      try {
+        const { data } = await api.get('/daily-plan', {
+          params: { date: dateSnapshot, type: 'reading' },
+          timeout: 30000
+        })
+        if (unmounted || requestId !== requestSequence) return false
+        const responseBusinessDate = getShanghaiDateString()
+        if (responseBusinessDate !== dateSnapshot) {
+          // 请求可能恰好跨过上海午夜；不要等下一次分钟轮询，也不能短暂提交旧日内容。
+          void loadPlanForDate(responseBusinessDate)
+          return false
+        }
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error('读经计划响应格式无效')
+        }
+        const display = normalizePlanDisplay(data)
+        if (!responseMatchesDate(data, dateSnapshot) || !display) {
+          throw new Error('读经计划响应内容无效')
+        }
+        readingPlan.value = {
+          ...data,
+          chapters: display.chapters,
+          displayText: display.text
+        }
+        loadedDate.value = dateSnapshot
+        errorMessage.value = ''
+        return true
+      } catch (error) {
+        if (unmounted || requestId !== requestSequence) return false
+        readingPlan.value = null
+        errorMessage.value = '读经计划加载失败，将在一分钟后自动重试'
+        if (error?.code !== 'ERR_CANCELED') {
+          console.error('获取读经计划失败:', error?.message || error)
+        }
+        return false
+      } finally {
+        if (!unmounted && requestId === requestSequence) {
+          pendingDate.value = null
+          loading.value = false
+        }
+      }
+    }
+
+    const checkDateChange = () => {
+      const today = getShanghaiDateString()
+      if (loadedDate.value !== today && pendingDate.value !== today) {
+        void loadPlanForDate(today)
+      }
+    }
+
     onMounted(() => {
-      loadPlan()
-      // 每分钟检查一次日期是否变化
-      dateCheckInterval = setInterval(checkDateChange, 60000) // 60秒检查一次
+      const initialDateSnapshot = getShanghaiDateString()
+      void loadPlanForDate(initialDateSnapshot)
+      dateCheckInterval = setInterval(checkDateChange, DATE_CHECK_INTERVAL_MS)
     })
 
-    // 组件卸载时清理定时器
     onUnmounted(() => {
-      if (dateCheckInterval) {
+      unmounted = true
+      requestSequence += 1
+      if (dateCheckInterval !== null) {
         clearInterval(dateCheckInterval)
+        dateCheckInterval = null
       }
     })
 
     return {
       readingPlan,
+      loadedDate,
       currentYear,
-      formatDate,
+      formattedPlanDate,
       readingPlanChapters,
-      loading
+      loading,
+      errorMessage
     }
   }
 }
@@ -177,6 +257,14 @@ export default {
 .loading-text {
   font-size: 14px;
   color: #7f8c8d;
+}
+
+.error-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #b42318;
+  text-align: center;
 }
 
 @keyframes spin {

@@ -8,18 +8,25 @@ import fs from 'fs';
 import { errorHandler, setupGlobalErrorHandlers } from './backend/middleware/error-handler.js';
 import { requestTraceMiddleware } from './backend/middleware/request-trace.js';
 import { createReadinessState, readinessEndpoint, readinessGate } from './backend/middleware/readiness.js';
+import {
+    configureTrustProxy,
+    createCorsOptions,
+    securityHeadersMiddleware
+} from './backend/middleware/http-security.js';
 import { validateEnvOrExit } from './config/env-validator.js';
 import { registry } from './backend/service-registry.js';
 import configDefault from './config/default.js';
 import { ingestManualCheckinEvent } from './backend/domain/checkin/event-service.js';
 import { buildStatistics } from './backend/domain/reporting/statistics-service.js';
 import { CheckinOrchestrator } from './backend/domain/checkin/orchestrator.js';
-import { StatisticsOrchestrator } from './backend/domain/reporting/statistics-orchestrator.js';
 import { messageBus } from './backend/messaging/message-bus.js';
 import { BaileysAdapter } from './backend/messaging/adapters/baileys-adapter.js';
 import { getRuntimeDb } from './backend/runtime-db.js';
-import { warmupDailyContent } from './backend/daily-content-warmup.js';
-import { buildUserLookupMap } from './api/_lib/user-mapping.js';
+import {
+    createRequiredDailyContentWarmupHandler,
+    warmupDailyContent
+} from './backend/daily-content-warmup.js';
+import { rebuildReadingStatusFromEvents } from './backend/domain/checkin/reading-status-reconciliation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -32,7 +39,6 @@ import { startScheduler, stopScheduler as stopBackupScheduler } from './backend/
 const getUtilsModule = async () => await import('./backend/utils.js');
 const getWhatsAppRoutes = async () => (await import('./api/whatsapp-api.js')).default;
 const getMessageSchedulerModule = async () => (await import('./backend/scheduler.js')).default;
-const getDebugSchedulerModule = async () => (await import('./backend/debug-scheduler.js')).default;
 
 const utilsModule = await getUtilsModule();
 const { validateUser } = utilsModule;
@@ -40,10 +46,9 @@ const whatsappRoutes = await getWhatsAppRoutes();
 
 import {
     getService as getWhatsAppService,
-    ensureConnected,
+    ensureConnectedWithLease,
     scheduleConnectionWindows,
-    disconnect as disconnectWhatsApp,
-    releaseConnection
+    disconnect as disconnectWhatsApp
 } from './backend/services/whatsapp/connection-enhanced.js';
 import { scheduleAuthBackup, scheduleConnectionWarmup } from './backend/services/whatsapp/tasks.js';
 import { requireAdminAuth, requireKnownAuth } from './backend/middleware/auth.js';
@@ -59,12 +64,16 @@ import {
 import { buildUsersRouter } from './backend/routes/users.js';
 import { buildWhatsAppOpsRouter } from './backend/routes/whatsapp-ops.js';
 import { buildStatisticsRouter } from './backend/routes/statistics.js';
-import { buildContentRouter } from './backend/routes/content.js';
+import { buildContentRouter, installContentImportBodyParser } from './backend/routes/content.js';
 import { buildContactsRouter } from './backend/routes/contacts.js';
 import { buildContactProfilesRouter } from './backend/routes/contact-profiles.js';
-import { buildDirectoryRouter } from './backend/routes/directory.js';
 import { buildReadingStateRouter } from './backend/routes/reading-state.js';
-import { generateApiToken, listApiTokens, deleteApiToken } from './backend/routes/api-token.js';
+import {
+    deleteApiToken,
+    generateApiToken,
+    initializeApiTokenStore,
+    listApiTokens
+} from './backend/routes/api-token.js';
 import { listDevices, trustDevice, revokeDevice, deleteDevice, renameDevice } from './backend/routes/device-manager.js';
 import { runCronJob } from './server-cron.js';
 
@@ -87,10 +96,9 @@ async function gracefulShutdown(reason, exitCode = 0) {
 
     try { registry.get('messageScheduler')?.stop?.(); } catch (e) { console.error('停止定时消息调度失败:', e); }
     try { registry.get('autoCheckinService')?.stop?.(); } catch (e) { console.error('停止自动打卡失败:', e); }
-    try { registry.get('debugScheduler')?.stop?.(); } catch (e) { console.error('停止调试器调度失败:', e); }
     try { stopBackupScheduler?.(); } catch (e) { console.error('停止备份调度失败:', e); }
     try { await disconnectWhatsApp(); } catch (e) { console.error('断开 WhatsApp 失败:', e); }
-    try { stopLocalDbTasks?.(); } catch (e) { console.error('停止本地定时任务失败:', e); }
+    try { await stopLocalDbTasks?.(); } catch (e) { console.error('停止本地定时任务失败:', e); }
 
     if (serverInstance) {
         await new Promise(resolve => serverInstance.close(resolve));
@@ -103,36 +111,30 @@ async function gracefulShutdown(reason, exitCode = 0) {
 });
 
 const app = express();
+const trustProxyHops = configureTrustProxy(app);
+console.log(`🔐 HTTP 代理信任跳数: ${trustProxyHops}`);
 
 // CORS：默认仅同源（不返回 Access-Control-Allow-Origin），CORS_ALLOWED_ORIGINS 配置后启用 allowlist
 // 配置示例：CORS_ALLOWED_ORIGINS="https://app.example.com,https://admin.example.com"
-const corsAllowlist = (process.env.CORS_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map(item => item.trim())
-    .filter(Boolean);
+app.use(cors(createCorsOptions()));
+app.use(securityHeadersMiddleware);
 
-app.use(cors({
-    origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        if (corsAllowlist.length === 0) return callback(null, false);
-        if (corsAllowlist.includes(origin)) return callback(null, true);
-        return callback(null, false);
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type', 'X-Requested-With']
-}));
-
-app.use(express.json({ encoding: 'utf-8' }));
 app.use(requestTraceMiddleware);
 app.use(prometheusHttpMetrics);
 app.get('/api/ready', readinessEndpoint(readinessState));
 app.use(readinessGate(readinessState));
+installContentImportBodyParser(app);
+app.use(express.json({ encoding: 'utf-8' }));
 
 // --- 路由挂载 ---
 const metricsApi = { whatsappConnectionSuccess, whatsappConnectionStatus, whatsappMessagesSent, getMetrics };
 
-app.use('/api/whatsapp', buildWhatsAppOpsRouter({ initWhatsAppService, ensureConnected, disconnect: disconnectWhatsApp, releaseConnection, metrics: metricsApi }));
+app.use('/api/whatsapp', buildWhatsAppOpsRouter({
+    initWhatsAppService,
+    ensureConnectedWithLease,
+    disconnect: disconnectWhatsApp,
+    metrics: metricsApi
+}));
 app.use('/api/whatsapp', whatsappRoutes);
 
 const notificationHandler = await (async () => (await import('./api/notification.js')).default)();
@@ -141,7 +143,7 @@ app.use('/api/notification', notificationHandler);
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api/reading-state', buildReadingStateRouter({ db: dbModule }));
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
-app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent, buildUserLookupMap }));
+app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent }));
 app.use('/api/contacts', buildContactProfilesRouter({ db: dbModule }));
 app.use('/api/contacts', buildContactsRouter({
   db: dbModule,
@@ -174,8 +176,6 @@ app.use('/api/contacts', buildContactsRouter({
     return { synced: true };
   }
 }));
-app.use('/api/directory', buildDirectoryRouter({ db: dbModule }));
-
 // Token 认证登录
 const loginRateLimiter = (await import('./backend/middleware/rate-limit.js')).buildLoginRateLimiter(configDefault.rateLimit?.login);
 app.post('/api/auth/login', loginRateLimiter, loginHandler);
@@ -215,6 +215,8 @@ app.get(/^(?!\/api\/)[^.]*$/, (_req, res) => {
 });
 
 // --- Cron 任务注册 ---
+const dailyContentTimezone = process.env.TIMEZONE || 'Asia/Shanghai';
+
 schedulerRegistry.registerCron({
     id: 'daily-reset',
     name: '每日重置用户状态',
@@ -227,52 +229,48 @@ schedulerRegistry.registerCron({
     id: 'daily-content-fetch',
     name: '每日内容预热',
     cronTime: '1 0 * * *',
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
-    handler: async () => {
-        try {
-            await warmupDailyContent({
-                db: dbModule,
-                timezone: process.env.TIMEZONE || 'Asia/Shanghai',
-                phase: 'warmup',
-                includeTomorrowReading: true,
-                notifyOnSuccess: true,
-                notifyOnFailure: true,
-            });
-        } catch (error) {
-            console.error('每日内容预热任务执行失败:', error);
-        }
-    }
+    timezone: dailyContentTimezone,
+    handler: createRequiredDailyContentWarmupHandler({
+        db: dbModule,
+        timezone: dailyContentTimezone,
+        phase: 'warmup',
+        includeTomorrowReading: true,
+        notifyOnSuccess: true,
+        notifyOnFailure: true,
+        logger: console,
+        failureLogMessage: '每日内容预热任务执行失败:'
+    })
 });
 
 schedulerRegistry.registerCron({
     id: 'daily-content-preflight',
     name: '发送前内容兜底',
     cronTime: '50 3 * * *',
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
-    handler: async () => {
-        try {
-            await warmupDailyContent({
-                db: dbModule,
-                timezone: process.env.TIMEZONE || 'Asia/Shanghai',
-                phase: 'preflight',
-                includeTomorrowReading: false,
-                notifyOnSuccess: false,
-                notifyOnFailure: true,
-            });
-        } catch (error) {
-            console.error('发送前内容兜底任务执行失败:', error);
-        }
-    }
+    timezone: dailyContentTimezone,
+    handler: createRequiredDailyContentWarmupHandler({
+        db: dbModule,
+        timezone: dailyContentTimezone,
+        phase: 'preflight',
+        includeTomorrowReading: false,
+        notifyOnSuccess: false,
+        notifyOnFailure: true,
+        logger: console,
+        failureLogMessage: '发送前内容兜底任务执行失败:'
+    })
 });
 
 // 启动时做一次静默预热，尽早生成 saint-calendar 权威源并验证当天数据
 warmupDailyContent({
     db: dbModule,
-    timezone: process.env.TIMEZONE || 'Asia/Shanghai',
+    timezone: dailyContentTimezone,
     phase: 'startup',
     includeTomorrowReading: false,
     notifyOnSuccess: false,
     notifyOnFailure: false,
+}).then(result => {
+    if (!result.success) {
+        console.warn(`启动预热内容未就绪（可重试）: ${result.missing.join(', ')}`);
+    }
 }).catch(error => {
     console.warn('启动预热内容失败（可重试）:', error?.message || error);
 });
@@ -300,6 +298,19 @@ async function initializeComponents() {
 
     await runCritical('runtimeDb', async () => {
         await getRuntimeDb();
+    });
+
+    await runCritical('apiTokenStore', async () => {
+        await initializeApiTokenStore();
+    });
+
+    await runCritical('readingStatusReconciliation', async () => {
+        const result = await rebuildReadingStatusFromEvents();
+        console.log(
+            `reading-status 对账完成：写入 ${result.writtenCount}，`
+            + `无需变更 ${result.unchangedCount}，历史不可重建事件 ${result.unreconstructable}`
+        );
+        await dbModule.cleanupOldReadingStatus({ businessDate: result.retentionBusinessDate });
     });
 
     await runCritical('contactUserImport', async () => {
@@ -344,31 +355,17 @@ async function initializeComponents() {
         registry.set('checkinOrchestrator', checkinOrchestrator);
     });
 
-    await runCritical('statisticsOrchestrator', async () => {
-        const statisticsOrchestrator = new StatisticsOrchestrator({
-            db: dbModule,
-            messageBus,
-        });
-        statisticsOrchestrator.start();
-        registry.set('statisticsOrchestrator', statisticsOrchestrator);
-    });
-
-    try {
-        const debugScheduler = await getDebugSchedulerModule();
-        debugScheduler.start();
-        registry.set('debugScheduler', debugScheduler);
-    } catch (error) {
-        console.error('调试器初始化失败:', error);
-    }
-
     await runCritical('backupScheduler', async () => { startScheduler(); });
 
     // 持续在线：启动时自动建立 WhatsApp 连接
+    let startupConnectionLease = null;
     try {
-        await ensureConnected(false, { reason: 'startup-auto-connect' });
+        startupConnectionLease = await ensureConnectedWithLease(false, { reason: 'startup-auto-connect' });
         console.log('✅ WhatsApp 启动自动连接成功');
     } catch (error) {
         console.warn('⚠️  WhatsApp 启动自动连接失败，将在首次业务调用时重试:', error.message);
+    } finally {
+        startupConnectionLease?.release();
     }
 
     if (criticalFailures.length) {

@@ -73,7 +73,6 @@ jest.unstable_mockModule('../../backend/observability/alerts/notifier.js', () =>
 }));
 
 const { runCronJob } = await import('../../server-cron.js');
-const { resolveOperationalDate } = await import('../../backend/domain/checkin/recompute-service.js');
 
 describe('runCronJob', () => {
   beforeEach(() => {

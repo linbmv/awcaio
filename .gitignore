@@ -31,6 +31,7 @@ data/*.bak.*
 data/contact-profiles.json
 data/contact-photos/
 data/devices.json
+**/api-tokens.json
 data/group-memberships.json
 data/pushname-cache.json
 data/reading-state-events.json
@@ -56,6 +57,7 @@ backend/data/
 
 # 本地工具产物
 .mindfs/
+.ccg/
 
 # Codex 本地回滚检查点（保留在本机，不进入发布提交）
 .codex/checkpoint-*

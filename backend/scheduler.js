@@ -4,10 +4,14 @@ import { schedulerRegistry } from './scheduler/registry.js';
 import { sendAlert } from './observability/alerts/notifier.js';
 import { updateJSON, writeJSON } from './data-store.js';
 import { getDateInTimezone } from './daily-content-warmup.js';
+import {
+  validateScheduledMessagesConfig,
+  validateScheduledMessageVariables,
+} from './domain/scheduling/scheduled-message-definition.js';
 
 // 单例实例
 let instance = null;
-const ENV_PLACEHOLDER_REGEX = /\$\{([A-Z0-9_]+)\}/g;
+const ENV_RECIPIENT_PLACEHOLDER_REGEX = /^\$\{([A-Z_][A-Z0-9_]*)\}$/;
 const UNRESOLVED_ENV_PLACEHOLDER_REGEX = /\$\{[A-Z0-9_]+\}/;
 const TEMPLATE_PLACEHOLDER_REGEX = /\{[A-Za-z][A-Za-z0-9_]*\}|\$\{[A-Za-z][A-Za-z0-9_]*\}/g;
 const DEFAULT_BROADCAST_GROUP_KEY = 'daily';
@@ -15,6 +19,38 @@ const DEFAULT_SHARED_GROUP_MESSAGE_IDS = new Set([
   'daily-reading-plan',
   'daily-saint-calendar',
 ]);
+const UNKNOWN_DELIVERY_CODES = new Set([
+  'DELIVERY_STATUS_UNKNOWN',
+  'DELIVERY_NOT_CONFIRMED',
+]);
+
+function normalizeDeliveryFailure(recipient, error) {
+  const errorCode = typeof error?.code === 'string' && error.code
+    ? error.code
+    : null;
+  const deliveryUnknown = UNKNOWN_DELIVERY_CODES.has(errorCode)
+    || ['unknown', 'unconfirmed'].includes(error?.deliveryStatus);
+  const confirmedNotSent = error?.deliveryStatus === 'not_sent';
+  const failure = {
+    recipient,
+    success: false,
+    error: typeof error?.message === 'string' && error.message.trim()
+      ? error.message
+      : '消息发送失败',
+  };
+
+  if (deliveryUnknown) {
+    failure.code = errorCode || 'DELIVERY_STATUS_UNKNOWN';
+    failure.deliveryUnknown = true;
+    failure.deliveryStatus = error?.deliveryStatus || 'unknown';
+    failure.retryable = false;
+  } else if (confirmedNotSent) {
+    failure.code = errorCode || 'DELIVERY_FAILED';
+    failure.deliveryStatus = 'not_sent';
+    failure.retryable = error?.retryable === true || error?.safeToRetry === true;
+  }
+  return failure;
+}
 
 class MessageScheduler {
   constructor() {
@@ -27,6 +63,7 @@ class MessageScheduler {
     this.configPath = null;
     this.whatsappService = null;
     this.dbModule = null;
+    this.inFlightJobs = new Set();
 
     instance = this;
   }
@@ -44,15 +81,19 @@ class MessageScheduler {
       const content = await fs.readFile(this.configPath, 'utf8');
       const parsed = JSON.parse(content);
 
-      // 校验配置
-      if (!Array.isArray(parsed.messages)) {
-        throw new Error('配置文件格式错误：messages 必须是数组');
-      }
+      // 环境变量仅允许解析接收者目标字段；模板中的 ${YEAR} 等业务占位符必须原样保留。
+      const resolvedConfig = this.replaceEnvVars(parsed);
+      // 必须在 runtime normalize 之前校验原始定义；否则默认值、trim 或目标展开会掩盖坏配置。
+      validateScheduledMessagesConfig(resolvedConfig, { allowEnvPlaceholders: false });
 
-      // 替换环境变量占位符
-      this.config = this.replaceEnvVars(parsed);
-      this.config.broadcastGroups = this.normalizeBroadcastGroups(this.config.broadcastGroups || {});
-      this.config.messages = this.config.messages.map(message => this.normalizeMessage(message));
+      const nextConfig = {
+        ...resolvedConfig,
+        broadcastGroups: this.normalizeBroadcastGroups(resolvedConfig.broadcastGroups || {}),
+      };
+      // resolveMessageRecipients 读取当前 config，先放入群组快照再生成 runtime message。
+      this.config = nextConfig;
+      nextConfig.messages = resolvedConfig.messages.map(message => this.normalizeMessage(message));
+      this.config = nextConfig;
 
       console.log(`✅ 已加载 ${this.config.messages.length} 个定期消息配置`);
       return this.config;
@@ -66,13 +107,55 @@ class MessageScheduler {
     }
   }
 
-  // 替换环境变量占位符
+  resolveRecipientEnvVar(recipient) {
+    if (typeof recipient !== 'string') return recipient;
+    const match = recipient.match(ENV_RECIPIENT_PLACEHOLDER_REGEX);
+    if (!match) return recipient;
+    return process.env[match[1]] || recipient;
+  }
+
+  resolveRecipientListEnvVars(recipients) {
+    if (!Array.isArray(recipients)) return recipients;
+    return recipients.map(recipient => this.resolveRecipientEnvVar(recipient));
+  }
+
+  // 仅替换 recipients / broadcastGroups 中占满整个值的环境变量占位符。
+  // 先解析 JSON 再逐字段映射，避免环境值中的引号或换行破坏 JSON 结构。
   replaceEnvVars(config) {
-    const json = JSON.stringify(config);
-    const replaced = json.replace(ENV_PLACEHOLDER_REGEX, (match, varName) => {
-      return process.env[varName] || match;
-    });
-    return JSON.parse(replaced);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      return config;
+    }
+
+    const resolvedConfig = { ...config };
+    if (
+      config.broadcastGroups
+      && typeof config.broadcastGroups === 'object'
+      && !Array.isArray(config.broadcastGroups)
+    ) {
+      resolvedConfig.broadcastGroups = Object.fromEntries(
+        Object.entries(config.broadcastGroups).map(([groupKey, recipients]) => [
+          groupKey,
+          this.resolveRecipientListEnvVars(recipients),
+        ]),
+      );
+    }
+
+    if (Array.isArray(config.messages)) {
+      resolvedConfig.messages = config.messages.map((message) => {
+        if (!message || typeof message !== 'object' || Array.isArray(message)) {
+          return message;
+        }
+        if (!Object.prototype.hasOwnProperty.call(message, 'recipients')) {
+          return message;
+        }
+        return {
+          ...message,
+          recipients: this.resolveRecipientListEnvVars(message.recipients),
+        };
+      });
+    }
+
+    return resolvedConfig;
   }
 
   normalizeRecipients(recipients = []) {
@@ -284,6 +367,9 @@ class MessageScheduler {
 
   // 替换模板变量
   async replaceTemplateVariables(template, variables = {}, messageId = null) {
+    validateScheduledMessageVariables(variables, {
+      path: `message(${messageId || 'unknown'}).variables`,
+    });
     const { requiresReading, requiresSaint } = this.assertDailyTemplateVariablesEnabled(template, variables, messageId);
 
     // 计算聚会日期（而不是今天的日期）
@@ -295,7 +381,8 @@ class MessageScheduler {
 
     // 根据meetingDay计算下次聚会日期
     const meetingDayMap = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 0 };
-    const targetDay = meetingDayMap[variables.meetingDay] ?? 5; // 默认周五
+    const meetingDay = variables.meetingDay ?? '五';
+    const targetDay = meetingDayMap[meetingDay];
     const currentDay = beijingTodayAnchor.getUTCDay();
     let daysUntilMeeting = targetDay - currentDay;
     if (daysUntilMeeting < 0) daysUntilMeeting += 7; // 只有已过才计算下周
@@ -304,26 +391,26 @@ class MessageScheduler {
     meetingDate.setUTCDate(meetingDate.getUTCDate() + daysUntilMeeting);
 
     // 使用聚会日期计算章节（而不是今天）
-    let currentChapter = variables.startChapter || 1;
+    let currentChapter = variables.startChapter ?? 1;
     if (variables.startDate) {
-      const start = new Date(variables.startDate);
+      const start = new Date(`${variables.startDate}T00:00:00Z`);
       const diffTime = meetingDate - start;
       const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
       const weeks = Math.max(0, Math.floor(diffDays / 7));
-      currentChapter = (variables.startChapter || 1) + weeks;
+      currentChapter += weeks;
     }
 
     // {YEAR} 取北京时间年份，与其余占位符时区语义保持一致
     const currentYear = beijingToday.slice(0, 4);
     let result = String(template || '');
     result = result.replace(/{DATE}/g, this.formatDateChinese(meetingDate));
-    result = result.replace(/{WEEKDAY}/g, variables.meetingDay || '五');
+    result = result.replace(/{WEEKDAY}/g, meetingDay);
     result = result.replace(/{CHAPTER}/g, currentChapter);
     result = result
+      .replace(/\$\{YEAR\}/g, currentYear)
       .replace(/\{YEAR\}/g, currentYear)
       .replace(/\{year\}/g, currentYear)
-      .replace(/\{Year\}/g, currentYear)
-      .replace(/\$\{YEAR\}/g, currentYear);
+      .replace(/\{Year\}/g, currentYear);
 
     if ((requiresReading || requiresSaint) && this.dbModule) {
       const today = beijingToday;
@@ -354,10 +441,10 @@ class MessageScheduler {
       }
 
       const readingContent = String(reading?.content || '')
+        .replace(/\$\{YEAR\}/g, currentYear)
         .replace(/\{YEAR\}/g, currentYear)
         .replace(/\{year\}/g, currentYear)
-        .replace(/\{Year\}/g, currentYear)
-        .replace(/\$\{YEAR\}/g, currentYear);
+        .replace(/\{Year\}/g, currentYear);
       const saintContent = String(calendar?.content || '');
 
       this.assertDailyContentAvailable(requiresReading, readingContent, '读经计划', messageId);
@@ -377,88 +464,300 @@ class MessageScheduler {
 
   // 创建定时任务
   async createJob(message) {
+    const { id, weekday, time, timezone } = message;
+    if (!id || typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      throw new Error(`无效任务配置: ${id || 'unknown'}`);
+    }
+
+    const normalizedRecipients = this.resolveMessageRecipients(message);
+    const [hour, minute] = time.split(':').map(Number);
+    const registryId = `scheduled-msg-${id}`;
+    const cronExpression = `${minute} ${hour} * * ${weekday}`;
+
+    await schedulerRegistry.registerCron({
+      id: registryId,
+      name: message.name || id,
+      cronTime: cronExpression,
+      timezone: timezone || 'Asia/Shanghai',
+      handler: () => this.executeJob({ ...message, recipients: normalizedRecipients }),
+    });
+
+    this.jobs.set(id, registryId);
+    return registryId;
+  }
+
+  buildExecutionResult({
+    jobId,
+    status,
+    total = 0,
+    succeeded = 0,
+    failed = 0,
+    results = [],
+    code,
+    error,
+    deliveryUnknown = false,
+    unknownCount = 0,
+  }) {
+    const result = {
+      success: status === 'success',
+      status,
+      jobId,
+      summary: { total, succeeded, failed },
+      results,
+    };
+
+    if (code) result.code = code;
+    if (error) result.error = error;
+    if (deliveryUnknown) {
+      result.deliveryUnknown = true;
+      result.unknownCount = unknownCount;
+      result.retryable = false;
+    }
+    return result;
+  }
+
+  async sendAlertSafely(alert, context = '') {
     try {
-      const { id, weekday, time, timezone } = message;
-
-      if (!id || !time) {
-        console.warn(`⚠️ 跳过无效任务配置: ${JSON.stringify(message)}`);
-        return;
+      const result = await sendAlert(alert);
+      if (result?.success === false) {
+        console.error(
+          `❌ 发送告警失败${context ? ` (${context})` : ''}:`,
+          result.error || result.reason || '未知错误',
+        );
       }
-
-      const normalizedRecipients = this.resolveMessageRecipients(message);
-      const [hour, minute] = time.split(':').map(n => parseInt(n, 10));
-      if (isNaN(hour) || isNaN(minute)) {
-        console.warn(`⚠️ 跳过无效时间配置: ${time}`);
-        return;
-      }
-
-      const cronExpression = `${minute} ${hour} * * ${weekday}`;
-
-      schedulerRegistry.registerCron({
-        id: `scheduled-msg-${id}`,
-        name: message.name || id,
-        cronTime: cronExpression,
-        timezone: timezone || 'Asia/Shanghai',
-        handler: () => this.executeJob({ ...message, recipients: normalizedRecipients }),
-      });
-
-      this.jobs.set(id, `scheduled-msg-${id}`);
     } catch (error) {
-      console.error(`❌ 创建定时任务失败 (${message.id}):`, error.message);
+      console.error(
+        `❌ 发送告警失败${context ? ` (${context})` : ''}:`,
+        error?.message || String(error),
+      );
     }
   }
 
   // 执行定时任务
   async executeJob(message) {
-    console.log(`⏰ 执行定时任务: ${message.name || message.id}`);
+    const jobId = typeof message?.id === 'string' && message.id.trim()
+      ? message.id
+      : 'unknown';
+    const jobName = message?.name || jobId;
+    const inFlightKey = jobId === 'unknown' ? null : jobId;
+
+    if (inFlightKey && this.inFlightJobs.has(inFlightKey)) {
+      console.warn(`⚠️ 定时任务仍在执行，拒绝重复触发: ${jobId}`);
+      return this.buildExecutionResult({
+        jobId,
+        status: 'busy',
+        code: 'JOB_BUSY',
+        error: '任务正在执行中',
+      });
+    }
+
+    if (inFlightKey) this.inFlightJobs.add(inFlightKey);
+    console.log(`⏰ 执行定时任务: ${jobName}`);
+
+    let normalizedRecipients = [];
+    let results = [];
 
     try {
-      const { template, variables = {} } = message;
-      const normalizedRecipients = this.resolveMessageRecipients(message);
+      const template = message?.template;
+      const variables = message?.variables && typeof message.variables === 'object'
+        ? message.variables
+        : {};
 
-      if (normalizedRecipients.length === 0) {
-        console.warn('⚠️ 没有配置接收者，跳过发送');
-        return;
+      try {
+        normalizedRecipients = this.resolveMessageRecipients(message);
+      } catch (error) {
+        const errorMessage = error?.message || String(error);
+        console.error(`❌ 解析定时任务接收者失败 (${jobId}):`, errorMessage);
+        await this.sendAlertSafely({
+          title: 'WhatsApp 定时任务执行失败',
+          message: `任务「${jobName}」接收者配置无效: ${errorMessage}`,
+          severity: 'error',
+        }, jobId);
+        return this.buildExecutionResult({
+          jobId,
+          status: 'failed',
+          code: 'NO_RECIPIENTS',
+          error: errorMessage,
+        });
       }
 
-      const content = await this.replaceTemplateVariables(template, variables, message.id);
+      const total = normalizedRecipients.length;
+      if (total === 0) {
+        console.warn('⚠️ 没有配置接收者，跳过发送');
+        return this.buildExecutionResult({
+          jobId,
+          status: 'failed',
+          code: 'NO_RECIPIENTS',
+          error: '没有配置接收者',
+        });
+      }
+
+      let content;
+      try {
+        content = await this.replaceTemplateVariables(template, variables, jobId);
+      } catch (error) {
+        const errorMessage = error?.message || String(error);
+        console.error(`❌ 执行定时任务失败 (${jobId}):`, errorMessage);
+        await this.sendAlertSafely({
+          title: 'WhatsApp 定时任务执行失败',
+          message: `任务「${jobName}」执行失败: ${errorMessage}`,
+          severity: 'error',
+        }, jobId);
+        return this.buildExecutionResult({
+          jobId,
+          status: 'failed',
+          total,
+          failed: total,
+          code: 'TEMPLATE_RENDER_FAILED',
+          error: errorMessage,
+        });
+      }
 
       if (!content.trim()) {
         console.warn('⚠️ 消息内容为空，跳过发送');
-        return;
+        return this.buildExecutionResult({
+          jobId,
+          status: 'failed',
+          total,
+          failed: total,
+          code: 'EMPTY_CONTENT',
+          error: '消息内容为空',
+        });
       }
 
-      console.log(`📤 发送消息到 ${normalizedRecipients.length} 个群组`);
+      console.log(`📤 发送消息到 ${total} 个群组`);
 
-      const { sendText } = await import('../api/_lib/message-sender.js');
+      let sendText;
+      try {
+        ({ sendText } = await import('../api/_lib/message-sender.js'));
+      } catch (error) {
+        const errorMessage = error?.message || String(error);
+        results = normalizedRecipients.map(recipient => ({
+          recipient,
+          success: false,
+          error: errorMessage,
+        }));
+        await this.sendAlertSafely({
+          title: 'WhatsApp 定时任务执行失败',
+          message: `任务「${jobName}」加载消息发送服务失败: ${errorMessage}`,
+          severity: 'error',
+        }, jobId);
+        return this.buildExecutionResult({
+          jobId,
+          status: 'failed',
+          total,
+          failed: total,
+          results,
+          code: 'DELIVERY_FAILED',
+          error: errorMessage,
+        });
+      }
 
-      for (const groupId of normalizedRecipients) {
+      for (const recipient of normalizedRecipients) {
         try {
-          await sendText(groupId, content);
-          console.log(`✅ 已发送到群组: ${groupId}`);
+          await sendText(recipient, content);
+          results.push({ recipient, success: true });
+          console.log(`✅ 已发送到群组: ${recipient}`);
         } catch (error) {
-          console.error(`❌ 发送失败 (${groupId}):`, error.message);
-          await sendAlert({
+          const failure = normalizeDeliveryFailure(recipient, error);
+          results.push(failure);
+          console.error(`❌ 发送失败 (${recipient}):`, failure.error);
+          await this.sendAlertSafely({
             title: 'WhatsApp 定时消息发送失败',
-            message: `任务「${message.name || message.id}」发送到群组 ${groupId} 失败: ${error.message}`,
+            message: `任务「${jobName}」发送到群组 ${recipient} 失败: ${failure.error}`,
             severity: 'error',
+          }, `${jobId}:${recipient}`);
+        }
+      }
+
+      const succeeded = results.filter(result => result.success).length;
+      const failed = total - succeeded;
+      if (failed > 0) {
+        const status = succeeded > 0 ? 'partial' : 'failed';
+        const unknownResults = results.filter(result => result.deliveryUnknown === true);
+        const unknownCount = unknownResults.length;
+        const deliveryUnknown = unknownCount > 0;
+        const confirmedFailed = failed - unknownCount;
+        const failureCodes = new Set(unknownResults.map(result => result.code));
+        const uniformUnknownCode = unknownCount === failed && failureCodes.size === 1
+          ? unknownResults[0]?.code
+          : null;
+        return this.buildExecutionResult({
+          jobId,
+          status,
+          total,
+          succeeded,
+          failed,
+          results,
+          code: status === 'partial'
+            ? 'PARTIAL_DELIVERY'
+            : deliveryUnknown
+              ? uniformUnknownCode || 'DELIVERY_STATUS_UNKNOWN'
+              : 'DELIVERY_FAILED',
+          error: deliveryUnknown
+            ? `${unknownCount} 个接收者投递状态未知${confirmedFailed > 0 ? `，另有 ${confirmedFailed} 个确认失败` : ''}；请先核对接收端，避免立即重试`
+            : `${failed}/${total} 个接收者发送失败`,
+          deliveryUnknown,
+          unknownCount,
+        });
+      }
+
+      if (variables.startChapter !== undefined) {
+        try {
+          const updated = await this.incrementSentCount(jobId);
+          if (updated === null) {
+            throw new Error(`找不到可更新的消息配置: ${jobId}`);
+          }
+          console.log(`📊 已更新发送次数: ${updated}`);
+        } catch (error) {
+          const errorMessage = error?.message || String(error);
+          console.error(`❌ 更新定时任务发送次数失败 (${jobId}):`, errorMessage);
+          await this.sendAlertSafely({
+            title: 'WhatsApp 定时任务状态持久化失败',
+            message: `任务「${jobName}」消息已发送，但发送次数保存失败: ${errorMessage}`,
+            severity: 'error',
+          }, jobId);
+          return this.buildExecutionResult({
+            jobId,
+            status: 'partial',
+            total,
+            succeeded,
+            results,
+            code: 'PERSISTENCE_FAILED',
+            error: errorMessage,
           });
         }
       }
 
-      if (variables.startChapter !== undefined) {
-        const updated = await this.incrementSentCount(message.id);
-        if (updated !== null) {
-          console.log(`📊 已更新发送次数: ${updated}`);
-        }
-      }
-    } catch (error) {
-      console.error(`❌ 执行定时任务失败 (${message.id}):`, error.message);
-      await sendAlert({
-        title: 'WhatsApp 定时任务执行失败',
-        message: `任务「${message.name || message.id}」执行失败: ${error.message}`,
-        severity: 'error',
+      return this.buildExecutionResult({
+        jobId,
+        status: 'success',
+        total,
+        succeeded,
+        results,
       });
+    } catch (error) {
+      const errorMessage = error?.message || String(error);
+      const succeeded = results.filter(result => result.success).length;
+      const total = normalizedRecipients.length;
+      console.error(`❌ 执行定时任务失败 (${jobId}):`, errorMessage);
+      await this.sendAlertSafely({
+        title: 'WhatsApp 定时任务执行失败',
+        message: `任务「${jobName}」执行失败: ${errorMessage}`,
+        severity: 'error',
+      }, jobId);
+      return this.buildExecutionResult({
+        jobId,
+        status: 'failed',
+        total,
+        succeeded,
+        failed: Math.max(0, total - succeeded),
+        results,
+        code: 'JOB_EXECUTION_FAILED',
+        error: errorMessage,
+      });
+    } finally {
+      if (inFlightKey) this.inFlightJobs.delete(inFlightKey);
     }
   }
 
@@ -474,10 +773,16 @@ class MessageScheduler {
     // 先停止所有现有任务，防止重复
     this.stop();
 
-    for (const message of this.config.messages) {
-      if (message.enabled) {
-        await this.createJob(message);
+    try {
+      for (const message of this.config.messages) {
+        if (message.enabled) {
+          await this.createJob(message);
+        }
       }
+    } catch (error) {
+      // 启动必须是失败关闭的：任一注册失败就撤销本轮已注册任务并向上抛出。
+      this.stop();
+      throw error;
     }
 
     console.log(`✅ 已启动 ${this.jobs.size} 个定时任务`);
@@ -505,10 +810,21 @@ class MessageScheduler {
     const message = this.config.messages.find(m => m.id === messageId);
 
     if (!message) {
-      throw new Error(`找不到消息配置: ${messageId}`);
+      const error = new Error(`找不到消息配置: ${messageId}`);
+      error.code = 'JOB_NOT_FOUND';
+      throw error;
     }
 
-    await this.executeJob(message);
+    const registryId = this.jobs.get(messageId);
+    if (message.enabled && registryId && typeof schedulerRegistry.runTask === 'function') {
+      const result = await schedulerRegistry.runTask(registryId);
+      if (result?.jobId === registryId) {
+        return { ...result, jobId: messageId };
+      }
+      return result;
+    }
+
+    return this.executeJob(message);
   }
 
   // 获取单例

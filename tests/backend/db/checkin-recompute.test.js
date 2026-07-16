@@ -16,10 +16,6 @@ const {
   resolveOperationalDayWindow,
   resolveOperationalDate,
 } = await import('../../../backend/domain/checkin/recompute-service.js');
-const {
-  collectEffectiveReadUserIds,
-  reconcileGroupReadingState,
-} = await import('../../../backend/domain/checkin/state-reconciliation-service.js');
 
 beforeAll(async () => {
   await fs.mkdir(tempDir, { recursive: true });
@@ -522,78 +518,6 @@ describe('checkin recompute service', () => {
     expect(() => expandRecordCoverageDates({ date: '2026-99-99', days: 3 })).not.toThrow();
     expect(expandRecordCoverageDates({ date: '2026-99-99', days: 3 })).toEqual([]);
     expect(expandRecordCoverageDates({ date: '2026/03/08', days: 1 })).toEqual([]);
-  });
-
-  test('统计有效已读用户时跳过非法日期历史记录', () => {
-    const records = [
-      { userId: 'bad-date', chatId: 'group@g.us', date: '2026-99-99', days: 1 },
-      { userId: 'read-user', chatId: 'group@g.us', date: '2026-03-08', days: 1 },
-      { userId: 'other-group', chatId: 'other@g.us', date: '2026-03-08', days: 1 },
-    ];
-
-    const readUserIds = collectEffectiveReadUserIds(records, '2026-03-08', {
-      groupId: 'group@g.us',
-    });
-
-    expect(readUserIds.has('read-user')).toBe(true);
-    expect(readUserIds.has('bad-date')).toBe(false);
-    expect(readUserIds.has('other-group')).toBe(false);
-  });
-
-  test('发送统计前校准只诊断，不覆盖管理员卡片最终状态', async () => {
-    const user = await db.addUser({
-      name: '管理员已确认用户',
-      isRead: false,
-      unreadDays: 1,
-      frozen: false,
-    });
-
-    await db.saveCheckinRecord({
-      userId: user.id,
-      userName: user.name,
-      whatsappId: '8613866666666@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-99-99',
-      messageId: 'dirty-date-1',
-      content: '历史脏日期',
-      days: 1,
-      timestamp: Date.parse('2026-03-08T10:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
-    });
-    await db.saveCheckinRecord({
-      userId: user.id,
-      userName: user.name,
-      whatsappId: '8613866666666@s.whatsapp.net',
-      chatId: 'group@g.us',
-      date: '2026-03-08',
-      messageId: 'valid-date-1',
-      content: '读经完成',
-      days: 1,
-      timestamp: Date.parse('2026-03-08T11:00:00.000Z'),
-      autoDetected: true,
-      source: 'whatsapp-auto',
-      locked: false,
-    });
-
-    const result = await reconcileGroupReadingState({
-      db,
-      groupId: 'group@g.us',
-      businessDate: '2026-03-08',
-    });
-
-    expect(result.readUserIds.has(String(user.id))).toBe(true);
-    expect(result.invalidCoverageRecords).toHaveLength(1);
-    expect(result.fixedUsers).toEqual([]);
-    expect(result.stateMismatches).toEqual([]);
-
-    const unchangedUser = await db.getUserById(user.id);
-    expect(unchangedUser).toEqual(expect.objectContaining({
-      isRead: false,
-      unreadDays: 1,
-      frozen: false,
-    }));
   });
 
   test('正式人工裁定事件会覆盖记录推导并持久化为最终结果', async () => {

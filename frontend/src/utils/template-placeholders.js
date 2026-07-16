@@ -18,9 +18,35 @@ export const TEMPLATE_PLACEHOLDERS = Object.freeze({
   YEAR_DOLLAR: '${YEAR}',
   READING: '{READING}',
   SAINT: '{SAINT}',
+  // 仅由模板库结合 weeklySchedule 在浏览器内渲染；定时任务不接受该变量。
+  BOOK: '{BOOK}',
 });
 
-export const ALLOWED_PLACEHOLDERS = Object.freeze(new Set(Object.values(TEMPLATE_PLACEHOLDERS)));
+export const SCHEDULE_TEMPLATE_PLACEHOLDERS = Object.freeze(new Set([
+  TEMPLATE_PLACEHOLDERS.DATE,
+  TEMPLATE_PLACEHOLDERS.WEEKDAY,
+  TEMPLATE_PLACEHOLDERS.CHAPTER,
+  TEMPLATE_PLACEHOLDERS.YEAR,
+  TEMPLATE_PLACEHOLDERS.YEAR_LOWER,
+  TEMPLATE_PLACEHOLDERS.YEAR_CAPITAL,
+  TEMPLATE_PLACEHOLDERS.YEAR_DOLLAR,
+  TEMPLATE_PLACEHOLDERS.READING,
+  TEMPLATE_PLACEHOLDERS.SAINT,
+]));
+
+export const LOCAL_TEMPLATE_PLACEHOLDERS = Object.freeze(new Set([
+  TEMPLATE_PLACEHOLDERS.DATE,
+  TEMPLATE_PLACEHOLDERS.WEEKDAY,
+  TEMPLATE_PLACEHOLDERS.CHAPTER,
+  TEMPLATE_PLACEHOLDERS.YEAR,
+  TEMPLATE_PLACEHOLDERS.YEAR_LOWER,
+  TEMPLATE_PLACEHOLDERS.YEAR_CAPITAL,
+  TEMPLATE_PLACEHOLDERS.YEAR_DOLLAR,
+  TEMPLATE_PLACEHOLDERS.BOOK,
+]));
+
+// 兼容既有引用；其语义明确等同于服务端定时模板集合。
+export const ALLOWED_PLACEHOLDERS = SCHEDULE_TEMPLATE_PLACEHOLDERS;
 
 export const DAILY_PLAN_PLACEHOLDERS = Object.freeze(new Set([
   TEMPLATE_PLACEHOLDERS.READING,
@@ -37,15 +63,32 @@ export function extractPlaceholders(template = '') {
 }
 
 export function findUnknownPlaceholders(template = '') {
-  return extractPlaceholders(template).filter(placeholder => !ALLOWED_PLACEHOLDERS.has(placeholder));
+  return extractPlaceholders(template)
+    .filter(placeholder => !SCHEDULE_TEMPLATE_PLACEHOLDERS.has(placeholder));
+}
+
+export function findUnknownLocalTemplatePlaceholders(template = '') {
+  return extractPlaceholders(template)
+    .filter(placeholder => !LOCAL_TEMPLATE_PLACEHOLDERS.has(placeholder));
+}
+
+export function normalizeTemplatePlaceholders(content = '') {
+  return String(content || '').replace(
+    /\{([A-Za-z][A-Za-z0-9_]*)\}/g,
+    (_, key) => `{${key.toUpperCase()}}`,
+  );
 }
 
 export default {
   TEMPLATE_PLACEHOLDER_REGEX,
   TEMPLATE_PLACEHOLDERS,
+  SCHEDULE_TEMPLATE_PLACEHOLDERS,
+  LOCAL_TEMPLATE_PLACEHOLDERS,
   ALLOWED_PLACEHOLDERS,
   DAILY_PLAN_PLACEHOLDERS,
   requiresDailyPlan,
   extractPlaceholders,
   findUnknownPlaceholders,
+  findUnknownLocalTemplatePlaceholders,
+  normalizeTemplatePlaceholders,
 };

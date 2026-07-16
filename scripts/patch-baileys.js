@@ -112,4 +112,23 @@ patch(
     });`
 );
 
+// Baileys rc13 将 peerSessionsCache 替换为可注入的 userDevicesCache；
+// 默认 fallback 仍需设置上限，避免长期运行时设备键无限增长。
+patch(
+  baileys('Socket/messages-send.js'),
+  'userDevicesCache 加 maxKeys 限制',
+  'const userDevicesCache = config.userDevicesCache ||',
+  `const userDevicesCache = config.userDevicesCache ||
+        new NodeCache({
+            stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES, // 5 minutes
+            useClones: false
+        });`,
+  `const userDevicesCache = config.userDevicesCache ||
+        new NodeCache({
+            stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES, // 5 minutes
+            useClones: false,
+            maxKeys: 1000
+        });`
+);
+
 console.log(`[patch] 完成，共应用 ${patchCount} 个补丁`);

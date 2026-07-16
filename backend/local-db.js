@@ -9,6 +9,7 @@ import * as contactsRepo from './repositories/contacts-repository.js';
 import * as groupRepo from './repositories/group-repository.js';
 import * as readingStateEventRepo from './repositories/reading-state-event-repository.js';
 import * as readingStateAuditRepo from './repositories/reading-state-audit-repository.js';
+import { closeRuntimeDb } from './runtime-db.js';
 
 // db 对象：保持与原始导出完全一致的公共 API
 const db = {
@@ -22,6 +23,7 @@ const db = {
   getUserByPhone: usersRepo.getUserByPhone,
   getConfig: usersRepo.getConfig,
   modifyUserOnceDaily: usersRepo.modifyUserOnceDaily,
+  applyReadingStateMutation: usersRepo.applyReadingStateMutation,
 
   // ===== 灵修书籍 =====
   listDevotionalBooks: readingPlanRepo.listDevotionalBooks,
@@ -45,6 +47,7 @@ const db = {
   saveWhatsAppMessage: messageRepo.saveWhatsAppMessage,
   saveWhatsAppMessages: messageRepo.saveWhatsAppMessages,
   getWhatsAppMessages: messageRepo.getWhatsAppMessages,
+  getWhatsAppMessageHistory: messageRepo.getWhatsAppMessageHistory,
   cleanupOldMessages: messageRepo.cleanupOldMessages,
   cleanupMessagesBeforeTimestamp: messageRepo.cleanupMessagesBeforeTimestamp,
 
@@ -61,16 +64,16 @@ const db = {
 
   // 未命中语料管理（内部使用自动打卡配置方法）
   appendNoKeywordInbox(items = []) {
-    return checkinRepo.appendNoKeywordInbox(items, checkinRepo.getAutoCheckinConfig, checkinRepo.saveAutoCheckinConfig);
+    return checkinRepo.appendNoKeywordInbox(items);
   },
   listNoKeywordInbox(filters = {}) {
     return checkinRepo.listNoKeywordInbox(filters, checkinRepo.getAutoCheckinConfig);
   },
   markNoKeywordInboxProcessed(ids = []) {
-    return checkinRepo.markNoKeywordInboxProcessed(ids, checkinRepo.getAutoCheckinConfig, checkinRepo.saveAutoCheckinConfig);
+    return checkinRepo.markNoKeywordInboxProcessed(ids);
   },
   dismissNoKeywordInbox(ids = []) {
-    return checkinRepo.dismissNoKeywordInbox(ids, checkinRepo.getAutoCheckinConfig, checkinRepo.saveAutoCheckinConfig);
+    return checkinRepo.dismissNoKeywordInbox(ids);
   },
 
   // 自动打卡配置
@@ -138,11 +141,6 @@ const { listUserJids } = contactsRepo;
 const { cleanupOldReadingStatus } = readingPlanRepo;
 const { saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots } = groupRepo;
 
-// 启动时清理一次
-cleanupOldReadingStatus().catch((error) => {
-  console.error('启动清理每日状态文件失败:', error?.message || error);
-});
-
 // 每天清理一次（包裹异常，避免未处理 Promise rejection）
 const cleanupInterval = setInterval(() => {
   cleanupOldReadingStatus().catch((error) => {
@@ -155,7 +153,8 @@ cleanupInterval.unref?.();
 
 export function stopLocalDbTasks() {
   clearInterval(cleanupInterval);
+  return closeRuntimeDb();
 }
 
-export { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots };
-export default { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots };
+export { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots, closeRuntimeDb };
+export default { db, upsertUserJid, listUserJids, cleanupOldReadingStatus, stopLocalDbTasks, saveGroupMemberSnapshot, getGroupMemberSnapshot, listGroupMemberSnapshots, closeRuntimeDb };

@@ -1,4 +1,4 @@
-import { ensureConnected, releaseConnection } from './connection-enhanced.js';
+import { ensureConnected } from './connection-enhanced.js';
 import { schedulerRegistry } from '../../scheduler/registry.js';
 
 /**
@@ -13,7 +13,7 @@ export function scheduleAuthBackup({ command = 'node scripts/backup-whatsapp-aut
     handler: async () => {
       console.log('[WhatsApp] 开始认证备份任务');
       const { exec } = await import('child_process');
-      exec(command, (error, stdout, stderr) => {
+      exec(command, (error, stdout, _stderr) => {
         if (error) {
           console.error('[WhatsApp] 备份失败:', error);
         } else {
@@ -48,7 +48,6 @@ export function scheduleConnectionWarmup({
         });
         console.log('[WhatsApp] 预热连接完成');
       } catch (err) {
-        releaseConnection(leaseReason);
         console.error('[WhatsApp] 预热连接失败:', err);
         throw err;
       }

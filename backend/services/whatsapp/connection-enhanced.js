@@ -122,7 +122,7 @@ function touchActivity(source = 'unknown') {
 }
 
 // 持续在线策略：不再因空闲而主动断开，保持长连接以避免消息漏收
-function scheduleIdleDisconnect(reason = 'idle') {
+function scheduleIdleDisconnect(_reason = 'idle') {
   clearIdleDisconnectTimer();
   updateState({ idleDisconnectAt: null });
 }
@@ -447,10 +447,21 @@ export async function injectDependencies(deps = {}) {
   }
 }
 
+function createConnectionLeaseHandle(service, leaseId) {
+  return Object.freeze({
+    service,
+    leaseId,
+    release(releaseReason = 'lease-handle-release') {
+      return releaseConnectionLease(leaseId, releaseReason);
+    },
+  });
+}
+
 /**
- * 确保连接（可传入强制重连 flag）
+ * 确保连接并返回本次调用独占的 lease handle。
+ * 新的并发调用方应在 finally 中调用 handle.release()，避免按 reason 误释放其他调用的 lease。
  */
-export async function ensureConnected(force = false, options = {}) {
+export async function ensureConnectedWithLease(force = false, options = {}) {
   const service = await getService();
   attachServiceHandlers(service);
 
@@ -468,11 +479,20 @@ export async function ensureConnected(force = false, options = {}) {
       scheduleIdleDisconnect('ensure-connected');
     }
 
-    return service;
+    return createConnectionLeaseHandle(service, leaseId);
   } catch (error) {
     releaseConnectionLease(leaseId, 'ensure-connected-failed');
     throw error;
   }
+}
+
+/**
+ * 旧版兼容入口：仍返回 service。
+ * 旧调用方可继续使用 releaseConnection(reason)，但每次只会释放一个同 reason lease。
+ */
+export async function ensureConnected(force = false, options = {}) {
+  const leaseHandle = await ensureConnectedWithLease(force, options);
+  return leaseHandle.service;
 }
 
 async function connectWithRetry(service) {
@@ -558,7 +578,8 @@ export function releaseConnection(reasonOrLeaseId = 'general') {
   } else {
     for (const [leaseId, lease] of activeLeases.entries()) {
       if (lease.reason === reasonOrLeaseId) {
-        released = releaseConnectionLease(leaseId, 'explicit-release') || released;
+        released = releaseConnectionLease(leaseId, 'explicit-release');
+        break;
       }
     }
   }
@@ -588,7 +609,9 @@ export async function disconnect(options = {}) {
     updateState({ phase: 'disconnected', since: Date.now(), idleDisconnectAt: null });
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
-    activeLeases.clear();
+    for (const leaseId of [...activeLeases.keys()]) {
+      releaseConnectionLease(leaseId, 'disconnect');
+    }
     updateState({ activeLeaseCount: 0 });
   }
 }

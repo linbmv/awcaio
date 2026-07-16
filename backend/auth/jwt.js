@@ -17,14 +17,17 @@ export const TOKEN_TYPES = Object.freeze({
   REFRESH: 'refresh'
 });
 
-export function signTokens(payload, options = {}) {
-  const accessTokenTtl = options.accessTtl || ACCESS_TOKEN_TTL;
-  const refreshTokenTtl = options.refreshTtl || REFRESH_TOKEN_TTL;
-  const accessToken = jwt.sign(
+export function signAccessToken(payload, options = {}) {
+  return jwt.sign(
     { ...payload, tokenType: TOKEN_TYPES.ACCESS },
     JWT_SECRET,
-    { expiresIn: accessTokenTtl, algorithm: JWT_ALGORITHM }
+    { expiresIn: options.accessTtl || ACCESS_TOKEN_TTL, algorithm: JWT_ALGORITHM }
   );
+}
+
+export function signTokens(payload, options = {}) {
+  const refreshTokenTtl = options.refreshTtl || REFRESH_TOKEN_TTL;
+  const accessToken = signAccessToken(payload, options);
   const refreshToken = jwt.sign(
     { ...payload, tokenType: TOKEN_TYPES.REFRESH },
     JWT_SECRET,

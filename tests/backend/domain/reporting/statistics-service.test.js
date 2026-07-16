@@ -1,4 +1,80 @@
-import { buildStatistics } from '../../../../backend/domain/reporting/statistics-service.js';
+import {
+  buildStatistics,
+  buildStatisticsGroupOwnershipContext,
+  filterUsersByGroupMembership,
+  resolveStatisticsUserGroup,
+} from '../../../../backend/domain/reporting/statistics-service.js';
+
+describe('statistics group ownership', () => {
+  const groupA = 'group-a@g.us';
+  const groupB = 'group-b@g.us';
+  const sharedLid = '226297615757551@lid';
+  const onlyBJid = '8613800000000@s.whatsapp.net';
+
+  const groupSnapshots = [
+    {
+      groupId: groupB,
+      members: [{ jid: sharedLid }, { jid: onlyBJid }],
+    },
+    {
+      groupId: groupA,
+      members: [{ jid: sharedLid }],
+    },
+  ];
+
+  test('按 monitoredGroups 而非快照返回顺序给重叠 exact 身份唯一归属', () => {
+    const users = [
+      { id: 'shared', whatsapp_lid: sharedLid },
+      { id: 'only-b', whatsapp_contact_id: onlyBJid },
+    ];
+    const ownershipContext = buildStatisticsGroupOwnershipContext({
+      monitoredGroupIds: [groupA, groupB],
+      groupSnapshots,
+    });
+
+    expect(resolveStatisticsUserGroup(users[0], ownershipContext)).toBe(groupA);
+    expect(filterUsersByGroupMembership({
+      users,
+      groupId: groupA,
+      groupMembers: groupSnapshots[1].members,
+      ownershipContext,
+    }).map(user => user.id)).toEqual(['shared']);
+    expect(filterUsersByGroupMembership({
+      users,
+      groupId: groupB,
+      groupMembers: groupSnapshots[0].members,
+      ownershipContext,
+    }).map(user => user.id)).toEqual(['only-b']);
+  });
+
+  test('显式 primaryGroupId 始终权威，跨群别名歧义不会回退到当前群重复归属', () => {
+    const ambiguousAlias = {
+      id: 'ambiguous',
+      whatsapp_contact_id: '226297615757551@c.us',
+    };
+    const explicitB = {
+      ...ambiguousAlias,
+      id: 'explicit-b',
+      primaryGroupId: groupB,
+    };
+    const ownershipContext = buildStatisticsGroupOwnershipContext({
+      monitoredGroupIds: [groupA, groupB],
+      groupSnapshots: [
+        { groupId: groupA, members: [{ jid: sharedLid }] },
+        { groupId: groupB, members: [{ jid: '226297615757551@s.whatsapp.net' }] },
+      ],
+    });
+
+    expect(resolveStatisticsUserGroup(ambiguousAlias, ownershipContext)).toBeNull();
+    expect(resolveStatisticsUserGroup(explicitB, ownershipContext)).toBe(groupB);
+    expect(filterUsersByGroupMembership({
+      users: [ambiguousAlias, explicitB],
+      groupId: groupB,
+      groupMembers: [{ jid: '226297615757551@s.whatsapp.net' }],
+      ownershipContext,
+    }).map(user => user.id)).toEqual(['explicit-b']);
+  });
+});
 
 describe('buildStatistics', () => {
   test('读经用户缺省进入统计，只有明确标记为非读经用户才排除', () => {
@@ -359,6 +435,84 @@ describe('buildStatistics', () => {
     expect(result.summary).toEqual(expect.objectContaining({
       mentionableUsers: 1,
       textOnlyUsers: 0,
+    }));
+  });
+
+  test('同一本地号存在多个群成员身份时仅保留 exact mention，歧义别名降级为文本', () => {
+    const result = buildStatistics([
+      {
+        id: 'exact-lid',
+        name: '精确 LID',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_lid: '226297615757551@lid',
+      },
+      {
+        id: 'exact-jid',
+        name: '精确 JID',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '226297615757551@s.whatsapp.net',
+      },
+      {
+        id: 'ambiguous-local',
+        name: '同号歧义成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_contact_id: '226297615757551@c.us',
+      },
+      {
+        id: 'ambiguous-phone',
+        name: '手机号歧义成员',
+        unreadDays: 1,
+        isRead: false,
+        frozen: false,
+        isDevotionalUser: true,
+        whatsapp_phone: '15550000000',
+      },
+    ], {
+      groupMembers: [
+        { jid: '226297615757551@lid' },
+        { jid: '226297615757551@s.whatsapp.net' },
+        { jid: '15550000000@lid' },
+        { jid: '8613800000000@s.whatsapp.net', phone: '15550000000' },
+      ],
+    });
+
+    expect(result.mentionableUsers).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        userId: 'exact-lid',
+        mentionJid: '226297615757551@lid',
+      }),
+      expect.objectContaining({
+        userId: 'exact-jid',
+        mentionJid: '226297615757551@s.whatsapp.net',
+      }),
+    ]));
+    expect(result.mentionableUsers).toHaveLength(2);
+    expect(result.textOnlyUsers).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        userId: 'ambiguous-local',
+        canMention: false,
+        mentionJid: null,
+        textLabel: '@同号歧义成员',
+      }),
+      expect.objectContaining({
+        userId: 'ambiguous-phone',
+        canMention: false,
+        mentionJid: null,
+        textLabel: '@手机号歧义成员',
+      }),
+    ]));
+    expect(result.summary).toEqual(expect.objectContaining({
+      mentionableUsers: 2,
+      textOnlyUsers: 2,
     }));
   });
 });

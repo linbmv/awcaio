@@ -13,13 +13,10 @@ jest.setTimeout(20000);
 
 const { db, stopLocalDbTasks } = await import('../../../backend/local-db.js');
 const { CheckinOrchestrator } = await import('../../../backend/domain/checkin/orchestrator.js');
-const { resolveOperationalDate } = await import('../../../backend/domain/checkin/recompute-service.js');
 
 const GROUP = 'group@g.us';
 const CONFIG_BASE = { enabled: true, monitoredGroups: [GROUP], maxUnreadDays: 7, resetHour: 4 };
 
-// 以“今天”的业务日构造数据，保证始终落在当前业务日窗口内
-const TODAY = resolveOperationalDate(Date.now(), CONFIG_BASE);
 const NOW = Date.now();
 
 function makeOrchestrator() {
@@ -199,7 +196,7 @@ describe('消息编辑打卡处理', () => {
       name: '代报人', isRead: false, unreadDays: 1, frozen: false,
       whatsapp_contact_id: senderJid, isDevotionalUser: true, primaryGroupId: GROUP,
     });
-    const target = await db.addUser({
+    await db.addUser({
       name: '李明', isRead: false, unreadDays: 2, frozen: false,
       isDevotionalUser: true, primaryGroupId: GROUP,
     });

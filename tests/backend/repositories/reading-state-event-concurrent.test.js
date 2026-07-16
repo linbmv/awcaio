@@ -1,15 +1,15 @@
-import { jest } from '@jest/globals';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { closeRuntimeDb } from '../../../backend/runtime-db.js';
 
-// P1-1 并发追加回归测试：验证 appendReadingStateEvent 走 updateJSON 串行队列后，
+// P1-1 并发追加回归测试：验证 appendReadingStateEvent（SQLite BEGIN IMMEDIATE）
 // 20 路并发追加不会互相覆盖，最终条数精确等于 20。
+// 事件已迁至 SQLite，隔离改为独立的 AWCAIO_RUNTIME_DB 临时库。
 async function loadRepository(dataDir) {
   process.env.DATA_DIR = dataDir;
+  process.env.AWCAIO_RUNTIME_DB = path.join(dataDir, 'runtime.db');
   const suffix = `${Date.now()}-${Math.random()}`;
-  const { clearCache } = await import(`../../../backend/data-store.js?test=${suffix}`);
-  clearCache();
   return import(`../../../backend/repositories/reading-state-event-repository.js?test=${suffix}`);
 }
 
@@ -21,7 +21,9 @@ describe('reading-state-event-repository 并发追加原子性', () => {
   });
 
   afterEach(async () => {
+    closeRuntimeDb(); // 先关闭数据库连接
     delete process.env.DATA_DIR;
+    delete process.env.AWCAIO_RUNTIME_DB;
     await fs.rm(dataDir, { recursive: true, force: true });
   });
 

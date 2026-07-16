@@ -74,6 +74,45 @@ describe('M10 lease lifecycle', () => {
     expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
   });
 
+  it('ensureConnectedWithLease returns unique handles that release only their own lease', async () => {
+    jest.useFakeTimers();
+    const service = makeService();
+    const module = await loadModule(service);
+
+    const first = await module.ensureConnectedWithLease(false, { reason: 'same-reason', ttlMs: 60_000 });
+    const second = await module.ensureConnectedWithLease(false, { reason: 'same-reason', ttlMs: 60_000 });
+
+    expect(first.service).toBe(service);
+    expect(second.service).toBe(service);
+    expect(first.leaseId).not.toBe(second.leaseId);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(2);
+
+    expect(first.release()).toBe(true);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(1);
+    expect(first.release()).toBe(false);
+
+    expect(second.release()).toBe(true);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
+  });
+
+  it('legacy reason release removes only one same-reason lease per call', async () => {
+    jest.useFakeTimers();
+    const service = makeService();
+    const module = await loadModule(service);
+
+    await Promise.all([
+      module.ensureConnected(false, { reason: 'legacy-shared', ttlMs: 60_000 }),
+      module.ensureConnected(false, { reason: 'legacy-shared', ttlMs: 60_000 }),
+    ]);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(2);
+
+    expect(module.releaseConnection('legacy-shared')).toBe(true);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(1);
+
+    expect(module.releaseConnection('legacy-shared')).toBe(true);
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
+  });
+
   it('concurrent acquire/release keeps active count consistent', async () => {
     jest.useFakeTimers();
     const service = makeService();
@@ -103,6 +142,25 @@ describe('M10 lease lifecycle', () => {
     expect(module.getConnectionStatus().activeLeaseCount).toBe(1);
 
     module.releaseConnection('long-running');
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
+  });
+
+  it('disconnect clears every lease TTL timer instead of leaving stale callbacks alive', async () => {
+    jest.useFakeTimers();
+    const service = makeService();
+    const module = await loadModule(service);
+    const timerCountBeforeLeases = jest.getTimerCount();
+
+    await module.ensureConnected(false, { reason: 'disconnect-timer-a', ttlMs: 30_000 });
+    await module.ensureConnected(false, { reason: 'disconnect-timer-b', ttlMs: 60_000 });
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(2);
+    expect(jest.getTimerCount()).toBeGreaterThanOrEqual(timerCountBeforeLeases + 2);
+
+    await module.disconnect();
+
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
+    expect(jest.getTimerCount()).toBe(timerCountBeforeLeases);
+    jest.advanceTimersByTime(120_000);
     expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
   });
 });

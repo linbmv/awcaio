@@ -58,6 +58,9 @@ describe('connection-enhanced ensureConnected concurrency', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([service, service]);
     expect(connectMock).toHaveBeenCalledTimes(1);
     module.releaseConnection('concurrent-test');
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(1);
+    module.releaseConnection('concurrent-test');
+    expect(module.getConnectionStatus().activeLeaseCount).toBe(0);
     await module.disconnect();
   });
 });

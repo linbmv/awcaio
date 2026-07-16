@@ -32,6 +32,11 @@ jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({
 jest.unstable_mockModule('../../../backend/services/whatsapp/connection-enhanced.js', () => ({
   getConnectionStatus: () => ({ connected: false, phase: 'disconnected', qrReady: false, isConnecting: false }),
   ensureConnected: jest.fn(async () => ({ isConnected: () => false })),
+  ensureConnectedWithLease: jest.fn(async () => ({
+    service: { isConnected: () => false },
+    leaseId: 'overview-test-lease',
+    release: jest.fn(),
+  })),
   refreshConnectionActivity: jest.fn(),
   releaseConnection: jest.fn(),
   disconnect: jest.fn(async () => {}),

@@ -22,7 +22,8 @@ APP_PASSWORD=ChangeMe_Admin#2026
 ADMIN_SECRET=ChangeMe_AdminSecret#2026
 JWT_SECRET=replace-with-64-hex-random-string
 JWT_ACCESS_TTL=15m
-JWT_REFRESH_TTL=7d
+CORS_ALLOWED_ORIGINS=
+TRUST_PROXY_HOPS=0
 
 ASSISTANT_PASSWORDS=ChangeMe_Assistant#2026
 TIMEZONE=Asia/Shanghai
@@ -63,11 +64,31 @@ cp .env.example .env
 
 编辑 `.env`，填入生产口令、JWT 密钥和 WhatsApp 群组。
 
+镜像中的正式应用进程固定使用 UID/GID `1001:1001`。Compose 会先运行一次
+`permissions-init`，只授予该初始化容器 `CHOWN/DAC_OVERRIDE/FOWNER`，将四个挂载目录
+交给应用用户；随后业务容器以非 root 启动且 `cap_drop: ALL`。
+
+若使用 rootless Docker、user namespace remap，或宿主机策略禁止容器内 `chown`，请先在宿主机执行等价初始化：
+
+```bash
+sudo chown -R 1001:1001 data whatsapp_auth logs static-data
+sudo find data logs static-data -type d -exec chmod 0750 {} +
+sudo find data logs static-data -type f -exec chmod 0640 {} +
+sudo find whatsapp_auth -type d -exec chmod 0700 {} +
+sudo find whatsapp_auth -type f -exec chmod 0600 {} +
+```
+
 ### 2.2 启动服务
 
 ```bash
 docker-compose up -d --build
 docker-compose logs -f
+```
+
+验证正式业务容器不是 root：
+
+```bash
+docker-compose run --rm --no-deps --entrypoint sh app -c 'test "$(id -u)" = 1001 && test "$(id -g)" = 1001'
 ```
 
 默认访问地址：
@@ -77,6 +98,12 @@ http://<server-ip>:3001
 ```
 
 如果前面有 Nginx、Caddy 或其他反向代理，请以实际暴露域名为准。
+
+- 服务直连公网或局域网时保持 `TRUST_PROXY_HOPS=0`。
+- 前面恰好一层受信反向代理时设置 `TRUST_PROXY_HOPS=1`；两层代理设置为 `2`。不要使用布尔 `true`。
+- 前后端同源时保持 `CORS_ALLOWED_ORIGINS` 为空；只有拆分域名时才填写完整 Origin，多个值用逗号分隔，不支持 `*` 或带路径 URL。
+- 主服务与通知 API 只读取 `CORS_ALLOWED_ORIGINS`，旧的 `ALLOWED_ORIGINS/CORS_ORIGIN` 不再生效。
+- 服务统一返回 CSP、`frame-ancestors 'none'`、`nosniff`、`Referrer-Policy: no-referrer` 和最小 Permissions Policy。
 
 ### 2.3 首次登录 WhatsApp
 
@@ -108,6 +135,39 @@ http://<server-ip>:3001
 
 - `logs/`
 - `static-data/`
+
+### 3.1 异地加密备份与恢复演练
+
+将独立磁盘、NFS 或已认证的 rclone mount 挂载到容器可写路径，并确保该路径不位于 `DATA_DIR` 内。生成 32 字节密钥：
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+在 `.env` 配置：
+
+```env
+BACKUP_OFFSITE_ENABLED=true
+BACKUP_OFFSITE_DIR=/mnt/awcaio-offsite
+BACKUP_ENCRYPTION_KEY=<64位十六进制密钥>
+BACKUP_OFFSITE_KEEP=14
+```
+
+同时在 Compose 为 `app` 挂载异地目标，例如：
+
+```yaml
+- /srv/awcaio-offsite:/mnt/awcaio-offsite
+```
+
+启用后，每次日终备份必须依次完成：本地一致快照、AES-256-GCM 流式加密、异地目录原子发布、隔离临时目录解密、逐文件 SHA-256/大小验证、JSON 解析和 `runtime.db` SQLite `quick_check`。任何步骤失败都会把本次备份标记为失败。异地目录只包含编号密文对象和加密 manifest。
+
+密钥必须保存在独立密码管理系统中；丢失密钥后密文无法恢复。不要把密钥与备份存放在同一主机或同一备份目标。
+
+部署后可手动触发与定时任务完全相同的备份和恢复演练：
+
+```bash
+docker-compose exec app npm run backup:offsite-drill
+```
 
 ---
 
@@ -201,6 +261,8 @@ find /root/backups/awcaio -type f -name 'awcaio-*.tar.gz' -mtime +7 -delete
    ```bash
    docker-compose up -d --build
    ```
+
+   `permissions-init` 会在每次 Compose 启动时先核对并收敛挂载目录权限，成功退出后才启动 `app`。
 
 5. 查看日志并验证核心功能：
    - 登录
