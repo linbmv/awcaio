@@ -621,7 +621,7 @@ async function loadContacts() {
     // 从消息记录中提取联系人信息
     let msgData = { messages: [] };
     try {
-      const msgRes = await api.get('/whatsapp/message-history', { params: { limit: 1000 } });
+      const msgRes = await api.get('/whatsapp/message-history', { params: { limit: 500 } });
       msgData = msgRes.data || { messages: [] };
     } catch (e) {
       console.error('加载消息记录失败:', e?.response?.status);

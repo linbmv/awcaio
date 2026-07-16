@@ -91,10 +91,10 @@
     {
       "path": "frontend/src/components/MessageSenderPanel.vue",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
+      "authorizedAt": "2026-07-16T18:37:36+08:00",
       "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "6971ac92b244c0af35c414ff78805efae1cf53d7b01243106bc4464db6343b6b"
+      "reason": "用户明确采纳最小修复：将消息历史请求上限从 1000 调整为后端契约允许的 500，并补充回归测试；本授权仅绑定该单行冻结模块变更",
+      "diffSha256": "0b3610177d3103f3142a56f98cbf22de41b43342015fc11499c54cdb29236a69"
     },
     {
       "path": "frontend/src/composables/use-message-sender.js",

@@ -122,6 +122,15 @@ describe('MessageSenderPanel', () => {
     wrappers.clear()
   })
 
+  test('联系人名称补全请求遵守消息历史接口的 500 条上限', async () => {
+    mountPanel()
+    await flushPromises()
+
+    expect(harness.api.get).toHaveBeenCalledWith('/whatsapp/message-history', {
+      params: { limit: 500 },
+    })
+  })
+
   test('模板 modal 使用 scoped class，仍可通过遮罩关闭', async () => {
     harness.sender.showTemplateModal.value = true
     const wrapper = mountPanel()
