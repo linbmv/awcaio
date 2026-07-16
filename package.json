@@ -20,6 +20,7 @@
     "smoke:imports": "node scripts/import-smoke.mjs",
     "smoke:migrations": "node scripts/migration-dry-run.mjs",
     "smoke:backup-restore": "node scripts/backup-restore-smoke.mjs",
+    "repair:scheduled-messages": "node scripts/repair-scheduled-messages-config.mjs",
     "check:baileys-patch": "node scripts/check-baileys-patch.mjs",
     "smoke:docker-nonroot": "sh scripts/docker-nonroot-smoke.sh",
     "backup:offsite-drill": "node scripts/offsite-backup-drill.mjs",
