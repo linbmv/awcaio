@@ -51,10 +51,10 @@
     {
       "path": "backend/repositories/reading-plan-repository.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-21T02:48:29Z",
+      "authorizedAt": "2026-07-21T06:08:15Z",
       "expiresAt": "2026-07-28T23:59:59Z",
-      "reason": "用户明确授权将每日读经计划中的星期改为按实际日期动态生成；本记录仅绑定 getBibleReadingPlan 的 WEEKDAY 渲染变更",
-      "diffSha256": "d51269bd1e2358e27a9d5584615fdb788bba9f817477cd96f1122820bf9cfe01"
+      "reason": "用户明确提供并授权闰年读经计划：2/21-3/15 共 24 天整段替换（民数记1-36章+申命记1-27章、马可福音3:1-14:53，入口衔接平年2/20利未记26-27，出口衔接平年3/16申命记28-29），本记录绑定闰年覆盖源选择、平年回退与 WEEKDAY 动态渲染逻辑；经文数据位于 static-data/reading-plans-leap.json，连续性经程序化校验零断档零重复",
+      "diffSha256": "ca260f414ec061f5e1b8540f902210f8a2c5db8f92308d56bbf2e7ba7e416eac"
     },
     {
       "path": "backend/routes/statistics.js",

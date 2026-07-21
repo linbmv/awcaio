@@ -794,12 +794,54 @@ describe('reading-plan repository Bible plan save contract', () => {
       '2-29',
       '❤️{YEAR}读经计划❤️\n02 月 29 日（{WEEKDAY}）\n闰日读经',
     );
-    await writeDataFile('reading-plans.json', [leapDay]);
+    await writeDataFile('reading-plans-leap.json', [leapDay]);
 
     await expect(repository.getBibleReadingPlan('2028-02-29')).resolves.toEqual({
       ...leapDay,
       content: '❤️{YEAR}读经计划❤️\n02 月 29 日（星期二）\n闰日读经',
     });
+  });
+
+  test('闰年使用 2/21-3/15 覆盖窗口，平年和窗口外日期继续使用平年全年计划', async () => {
+    await expect(repository.getBibleReadingPlan('2028-02-28')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['民数记17-18章', '马可福音6章14-29节'],
+        content: expect.stringContaining('02 月 28 日 (星期一)'),
+      }),
+    );
+    await expect(repository.getBibleReadingPlan('2028-02-29')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['民数记19-20章', '马可福音6章30-56节'],
+        content: expect.stringContaining('02 月 29 日 (星期二)'),
+      }),
+    );
+    await expect(repository.getBibleReadingPlan('2028-03-01')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['民数记21-22章', '马可福音7章1-13节'],
+        content: expect.stringContaining('03 月 01 日 (星期三)'),
+      }),
+    );
+    // 窗口内其余日期同样命中闰年覆盖（3/2 属于 24 天窗口）
+    await expect(repository.getBibleReadingPlan('2028-03-02')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['民数记23-25章', '马可福音7章14-37节'],
+        content: expect.stringContaining('03 月 02 日 (星期四)'),
+      }),
+    );
+
+    await expect(repository.getBibleReadingPlan('2026-02-28')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['民数记20-22章', '马可福音7章1-13节'],
+        content: expect.stringContaining('02 月 28 日 (星期六)'),
+      }),
+    );
+    // 窗口结束后（3/16 起）回退平年全年计划，且与窗口末日无缝衔接
+    await expect(repository.getBibleReadingPlan('2028-03-16')).resolves.toEqual(
+      expect.objectContaining({
+        chapters: ['申命记28-29章', '马可福音14章54-72节'],
+        content: expect.stringContaining('03 月 16 日 (星期四)'),
+      }),
+    );
   });
 
   test('兼容 legacy 数组、recurring M-D 与 exact YYYY-MM-DD，并以 existing-wins 去重', async () => {

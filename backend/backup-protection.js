@@ -27,6 +27,7 @@ const CRITICAL_CONTENT_FILES = [
   'contact-profiles.json',
   'group-memberships.json',
   'reading-plans.json',
+  'reading-plans-leap.json',
   'saint-calendar.json',
   'devotional-books.json',
   'scheduled-messages.json',
@@ -83,7 +84,7 @@ function dataFileNameFromPath(filePath, dataDir = resolveDataDir()) {
 }
 
 function isReadingPlanFile(fileName) {
-  return /^reading-plans(?:-\d{4})?\.json$/.test(fileName);
+  return /^reading-plans(?:-leap|-\d{4})?\.json$/.test(fileName);
 }
 
 function isSaintCalendarFile(fileName) {

@@ -1348,6 +1348,20 @@ function isValidBibleReadingPlanDate(year, month, day) {
     && candidate.getUTCDate() === day;
 }
 
+function parseBibleReadingPlanExactDate(value) {
+  const match = String(value || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  return isValidBibleReadingPlanDate(year, month, day) ? { year, month, day } : null;
+}
+
+function isLeapYear(year) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
 function normalizeBibleReadingPlanIdentity(value) {
   if (typeof value !== 'string') return null;
   const text = value.trim();
@@ -1498,15 +1512,12 @@ async function readBibleReadingPlanSourceIfExists(filePath) {
 }
 
 function renderBibleReadingPlanWeekday(plan, dateText) {
-  const dateMatch = String(dateText || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!dateMatch || !plan || typeof plan.content !== 'string') return plan;
+  const exactDate = parseBibleReadingPlanExactDate(dateText);
+  if (!exactDate || !plan || typeof plan.content !== 'string') return plan;
 
-  const year = Number(dateMatch[1]);
-  const month = Number(dateMatch[2]);
-  const day = Number(dateMatch[3]);
-  if (!isValidBibleReadingPlanDate(year, month, day)) return plan;
-
-  const weekday = WEEKDAY_NAMES_ZH[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+  const weekday = WEEKDAY_NAMES_ZH[
+    new Date(Date.UTC(exactDate.year, exactDate.month - 1, exactDate.day)).getUTCDay()
+  ];
   const content = plan.content.includes('{WEEKDAY}')
     ? plan.content.replace(/\{WEEKDAY\}/g, weekday)
     : plan.content.replace(/星期[日一二三四五六天]/, weekday);
@@ -1518,15 +1529,22 @@ async function getBibleReadingPlan(date) {
   if (!dateText) return null;
   const runtimeDataPath = path.join(DATA_DIR, 'reading-plans.json');
   const staticDataPath = path.join(STATIC_DATA_DIR, 'reading-plans.json');
-  const pathsToTry = [runtimeDataPath, staticDataPath];
+  const exactDate = parseBibleReadingPlanExactDate(dateText);
+  const pathsToTry = exactDate && isLeapYear(exactDate.year)
+    ? [
+        path.join(DATA_DIR, 'reading-plans-leap.json'),
+        path.join(STATIC_DATA_DIR, 'reading-plans-leap.json'),
+        runtimeDataPath,
+        staticDataPath,
+      ]
+    : [runtimeDataPath, staticDataPath];
 
   const dateFormats = [dateText];
-  const dateMatch = dateText.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
-  if (dateMatch) {
-    const m = parseInt(dateMatch[2], 10);
-    const d = parseInt(dateMatch[3], 10);
-    dateFormats.push(`${m}-${d}`);
-    dateFormats.push(`${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  if (exactDate) {
+    dateFormats.push(`${exactDate.month}-${exactDate.day}`);
+    dateFormats.push(
+      `${String(exactDate.month).padStart(2, '0')}-${String(exactDate.day).padStart(2, '0')}`,
+    );
   }
 
   for (const dataPath of pathsToTry) {
@@ -1538,7 +1556,7 @@ async function getBibleReadingPlan(date) {
     }
   }
 
-  console.error(`⚠️ 没有找到 ${dateText} 的读经计划（已检查 static-data 和 data 目录）`);
+  console.error(`⚠️ 没有找到 ${dateText} 的读经计划（已检查闰年覆盖、static-data 和 data 目录）`);
   return null;
 }
 

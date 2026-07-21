@@ -116,16 +116,18 @@ describe('backup-manager', () => {
     await expect(fs.access(path.join(dataDir, 'evil.js'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('恢复时接受年份化读经计划和圣徒日历文件', async () => {
+  it('恢复时接受闰年覆盖、年份化读经计划和圣徒日历文件', async () => {
     const { restoreBackup } = await loadBackupManager(dataDir);
     const backupDir = path.join(dataDir, 'backups', 'critical-content', 'daily', '2026-05-14', '01-02-03');
     await fs.mkdir(backupDir, { recursive: true });
+    await fs.writeFile(path.join(backupDir, 'reading-plans-leap.json'), '[{"id":"2-29","content":"leap"}]');
     await fs.writeFile(path.join(backupDir, 'reading-plans-2025.json'), '[{"id":"1-1","content":"plan"}]');
     await fs.writeFile(path.join(backupDir, 'saint-calendar-2025.json'), '[{"id":"2025-01-01","content":"saint"}]');
 
     const result = await restoreBackup('critical-content/daily/2026-05-14/01-02-03');
 
-    expect(result).toEqual({ success: true, count: 2 });
+    expect(result).toEqual({ success: true, count: 3 });
+    await expect(fs.readFile(path.join(dataDir, 'reading-plans-leap.json'), 'utf8')).resolves.toContain('leap');
     await expect(fs.readFile(path.join(dataDir, 'reading-plans-2025.json'), 'utf8')).resolves.toContain('plan');
     await expect(fs.readFile(path.join(dataDir, 'saint-calendar-2025.json'), 'utf8')).resolves.toContain('saint');
   });
@@ -135,11 +137,13 @@ describe('backup-manager', () => {
     await fs.writeFile(path.join(dataDir, 'local-data.json'), '{"users":[],"config":{}}');
     await fs.writeFile(path.join(dataDir, 'checkin-records.json'), '[]');
     await fs.writeFile(path.join(dataDir, 'reading-plans.json'), '[{"id":"1-1","content":"plan"}]');
+    await fs.writeFile(path.join(dataDir, 'reading-plans-leap.json'), '[{"id":"2-29","content":"leap"}]');
 
     const result = await performBackup();
 
     expect(result.success).toBe(true);
     await expect(fs.access(path.join(result.layered.critical.path, 'reading-plans.json'))).resolves.toBeUndefined();
+    await expect(fs.access(path.join(result.layered.critical.path, 'reading-plans-leap.json'))).resolves.toBeUndefined();
     await expect(fs.access(path.join(result.layered.volatile.path, 'checkin-records.json'))).resolves.toBeUndefined();
     await expect(fs.readFile(path.join(result.layered.volatile.path, 'manifest.json'), 'utf8'))
       .resolves.toContain('"profile": "volatile-state"');

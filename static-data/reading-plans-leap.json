@@ -1,0 +1,300 @@
+{
+  "meta": {
+    "calendar_type": "leap-year-overrides",
+    "february_days": 29,
+    "override_day_count": 24,
+    "window": "2-21..3-15",
+    "note": "闰年 2/21-3/15 整段替换：入口衔接平年 2/20(利未记26-27|可2)，出口衔接平年 3/16(申命记28-29|可14:54-72)，窗口内民数记1-36+申命记1-27、马可3:1-14:53 零断档零重复"
+  },
+  "data": [
+    {
+      "id": "2-21",
+      "date": "2-21",
+      "month": 2,
+      "day": 21,
+      "chapters": [
+        "民数记1-2章",
+        "马可福音3章1-19节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 21 日 ({WEEKDAY})\n民数记1-2章\n马可福音3章1-19节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-22",
+      "date": "2-22",
+      "month": 2,
+      "day": 22,
+      "chapters": [
+        "民数记3-4章",
+        "马可福音3章20-35节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 22 日 ({WEEKDAY})\n民数记3-4章\n马可福音3章20-35节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-23",
+      "date": "2-23",
+      "month": 2,
+      "day": 23,
+      "chapters": [
+        "民数记5-6章",
+        "马可福音4章1-20节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 23 日 ({WEEKDAY})\n民数记5-6章\n马可福音4章1-20节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-24",
+      "date": "2-24",
+      "month": 2,
+      "day": 24,
+      "chapters": [
+        "民数记7-8章",
+        "马可福音4章21-41节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 24 日 ({WEEKDAY})\n民数记7-8章\n马可福音4章21-41节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-25",
+      "date": "2-25",
+      "month": 2,
+      "day": 25,
+      "chapters": [
+        "民数记9-11章",
+        "马可福音5章1-20节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 25 日 ({WEEKDAY})\n民数记9-11章\n马可福音5章1-20节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-26",
+      "date": "2-26",
+      "month": 2,
+      "day": 26,
+      "chapters": [
+        "民数记12-14章",
+        "马可福音5章21-43节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 26 日 ({WEEKDAY})\n民数记12-14章\n马可福音5章21-43节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-27",
+      "date": "2-27",
+      "month": 2,
+      "day": 27,
+      "chapters": [
+        "民数记15-16章",
+        "马可福音6章1-13节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 27 日 ({WEEKDAY})\n民数记15-16章\n马可福音6章1-13节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-28",
+      "date": "2-28",
+      "month": 2,
+      "day": 28,
+      "chapters": [
+        "民数记17-18章",
+        "马可福音6章14-29节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 28 日 ({WEEKDAY})\n民数记17-18章\n马可福音6章14-29节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "2-29",
+      "date": "2-29",
+      "month": 2,
+      "day": 29,
+      "chapters": [
+        "民数记19-20章",
+        "马可福音6章30-56节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n02 月 29 日 ({WEEKDAY})\n民数记19-20章\n马可福音6章30-56节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-1",
+      "date": "3-1",
+      "month": 3,
+      "day": 1,
+      "chapters": [
+        "民数记21-22章",
+        "马可福音7章1-13节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 01 日 ({WEEKDAY})\n民数记21-22章\n马可福音7章1-13节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-2",
+      "date": "3-2",
+      "month": 3,
+      "day": 2,
+      "chapters": [
+        "民数记23-25章",
+        "马可福音7章14-37节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 02 日 ({WEEKDAY})\n民数记23-25章\n马可福音7章14-37节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-3",
+      "date": "3-3",
+      "month": 3,
+      "day": 3,
+      "chapters": [
+        "民数记26-28章",
+        "马可福音8章"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 03 日 ({WEEKDAY})\n民数记26-28章\n马可福音8章",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-4",
+      "date": "3-4",
+      "month": 3,
+      "day": 4,
+      "chapters": [
+        "民数记29-31章",
+        "马可福音9章1-29节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 04 日 ({WEEKDAY})\n民数记29-31章\n马可福音9章1-29节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-5",
+      "date": "3-5",
+      "month": 3,
+      "day": 5,
+      "chapters": [
+        "民数记32-34章",
+        "马可福音9章30-50节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 05 日 ({WEEKDAY})\n民数记32-34章\n马可福音9章30-50节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-6",
+      "date": "3-6",
+      "month": 3,
+      "day": 6,
+      "chapters": [
+        "民数记35-36章",
+        "马可福音10章1-31节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 06 日 ({WEEKDAY})\n民数记35-36章\n马可福音10章1-31节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-7",
+      "date": "3-7",
+      "month": 3,
+      "day": 7,
+      "chapters": [
+        "申命记1-3章",
+        "马可福音10章32-52节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 07 日 ({WEEKDAY})\n申命记1-3章\n马可福音10章32-52节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-8",
+      "date": "3-8",
+      "month": 3,
+      "day": 8,
+      "chapters": [
+        "申命记4-6章",
+        "马可福音11章1-18节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 08 日 ({WEEKDAY})\n申命记4-6章\n马可福音11章1-18节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-9",
+      "date": "3-9",
+      "month": 3,
+      "day": 9,
+      "chapters": [
+        "申命记7-9章",
+        "马可福音11章19-33节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 09 日 ({WEEKDAY})\n申命记7-9章\n马可福音11章19-33节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-10",
+      "date": "3-10",
+      "month": 3,
+      "day": 10,
+      "chapters": [
+        "申命记10-12章",
+        "马可福音12章1-27节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 10 日 ({WEEKDAY})\n申命记10-12章\n马可福音12章1-27节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-11",
+      "date": "3-11",
+      "month": 3,
+      "day": 11,
+      "chapters": [
+        "申命记13-15章",
+        "马可福音12章28-44节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 11 日 ({WEEKDAY})\n申命记13-15章\n马可福音12章28-44节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-12",
+      "date": "3-12",
+      "month": 3,
+      "day": 12,
+      "chapters": [
+        "申命记16-18章",
+        "马可福音13章1-20节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 12 日 ({WEEKDAY})\n申命记16-18章\n马可福音13章1-20节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-13",
+      "date": "3-13",
+      "month": 3,
+      "day": 13,
+      "chapters": [
+        "申命记19-21章",
+        "马可福音13章21-37节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 13 日 ({WEEKDAY})\n申命记19-21章\n马可福音13章21-37节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-14",
+      "date": "3-14",
+      "month": 3,
+      "day": 14,
+      "chapters": [
+        "申命记22-24章",
+        "马可福音14章1-26节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 14 日 ({WEEKDAY})\n申命记22-24章\n马可福音14章1-26节",
+      "source": "static-leap-year-override"
+    },
+    {
+      "id": "3-15",
+      "date": "3-15",
+      "month": 3,
+      "day": 15,
+      "chapters": [
+        "申命记25-27章",
+        "马可福音14章27-53节"
+      ],
+      "content": " ❤️{YEAR}读经计划❤️\n03 月 15 日 ({WEEKDAY})\n申命记25-27章\n马可福音14章27-53节",
+      "source": "static-leap-year-override"
+    }
+  ],
+  "total_count": 24
+}
