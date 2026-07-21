@@ -51,10 +51,10 @@
     {
       "path": "backend/repositories/reading-plan-repository.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
-      "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "0efeef84d16c1958d2cb59d967947a4e49281fcb2d37d104e2f7ab3822188c01"
+      "authorizedAt": "2026-07-21T02:48:29Z",
+      "expiresAt": "2026-07-28T23:59:59Z",
+      "reason": "用户明确授权将每日读经计划中的星期改为按实际日期动态生成；本记录仅绑定 getBibleReadingPlan 的 WEEKDAY 渲染变更",
+      "diffSha256": "d51269bd1e2358e27a9d5584615fdb788bba9f817477cd96f1122820bf9cfe01"
     },
     {
       "path": "backend/routes/statistics.js",

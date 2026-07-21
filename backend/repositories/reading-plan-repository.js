@@ -1497,6 +1497,22 @@ async function readBibleReadingPlanSourceIfExists(filePath) {
   }
 }
 
+function renderBibleReadingPlanWeekday(plan, dateText) {
+  const dateMatch = String(dateText || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch || !plan || typeof plan.content !== 'string') return plan;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  if (!isValidBibleReadingPlanDate(year, month, day)) return plan;
+
+  const weekday = WEEKDAY_NAMES_ZH[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+  const content = plan.content.includes('{WEEKDAY}')
+    ? plan.content.replace(/\{WEEKDAY\}/g, weekday)
+    : plan.content.replace(/星期[日一二三四五六天]/, weekday);
+  return content === plan.content ? plan : { ...plan, content };
+}
+
 async function getBibleReadingPlan(date) {
   const dateText = String(date || '').trim();
   if (!dateText) return null;
@@ -1518,7 +1534,7 @@ async function getBibleReadingPlan(date) {
     if (!source.exists) continue;
     for (const dateFormat of dateFormats) {
       const localPlan = source.data.find(p => p.id === dateFormat || p.date === dateFormat);
-      if (localPlan) return localPlan;
+      if (localPlan) return renderBibleReadingPlanWeekday(localPlan, dateText);
     }
   }
 

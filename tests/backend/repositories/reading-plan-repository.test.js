@@ -770,6 +770,38 @@ describe('reading-plan repository devotional authority contract', () => {
 });
 
 describe('reading-plan repository Bible plan save contract', () => {
+  test('按完整业务日期动态渲染星期，且不修改年度循环源数据', async () => {
+    const recurring = bibleReadingPlan(
+      '7-21',
+      '❤️{YEAR}读经计划❤️\n07 月 21 日 ({WEEKDAY})\n诗篇29-30篇',
+    );
+    await writeDataFile('reading-plans.json', [recurring]);
+
+    await expect(repository.getBibleReadingPlan('2026-07-21')).resolves.toEqual({
+      ...recurring,
+      content: '❤️{YEAR}读经计划❤️\n07 月 21 日 (星期二)\n诗篇29-30篇',
+    });
+    await expect(repository.getBibleReadingPlan('2027-07-21')).resolves.toEqual({
+      ...recurring,
+      content: '❤️{YEAR}读经计划❤️\n07 月 21 日 (星期三)\n诗篇29-30篇',
+    });
+    await expect(repository.getBibleReadingPlan('7-21')).resolves.toEqual(recurring);
+    expect(await readDataFile('reading-plans.json')).toEqual([recurring]);
+  });
+
+  test('闰日计划按闰年真实星期渲染', async () => {
+    const leapDay = bibleReadingPlan(
+      '2-29',
+      '❤️{YEAR}读经计划❤️\n02 月 29 日（{WEEKDAY}）\n闰日读经',
+    );
+    await writeDataFile('reading-plans.json', [leapDay]);
+
+    await expect(repository.getBibleReadingPlan('2028-02-29')).resolves.toEqual({
+      ...leapDay,
+      content: '❤️{YEAR}读经计划❤️\n02 月 29 日（星期二）\n闰日读经',
+    });
+  });
+
   test('兼容 legacy 数组、recurring M-D 与 exact YYYY-MM-DD，并以 existing-wins 去重', async () => {
     const recurring = bibleReadingPlan('1-1', '年度循环内容');
     const exact = bibleReadingPlan('2025-01-01', '2025 特定内容');
