@@ -54,7 +54,6 @@ describe('buildDevotionalImportPayload', () => {
       name: '荒漠甘泉',
       author: '考门夫人',
       emoji: 'book',
-      suffix: '每日默想',
       file: 'kuangye-calendar.json',
       note: '导入测试',
       deliveryLanguage: 'bilingual'
@@ -66,7 +65,6 @@ describe('buildDevotionalImportPayload', () => {
       name: '荒漠甘泉',
       author: '考门夫人',
       emoji: 'book',
-      suffix: '每日默想',
       file: 'kuangye-calendar.json',
       note: '导入测试',
       deliveryLanguage: 'bilingual'

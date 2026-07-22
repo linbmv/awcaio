@@ -5,8 +5,13 @@
         <h3>属灵书籍导入</h3>
         <p>上传或粘贴书籍内容，写入书籍主数据；当前启用书会同步发送权威源。</p>
       </div>
-      <button type="button" class="refresh-btn" :disabled="booksLoading || importing" @click="loadBooks">
-        {{ booksLoading ? '刷新中...' : '刷新书籍列表' }}
+      <button
+        type="button"
+        class="refresh-btn"
+        :disabled="booksLoading || footnoteLoading || footnoteSaving || importing"
+        @click="refreshManagementData"
+      >
+        {{ booksLoading || footnoteLoading ? '刷新中...' : '刷新管理数据' }}
       </button>
     </header>
 
@@ -26,6 +31,40 @@
           {{ activeBookKey }} · 配置缺失
         </strong>
       </div>
+
+      <section class="footnote-settings" aria-labelledby="footnote-settings-heading">
+        <div class="footnote-settings__header">
+          <h5 id="footnote-settings-heading">圣徒日历脚标</h5>
+          <label class="checkbox-row">
+            <input
+              v-model="footnoteForm.enabled"
+              type="checkbox"
+              :disabled="footnoteLoading || footnoteSaving"
+            />
+            <span>发送时附加脚标</span>
+          </label>
+        </div>
+        <div class="field-row">
+          <label for="devotional-footnote-template">脚标模板</label>
+          <textarea
+            id="devotional-footnote-template"
+            v-model="footnoteForm.template"
+            rows="3"
+            maxlength="1000"
+            :disabled="footnoteLoading || footnoteSaving"
+          ></textarea>
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            class="secondary-btn"
+            :disabled="!footnoteDirty || footnoteLoading || footnoteSaving"
+            @click="handleSaveFootnoteSettings"
+          >
+            {{ footnoteSaving ? '保存中...' : '保存脚标设置' }}
+          </button>
+        </div>
+      </section>
 
       <div class="book-list" role="list">
         <p v-if="!booksLoading && books.length === 0" class="book-list__empty">暂无书籍配置</p>
@@ -383,15 +422,9 @@
           </select>
         </div>
 
-        <div class="two-cols">
-          <div class="field-row">
-            <label for="book-suffix">后缀</label>
-            <input id="book-suffix" v-model.trim="form.suffix" type="text" placeholder="可选" />
-          </div>
-          <div class="field-row">
-            <label for="book-file">存储文件名</label>
-            <input id="book-file" v-model.trim="form.file" type="text" maxlength="128" placeholder="例如：kuangye-calendar.json" />
-          </div>
+        <div class="field-row">
+          <label for="book-file">存储文件名</label>
+          <input id="book-file" v-model.trim="form.file" type="text" maxlength="128" placeholder="例如：kuangye-calendar.json" />
         </div>
 
         <div class="two-cols">
@@ -520,6 +553,8 @@ const importing = ref(false)
 const querying = ref(false)
 const switching = ref(false)
 const deletingBookKey = ref('')
+const footnoteLoading = ref(false)
+const footnoteSaving = ref(false)
 const editorLoading = ref(false)
 const editorSaving = ref(false)
 const editorModeSaving = ref(false)
@@ -553,6 +588,7 @@ const batchForm = ref({
 const errorMessage = ref('')
 const successMessage = ref('')
 
+const DEFAULT_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载'
 const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024
 const MAX_IMPORT_TEXT_BYTES = 1_900_000
 const MAX_BOOK_KEY_LENGTH = 64
@@ -584,16 +620,21 @@ const form = ref({
   name: '',
   author: '',
   emoji: '',
-  suffix: '',
   file: '',
   note: '',
   deliveryLanguage: 'zh',
   defaultYear: Number(initialShanghaiDate.slice(0, 4)),
   overwrite: false
 })
+const footnoteForm = ref({ enabled: true, template: DEFAULT_FOOTNOTE_TEMPLATE })
+const originalFootnoteSettings = ref({ enabled: true, template: DEFAULT_FOOTNOTE_TEMPLATE })
 
 const previewDate = ref(initialShanghaiDate)
 const activeBook = computed(() => books.value.find(book => book.key === activeBookKey.value) || null)
+const footnoteDirty = computed(() => {
+  return footnoteForm.value.enabled !== originalFootnoteSettings.value.enabled
+    || footnoteForm.value.template.trim() !== originalFootnoteSettings.value.template
+})
 const editorContentDirty = computed(() => (
   Boolean(editorItem.value)
   && (
@@ -812,6 +853,64 @@ async function loadBooks(options = {}) {
     }
   } finally {
     if (requestId === booksRequestSequence) booksLoading.value = false
+  }
+}
+
+async function loadFootnoteSettings(options = {}) {
+  const reportError = options?.reportError !== false
+  footnoteLoading.value = true
+  try {
+    const response = await apiService.getDevotionalFootnoteSettings()
+    const settings = response?.data
+    const template = String(settings?.template || '').trim()
+    if (!settings || typeof settings.enabled !== 'boolean' || !template || template.length > 1000) {
+      throw new Error('圣徒日历脚标设置响应格式无效')
+    }
+    const normalized = { enabled: settings.enabled, template }
+    footnoteForm.value = { ...normalized }
+    originalFootnoteSettings.value = { ...normalized }
+    return { success: true }
+  } catch (error) {
+    if (reportError) setError(resolveErrorMessage(error, '加载圣徒日历脚标设置失败'))
+    return { success: false, error }
+  } finally {
+    footnoteLoading.value = false
+  }
+}
+
+async function refreshManagementData() {
+  await Promise.all([loadBooks(), loadFootnoteSettings()])
+}
+
+async function handleSaveFootnoteSettings() {
+  if (!footnoteDirty.value || footnoteSaving.value) return
+  const template = String(footnoteForm.value.template || '').trim()
+  if (!template || template.length > 1000) {
+    setError('脚标模板必须是 1-1000 个字符')
+    return
+  }
+
+  const requested = {
+    enabled: footnoteForm.value.enabled === true,
+    template
+  }
+  footnoteSaving.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.saveDevotionalFootnoteSettings(requested)
+    const saved = response?.data
+    if (!saved || saved.enabled !== requested.enabled || String(saved.template || '').trim() !== template) {
+      throw new Error('保存接口返回的圣徒日历脚标设置无效')
+    }
+    footnoteForm.value = { ...requested }
+    originalFootnoteSettings.value = { ...requested }
+    activationPreview.value = null
+    activationConfirmed.value = false
+    setSuccess('已保存圣徒日历脚标设置')
+  } catch (error) {
+    setError(resolveErrorMessage(error, '保存圣徒日历脚标设置失败'))
+  } finally {
+    footnoteSaving.value = false
   }
 }
 
@@ -1136,9 +1235,10 @@ async function handlePrepareSwitch(book) {
   try {
     const response = await apiService.getDevotionalCalendarByDate({
       bookKey: book.key,
-      date: initialShanghaiDate
+      date: initialShanghaiDate,
+      forSend: true
     })
-    const content = renderDeliveryContent(response?.data, book.deliveryLanguage)
+    const content = String(response?.data?.content || '').trim()
     if (!content) throw new Error('目标书籍没有当天内容，不能切换')
     activationPreview.value = {
       bookKey: book.key,
@@ -1218,7 +1318,6 @@ function applyBook(book) {
   form.value.name = String(book?.name || '').trim()
   form.value.author = String(book?.author || '').trim()
   form.value.emoji = String(book?.emoji || '').trim()
-  form.value.suffix = String(book?.suffix || '').trim()
   form.value.file = String(book?.file || '').trim()
   form.value.note = String(book?.note || '').trim()
   form.value.deliveryLanguage = ['zh', 'en', 'bilingual'].includes(book?.deliveryLanguage)
@@ -1331,7 +1430,7 @@ function buildImportPayload() {
     payload.defaultYear = defaultYear
   }
 
-  for (const key of ['name', 'author', 'emoji', 'suffix', 'file', 'note', 'deliveryLanguage']) {
+  for (const key of ['name', 'author', 'emoji', 'file', 'note', 'deliveryLanguage']) {
     const value = String(form.value[key] || '').trim()
     if (value) {
       payload[key] = value
@@ -1460,7 +1559,7 @@ async function handleQueryByDate() {
 }
 
 onMounted(async () => {
-  await loadBooks()
+  await refreshManagementData()
 })
 </script>
 
@@ -1523,6 +1622,30 @@ onMounted(async () => {
 
 .active-book-label--warning {
   color: #b45309;
+}
+
+.footnote-settings {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.55fr) minmax(20rem, 1.45fr) auto;
+  align-items: end;
+  gap: 0.8rem;
+  padding-block: 0.85rem;
+  border-block: 1px solid #e2e8f0;
+}
+
+.footnote-settings__header {
+  align-self: center;
+}
+
+.footnote-settings__header h5 {
+  margin: 0 0 0.55rem;
+  color: #0f172a;
+  font-size: 0.9rem;
+}
+
+.footnote-settings .field-row,
+.footnote-settings .actions {
+  margin: 0;
 }
 
 .book-list {
@@ -2118,6 +2241,11 @@ button:disabled {
 }
 
 @media (max-width: 768px) {
+  .footnote-settings {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
   .panel-header {
     flex-direction: column;
     align-items: stretch;

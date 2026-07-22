@@ -4,21 +4,24 @@
     "author": "倪柝声",
     "emoji": "🌿",
     "file": "kuangye-calendar.json",
-    "suffix": "以上内容选自倪柝声弟兄的《旷野的筵席》，由泛亚基督徒聚会中文读经组按日转载"
+    "citationTitle": "旷野的筵席",
+    "honorific": "弟兄"
   },
   "mrlg": {
     "name": "每日灵粮",
     "author": "慕安德烈",
     "emoji": "🌾",
     "file": "mrlg-calendar.json",
-    "suffix": "以上内容选自慕安德烈弟兄的《每日灵粮》，由泛亚基督徒聚会中文读经组按日转载"
+    "citationTitle": "每日灵粮",
+    "honorific": "弟兄"
   },
   "qcgl": {
     "name": "清晨甘露",
     "author": "司布真",
     "emoji": "🌅",
     "file": "qcgl-calendar.json",
-    "suffix": "以上内容选自司布真弟兄的《清晨甘露》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "清晨甘露",
+    "honorific": "弟兄",
     "note": "来源：https://reformedsingapore.com/dailybread/；已转换为含 2 月 29 日的 366 日数据。"
   },
   "faith-checkbook": {
@@ -27,7 +30,8 @@
     "emoji": "✅",
     "file": "faith-checkbook-calendar.json",
     "deliveryLanguage": "bilingual",
-    "suffix": "以上内容选自司布真弟兄的《信心的支票簿》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "信心的支票簿",
+    "honorific": "弟兄",
     "note": "来源：https://www.glorypress.com/devotional/FaithAndLifeOneYearBook.asp?bid=3；含 2 月 29 日的 366 日简体中文及英文双语数据。网站标注 Copyright Glory Mission Center. All Rights Reserved。"
   },
   "glorypress-hmgq": {
@@ -36,7 +40,8 @@
     "emoji": "🏜️",
     "file": "glorypress-hmgq-calendar.json",
     "deliveryLanguage": "bilingual",
-    "suffix": "以上内容选自考门姐妹的《荒漠甘泉》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "荒漠甘泉",
+    "honorific": "姐妹",
     "note": "来源：https://www.glorypress.com/devotional/FaithAndLifeOneYearBook.asp?bid=1；含 2 月 29 日的 366 日简体中文及英文双语数据。网站标注 Copyright Glory Mission Center. All Rights Reserved。"
   },
   "murray-devotional": {
@@ -45,7 +50,8 @@
     "emoji": "🌾",
     "file": "murray-devotional-calendar.json",
     "deliveryLanguage": "bilingual",
-    "suffix": "以上内容选自慕安德烈弟兄的《每日灵修》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "每日灵修",
+    "honorific": "弟兄",
     "note": "来源：https://www.glorypress.com/devotional/FaithAndLifeOneYearBook.asp?bid=2；含 2 月 29 日的 366 日简体中文及英文双语数据。网站标注 Copyright Glory Mission Center. All Rights Reserved。"
   },
   "spurgeon-morning": {
@@ -54,7 +60,8 @@
     "emoji": "🌅",
     "file": "spurgeon-morning-calendar.json",
     "deliveryLanguage": "bilingual",
-    "suffix": "以上内容选自司布真弟兄的《司布真每日灵修（日）》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "司布真每日灵修（日）",
+    "honorific": "弟兄",
     "note": "来源：https://www.glorypress.com/devotional/FaithAndLifeOneYearBook.asp?bid=4；含 2 月 29 日的 366 日简体中文及英文双语数据。网站标注 Copyright Glory Mission Center. All Rights Reserved。"
   },
   "spurgeon-evening": {
@@ -63,7 +70,8 @@
     "emoji": "🌙",
     "file": "spurgeon-evening-calendar.json",
     "deliveryLanguage": "bilingual",
-    "suffix": "以上内容选自司布真弟兄的《司布真每日灵修（夜）》，由泛亚基督徒聚会中文读经组按日转载",
+    "citationTitle": "司布真每日灵修（夜）",
+    "honorific": "弟兄",
     "note": "来源：https://www.glorypress.com/devotional/FaithAndLifeOneYearBook.asp?bid=5；含 2 月 29 日的 366 日简体中文及英文双语数据。网站标注 Copyright Glory Mission Center. All Rights Reserved。"
   },
   "shengtulili": {
@@ -71,6 +79,8 @@
     "author": "倪柝声",
     "emoji": "🌹",
     "file": "shengtulili-calendar.json",
+    "citationTitle": "圣徒日历",
+    "honorific": "弟兄",
     "note": "每日自动从网络抓取累积"
   }
 }

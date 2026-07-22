@@ -54,7 +54,6 @@ export function buildDevotionalImportPayload(payload = {}) {
     name,
     author,
     emoji,
-    suffix,
     file,
     note,
     deliveryLanguage,
@@ -79,7 +78,6 @@ export function buildDevotionalImportPayload(payload = {}) {
   const normalizedName = normalizeOptionalText(name)
   const normalizedAuthor = normalizeOptionalText(author)
   const normalizedEmoji = normalizeOptionalText(emoji)
-  const normalizedSuffix = normalizeOptionalText(suffix)
   const normalizedFile = normalizeOptionalText(file)
   const normalizedNote = normalizeOptionalText(note)
   const normalizedDeliveryLanguage = normalizeOptionalText(deliveryLanguage)
@@ -106,7 +104,6 @@ export function buildDevotionalImportPayload(payload = {}) {
     ...(normalizedName ? { name: normalizedName } : {}),
     ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
     ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
-    ...(normalizedSuffix ? { suffix: normalizedSuffix } : {}),
     ...(normalizedFile ? { file: normalizedFile } : {}),
     ...(normalizedNote ? { note: normalizedNote } : {}),
     ...(normalizedDeliveryLanguage ? { deliveryLanguage: normalizedDeliveryLanguage } : {})
@@ -222,6 +219,14 @@ export const apiService = {
     return await api.get('/admin/devotional-books')
   },
 
+  async getDevotionalFootnoteSettings() {
+    return await api.get('/admin/devotional-footnote')
+  },
+
+  async saveDevotionalFootnoteSettings(settings = {}) {
+    return await api.put('/admin/devotional-footnote', settings)
+  },
+
   // 获取单本属灵书籍配置
   async getDevotionalBook(bookKey) {
     const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
@@ -268,7 +273,7 @@ export const apiService = {
   },
 
   // 查询某本书某日期内容
-  async getDevotionalCalendarByDate({ bookKey, date } = {}) {
+  async getDevotionalCalendarByDate({ bookKey, date, forSend = false } = {}) {
     const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
     const normalizedDate = String(date || '').trim()
     if (!normalizedBookKey) {
@@ -278,7 +283,10 @@ export const apiService = {
       throw new Error('date 不能为空')
     }
     return await api.get(`/admin/devotional-books/${normalizedBookKey}/calendar`, {
-      params: { date: normalizedDate }
+      params: {
+        date: normalizedDate,
+        ...(forSend === true ? { forSend: 'true' } : {})
+      }
     })
   },
 

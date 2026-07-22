@@ -93,6 +93,8 @@ afterAll(async () => {
 describe('reading-plan repository devotional authority contract', () => {
   test('导出按书查询函数，并返回带 key 的稳定排序书籍数组', async () => {
     expect(typeof repository.getDevotionalCalendarByBook).toBe('function');
+    expect(typeof repository.getDevotionalFootnoteSettings).toBe('function');
+    expect(typeof repository.saveDevotionalFootnoteSettings).toBe('function');
     expect(typeof repository.getActiveDevotionalBookKey).toBe('function');
     expect(typeof repository.setActiveDevotionalBook).toBe('function');
     expect(repository.DevotionalRepositoryError).toBeDefined();
@@ -228,6 +230,75 @@ describe('reading-plan repository devotional authority contract', () => {
     });
 
     await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('kuangye');
+  });
+
+  test('脚标模板和开关独立持久化，关闭时剥离正文旧脚标，开启时按书籍元数据渲染', async () => {
+    const defaultTemplate = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载';
+    await expect(repository.getDevotionalFootnoteSettings()).resolves.toEqual({
+      enabled: true,
+      template: defaultTemplate,
+      version: 0,
+    });
+
+    await expect(repository.saveDevotionalFootnoteSettings({
+      enabled: false,
+      template: defaultTemplate,
+    })).resolves.toEqual(expect.objectContaining({
+      enabled: false,
+      template: defaultTemplate,
+      version: 1,
+    }));
+    expect(await readDataFile('devotional-settings.json')).toEqual(expect.objectContaining({
+      activeBookKey: 'kuangye',
+      footnoteEnabled: false,
+      footnoteTemplate: defaultTemplate,
+      source: 'admin-footnote',
+    }));
+
+    const withoutFootnote = await repository.getSaintCalendar('2026-03-11', { forSend: true });
+    expect(withoutFootnote.content).not.toContain('以上内容选自');
+
+    const customTemplate = '来源：{作者}{弟兄/姐妹}《{书名}》';
+    await repository.saveDevotionalFootnoteSettings({ enabled: true, template: customTemplate });
+    const withFootnote = await repository.getSaintCalendar('2026-03-11', { forSend: true });
+    expect(withFootnote.content).toContain('来源：倪柝声弟兄《旷野的筵席》');
+    expect(withFootnote.content.match(/来源：倪柝声弟兄《旷野的筵席》/g)).toHaveLength(1);
+  });
+
+  test('切换每日发送书籍时保留独立脚标设置', async () => {
+    const template = '脚标：{作者}《{书名}》';
+    await repository.saveDevotionalFootnoteSettings({ enabled: false, template });
+    await writeDataFile('devotional-books.json', {
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
+    });
+    const calendar = fullCommonYearCalendar('每日灵粮');
+    await writeDataFile('mrlg-calendar.json', {
+      data: calendar,
+      total_count: calendar.length,
+      meta: { version: 1, bookKey: 'mrlg' },
+    });
+
+    await repository.setActiveDevotionalBook('mrlg');
+
+    expect(await readDataFile('devotional-settings.json')).toEqual(expect.objectContaining({
+      activeBookKey: 'mrlg',
+      footnoteEnabled: false,
+      footnoteTemplate: template,
+      source: 'admin-switch',
+    }));
+    await expect(repository.getDevotionalFootnoteSettings()).resolves.toEqual(expect.objectContaining({
+      enabled: false,
+      template,
+    }));
+  });
+
+  test('脚标设置拒绝缺字段、空模板和超长模板', async () => {
+    await expect(repository.saveDevotionalFootnoteSettings({ enabled: true }))
+      .rejects.toMatchObject({ code: 'INVALID_DEVOTIONAL_FOOTNOTE', statusCode: 400 });
+    await expect(repository.saveDevotionalFootnoteSettings({ enabled: true, template: '   ' }))
+      .rejects.toMatchObject({ code: 'INVALID_DEVOTIONAL_FOOTNOTE', statusCode: 400 });
+    await expect(repository.saveDevotionalFootnoteSettings({ enabled: true, template: 'x'.repeat(1001) }))
+      .rejects.toMatchObject({ code: 'INVALID_DEVOTIONAL_FOOTNOTE', statusCode: 400 });
   });
 
   test('损坏的持久化设置失败关闭，不静默回退到环境变量', async () => {
@@ -774,6 +845,32 @@ describe('reading-plan repository devotional authority contract', () => {
       emoji: '🌾',
       file: 'mrlg-calendar.json',
     }));
+  });
+
+  test('旧书籍 suffix 自动迁移为引用书名和称谓，后续保存不再保留整句脚标', async () => {
+    await writeDataFile('devotional-books.json', {
+      legacy: {
+        name: '旧书名',
+        author: '旧作者',
+        file: 'legacy-calendar.json',
+        suffix: '以上内容选自旧作者姐妹的《引用书名》，由泛亚基督徒聚会中文读经组按日转载',
+      },
+    });
+
+    await expect(repository.getDevotionalBook('legacy')).resolves.toEqual(expect.objectContaining({
+      citationTitle: '引用书名',
+      honorific: '姐妹',
+    }));
+    expect(await repository.getDevotionalBook('legacy')).not.toHaveProperty('suffix');
+
+    await repository.saveDevotionalBook('legacy', { note: '完成迁移' });
+    const runtimeBooks = await readDataFile('devotional-books.json');
+    expect(runtimeBooks.legacy).toEqual(expect.objectContaining({
+      citationTitle: '引用书名',
+      honorific: '姐妹',
+      note: '完成迁移',
+    }));
+    expect(runtimeBooks.legacy).not.toHaveProperty('suffix');
   });
 
   test('拒绝路径、保留名、非日历数据文件及大小写不敏感的文件归属冲突', async () => {

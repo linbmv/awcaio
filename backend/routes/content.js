@@ -53,6 +53,7 @@ const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
     INVALID_DEFAULT_YEAR: 400,
     INVALID_OVERWRITE: 400,
     INVALID_DEVOTIONAL_TRANSFORM: 400,
+    INVALID_DEVOTIONAL_FOOTNOTE: 400,
     EMPTY_CALENDAR_IMPORT: 400,
     EMPTY_SAINT_CALENDAR: 400,
     INVALID_BIBLE_READING_PLANS: 400,
@@ -863,6 +864,35 @@ export function buildContentRouter({
         }
     });
 
+    router.get('/admin/devotional-footnote', requireAdminAuth, async (_req, res) => {
+        try {
+            if (typeof db.getDevotionalFootnoteSettings !== 'function') {
+                throw new Error('getDevotionalFootnoteSettings 未配置');
+            }
+            return res.status(200).json(await db.getDevotionalFootnoteSettings());
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_FOOTNOTE_READ_FAILED',
+                fallbackMessage: '圣徒日历脚标设置读取失败',
+            });
+        }
+    });
+
+    router.put('/admin/devotional-footnote', requireAdminAuth, async (req, res) => {
+        try {
+            if (typeof db.saveDevotionalFootnoteSettings !== 'function') {
+                throw new Error('saveDevotionalFootnoteSettings 未配置');
+            }
+            const saved = await db.saveDevotionalFootnoteSettings(req.body);
+            return res.status(200).json(saved);
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_FOOTNOTE_SAVE_FAILED',
+                fallbackMessage: '圣徒日历脚标设置保存失败',
+            });
+        }
+    });
+
     router.put('/admin/devotional-books/active', requireAdminAuth, async (req, res) => {
         try {
             const bookKey = normalizeBookKey(req.body?.bookKey);
@@ -957,13 +987,19 @@ export function buildContentRouter({
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);
             const date = String(req.query.date || '').trim();
+            const rawForSend = req.query.forSend;
             if (!bookKey) {
                 return res.status(400).json({ error: 'bookKey 无效' });
             }
             if (!date) {
                 return res.status(400).json({ error: '缺少 date 参数' });
             }
-            const result = await db.getDevotionalCalendarByBook(date, bookKey);
+            if (rawForSend !== undefined && rawForSend !== 'true' && rawForSend !== 'false') {
+                return res.status(400).json({ error: 'forSend 必须是 true 或 false' });
+            }
+            const result = rawForSend === 'true'
+                ? await db.getSaintCalendar(date, { bookKey, forSend: true })
+                : await db.getDevotionalCalendarByBook(date, bookKey);
             if (!result) {
                 return res.status(404).json({ error: '未找到指定日期内容' });
             }

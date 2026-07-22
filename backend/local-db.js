@@ -27,6 +27,8 @@ const db = {
 
   // ===== 灵修书籍 =====
   getActiveDevotionalBookKey: readingPlanRepo.getActiveDevotionalBookKey,
+  getDevotionalFootnoteSettings: readingPlanRepo.getDevotionalFootnoteSettings,
+  saveDevotionalFootnoteSettings: readingPlanRepo.saveDevotionalFootnoteSettings,
   listDevotionalBooks: readingPlanRepo.listDevotionalBooks,
   getDevotionalBook: readingPlanRepo.getDevotionalBook,
   setActiveDevotionalBook: readingPlanRepo.setActiveDevotionalBook,

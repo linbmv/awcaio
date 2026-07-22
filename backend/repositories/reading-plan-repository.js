@@ -35,12 +35,14 @@ const DEVOTIONAL_BOOK_FIELDS = Object.freeze([
   'name',
   'author',
   'emoji',
-  'suffix',
+  'citationTitle',
   'note',
   'honorific',
   'deliveryLanguage',
 ]);
 const DEVOTIONAL_DELIVERY_LANGUAGES = new Set(['zh', 'en', 'bilingual']);
+const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载';
+const MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH = 1000;
 const DEVOTIONAL_TRANSFORM_TEXT_FIELDS = Object.freeze([
   'content',
   'title',
@@ -157,6 +159,13 @@ function mergeDevotionalBookRecord(bookKey, existingBook = {}, bookInfo = {}) {
     if (value) normalized[field] = value;
   }
 
+  // 兼容旧数据卷：历史 suffix 只用于迁移引用书名和称谓，不再作为脚标模板保存。
+  const legacySuffix = String(bookInfo.suffix || '').trim();
+  const legacyCitationTitle = legacySuffix.match(/的《([^》]+)》/)?.[1];
+  if (legacyCitationTitle) normalized.citationTitle = legacyCitationTitle;
+  if (legacySuffix.includes('姐妹')) normalized.honorific = '姐妹';
+  else if (legacySuffix.includes('弟兄')) normalized.honorific = '弟兄';
+
   if (Object.prototype.hasOwnProperty.call(bookInfo, 'name') && bookInfo.name !== undefined && !String(bookInfo.name ?? '').trim()) {
     throw inputError('INVALID_DEVOTIONAL_BOOK', '书籍 name 不能为空');
   }
@@ -187,7 +196,7 @@ function buildBookConfigFingerprint(bookInfo = {}) {
     String(bookInfo.file || ''),
     String(bookInfo.name || ''),
     String(bookInfo.author || ''),
-    String(bookInfo.suffix || ''),
+    String(bookInfo.citationTitle || ''),
     String(bookInfo.honorific || ''),
     String(bookInfo.deliveryLanguage || 'zh'),
   ]);
@@ -474,7 +483,12 @@ async function readDevotionalSettingsSource() {
     if (!isPlainObject(raw)
       || !Number.isInteger(raw.version)
       || raw.version < 1
-      || !normalizeDevotionalBookKey(raw.activeBookKey)) {
+      || !normalizeDevotionalBookKey(raw.activeBookKey)
+      || (raw.footnoteEnabled !== undefined && typeof raw.footnoteEnabled !== 'boolean')
+      || (raw.footnoteTemplate !== undefined
+        && (typeof raw.footnoteTemplate !== 'string'
+          || !raw.footnoteTemplate.trim()
+          || raw.footnoteTemplate.trim().length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH))) {
       throw new DevotionalRepositoryError(
         'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
         `属灵书籍当前设置无效: ${DEVOTIONAL_SETTINGS_RUNTIME_FILE}`,
@@ -485,10 +499,18 @@ async function readDevotionalSettingsSource() {
       exists: true,
       payload: raw,
       activeBookKey: normalizeDevotionalBookKey(raw.activeBookKey),
+      footnoteEnabled: raw.footnoteEnabled !== false,
+      footnoteTemplate: String(raw.footnoteTemplate || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim(),
     };
   } catch (error) {
     if (error?.code === 'ENOENT') {
-      return { exists: false, payload: null, activeBookKey: null };
+      return {
+        exists: false,
+        payload: null,
+        activeBookKey: null,
+        footnoteEnabled: true,
+        footnoteTemplate: DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE,
+      };
     }
     if (error instanceof DevotionalRepositoryError) throw error;
     if (error instanceof SyntaxError) {
@@ -1141,14 +1163,9 @@ async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey) {
 
 // --- 灵修脚注 ---
 
-const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的{书名}，由泛亚基督徒聚会中文读经组按日转载';
-
-function resolveDevotionalFootnoteTemplate(bookInfo = {}) {
-  const suffix = String(bookInfo?.suffix || '').trim();
-  if (!suffix) return DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
-
-  const hasTemplatePlaceholder = suffix.includes('{作者}') || suffix.includes('{弟兄/姐妹}') || suffix.includes('{书名}');
-  return hasTemplatePlaceholder ? suffix : DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
+function resolveDevotionalFootnoteTemplate(footnoteSettings = {}) {
+  return String(footnoteSettings?.template || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim()
+    || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE;
 }
 
 function resolveDevotionalHonorific(meta = {}) {
@@ -1156,16 +1173,17 @@ function resolveDevotionalHonorific(meta = {}) {
   if (explicitHonorific.includes('姐妹')) return '姐妹';
   if (explicitHonorific.includes('弟兄')) return '弟兄';
 
-  const suffix = String(meta?.suffix || '');
-  if (suffix.includes('姐妹')) return '姐妹';
-  if (suffix.includes('弟兄')) return '弟兄';
-
   return '弟兄/姐妹';
 }
 
 function normalizeDevotionalBookTitleForFootnote(bookName = '') {
   const normalized = String(bookName || '').trim().replace(/^《+|》+$/g, '').trim();
-  return normalized ? `《${normalized}》` : '《圣徒日历》';
+  return normalized || '圣徒日历';
+}
+
+function resolveDevotionalBookTitleForFootnote(bookInfo = {}, calendarEntry = {}) {
+  return String(bookInfo?.citationTitle || '').trim()
+    || String(bookInfo?.name || calendarEntry?.bookName || calendarEntry?.source || '').trim();
 }
 
 function renderDevotionalFootnote(template, meta = {}) {
@@ -1186,6 +1204,12 @@ function isLikelyDevotionalFootnote(text = '') {
   return normalized.startsWith('以上') && normalized.includes('按日转载');
 }
 
+function removeDevotionalFootnote(content = '') {
+  const paragraphs = String(content || '').trimEnd().split(/\n{2,}/);
+  if (isLikelyDevotionalFootnote(paragraphs[paragraphs.length - 1])) paragraphs.pop();
+  return paragraphs.filter(Boolean).join('\n\n').trimEnd();
+}
+
 function appendDevotionalFootnote(content, footnote) {
   const normalizedContent = String(content || '').trimEnd();
   const normalizedFootnote = String(footnote || '').trim();
@@ -1204,11 +1228,11 @@ function appendDevotionalFootnote(content, footnote) {
   return `${normalizedContent}\n\n${normalizedFootnote}`;
 }
 
-function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
+function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}, footnoteSettings = {}) {
   if (!calendarEntry || typeof calendarEntry !== 'object') return calendarEntry;
 
-  const chineseContent = String(calendarEntry.content || '').trim();
-  const englishContent = String(calendarEntry.content_en || '').trim();
+  const chineseContent = removeDevotionalFootnote(calendarEntry.content);
+  const englishContent = removeDevotionalFootnote(calendarEntry.content_en);
   const deliveryLanguage = DEVOTIONAL_DELIVERY_LANGUAGES.has(bookInfo?.deliveryLanguage)
     ? bookInfo.deliveryLanguage
     : 'zh';
@@ -1219,12 +1243,15 @@ function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
       : chineseContent;
   if (!content) return calendarEntry;
 
-  const template = resolveDevotionalFootnoteTemplate(bookInfo);
+  if (footnoteSettings?.enabled === false) {
+    return { ...calendarEntry, content };
+  }
+
+  const template = resolveDevotionalFootnoteTemplate(footnoteSettings);
   const footnote = renderDevotionalFootnote(template, {
     author: String(bookInfo?.author || calendarEntry?.author || '').trim(),
-    bookName: String(bookInfo?.name || calendarEntry?.bookName || calendarEntry?.source || '').trim(),
+    bookName: resolveDevotionalBookTitleForFootnote(bookInfo, calendarEntry),
     honorific: String(bookInfo?.honorific || calendarEntry?.honorific || '').trim(),
-    suffix: String(bookInfo?.suffix || '').trim(),
   });
 
   const nextContent = appendDevotionalFootnote(content, footnote);
@@ -1346,18 +1373,62 @@ async function prepareAuthorityProjection(booksMap, bookKey, source) {
   });
 }
 
-function buildDevotionalSettingsPayload(settingsSource, activeBookKey) {
+function buildDevotionalSettingsPayload(settingsSource, activeBookKey, patch = {}, source = 'admin-switch') {
   const currentVersion = settingsSource.exists ? settingsSource.payload.version : 0;
   return {
     version: currentVersion + 1,
     activeBookKey,
+    footnoteEnabled: patch.footnoteEnabled ?? settingsSource.footnoteEnabled,
+    footnoteTemplate: patch.footnoteTemplate ?? settingsSource.footnoteTemplate,
     updated_at: new Date().toISOString(),
-    source: 'admin-switch',
+    source,
   };
 }
 
 async function getActiveDevotionalBookKey() {
   return await resolveActiveDevotionalBookKey();
+}
+
+async function getDevotionalFootnoteSettings() {
+  const settingsSource = await readDevotionalSettingsSource();
+  return {
+    enabled: settingsSource.footnoteEnabled,
+    template: settingsSource.footnoteTemplate,
+    version: settingsSource.exists ? settingsSource.payload.version : 0,
+  };
+}
+
+async function saveDevotionalFootnoteSettings(settings = {}) {
+  if (!isPlainObject(settings)
+    || typeof settings.enabled !== 'boolean'
+    || typeof settings.template !== 'string') {
+    throw inputError('INVALID_DEVOTIONAL_FOOTNOTE', '脚标设置必须包含 enabled 布尔值和 template 字符串');
+  }
+  const template = settings.template.trim();
+  if (!template || template.length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH) {
+    throw inputError(
+      'INVALID_DEVOTIONAL_FOOTNOTE',
+      `脚标模板必须是 1-${MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH} 个字符`,
+    );
+  }
+
+  return await runDevotionalMutation(async () => {
+    const settingsSource = await readDevotionalSettingsSource();
+    const activeBookKey = settingsSource.activeBookKey || resolveBootstrapDevotionalBookKey();
+    const settingsPayload = buildDevotionalSettingsPayload(settingsSource, activeBookKey, {
+      footnoteEnabled: settings.enabled,
+      footnoteTemplate: template,
+    }, 'admin-footnote');
+    await applyAtomicWritesWithRollback([
+      { filePath: DEVOTIONAL_SETTINGS_RUNTIME_FILE, data: settingsPayload },
+    ]);
+    return {
+      enabled: settingsPayload.footnoteEnabled,
+      template: settingsPayload.footnoteTemplate,
+      version: settingsPayload.version,
+      updatedAt: settingsPayload.updated_at,
+    };
+  });
 }
 
 async function listDevotionalBooks() {
@@ -2173,14 +2244,24 @@ async function getSaintCalendar(date, options = {}) {
 
   // 显式预览非启用书时只读该书主数据；不得读取、修复或重建全局发送投影。
   if (requestedBookKey !== activeBookKey) {
-    const booksMap = await loadDevotionalBooksMap();
+    const [booksMap, footnoteSettings] = await Promise.all([
+      loadDevotionalBooksMap(),
+      options?.forSend === true ? getDevotionalFootnoteSettings() : null,
+    ]);
     const entry = await readCalendarItemsByBook(dateText, requestedBookKey, booksMap);
     if (!entry || options?.forSend !== true) return entry;
-    return buildSaintCalendarContentForSend(entry, booksMap[requestedBookKey] || {});
+    return buildSaintCalendarContentForSend(
+      entry,
+      booksMap[requestedBookKey] || {},
+      footnoteSettings,
+    );
   }
 
   return await runDevotionalMutation(async () => {
-    const booksMap = await loadDevotionalBooksMap();
+    const [booksMap, footnoteSettings] = await Promise.all([
+      loadDevotionalBooksMap(),
+      options?.forSend === true ? getDevotionalFootnoteSettings() : null,
+    ]);
     const activeBook = booksMap[activeBookKey] || {};
     let authorityPayload = await ensureSaintCalendarAuthorityFresh(booksMap, activeBookKey);
     let authorityEntry = readSaintCalendarAuthorityEntry(authorityPayload, dateText, activeBookKey);
@@ -2197,7 +2278,7 @@ async function getSaintCalendar(date, options = {}) {
 
     if (!authorityEntry) return null;
     return options?.forSend === true
-      ? buildSaintCalendarContentForSend(authorityEntry, activeBook)
+      ? buildSaintCalendarContentForSend(authorityEntry, activeBook, footnoteSettings)
       : authorityEntry;
   });
 }
@@ -2539,6 +2620,8 @@ export {
   DevotionalRepositoryError,
   ReadingStatusRepositoryError,
   getActiveDevotionalBookKey,
+  getDevotionalFootnoteSettings,
+  saveDevotionalFootnoteSettings,
   listDevotionalBooks,
   getDevotionalBook,
   setActiveDevotionalBook,

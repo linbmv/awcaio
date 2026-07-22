@@ -369,7 +369,7 @@ describe('Local Database', () => {
 
     const result = await db.getSaintCalendar('2026-03-13', { bookKey: 'shengtulili', forSend: true });
     expect(result).toBeTruthy();
-    expect(result.content).toContain('以上内容选自倪柝声弟兄/姐妹的《圣徒日历》');
+    expect(result.content).toContain('以上内容选自倪柝声弟兄的《圣徒日历》');
     expect(result.content).toContain('由泛亚基督徒聚会中文读经组按日转载');
     expect(result.content).not.toContain('以上为倪柝声弟兄之信息选辑');
     expect(result.content).not.toContain('天粮书室出版');

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 const apiServiceMock = vi.hoisted(() => ({
   listDevotionalBooks: vi.fn(),
+  getDevotionalFootnoteSettings: vi.fn(),
+  saveDevotionalFootnoteSettings: vi.fn(),
   getDevotionalBook: vi.fn(),
   importDevotionalBook: vi.fn(),
   getDevotionalCalendarByDate: vi.fn(),
@@ -97,6 +99,14 @@ function successfulTransformResult(overrides = {}) {
 describe('DevotionalBookImportPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    apiServiceMock.getDevotionalFootnoteSettings.mockResolvedValue({
+      data: {
+        enabled: true,
+        template: '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载',
+        version: 0,
+      },
+    })
+    apiServiceMock.saveDevotionalFootnoteSettings.mockResolvedValue({ data: null })
     apiServiceMock.getDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({ data: null })
     apiServiceMock.setActiveDevotionalBook.mockResolvedValue({ data: null })
@@ -125,6 +135,30 @@ describe('DevotionalBookImportPanel', () => {
 
     expect(wrapper.get('[role="alert"]').text()).toContain('书籍列表响应格式无效')
     expect(wrapper.findAll('#existing-book option')).toHaveLength(1)
+  })
+
+  test('独立编辑并保存圣徒日历脚标模板和发送开关', async () => {
+    const wrapper = await mountPanel([])
+    const template = '来源：{作者}{弟兄/姐妹}《{书名}》'
+
+    expect(wrapper.get('.footnote-settings input[type="checkbox"]').element.checked).toBe(true)
+    expect(wrapper.get('#devotional-footnote-template').element.value).toContain('{书名}')
+    expect(wrapper.get('.footnote-settings .secondary-btn').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('.footnote-settings input[type="checkbox"]').setValue(false)
+    await wrapper.get('#devotional-footnote-template').setValue(template)
+    apiServiceMock.saveDevotionalFootnoteSettings.mockResolvedValueOnce({
+      data: { enabled: false, template, version: 1 },
+    })
+    await wrapper.get('.footnote-settings .secondary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.saveDevotionalFootnoteSettings).toHaveBeenCalledWith({
+      enabled: false,
+      template,
+    })
+    expect(wrapper.get('.feedback--success').text()).toContain('已保存圣徒日历脚标设置')
+    expect(wrapper.vm.footnoteDirty).toBe(false)
   })
 
   test('明确显示当前发送书籍、全年覆盖状态，并禁止切换不完整书籍', async () => {
@@ -196,6 +230,7 @@ describe('DevotionalBookImportPanel', () => {
     expect(apiServiceMock.getDevotionalCalendarByDate).toHaveBeenCalledWith({
       bookKey: 'hmgq',
       date: wrapper.vm.previewDate,
+      forSend: true,
     })
     expect(wrapper.get('.activation-preview').text()).toContain('荒漠甘泉今日内容')
     expect(wrapper.get('.activation-preview .primary-btn').attributes('disabled')).toBeDefined()
@@ -429,10 +464,19 @@ describe('DevotionalBookImportPanel', () => {
     expect(wrapper.get('.feedback--success').text()).toContain('已保存发送模式：中英双语')
     expect(wrapper.vm.editorModeDirty).toBe(false)
 
+    const sendPreview = '简体正文\n\n--------------------\n\nEnglish content\n\n发送脚标'
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: { content: sendPreview },
+    })
     await wrapper.get('.book-row').findAll('button')[1].trigger('click')
     await flushPromises()
     const activationContent = wrapper.get('.activation-preview pre').text()
-    expect(activationContent).toBe('简体正文\n\n--------------------\n\nEnglish content')
+    expect(activationContent).toBe(sendPreview)
+    expect(apiServiceMock.getDevotionalCalendarByDate).toHaveBeenLastCalledWith({
+      bookKey: 'faith-checkbook',
+      date: wrapper.vm.previewDate,
+      forSend: true,
+    })
     expect(wrapper.get('.activation-preview').text()).toContain('中英双语')
   })
 
@@ -585,7 +629,7 @@ describe('DevotionalBookImportPanel', () => {
       defaultYear: new Date().getFullYear(),
       data: [{ date: '2026-07-15', content: '正文' }],
     })
-    for (const key of ['name', 'author', 'emoji', 'suffix', 'file', 'note']) {
+    for (const key of ['name', 'author', 'emoji', 'file', 'note']) {
       expect(payload).not.toHaveProperty(key)
     }
     expect(wrapper.text()).toContain('已同步当前启用书')

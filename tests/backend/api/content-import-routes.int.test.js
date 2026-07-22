@@ -24,6 +24,12 @@ function createDbStub() {
   return {
     listDevotionalBooks: jest.fn(async () => ({})),
     getActiveDevotionalBookKey: jest.fn(async () => 'kuangye'),
+    getDevotionalFootnoteSettings: jest.fn(async () => ({
+      enabled: true,
+      template: '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载',
+      version: 0,
+    })),
+    saveDevotionalFootnoteSettings: jest.fn(async settings => ({ ...settings, version: 1 })),
     setActiveDevotionalBook: jest.fn(async bookKey => ({
       changed: true,
       previousActiveBookKey: 'kuangye',
@@ -37,6 +43,7 @@ function createDbStub() {
       filesDeleted: 1,
     })),
     getDevotionalBook: jest.fn(async () => null),
+    getSaintCalendar: jest.fn(async () => null),
     getDevotionalCalendarByBook: jest.fn(async () => null),
     saveDevotionalBook: jest.fn(async (bookKey, bookInfo) => ({ key: bookKey, ...bookInfo })),
     saveBibleReadingPlans: jest.fn(async plans => ({ added: plans.length, total: plans.length })),
@@ -158,6 +165,57 @@ describe('content import API contract', () => {
     expect(genericResponse.body.books).toEqual(dedicatedResponse.body.books);
     expect(dedicatedResponse.body.activeBookKey).toBe('kuangye');
     expect(genericResponse.body.activeBookKey).toBe('kuangye');
+  });
+
+  test('圣徒日历脚标设置需要管理员认证，并原样委托仓储读写', async () => {
+    const unauthenticated = await request(app)
+      .put('/api/admin/devotional-footnote')
+      .send({ enabled: false, template: '脚标模板' });
+    expect(unauthenticated.status).toBe(401);
+    expect(db.saveDevotionalFootnoteSettings).not.toHaveBeenCalled();
+
+    const read = await request(app)
+      .get('/api/admin/devotional-footnote')
+      .set(authHeaders);
+    expect(read.status).toBe(200);
+    expect(read.body).toEqual(expect.objectContaining({ enabled: true, version: 0 }));
+
+    const saved = await request(app)
+      .put('/api/admin/devotional-footnote')
+      .set(authHeaders)
+      .send({ enabled: false, template: '脚标模板' });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({ enabled: false, template: '脚标模板', version: 1 });
+    expect(db.saveDevotionalFootnoteSettings).toHaveBeenCalledWith({
+      enabled: false,
+      template: '脚标模板',
+    });
+  });
+
+  test('按书日期接口可显式返回带全局脚标设置的真实发送内容', async () => {
+    db.getSaintCalendar.mockResolvedValueOnce({
+      id: '2026-03-11',
+      content: '正文\n\n脚标',
+    });
+
+    const response = await request(app)
+      .get('/api/admin/devotional-books/kuangye/calendar')
+      .query({ date: '2026-03-11', forSend: 'true' })
+      .set(authHeaders);
+
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe('正文\n\n脚标');
+    expect(db.getSaintCalendar).toHaveBeenCalledWith('2026-03-11', {
+      bookKey: 'kuangye',
+      forSend: true,
+    });
+    expect(db.getDevotionalCalendarByBook).not.toHaveBeenCalled();
+
+    const invalid = await request(app)
+      .get('/api/admin/devotional-books/kuangye/calendar')
+      .query({ date: '2026-03-11', forSend: 'yes' })
+      .set(authHeaders);
+    expect(invalid.status).toBe(400);
   });
 
   test('当前书籍切换接口需要管理员认证，并委托仓储完成原子切换', async () => {
