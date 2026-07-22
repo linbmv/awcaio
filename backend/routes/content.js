@@ -927,6 +927,32 @@ export function buildContentRouter({
         }
     });
 
+    router.delete('/admin/devotional-books/:bookKey', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.params.bookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            if (typeof db.deleteDevotionalBook !== 'function') {
+                throw new Error('deleteDevotionalBook 未配置');
+            }
+            const result = await db.deleteDevotionalBook(bookKey);
+            if (!result?.deleted) {
+                return res.status(404).json({
+                    success: false,
+                    code: 'DEVOTIONAL_BOOK_NOT_FOUND',
+                    error: '书籍不存在',
+                });
+            }
+            return res.status(200).json({ success: true, ...result });
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_BOOK_DELETE_FAILED',
+                fallbackMessage: '属灵书籍删除失败',
+            });
+        }
+    });
+
     router.get('/admin/devotional-books/:bookKey/calendar', requireAdminAuth, async (req, res) => {
         try {
             const bookKey = normalizeBookKey(req.params.bookKey);

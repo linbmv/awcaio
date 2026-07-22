@@ -243,6 +243,15 @@ export const apiService = {
     })
   },
 
+  // 物理删除书籍配置及内容文件
+  async deleteDevotionalBook(bookKey) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    return await api.delete(`/admin/devotional-books/${normalizedBookKey}`)
+  },
+
   // 切换每日发送使用的属灵书籍
   async setActiveDevotionalBook(bookKey) {
     const normalizedBookKey = normalizeDevotionalBookKey(bookKey)

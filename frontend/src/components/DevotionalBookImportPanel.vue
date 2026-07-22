@@ -76,6 +76,19 @@
                     ? '读取预览中...'
                     : '预览并切换' }}
             </button>
+            <button
+              type="button"
+              class="danger-btn"
+              :title="book.active ? '当前使用中的书籍不能删除，请先切换' : '永久删除书籍配置和内容文件'"
+              :disabled="book.active || !book.deletable || deletingBookKey || switching || editorSaving || batchApplying"
+              @click="handleDeleteBook(book)"
+            >
+              {{ deletingBookKey === book.key
+                ? '处理中...'
+                : book.active
+                  ? '不可删除'
+                  : '删除书籍' }}
+            </button>
           </div>
         </div>
       </div>
@@ -506,6 +519,7 @@ const bookLoading = ref(false)
 const importing = ref(false)
 const querying = ref(false)
 const switching = ref(false)
+const deletingBookKey = ref('')
 const editorLoading = ref(false)
 const editorSaving = ref(false)
 const editorModeSaving = ref(false)
@@ -683,7 +697,8 @@ function normalizeBooksPayload(response) {
       missingBilingualDayCount: Number(book.missingBilingualDayCount ?? 365),
       deliveryCoveredDayCount: Number(book.deliveryCoveredDayCount ?? book.coveredDayCount ?? 0),
       deliveryMissingDayCount: Number(book.deliveryMissingDayCount ?? book.missingDayCount ?? 365),
-      bilingualReady: book.bilingualReady === true
+      bilingualReady: book.bilingualReady === true,
+      deletable: book.deletable === undefined ? book.active !== true : book.deletable === true,
     }
   })
 
@@ -905,8 +920,9 @@ async function handleLoadEditorDate() {
   await loadEditorDate()
 }
 
-function handleCloseEditor() {
-  if (editorSaving.value || batchApplying.value || !confirmDiscardEditorChanges()) return
+function handleCloseEditor({ skipDiscardConfirmation = false } = {}) {
+  if (editorSaving.value || batchApplying.value
+    || (!skipDiscardConfirmation && !confirmDiscardEditorChanges())) return
   editorRequestSequence += 1
   batchRequestSequence += 1
   editorBook.value = null
@@ -1161,6 +1177,39 @@ async function handleConfirmSwitch() {
     setError(resolveErrorMessage(error, '切换当前书籍失败'))
   } finally {
     switching.value = false
+  }
+}
+
+async function handleDeleteBook(book) {
+  if (!book?.key || book.active || !book.deletable || deletingBookKey.value) return
+  if (editorBook.value?.key === book.key && !confirmDiscardEditorChanges()) return
+
+  if (!window.confirm(`确定永久删除“${book.name}”吗？\n\n该书籍的配置和全部内容文件将被物理删除。`)) return
+
+  deletingBookKey.value = book.key
+  clearFeedback()
+  try {
+    const response = await apiService.deleteDevotionalBook(book.key)
+    const result = response?.data
+    if (!result || result.deleted !== true || result.bookKey !== book.key) {
+      throw new Error('删除接口返回格式无效')
+    }
+    if (editorBook.value?.key === book.key) {
+      handleCloseEditor({ skipDiscardConfirmation: true })
+    }
+    if (activationPreview.value?.bookKey === book.key) {
+      activationPreview.value = null
+      activationConfirmed.value = false
+    }
+    const refresh = await loadBooks({ reportError: false })
+    const message = `已物理删除书籍：${book.name}`
+    setSuccess(!refresh.success && !refresh.stale
+      ? `${message}；书籍列表刷新失败，请稍后手动刷新`
+      : message)
+  } catch (error) {
+    setError(resolveErrorMessage(error, '删除书籍失败'))
+  } finally {
+    deletingBookKey.value = ''
   }
 }
 
@@ -1541,7 +1590,7 @@ onMounted(async () => {
 
 .book-row__actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(7.5rem, auto));
+  grid-template-columns: repeat(3, minmax(7rem, auto));
   gap: 0.45rem;
 }
 
@@ -1955,6 +2004,7 @@ onMounted(async () => {
 
 .primary-btn,
 .secondary-btn,
+.danger-btn,
 .refresh-btn {
   border: 1px solid #cbd5e1;
   border-radius: 0.5rem;
@@ -1979,9 +2029,20 @@ onMounted(async () => {
   color: #1e293b;
 }
 
+.danger-btn {
+  border-color: #fecaca;
+  background: #fff;
+  color: #b91c1c;
+}
+
 .secondary-btn:hover:not(:disabled),
 .refresh-btn:hover:not(:disabled) {
   background: #f8fafc;
+}
+
+.danger-btn:hover:not(:disabled) {
+  border-color: #fca5a5;
+  background: #fef2f2;
 }
 
 button:disabled {

@@ -29,6 +29,13 @@ function createDbStub() {
       previousActiveBookKey: 'kuangye',
       activeBookKey: bookKey,
     })),
+    deleteDevotionalBook: jest.fn(async bookKey => ({
+      deleted: true,
+      bookKey,
+      mode: 'deleted',
+      fileDeleted: true,
+      filesDeleted: 1,
+    })),
     getDevotionalBook: jest.fn(async () => null),
     getDevotionalCalendarByBook: jest.fn(async () => null),
     saveDevotionalBook: jest.fn(async (bookKey, bookInfo) => ({ key: bookKey, ...bookInfo })),
@@ -174,6 +181,65 @@ describe('content import API contract', () => {
     expect(switched.status).toBe(200);
     expect(switched.body).toEqual(expect.objectContaining({ activeBookKey: 'hmgq' }));
     expect(db.setActiveDevotionalBook).toHaveBeenCalledWith('hmgq');
+  });
+
+  test('书籍删除接口需要管理员认证，校验 key 并返回物理删除结果', async () => {
+    const unauthenticated = await request(app)
+      .delete('/api/admin/devotional-books/old-book');
+    expect(unauthenticated.status).toBe(401);
+    expect(db.deleteDevotionalBook).not.toHaveBeenCalled();
+
+    const invalid = await request(app)
+      .delete('/api/admin/devotional-books/bad.key')
+      .set(authHeaders);
+    expect(invalid.status).toBe(400);
+    expect(db.deleteDevotionalBook).not.toHaveBeenCalled();
+
+    const deleted = await request(app)
+      .delete('/api/admin/devotional-books/Old-Book')
+      .set(authHeaders);
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toEqual({
+      success: true,
+      deleted: true,
+      bookKey: 'old-book',
+      mode: 'deleted',
+      fileDeleted: true,
+      filesDeleted: 1,
+    });
+    expect(db.deleteDevotionalBook).toHaveBeenCalledWith('old-book');
+  });
+
+  test('删除不存在或当前使用中的书籍分别返回 404 和 409', async () => {
+    db.deleteDevotionalBook
+      .mockResolvedValueOnce({ deleted: false, reason: 'not_found' })
+      .mockRejectedValueOnce(repositoryError(
+        'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
+        '不能删除当前启用书籍: kuangye',
+        409,
+        { bookKey: 'kuangye' },
+      ));
+
+    const missing = await request(app)
+      .delete('/api/admin/devotional-books/missing-book')
+      .set(authHeaders);
+    expect(missing.status).toBe(404);
+    expect(missing.body).toEqual({
+      success: false,
+      code: 'DEVOTIONAL_BOOK_NOT_FOUND',
+      error: '书籍不存在',
+    });
+
+    const active = await request(app)
+      .delete('/api/admin/devotional-books/kuangye')
+      .set(authHeaders);
+    expect(active.status).toBe(409);
+    expect(active.body).toEqual({
+      success: false,
+      code: 'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
+      error: '不能删除当前启用书籍: kuangye',
+      details: { bookKey: 'kuangye' },
+    });
   });
 
   test('整本书批量处理需要管理员认证，并原样委托预览与摘要确认参数', async () => {

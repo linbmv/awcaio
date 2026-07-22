@@ -6,6 +6,8 @@ import path from 'node:path';
 let dataDir;
 let repository;
 let previousDataDir;
+let staticDataDir;
+let previousStaticDataDir;
 let previousDevotionalBook;
 
 function calendarItem(date, content, extra = {}) {
@@ -60,9 +62,13 @@ function authorityPayload({
 
 beforeAll(async () => {
   previousDataDir = process.env.DATA_DIR;
+  previousStaticDataDir = process.env.STATIC_DATA_DIR;
   previousDevotionalBook = process.env.DEVOTIONAL_BOOK;
   dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'awcaio-reading-plan-repository-'));
+  staticDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'awcaio-reading-plan-static-'));
+  await fs.cp(path.join(process.cwd(), 'static-data'), staticDataDir, { recursive: true });
   process.env.DATA_DIR = dataDir;
+  process.env.STATIC_DATA_DIR = staticDataDir;
   process.env.DEVOTIONAL_BOOK = 'kuangye';
   repository = await import(`../../../backend/repositories/reading-plan-repository.js?test=${Date.now()}`);
 });
@@ -75,8 +81,11 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await fs.rm(dataDir, { recursive: true, force: true });
+  await fs.rm(staticDataDir, { recursive: true, force: true });
   if (previousDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = previousDataDir;
+  if (previousStaticDataDir === undefined) delete process.env.STATIC_DATA_DIR;
+  else process.env.STATIC_DATA_DIR = previousStaticDataDir;
   if (previousDevotionalBook === undefined) delete process.env.DEVOTIONAL_BOOK;
   else process.env.DEVOTIONAL_BOOK = previousDevotionalBook;
 });
@@ -103,9 +112,10 @@ describe('reading-plan repository devotional authority contract', () => {
       coveredDayCount: 365,
       missingDayCount: 0,
       contentSource: 'static',
+      deletable: false,
     }));
     for (const [bookKey, file] of [
-      ['hmgq', 'hmgq-calendar.json'],
+      ['glorypress-hmgq', 'glorypress-hmgq-calendar.json'],
       ['qcgl', 'qcgl-calendar.json'],
       ['faith-checkbook', 'faith-checkbook-calendar.json'],
     ]) {
@@ -118,6 +128,7 @@ describe('reading-plan repository devotional authority contract', () => {
         coveredDayCount: 365,
         missingDayCount: 0,
         contentSource: 'static',
+        deletable: true,
       }));
     }
     expect(books.find(book => book.key === 'mrlg')).toEqual(expect.objectContaining({
@@ -128,6 +139,82 @@ describe('reading-plan repository devotional authority contract', () => {
       missingDayCount: 365,
       contentSource: 'missing',
     }));
+  });
+
+  test('非当前书籍可物理删除静态配置、运行时覆盖和两处内容文件', async () => {
+    const bookKey = 'delete-static-book';
+    const file = `${bookKey}-calendar.json`;
+    const staticBooksPath = path.join(staticDataDir, 'devotional-books.json');
+    const staticBooks = JSON.parse(await fs.readFile(staticBooksPath, 'utf-8'));
+    staticBooks[bookKey] = { name: '待删除书籍', file };
+    await fs.writeFile(staticBooksPath, JSON.stringify(staticBooks, null, 2), 'utf-8');
+    await fs.writeFile(path.join(staticDataDir, file), JSON.stringify({
+      data: [calendarItem('2025-01-01', '静态正文')],
+      total_count: 1,
+    }), 'utf-8');
+    await writeDataFile('devotional-books.json', {
+      [bookKey]: { name: '待删除书籍覆盖', file },
+    });
+    await writeDataFile(file, {
+      data: [calendarItem('2025-01-02', '运行时正文')],
+      total_count: 1,
+      meta: { version: 1, bookKey },
+    });
+
+    await expect(repository.deleteDevotionalBook(bookKey)).resolves.toEqual({
+      deleted: true,
+      bookKey,
+      mode: 'deleted',
+      fileDeleted: true,
+      filesDeleted: 2,
+    });
+    expect(await readDataFile('devotional-books.json')).toEqual({});
+    expect(JSON.parse(await fs.readFile(staticBooksPath, 'utf-8'))).not.toHaveProperty(bookKey);
+    await expect(fs.access(path.join(dataDir, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(staticDataDir, file))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(repository.getDevotionalBook(bookKey)).resolves.toBeNull();
+  });
+
+  test('纯运行时书籍删除配置和内容文件，不改动静态清单', async () => {
+    const bookKey = 'runtime-only-book';
+    const file = `${bookKey}-calendar.json`;
+    const staticBooksPath = path.join(staticDataDir, 'devotional-books.json');
+    const staticBefore = await fs.readFile(staticBooksPath, 'utf-8');
+    await writeDataFile('devotional-books.json', {
+      [bookKey]: { name: '运行时书籍', file },
+    });
+    await writeDataFile(file, {
+      data: [calendarItem('2025-01-01', '运行时正文')],
+      total_count: 1,
+      meta: { version: 1, bookKey },
+    });
+
+    await expect(repository.deleteDevotionalBook(bookKey)).resolves.toEqual({
+      deleted: true,
+      bookKey,
+      mode: 'deleted',
+      fileDeleted: true,
+      filesDeleted: 1,
+    });
+    expect(await readDataFile('devotional-books.json')).toEqual({});
+    expect(await fs.readFile(staticBooksPath, 'utf-8')).toBe(staticBefore);
+    await expect(fs.access(path.join(dataDir, file))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('当前使用中的书籍拒绝删除且不修改配置或内容', async () => {
+    const staticBooksPath = path.join(staticDataDir, 'devotional-books.json');
+    const configBefore = await fs.readFile(staticBooksPath, 'utf-8');
+    const contentBefore = await fs.readFile(path.join(staticDataDir, 'kuangye-calendar.json'), 'utf-8');
+
+    await expect(repository.deleteDevotionalBook('kuangye')).rejects.toMatchObject({
+      code: 'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
+      statusCode: 409,
+      details: { bookKey: 'kuangye' },
+    });
+    expect(await fs.readFile(staticBooksPath, 'utf-8')).toBe(configBefore);
+    expect(await fs.readFile(path.join(staticDataDir, 'kuangye-calendar.json'), 'utf-8')).toBe(contentBefore);
+    await expect(fs.access(path.join(dataDir, 'devotional-books.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   test('持久化设置存在后覆盖 DEVOTIONAL_BOOK，缺失时仍以环境变量作为部署默认值', async () => {

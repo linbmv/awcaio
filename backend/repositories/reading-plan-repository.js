@@ -4,6 +4,7 @@ import {
   fs, path, fsSync,
   writeJSON,
   DATA_DIR,
+  STATIC_DATA_DIR,
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
   DEVOTIONAL_SETTINGS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
@@ -18,9 +19,6 @@ import {
   ReadingStateInputError,
 } from '../domain/checkin/reading-state-input.js';
 
-const __filename = import.meta.url;
-const __dirname = path.dirname(new URL(__filename).pathname).replace(/^\/([A-Z]:)/i, '$1');
-const STATIC_DATA_DIR = path.join(__dirname, '../../static-data');
 const SAINT_CALENDAR_AUTHORITY_FILE = path.join(DATA_DIR, 'saint-calendar.json');
 
 // --- 灵修书籍规范化 ---
@@ -851,6 +849,7 @@ async function buildDevotionalBookManagementEntry(bookKey, bookInfo, activeBookK
     ...bookInfo,
     ...summarizeDevotionalBookSource(source, bookInfo),
     active: bookKey === activeBookKey,
+    deletable: bookKey !== activeBookKey,
   };
 }
 
@@ -967,11 +966,22 @@ async function captureJSONSnapshot(filePath) {
   }
 }
 
+async function fileExists(filePath) {
+  try {
+    await fs.lstat(filePath);
+    return true;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
 async function applyAtomicWritesWithRollback(writes = []) {
   const uniquePaths = new Set();
   const snapshots = new Map();
   for (const write of writes) {
-    if (!write?.filePath || uniquePaths.has(write.filePath)) {
+    if (!write?.filePath || uniquePaths.has(write.filePath)
+      || (write.delete === true && Object.prototype.hasOwnProperty.call(write, 'data'))) {
       throw new Error(`重复或无效的事务写入路径: ${write?.filePath || ''}`);
     }
     uniquePaths.add(write.filePath);
@@ -981,7 +991,12 @@ async function applyAtomicWritesWithRollback(writes = []) {
   const completed = [];
   try {
     for (const write of writes) {
-      await writeJSON(write.filePath, write.data);
+      if (write.delete === true) {
+        await fs.rm(write.filePath, { force: true });
+        clearCache(write.filePath);
+      } else {
+        await writeJSON(write.filePath, write.data);
+      }
       completed.push(write.filePath);
     }
   } catch (error) {
@@ -1430,34 +1445,56 @@ async function deleteDevotionalBook(bookKey) {
   const normalizedBookKey = requireDevotionalBookKey(bookKey);
   return await runDevotionalMutation(async () => {
     const state = await loadDevotionalBooksState();
-    if (!(normalizedBookKey in state.runtimeBooks)) {
-      return { deleted: false, reason: 'not_found_in_runtime' };
+    const bookInfo = state.mergedBooks[normalizedBookKey];
+    if (!bookInfo) {
+      return { deleted: false, reason: 'not_found' };
     }
 
-    const runtimeBooks = { ...state.runtimeBooks };
-    delete runtimeBooks[normalizedBookKey];
-    const mergedBooks = mergeDevotionalBooksSources(state.staticBooks, runtimeBooks);
+    const activeBookKey = await resolveActiveDevotionalBookKey();
+    if (normalizedBookKey === activeBookKey) {
+      throw conflictError(
+        'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
+        `不能删除当前启用书籍: ${normalizedBookKey}`,
+        { bookKey: normalizedBookKey },
+      );
+    }
+
+    const hasStaticSource = Object.prototype.hasOwnProperty.call(state.staticBooks, normalizedBookKey);
+    const runtimeBooks = Object.fromEntries(Object.entries(state.runtimeBooks)
+      .filter(([key]) => key !== normalizedBookKey));
     const writes = [];
-    if (normalizedBookKey === await resolveActiveDevotionalBookKey()) {
-      if (!mergedBooks[normalizedBookKey]) {
-        throw conflictError(
-          'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
-          `不能删除当前启用书籍: ${normalizedBookKey}`,
-          { bookKey: normalizedBookKey },
-        );
-      }
+    if (hasStaticSource) {
       writes.push({
-        filePath: SAINT_CALENDAR_AUTHORITY_FILE,
-        data: await prepareAuthorityProjection(
-          mergedBooks,
-          normalizedBookKey,
-          'saint-calendar-authority:book-delete',
-        ),
+        filePath: DEVOTIONAL_BOOKS_STATIC_FILE,
+        data: Object.fromEntries(Object.entries(state.staticBooks)
+          .filter(([key]) => key !== normalizedBookKey)),
       });
     }
-    writes.push({ filePath: DEVOTIONAL_BOOKS_RUNTIME_FILE, data: runtimeBooks });
+    if (!hasStaticSource || Object.prototype.hasOwnProperty.call(state.runtimeBooks, normalizedBookKey)) {
+      writes.push({ filePath: DEVOTIONAL_BOOKS_RUNTIME_FILE, data: runtimeBooks });
+    }
+
+    const contentPaths = new Set([path.join(DATA_DIR, bookInfo.file)]);
+    if (hasStaticSource) {
+      const staticFile = normalizeDevotionalFileName(
+        state.staticBooks[normalizedBookKey]?.file,
+        normalizedBookKey,
+      );
+      contentPaths.add(path.join(STATIC_DATA_DIR, staticFile));
+    }
+    const existingContentPaths = (await Promise.all([...contentPaths].map(async filePath => ({
+      filePath,
+      exists: await fileExists(filePath),
+    })))).filter(item => item.exists);
+    for (const filePath of contentPaths) writes.push({ filePath, delete: true });
     await applyAtomicWritesWithRollback(writes);
-    return { deleted: true, bookKey: normalizedBookKey };
+    return {
+      deleted: true,
+      bookKey: normalizedBookKey,
+      mode: 'deleted',
+      fileDeleted: existingContentPaths.length > 0,
+      filesDeleted: existingContentPaths.length,
+    };
   });
 }
 

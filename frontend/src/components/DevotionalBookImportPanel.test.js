@@ -7,6 +7,7 @@ const apiServiceMock = vi.hoisted(() => ({
   importDevotionalBook: vi.fn(),
   getDevotionalCalendarByDate: vi.fn(),
   setActiveDevotionalBook: vi.fn(),
+  deleteDevotionalBook: vi.fn(),
   saveDevotionalBook: vi.fn(),
   transformDevotionalBook: vi.fn(),
 }))
@@ -99,6 +100,7 @@ describe('DevotionalBookImportPanel', () => {
     apiServiceMock.getDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({ data: null })
     apiServiceMock.setActiveDevotionalBook.mockResolvedValue({ data: null })
+    apiServiceMock.deleteDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.saveDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.transformDevotionalBook.mockResolvedValue({ data: null })
   })
@@ -212,6 +214,65 @@ describe('DevotionalBookImportPanel', () => {
     expect(wrapper.get('.active-book-label').text()).toContain('荒漠甘泉 · 使用中')
     expect(wrapper.get('.feedback--success').text()).toContain('已切换每日发送书籍：荒漠甘泉')
     expect(wrapper.find('.activation-preview').exists()).toBe(false)
+  })
+
+  test('非当前书籍经二次确认后物理删除并刷新列表，当前书不可删除', async () => {
+    const activeBook = {
+      key: 'kuangye',
+      name: '旷野的筵席',
+      file: 'kuangye-calendar.json',
+      ready: true,
+      deletable: false,
+      contentCount: 365,
+      coveredDayCount: 365,
+      missingDayCount: 0,
+    }
+    const removableBook = {
+      key: 'old-book',
+      name: '待删除书籍',
+      file: 'old-book-calendar.json',
+      ready: true,
+      deletable: true,
+      contentCount: 365,
+      coveredDayCount: 365,
+      missingDayCount: 0,
+    }
+    const wrapper = await mountPanel([activeBook, removableBook], 'kuangye')
+    const rows = wrapper.findAll('.book-row')
+    const activeRow = rows.find(row => row.text().includes('旷野的筵席'))
+    const removableRow = rows.find(row => row.text().includes('待删除书籍'))
+
+    expect(activeRow.findAll('button')[2].text()).toBe('不可删除')
+    expect(activeRow.findAll('button')[2].attributes('disabled')).toBeDefined()
+    expect(removableRow.findAll('button')[2].text()).toBe('删除书籍')
+
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await removableRow.findAll('button')[2].trigger('click')
+    expect(apiServiceMock.deleteDevotionalBook).not.toHaveBeenCalled()
+
+    apiServiceMock.deleteDevotionalBook.mockResolvedValueOnce({
+      data: {
+        success: true,
+        deleted: true,
+        bookKey: 'old-book',
+        mode: 'deleted',
+        fileDeleted: true,
+        filesDeleted: 1,
+      },
+    })
+    apiServiceMock.listDevotionalBooks.mockResolvedValueOnce({
+      data: { books: [activeBook], activeBookKey: 'kuangye' },
+    })
+    await removableRow.findAll('button')[2].trigger('click')
+    await flushPromises()
+
+    expect(confirmSpy).toHaveBeenLastCalledWith(
+      '确定永久删除“待删除书籍”吗？\n\n该书籍的配置和全部内容文件将被物理删除。',
+    )
+    expect(apiServiceMock.deleteDevotionalBook).toHaveBeenCalledWith('old-book')
+    expect(wrapper.findAll('.book-row')).toHaveLength(1)
+    expect(wrapper.get('.feedback--success').text()).toContain('已物理删除书籍：待删除书籍')
+    confirmSpy.mockRestore()
   })
 
   test('当前使用中的书也可按日期预览、编辑并同步发送权威源', async () => {

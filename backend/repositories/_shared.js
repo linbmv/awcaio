@@ -12,13 +12,14 @@ const __dirname = path.dirname(__filename);
 
 // 数据文件路径（支持 DATA_DIR 环境变量覆盖，便于测试隔离）
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', '..', 'data');
+const STATIC_DATA_DIR = process.env.STATIC_DATA_DIR || path.join(__dirname, '..', '..', 'static-data');
 const DATA_FILE = path.join(DATA_DIR, 'local-data.json');
 const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
 const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
 const GROUP_MEMBERS_FILE = path.join(DATA_DIR, 'group-memberships.json');
 const DEVOTIONAL_BOOKS_RUNTIME_FILE = path.join(DATA_DIR, 'devotional-books.json');
 const DEVOTIONAL_SETTINGS_RUNTIME_FILE = path.join(DATA_DIR, 'devotional-settings.json');
-const DEVOTIONAL_BOOKS_STATIC_FILE = path.join(__dirname, '../../static-data/devotional-books.json');
+const DEVOTIONAL_BOOKS_STATIC_FILE = path.join(STATIC_DATA_DIR, 'devotional-books.json');
 const WEEKDAY_NAMES_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
 // 确保数据目录存在
@@ -138,6 +139,7 @@ export {
   normalizeJid,
   normalizeTimestamp,
   DATA_DIR,
+  STATIC_DATA_DIR,
   DATA_FILE,
   CHECKINS_FILE,
   CONTACTS_FILE,
