@@ -7,6 +7,8 @@ const apiServiceMock = vi.hoisted(() => ({
   importDevotionalBook: vi.fn(),
   getDevotionalCalendarByDate: vi.fn(),
   setActiveDevotionalBook: vi.fn(),
+  saveDevotionalBook: vi.fn(),
+  transformDevotionalBook: vi.fn(),
 }))
 
 vi.mock('../services/api', () => ({ default: apiServiceMock }))
@@ -62,12 +64,43 @@ function successfulImportResult(overrides = {}) {
   return result
 }
 
+function successfulTransformResult(overrides = {}) {
+  return {
+    success: true,
+    bookKey: 'faith-checkbook',
+    bookName: '信心的支票簿',
+    file: 'faith-checkbook-calendar.json',
+    dryRun: true,
+    applied: false,
+    total: 366,
+    changed: 300,
+    unchanged: 66,
+    converted: 300,
+    replaced: 120,
+    changedFields: 600,
+    replacementCounts: [{ from: '上帝', to: '神', count: 120 }],
+    samples: [{
+      id: '1-1',
+      date: '2026-01-01',
+      before: '上帝賜福',
+      after: '神赐福',
+    }],
+    sourceDigest: 'a'.repeat(64),
+    resultDigest: 'a'.repeat(64),
+    authoritySynced: false,
+    authorityTotal: null,
+    ...overrides,
+  }
+}
+
 describe('DevotionalBookImportPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     apiServiceMock.getDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({ data: null })
     apiServiceMock.setActiveDevotionalBook.mockResolvedValue({ data: null })
+    apiServiceMock.saveDevotionalBook.mockResolvedValue({ data: null })
+    apiServiceMock.transformDevotionalBook.mockResolvedValue({ data: null })
   })
 
   test('同时兼容真实数组与旧 Map 书籍契约，并稳定排序', async () => {
@@ -122,8 +155,10 @@ describe('DevotionalBookImportPanel', () => {
     expect(activeRow.classes()).toContain('book-row--active')
     expect(incompleteRow.text()).toContain('内容不完整')
     expect(incompleteRow.text()).toContain('缺少 353 天')
-    expect(incompleteRow.get('button').attributes('disabled')).toBeDefined()
-    expect(incompleteRow.get('button').text()).toBe('需要先导入')
+    const incompleteActions = incompleteRow.findAll('button')
+    expect(incompleteActions[0].text()).toBe('预览/编辑')
+    expect(incompleteActions[1].attributes('disabled')).toBeDefined()
+    expect(incompleteActions[1].text()).toBe('需要先导入')
   })
 
   test('完整书籍须先预览当天内容并确认，切换成功后刷新当前状态', async () => {
@@ -153,7 +188,7 @@ describe('DevotionalBookImportPanel', () => {
     })
 
     const hmgqRow = wrapper.findAll('.book-row').find(row => row.text().includes('荒漠甘泉'))
-    await hmgqRow.get('button').trigger('click')
+    await hmgqRow.findAll('button')[1].trigger('click')
     await flushPromises()
 
     expect(apiServiceMock.getDevotionalCalendarByDate).toHaveBeenCalledWith({
@@ -177,6 +212,284 @@ describe('DevotionalBookImportPanel', () => {
     expect(wrapper.get('.active-book-label').text()).toContain('荒漠甘泉 · 使用中')
     expect(wrapper.get('.feedback--success').text()).toContain('已切换每日发送书籍：荒漠甘泉')
     expect(wrapper.find('.activation-preview').exists()).toBe(false)
+  })
+
+  test('当前使用中的书也可按日期预览、编辑并同步发送权威源', async () => {
+    const books = [{
+      key: 'kuangye',
+      name: '旷野的筵席',
+      file: 'kuangye-calendar.json',
+      ready: true,
+      contentCount: 365,
+      coveredDayCount: 365,
+      missingDayCount: 0,
+    }]
+    const wrapper = await mountPanel(books, 'kuangye')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '旧正文',
+        verse: '旧经文',
+      },
+    })
+
+    const row = wrapper.get('.book-row')
+    expect(row.findAll('button')[0].attributes('disabled')).toBeUndefined()
+    expect(row.findAll('button')[1].text()).toBe('当前使用中')
+    await row.findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.book-editor').text()).toContain('旷野的筵席')
+    expect(wrapper.get('#editor-content').element.value).toBe('旧正文')
+    await wrapper.get('#editor-content').setValue('修改后的正文')
+    apiServiceMock.importDevotionalBook.mockResolvedValueOnce({
+      data: successfulImportResult({ added: 0, updated: 1 }),
+    })
+    await wrapper.get('.book-editor .primary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.importDevotionalBook).toHaveBeenCalledWith(expect.objectContaining({
+      bookKey: 'kuangye',
+      overwrite: true,
+      data: [expect.objectContaining({
+        date: wrapper.vm.previewDate,
+        content: '修改后的正文',
+        verse: '旧经文',
+      })],
+    }))
+    expect(wrapper.get('.feedback--success').text()).toContain('并同步当前发送源')
+    expect(wrapper.vm.editorDirty).toBe(false)
+  })
+
+  test('双语编辑器同时保存两种正文，并按所选模式无标签预览', async () => {
+    const books = [{
+      key: 'faith-checkbook',
+      name: '信心的支票簿',
+      file: 'faith-checkbook-calendar.json',
+      deliveryLanguage: 'bilingual',
+      ready: true,
+      bilingualReady: true,
+      contentCount: 366,
+      coveredDayCount: 365,
+      englishCoveredDayCount: 365,
+      bilingualCoveredDayCount: 365,
+      deliveryMissingDayCount: 0,
+    }]
+    const wrapper = await mountPanel(books, 'faith-checkbook')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '简体旧正文',
+        content_en: 'Old English content',
+      },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    const preview = wrapper.get('.delivery-preview pre').text()
+    expect(preview).toBe('简体旧正文\n\n--------------------\n\nOld English content')
+    expect(preview).not.toContain('\n中文\n')
+    expect(preview).not.toContain('\nEnglish\n')
+
+    await wrapper.get('.editor-language-tabs button:nth-child(2)').trigger('click')
+    expect(wrapper.vm.editorLanguageTab).toBe('en')
+    await wrapper.get('#editor-content').setValue('简体新正文')
+    await wrapper.get('#editor-content-en').setValue('New English content')
+    apiServiceMock.importDevotionalBook.mockResolvedValueOnce({
+      data: successfulImportResult({
+        bookKey: 'faith-checkbook',
+        file: 'faith-checkbook-calendar.json',
+        added: 0,
+        updated: 1,
+        total: 366,
+        parsed: 1,
+        authorityTotal: 366,
+      }),
+    })
+    await wrapper.get('.book-editor > .actions .primary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.importDevotionalBook).toHaveBeenCalledWith(expect.objectContaining({
+      bookKey: 'faith-checkbook',
+      overwrite: true,
+      data: [expect.objectContaining({
+        content: '简体新正文',
+        content_en: 'New English content',
+      })],
+    }))
+    expect(wrapper.vm.editorContentDirty).toBe(false)
+    expect(wrapper.get('.delivery-preview pre').text()).toContain('简体新正文\n\n--------------------\n\nNew English content')
+  })
+
+  test('全年英文完整时可保存双语发送模式，且切换预览使用实际双语正文', async () => {
+    const bilingualBook = {
+      key: 'faith-checkbook',
+      name: '信心的支票簿',
+      file: 'faith-checkbook-calendar.json',
+      deliveryLanguage: 'zh',
+      ready: true,
+      bilingualReady: true,
+      contentCount: 366,
+      coveredDayCount: 365,
+      englishCoveredDayCount: 365,
+      bilingualCoveredDayCount: 365,
+      deliveryMissingDayCount: 0,
+    }
+    const wrapper = await mountPanel([bilingualBook], 'kuangye')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '简体正文',
+        content_en: 'English content',
+      },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    await wrapper.get('.segmented-control input[value="bilingual"]').setValue(true)
+    apiServiceMock.saveDevotionalBook.mockResolvedValueOnce({
+      data: { ...bilingualBook, deliveryLanguage: 'bilingual' },
+    })
+    apiServiceMock.listDevotionalBooks.mockResolvedValueOnce({
+      data: {
+        books: [{ ...bilingualBook, deliveryLanguage: 'bilingual' }],
+        activeBookKey: 'kuangye',
+      },
+    })
+    await wrapper.get('.delivery-mode-editor .secondary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.saveDevotionalBook).toHaveBeenCalledWith('faith-checkbook', {
+      deliveryLanguage: 'bilingual',
+    })
+    expect(wrapper.get('.feedback--success').text()).toContain('已保存发送模式：中英双语')
+    expect(wrapper.vm.editorModeDirty).toBe(false)
+
+    await wrapper.get('.book-row').findAll('button')[1].trigger('click')
+    await flushPromises()
+    const activationContent = wrapper.get('.activation-preview pre').text()
+    expect(activationContent).toBe('简体正文\n\n--------------------\n\nEnglish content')
+    expect(wrapper.get('.activation-preview').text()).toContain('中英双语')
+  })
+
+  test('英文未覆盖全年时禁用英文和双语发送模式', async () => {
+    const wrapper = await mountPanel([{
+      key: 'partial',
+      name: '未完整双语书',
+      file: 'partial-calendar.json',
+      deliveryLanguage: 'zh',
+      ready: true,
+      contentCount: 365,
+      coveredDayCount: 365,
+      englishCoveredDayCount: 12,
+      bilingualCoveredDayCount: 12,
+      missingEnglishDayCount: 353,
+      missingBilingualDayCount: 353,
+    }])
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: { id: wrapper.vm.previewDate, date: wrapper.vm.previewDate, content: '简体正文' },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.segmented-control input[value="zh"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.segmented-control input[value="en"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.segmented-control input[value="bilingual"]').attributes('disabled')).toBeDefined()
+  })
+
+  test('整本书繁转简和词语替换必须先预览，再携带摘要确认应用', async () => {
+    const books = [{
+      key: 'faith-checkbook',
+      name: '信心的支票簿',
+      file: 'faith-checkbook-calendar.json',
+      ready: true,
+      contentCount: 366,
+      coveredDayCount: 365,
+      missingDayCount: 0,
+    }]
+    const wrapper = await mountPanel(books, 'kuangye')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '上帝賜福',
+      },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    apiServiceMock.transformDevotionalBook.mockResolvedValueOnce({
+      data: successfulTransformResult(),
+    })
+    await wrapper.get('.batch-transform .secondary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.transformDevotionalBook).toHaveBeenNthCalledWith(
+      1,
+      'faith-checkbook',
+      {
+        toSimplified: true,
+        replacements: [{ from: '上帝', to: '神' }],
+        dryRun: true,
+      },
+    )
+    expect(wrapper.get('.batch-preview').text()).toContain('将变更300')
+    expect(wrapper.get('.batch-preview').text()).toContain('“上帝” → “神”：120 处')
+    expect(wrapper.get('.batch-preview').text()).toContain('神赐福')
+
+    apiServiceMock.transformDevotionalBook.mockResolvedValueOnce({
+      data: successfulTransformResult({
+        dryRun: false,
+        applied: true,
+        resultDigest: 'b'.repeat(64),
+      }),
+    })
+    await wrapper.get('.batch-confirmation input').setValue(true)
+    await wrapper.get('.batch-preview > .primary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.transformDevotionalBook).toHaveBeenNthCalledWith(
+      2,
+      'faith-checkbook',
+      {
+        toSimplified: true,
+        replacements: [{ from: '上帝', to: '神' }],
+        dryRun: false,
+        expectedDigest: 'a'.repeat(64),
+      },
+    )
+    expect(wrapper.get('.feedback--success').text()).toContain('已应用整本书变更：更新 300/366 条')
+    expect(wrapper.find('.batch-preview').exists()).toBe(false)
+  })
+
+  test('编辑器有未保存正文时禁止批量处理，并在关闭前确认丢弃', async () => {
+    const wrapper = await mountPanel([{
+      key: 'faith-checkbook',
+      name: '信心的支票簿',
+      file: 'faith-checkbook-calendar.json',
+      contentCount: 366,
+    }])
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '原正文',
+      },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+    await wrapper.get('#editor-content').setValue('未保存正文')
+
+    expect(wrapper.get('.batch-transform .secondary-btn').attributes('disabled')).toBeDefined()
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    await wrapper.get('.book-editor__header .icon-btn').trigger('click')
+    expect(wrapper.find('.book-editor').exists()).toBe(true)
+    await wrapper.get('.book-editor__header .icon-btn').trigger('click')
+    expect(wrapper.find('.book-editor').exists()).toBe(false)
+    expect(confirmSpy).toHaveBeenCalledTimes(2)
   })
 
   test('书籍详情响应的 key 与请求不一致时失败关闭且不覆盖表单', async () => {

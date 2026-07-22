@@ -57,6 +57,7 @@ export function buildDevotionalImportPayload(payload = {}) {
     suffix,
     file,
     note,
+    deliveryLanguage,
     data,
     text
   } = payload
@@ -81,6 +82,7 @@ export function buildDevotionalImportPayload(payload = {}) {
   const normalizedSuffix = normalizeOptionalText(suffix)
   const normalizedFile = normalizeOptionalText(file)
   const normalizedNote = normalizeOptionalText(note)
+  const normalizedDeliveryLanguage = normalizeOptionalText(deliveryLanguage)
   const normalizedText = normalizeOptionalText(text)
 
   if (
@@ -93,6 +95,9 @@ export function buildDevotionalImportPayload(payload = {}) {
   ) {
     throw new Error('file 必须是不超过 128 字符的安全 *-calendar.json 文件名')
   }
+  if (normalizedDeliveryLanguage && !['zh', 'en', 'bilingual'].includes(normalizedDeliveryLanguage)) {
+    throw new Error('deliveryLanguage 必须是 zh、en 或 bilingual')
+  }
 
   const requestBody = {
     bookKey: normalizedBookKey,
@@ -103,7 +108,8 @@ export function buildDevotionalImportPayload(payload = {}) {
     ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
     ...(normalizedSuffix ? { suffix: normalizedSuffix } : {}),
     ...(normalizedFile ? { file: normalizedFile } : {}),
-    ...(normalizedNote ? { note: normalizedNote } : {})
+    ...(normalizedNote ? { note: normalizedNote } : {}),
+    ...(normalizedDeliveryLanguage ? { deliveryLanguage: normalizedDeliveryLanguage } : {})
   }
 
   if (data !== undefined) {
@@ -225,6 +231,18 @@ export const apiService = {
     return await api.get(`/admin/devotional-books/${normalizedBookKey}`)
   },
 
+  // 保存书籍配置；当前启用书更改发送模式时后端会同步重建发送权威源
+  async saveDevotionalBook(bookKey, bookInfo = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    return await api.post('/admin/devotional-books', {
+      bookKey: normalizedBookKey,
+      ...bookInfo
+    })
+  },
+
   // 切换每日发送使用的属灵书籍
   async setActiveDevotionalBook(bookKey) {
     const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
@@ -253,6 +271,15 @@ export const apiService = {
     return await api.get(`/admin/devotional-books/${normalizedBookKey}/calendar`, {
       params: { date: normalizedDate }
     })
+  },
+
+  // 预览或应用整本书的繁简转换与词语替换
+  async transformDevotionalBook(bookKey, payload = {}) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    return await api.post(`/admin/devotional-books/${normalizedBookKey}/transform`, payload)
   },
 
   // 登录获取token

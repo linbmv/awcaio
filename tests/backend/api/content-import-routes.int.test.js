@@ -46,6 +46,26 @@ function createDbStub() {
       authoritySynced: true,
       authorityTotal: items.length,
     })),
+    transformDevotionalCalendar: jest.fn(async (bookKey, options) => ({
+      success: true,
+      bookKey,
+      bookName: '测试书籍',
+      file: `${bookKey}-calendar.json`,
+      dryRun: options.dryRun,
+      applied: !options.dryRun,
+      total: 365,
+      changed: 12,
+      unchanged: 353,
+      converted: options.toSimplified ? 12 : 0,
+      replaced: options.replacements?.length ? 5 : 0,
+      changedFields: 17,
+      replacementCounts: (options.replacements || []).map(item => ({ ...item, count: 5 })),
+      samples: [],
+      sourceDigest: 'a'.repeat(64),
+      resultDigest: options.dryRun ? 'a'.repeat(64) : 'b'.repeat(64),
+      authoritySynced: !options.dryRun,
+      authorityTotal: options.dryRun ? null : 365,
+    })),
   };
 }
 
@@ -156,6 +176,65 @@ describe('content import API contract', () => {
     expect(db.setActiveDevotionalBook).toHaveBeenCalledWith('hmgq');
   });
 
+  test('整本书批量处理需要管理员认证，并原样委托预览与摘要确认参数', async () => {
+    const payload = {
+      toSimplified: true,
+      replacements: [{ from: '上帝', to: '神' }],
+      dryRun: true,
+    };
+    const unauthenticated = await request(app)
+      .post('/api/admin/devotional-books/faith-checkbook/transform')
+      .send(payload);
+    expect(unauthenticated.status).toBe(401);
+    expect(db.transformDevotionalCalendar).not.toHaveBeenCalled();
+
+    const preview = await request(app)
+      .post('/api/admin/devotional-books/faith-checkbook/transform')
+      .set(authHeaders)
+      .send(payload);
+    expect(preview.status).toBe(200);
+    expect(preview.body).toEqual(expect.objectContaining({
+      bookKey: 'faith-checkbook',
+      dryRun: true,
+      applied: false,
+      changed: 12,
+    }));
+    expect(db.transformDevotionalCalendar).toHaveBeenCalledWith('faith-checkbook', payload);
+
+    const invalid = await request(app)
+      .post('/api/admin/devotional-books/bad.key/transform')
+      .set(authHeaders)
+      .send(payload);
+    expect(invalid.status).toBe(400);
+  });
+
+  test('批量处理的预览过期冲突按 409 返回，不泄露内部路径', async () => {
+    db.transformDevotionalCalendar.mockRejectedValueOnce(repositoryError(
+      'DEVOTIONAL_TRANSFORM_SOURCE_CHANGED',
+      '书籍内容在预览后已发生变化，请重新预览再应用',
+      409,
+      { bookKey: 'faith-checkbook', file: '/private/runtime/faith-checkbook-calendar.json' },
+    ));
+
+    const response = await request(app)
+      .post('/api/admin/devotional-books/faith-checkbook/transform')
+      .set(authHeaders)
+      .send({
+        toSimplified: true,
+        dryRun: false,
+        expectedDigest: 'a'.repeat(64),
+      });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      success: false,
+      code: 'DEVOTIONAL_TRANSFORM_SOURCE_CHANGED',
+      error: '书籍内容在预览后已发生变化，请重新预览再应用',
+      details: { bookKey: 'faith-checkbook' },
+    });
+    expect(JSON.stringify(response.body)).not.toContain('/private');
+  });
+
   test('不完整目标书籍按 409 返回可操作错误且不泄露内部路径', async () => {
     db.setActiveDevotionalBook.mockRejectedValueOnce(repositoryError(
       'DEVOTIONAL_BOOK_NOT_READY',
@@ -260,6 +339,7 @@ describe('content import API contract', () => {
         overwrite: true,
         defaultYear: 2026,
         name: '旷野的筵席',
+        deliveryLanguage: 'bilingual',
       });
 
     expect(response.status).toBe(200);
@@ -267,7 +347,40 @@ describe('content import API contract', () => {
       overwrite: true,
       defaultYear: 2026,
       name: '旷野的筵席',
+      deliveryLanguage: 'bilingual',
     });
+  });
+
+  test('双语 JSON 导入完整保留英文标题、经文和正文', async () => {
+    const response = await request(app)
+      .post('/api/admin/devotional-books/import')
+      .set(authHeaders)
+      .send({
+        bookKey: 'faith-checkbook',
+        overwrite: true,
+        data: [{
+          id: '3-11',
+          date: '2026-03-11',
+          title: '简体标题',
+          verse: '简体经文',
+          content: '简体正文',
+          title_en: ' English title ',
+          verse_en: ' English verse ',
+          content_en: ' English content ',
+        }],
+      });
+
+    expect(response.status).toBe(200);
+    expect(db.saveDevotionalCalendar.mock.calls[0][1]).toEqual([
+      expect.objectContaining({
+        id: '3-11',
+        date: '2026-03-11',
+        content: '简体正文',
+        title_en: 'English title',
+        verse_en: 'English verse',
+        content_en: 'English content',
+      }),
+    ]);
   });
 
   test('接受 64 字符 bookKey、128 字符 file 及年份边界的合法输入', async () => {

@@ -40,12 +40,24 @@ const DEVOTIONAL_BOOK_FIELDS = Object.freeze([
   'suffix',
   'note',
   'honorific',
+  'deliveryLanguage',
 ]);
+const DEVOTIONAL_DELIVERY_LANGUAGES = new Set(['zh', 'en', 'bilingual']);
+const DEVOTIONAL_TRANSFORM_TEXT_FIELDS = Object.freeze([
+  'content',
+  'title',
+  'verse',
+  'quote',
+  'explanation',
+]);
+const MAX_DEVOTIONAL_REPLACEMENTS = 20;
+const MAX_DEVOTIONAL_REPLACEMENT_TEXT_LENGTH = 100;
 const COMMON_YEAR_MONTH_DAYS = new Set(Array.from({ length: 365 }, (_, offset) => {
   const date = new Date(Date.UTC(2025, 0, offset + 1));
   return `${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
 }));
 let devotionalMutationQueue = Promise.resolve();
+let traditionalToSimplifiedConverterPromise;
 
 class DevotionalRepositoryError extends Error {
   constructor(code, message, { statusCode = 500, details = null, cause = null } = {}) {
@@ -76,6 +88,18 @@ function inputError(code, message, details = null) {
 
 function conflictError(code, message, details = null) {
   return new DevotionalRepositoryError(code, message, { statusCode: 409, details });
+}
+
+async function getTraditionalToSimplifiedConverter() {
+  if (!traditionalToSimplifiedConverterPromise) {
+    traditionalToSimplifiedConverterPromise = import('opencc-js')
+      .then(({ default: OpenCC }) => OpenCC.Converter({ from: 't', to: 'cn' }))
+      .catch(error => {
+        traditionalToSimplifiedConverterPromise = undefined;
+        throw error;
+      });
+  }
+  return await traditionalToSimplifiedConverterPromise;
 }
 
 function normalizeDevotionalBookKey(bookKey = '') {
@@ -140,6 +164,15 @@ function mergeDevotionalBookRecord(bookKey, existingBook = {}, bookInfo = {}) {
   }
   normalized.name ||= String(existingBook.name || '').trim() || normalizedBookKey;
 
+  normalized.deliveryLanguage ||= 'zh';
+  if (!DEVOTIONAL_DELIVERY_LANGUAGES.has(normalized.deliveryLanguage)) {
+    throw inputError(
+      'INVALID_DEVOTIONAL_BOOK',
+      'deliveryLanguage 必须是 zh、en 或 bilingual',
+      { deliveryLanguage: normalized.deliveryLanguage },
+    );
+  }
+
   const hasFileUpdate = Object.prototype.hasOwnProperty.call(bookInfo, 'file') && bookInfo.file !== undefined;
   if (hasFileUpdate && !String(bookInfo.file ?? '').trim()) {
     throw inputError('INVALID_DEVOTIONAL_FILE', '书籍 file 不能为空');
@@ -158,6 +191,7 @@ function buildBookConfigFingerprint(bookInfo = {}) {
     String(bookInfo.author || ''),
     String(bookInfo.suffix || ''),
     String(bookInfo.honorific || ''),
+    String(bookInfo.deliveryLanguage || 'zh'),
   ]);
 }
 
@@ -349,7 +383,20 @@ function normalizeDevotionalCalendarItem(item, { defaultYear = new Date().getFul
     updated_at: nowIso,
   };
 
-  for (const field of ['verse', 'quote', 'explanation', 'source', 'bookKey', 'bookName', 'author', 'honorific']) {
+  for (const field of [
+    'title',
+    'verse',
+    'quote',
+    'explanation',
+    'title_en',
+    'verse_en',
+    'content_en',
+    'source',
+    'bookKey',
+    'bookName',
+    'author',
+    'honorific',
+  ]) {
     const value = String(item[field] || '').trim();
     if (value) normalized[field] = value;
   }
@@ -737,25 +784,60 @@ async function readBookCalendarSource(bookKey, bookInfo = {}) {
   };
 }
 
-function summarizeDevotionalBookSource(source) {
+function summarizeDevotionalBookSource(source, bookInfo = {}) {
   const sourcePath = source.runtimeSource?.exists ? source.runtimePath : source.staticPath;
-  const dates = source.data
-    .map(item => calendarItemKey(item, { filePath: sourcePath }))
-    .sort();
-  const coveredMonthDays = new Set(dates.map(date => date.slice(5)));
+  const datedItems = source.data.map(item => ({
+    item,
+    date: calendarItemKey(item, { filePath: sourcePath }),
+  }));
+  const dates = datedItems.map(({ date }) => date).sort();
+  const coveredMonthDays = new Set(datedItems
+    .filter(({ item }) => String(item?.content || '').trim())
+    .map(({ date }) => date.slice(5)));
+  const englishCoveredMonthDays = new Set(datedItems
+    .filter(({ item }) => String(item?.content_en || '').trim())
+    .map(({ date }) => date.slice(5)));
+  const bilingualCoveredMonthDays = new Set([...coveredMonthDays]
+    .filter(monthDay => englishCoveredMonthDays.has(monthDay)));
   const coveredDayCount = [...COMMON_YEAR_MONTH_DAYS]
     .filter(monthDay => coveredMonthDays.has(monthDay))
     .length;
   const missingDayCount = COMMON_YEAR_MONTH_DAYS.size - coveredDayCount;
+  const englishCoveredDayCount = [...COMMON_YEAR_MONTH_DAYS]
+    .filter(monthDay => englishCoveredMonthDays.has(monthDay))
+    .length;
+  const missingEnglishDayCount = COMMON_YEAR_MONTH_DAYS.size - englishCoveredDayCount;
+  const bilingualCoveredDayCount = [...COMMON_YEAR_MONTH_DAYS]
+    .filter(monthDay => bilingualCoveredMonthDays.has(monthDay))
+    .length;
+  const missingBilingualDayCount = COMMON_YEAR_MONTH_DAYS.size - bilingualCoveredDayCount;
+  const deliveryLanguage = DEVOTIONAL_DELIVERY_LANGUAGES.has(bookInfo?.deliveryLanguage)
+    ? bookInfo.deliveryLanguage
+    : 'zh';
+  const deliveryCoveredDayCount = deliveryLanguage === 'en'
+    ? englishCoveredDayCount
+    : deliveryLanguage === 'bilingual'
+      ? bilingualCoveredDayCount
+      : coveredDayCount;
+  const deliveryMissingDayCount = COMMON_YEAR_MONTH_DAYS.size - deliveryCoveredDayCount;
   const contentSource = source.runtimeSource?.exists
     ? (source.staticSource?.exists ? 'merged' : 'runtime')
     : (source.staticSource?.exists ? 'static' : 'missing');
 
   return {
-    ready: missingDayCount === 0,
+    ready: deliveryMissingDayCount === 0,
+    bilingualReady: missingBilingualDayCount === 0,
+    deliveryLanguage,
     contentCount: source.data.length,
     coveredDayCount,
     missingDayCount,
+    englishContentCount: source.data.filter(item => String(item?.content_en || '').trim()).length,
+    englishCoveredDayCount,
+    missingEnglishDayCount,
+    bilingualCoveredDayCount,
+    missingBilingualDayCount,
+    deliveryCoveredDayCount,
+    deliveryMissingDayCount,
     coverageStart: dates[0] || null,
     coverageEnd: dates.at(-1) || null,
     contentSource,
@@ -767,7 +849,7 @@ async function buildDevotionalBookManagementEntry(bookKey, bookInfo, activeBookK
   return {
     key: bookKey,
     ...bookInfo,
-    ...summarizeDevotionalBookSource(source),
+    ...summarizeDevotionalBookSource(source, bookInfo),
     active: bookKey === activeBookKey,
   };
 }
@@ -1110,7 +1192,16 @@ function appendDevotionalFootnote(content, footnote) {
 function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
   if (!calendarEntry || typeof calendarEntry !== 'object') return calendarEntry;
 
-  const content = String(calendarEntry.content || '').trim();
+  const chineseContent = String(calendarEntry.content || '').trim();
+  const englishContent = String(calendarEntry.content_en || '').trim();
+  const deliveryLanguage = DEVOTIONAL_DELIVERY_LANGUAGES.has(bookInfo?.deliveryLanguage)
+    ? bookInfo.deliveryLanguage
+    : 'zh';
+  const content = deliveryLanguage === 'en'
+    ? englishContent
+    : deliveryLanguage === 'bilingual'
+      ? [chineseContent, englishContent].filter(Boolean).join('\n\n--------------------\n\n')
+      : chineseContent;
   if (!content) return calendarEntry;
 
   const template = resolveDevotionalFootnoteTemplate(bookInfo);
@@ -1122,7 +1213,7 @@ function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}) {
   });
 
   const nextContent = appendDevotionalFootnote(content, footnote);
-  if (!nextContent || nextContent === content) return calendarEntry;
+  if (!nextContent) return calendarEntry;
 
   return { ...calendarEntry, content: nextContent };
 }
@@ -1180,7 +1271,12 @@ function mergeImportedCalendarItems(existingItems, incomingItems, { overwrite = 
   };
 }
 
-function buildBookCalendarPayload(data, { bookKey, currentVersion = 0, defaultYear } = {}) {
+function buildBookCalendarPayload(data, {
+  bookKey,
+  currentVersion = 0,
+  defaultYear,
+  source = 'devotional-import',
+} = {}) {
   return {
     data,
     total_count: data.length,
@@ -1188,7 +1284,7 @@ function buildBookCalendarPayload(data, { bookKey, currentVersion = 0, defaultYe
     meta: {
       version: currentVersion + 1,
       updated_at: new Date().toISOString(),
-      source: 'devotional-import',
+      source,
       bookKey,
     },
   };
@@ -1290,11 +1386,11 @@ async function setActiveDevotionalBook(bookKey) {
     }
 
     const bookSource = await readBookCalendarSource(normalizedBookKey, bookInfo);
-    const readiness = summarizeDevotionalBookSource(bookSource);
+    const readiness = summarizeDevotionalBookSource(bookSource, bookInfo);
     if (!readiness.ready) {
       throw conflictError(
         'DEVOTIONAL_BOOK_NOT_READY',
-        `属灵书籍内容尚未覆盖全年，不能设为当前书籍: ${normalizedBookKey}`,
+        `属灵书籍所选发送模式内容尚未覆盖全年，不能设为当前书籍: ${normalizedBookKey}`,
         { bookKey: normalizedBookKey, ...readiness },
       );
     }
@@ -1375,6 +1471,15 @@ async function saveDevotionalBook(bookKey, bookInfo = {}) {
     const nextState = buildNextDevotionalBookState(state, normalizedBookKey, bookInfo);
     const writes = [];
     if (normalizedBookKey === await resolveActiveDevotionalBookKey()) {
+      const bookSource = await readBookCalendarSource(normalizedBookKey, nextState.normalizedBook);
+      const readiness = summarizeDevotionalBookSource(bookSource, nextState.normalizedBook);
+      if (!readiness.ready) {
+        throw conflictError(
+          'DEVOTIONAL_BOOK_NOT_READY',
+          `当前属灵书籍所选发送模式内容尚未覆盖全年: ${normalizedBookKey}`,
+          { bookKey: normalizedBookKey, ...readiness },
+        );
+      }
       writes.push({
         filePath: SAINT_CALENDAR_AUTHORITY_FILE,
         data: await prepareAuthorityProjection(
@@ -1388,6 +1493,282 @@ async function saveDevotionalBook(bookKey, bookInfo = {}) {
     await applyAtomicWritesWithRollback(writes);
     return { key: normalizedBookKey, ...nextState.normalizedBook };
   });
+}
+
+function normalizeDevotionalTransformOptions(options = {}) {
+  if (!isPlainObject(options)) {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', '批量处理选项必须是普通对象');
+  }
+  if (options.toSimplified !== undefined && typeof options.toSimplified !== 'boolean') {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', 'toSimplified 必须是布尔值');
+  }
+  if (options.dryRun !== undefined && typeof options.dryRun !== 'boolean') {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', 'dryRun 必须是布尔值');
+  }
+
+  const toSimplified = options.toSimplified === true;
+  const dryRun = options.dryRun !== false;
+  const rawReplacements = options.replacements ?? [];
+  if (!Array.isArray(rawReplacements) || rawReplacements.length > MAX_DEVOTIONAL_REPLACEMENTS) {
+    throw inputError(
+      'INVALID_DEVOTIONAL_TRANSFORM',
+      `词语替换必须是数组，且不能超过 ${MAX_DEVOTIONAL_REPLACEMENTS} 组`,
+    );
+  }
+
+  const replacements = [];
+  const seenSources = new Set();
+  for (const [index, replacement] of rawReplacements.entries()) {
+    if (!isPlainObject(replacement)) {
+      throw inputError('INVALID_DEVOTIONAL_TRANSFORM', `第 ${index + 1} 组词语替换格式无效`);
+    }
+    const from = String(replacement.from ?? '').trim();
+    const to = String(replacement.to ?? '').trim();
+    if (!from || !to) {
+      throw inputError('INVALID_DEVOTIONAL_TRANSFORM', `第 ${index + 1} 组词语替换不能为空`);
+    }
+    if (from.length > MAX_DEVOTIONAL_REPLACEMENT_TEXT_LENGTH
+      || to.length > MAX_DEVOTIONAL_REPLACEMENT_TEXT_LENGTH) {
+      throw inputError(
+        'INVALID_DEVOTIONAL_TRANSFORM',
+        `第 ${index + 1} 组词语替换不能超过 ${MAX_DEVOTIONAL_REPLACEMENT_TEXT_LENGTH} 个字符`,
+      );
+    }
+    if (from === to) {
+      throw inputError('INVALID_DEVOTIONAL_TRANSFORM', `第 ${index + 1} 组词语替换前后相同`);
+    }
+    if (seenSources.has(from)) {
+      throw inputError('INVALID_DEVOTIONAL_TRANSFORM', `词语替换来源重复: ${from}`);
+    }
+    seenSources.add(from);
+    replacements.push({ from, to });
+  }
+
+  if (!toSimplified && replacements.length === 0) {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', '请至少启用繁体转简体或提供一组词语替换');
+  }
+
+  const expectedDigest = String(options.expectedDigest || '').trim().toLowerCase();
+  if (expectedDigest && !/^[a-f0-9]{64}$/.test(expectedDigest)) {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', 'expectedDigest 格式无效');
+  }
+  if (!dryRun && !expectedDigest) {
+    throw inputError('INVALID_DEVOTIONAL_TRANSFORM', '应用批量处理前必须先预览并提供 expectedDigest');
+  }
+
+  return {
+    toSimplified,
+    replacements,
+    dryRun,
+    expectedDigest,
+  };
+}
+
+function replaceLiteralWithCount(value, from, to) {
+  let count = 0;
+  let cursor = 0;
+  let result = '';
+  while (true) {
+    const index = value.indexOf(from, cursor);
+    if (index < 0) {
+      result += value.slice(cursor);
+      break;
+    }
+    result += value.slice(cursor, index) + to;
+    cursor = index + from.length;
+    count += 1;
+  }
+  return { value: result, count };
+}
+
+function transformDevotionalItems(items, options, convertToSimplified) {
+  const replacementCounts = options.replacements.map(replacement => ({
+    ...replacement,
+    count: 0,
+  }));
+  const samples = [];
+  let changed = 0;
+  let converted = 0;
+  let replaced = 0;
+  let changedFields = 0;
+  const updatedAt = new Date().toISOString();
+
+  const data = items.map(item => {
+    let itemChanged = false;
+    let itemConverted = false;
+    let itemReplaced = false;
+    const nextItem = { ...item };
+    const beforeContent = String(item.content || '');
+
+    for (const field of DEVOTIONAL_TRANSFORM_TEXT_FIELDS) {
+      if (typeof item[field] !== 'string' || !item[field]) continue;
+      const originalValue = item[field];
+      let nextValue = originalValue;
+      if (options.toSimplified) {
+        nextValue = convertToSimplified(nextValue);
+        if (nextValue !== originalValue) itemConverted = true;
+      }
+      for (const [index, replacement] of options.replacements.entries()) {
+        const result = replaceLiteralWithCount(nextValue, replacement.from, replacement.to);
+        if (result.count > 0) {
+          if (field === 'content') replacementCounts[index].count += result.count;
+          itemReplaced = true;
+          nextValue = result.value;
+        }
+      }
+      if (nextValue !== originalValue) {
+        nextItem[field] = nextValue;
+        itemChanged = true;
+        changedFields += 1;
+      }
+    }
+
+    if (!itemChanged) return nextItem;
+    changed += 1;
+    if (itemConverted) converted += 1;
+    if (itemReplaced) replaced += 1;
+    nextItem.updated_at = updatedAt;
+    if (samples.length < 5) {
+      samples.push({
+        id: String(item.id || ''),
+        date: String(item.date || ''),
+        before: beforeContent.slice(0, 320),
+        after: String(nextItem.content || '').slice(0, 320),
+      });
+    }
+    return nextItem;
+  });
+
+  return {
+    data,
+    changed,
+    unchanged: items.length - changed,
+    converted,
+    replaced,
+    changedFields,
+    replacementCounts,
+    samples,
+  };
+}
+
+async function loadDevotionalTransformContext(bookKey) {
+  const normalizedBookKey = requireDevotionalBookKey(bookKey);
+  const booksMap = await loadDevotionalBooksMap();
+  const bookInfo = booksMap[normalizedBookKey];
+  if (!bookInfo?.file) {
+    throw new DevotionalRepositoryError(
+      'DEVOTIONAL_BOOK_NOT_FOUND',
+      `属灵书籍不存在: ${normalizedBookKey}`,
+      { statusCode: 404, details: { bookKey: normalizedBookKey } },
+    );
+  }
+  const bookSource = await readBookCalendarSource(normalizedBookKey, bookInfo);
+  if (!bookSource.data.length) {
+    throw conflictError(
+      'DEVOTIONAL_BOOK_NOT_READY',
+      `属灵书籍没有可批量处理的内容: ${normalizedBookKey}`,
+      { bookKey: normalizedBookKey },
+    );
+  }
+  return { normalizedBookKey, booksMap, bookInfo, bookSource };
+}
+
+function buildDevotionalTransformResult(context, options, sourceDigest, transformed) {
+  return {
+    success: true,
+    bookKey: context.normalizedBookKey,
+    bookName: String(context.bookInfo.name || context.normalizedBookKey),
+    file: context.bookInfo.file,
+    dryRun: options.dryRun,
+    applied: !options.dryRun,
+    total: context.bookSource.data.length,
+    changed: transformed.changed,
+    unchanged: transformed.unchanged,
+    converted: transformed.converted,
+    replaced: transformed.replaced,
+    changedFields: transformed.changedFields,
+    replacementCounts: transformed.replacementCounts,
+    samples: transformed.samples,
+    sourceDigest,
+  };
+}
+
+async function transformDevotionalCalendar(bookKey, rawOptions = {}) {
+  const options = normalizeDevotionalTransformOptions(rawOptions);
+  const convertToSimplified = options.toSimplified
+    ? await getTraditionalToSimplifiedConverter()
+    : value => value;
+
+  const performTransform = async () => {
+    const context = await loadDevotionalTransformContext(bookKey);
+    const sourceDigest = buildBookSourceDigest(context.bookSource.data);
+    if (!options.dryRun && sourceDigest !== options.expectedDigest) {
+      throw conflictError(
+        'DEVOTIONAL_TRANSFORM_SOURCE_CHANGED',
+        '书籍内容在预览后已发生变化，请重新预览再应用',
+        { bookKey: context.normalizedBookKey },
+      );
+    }
+    const transformed = transformDevotionalItems(
+      context.bookSource.data,
+      options,
+      convertToSimplified,
+    );
+    const result = buildDevotionalTransformResult(context, options, sourceDigest, transformed);
+    if (options.dryRun || transformed.changed === 0) {
+      return {
+        ...result,
+        authoritySynced: false,
+        authorityTotal: null,
+        resultDigest: sourceDigest,
+      };
+    }
+
+    const defaultYear = Number(context.bookSource.data[0]?.year)
+      || Number(String(context.bookSource.data[0]?.date || '').slice(0, 4))
+      || new Date().getFullYear();
+    const bookPayload = buildBookCalendarPayload(transformed.data, {
+      bookKey: context.normalizedBookKey,
+      currentVersion: context.bookSource.currentVersion,
+      defaultYear,
+      source: 'devotional-batch-transform',
+    });
+    const writes = [{ filePath: context.bookSource.runtimePath, data: bookPayload }];
+    const activeBookKey = await resolveActiveDevotionalBookKey();
+    let authorityPayload = null;
+    if (context.normalizedBookKey === activeBookKey) {
+      const authoritySource = await readSaintCalendarAuthoritySource();
+      const authorityEntries = requireNonEmptyAuthorityEntries(
+        buildAuthorityEntries(transformed.data, context.bookInfo, context.normalizedBookKey),
+        context.normalizedBookKey,
+        context.bookInfo,
+      );
+      authorityPayload = buildAuthorityPayload(authorityEntries, {
+        source: `saint-calendar-authority:${context.normalizedBookKey}:batch-transform`,
+        bookKey: context.normalizedBookKey,
+        bookFile: context.bookInfo.file,
+        bookVersion: bookPayload.meta.version,
+        bookTotal: transformed.data.length,
+        bookConfigFingerprint: buildBookConfigFingerprint(context.bookInfo),
+        bookDigest: buildBookSourceDigest(transformed.data),
+        currentVersion: authoritySource.exists
+          ? readPayloadVersion(authoritySource.payload, SAINT_CALENDAR_AUTHORITY_FILE)
+          : 0,
+      });
+      writes.push({ filePath: SAINT_CALENDAR_AUTHORITY_FILE, data: authorityPayload });
+    }
+    await applyAtomicWritesWithRollback(writes);
+    return {
+      ...result,
+      resultDigest: buildBookSourceDigest(transformed.data),
+      authoritySynced: Boolean(authorityPayload),
+      authorityTotal: authorityPayload ? authorityPayload.total_count : null,
+    };
+  };
+
+  return options.dryRun
+    ? await performTransform()
+    : await runDevotionalMutation(performTransform);
 }
 
 async function saveDevotionalCalendar(bookKey, items = [], options = {}) {
@@ -1443,6 +1824,17 @@ async function saveDevotionalCalendar(bookKey, items = [], options = {}) {
 
     // 非启用书的导入不得读取 authority：即使 authority 已损坏，也不应阻塞独立书籍维护。
     if (normalizedBookKey === activeBookKey) {
+      const readiness = summarizeDevotionalBookSource({
+        ...bookSource,
+        data: mergeResult.data,
+      }, nextState.normalizedBook);
+      if (!readiness.ready) {
+        throw conflictError(
+          'DEVOTIONAL_BOOK_NOT_READY',
+          `当前属灵书籍所选发送模式内容尚未覆盖全年: ${normalizedBookKey}`,
+          { bookKey: normalizedBookKey, ...readiness },
+        );
+      }
       const authoritySource = await readSaintCalendarAuthoritySource();
       const authorityEntries = requireNonEmptyAuthorityEntries(
         buildAuthorityEntries(mergeResult.data, nextState.normalizedBook, normalizedBookKey),
@@ -2116,6 +2508,7 @@ export {
   deleteDevotionalBook,
   saveDevotionalBook,
   saveDevotionalCalendar,
+  transformDevotionalCalendar,
   getBibleReadingPlan,
   getSaintCalendar,
   getDevotionalCalendarByBook,

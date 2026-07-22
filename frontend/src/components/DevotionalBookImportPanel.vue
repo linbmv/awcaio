@@ -45,31 +45,273 @@
             <span class="status-badge" :class="book.ready ? 'status-badge--ready' : 'status-badge--pending'">
               {{ book.ready ? '内容已就绪' : '内容不完整' }}
             </span>
+            <span class="status-badge status-badge--language">
+              {{ deliveryLanguageLabel(book.deliveryLanguage) }}
+            </span>
             <span class="book-row__coverage">
-              {{ book.contentCount }} 条 · 覆盖 {{ book.coveredDayCount }}/365 天
-              <template v-if="!book.ready"> · 缺少 {{ book.missingDayCount }} 天</template>
+              {{ book.contentCount }} 条 · 简体 {{ book.coveredDayCount }}/365 · 英文 {{ book.englishCoveredDayCount || 0 }}/365
+              <template v-if="!book.ready"> · 当前模式缺少 {{ book.deliveryMissingDayCount }} 天</template>
             </span>
           </div>
-          <button
-            type="button"
-            class="secondary-btn book-row__action"
-            :disabled="book.active || !book.ready || switching || activationPreviewLoading"
-            @click="handlePrepareSwitch(book)"
-          >
-            {{ book.active
-              ? '当前使用中'
-              : !book.ready
-                ? '需要先导入'
-                : activationPreviewBookKey === book.key
-                  ? '读取预览中...'
-                  : '预览并切换' }}
-          </button>
+          <div class="book-row__actions">
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="!book.contentCount || editorLoading || editorSaving || batchApplying"
+              @click="handleOpenEditor(book)"
+            >
+              {{ editorBook?.key === book.key && editorLoading ? '读取中...' : '预览/编辑' }}
+            </button>
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="book.active || !book.ready || switching || activationPreviewLoading || batchApplying"
+              @click="handlePrepareSwitch(book)"
+            >
+              {{ book.active
+                ? '当前使用中'
+                : !book.ready
+                  ? '需要先导入'
+                  : activationPreviewBookKey === book.key
+                    ? '读取预览中...'
+                    : '预览并切换' }}
+            </button>
+          </div>
         </div>
       </div>
 
+      <section v-if="editorBook" class="book-editor" aria-labelledby="book-editor-heading">
+        <header class="book-editor__header">
+          <div>
+            <h4 id="book-editor-heading">{{ editorBook.emoji || '📖' }} {{ editorBook.name }}</h4>
+            <span class="book-row__key">{{ editorBook.key }} · {{ editorBook.file }}</span>
+          </div>
+          <button
+            type="button"
+            class="icon-btn"
+            title="关闭编辑器"
+            aria-label="关闭编辑器"
+            :disabled="editorSaving || batchApplying"
+            @click="handleCloseEditor"
+          >
+            ×
+          </button>
+        </header>
+
+        <div class="editor-toolbar">
+          <div class="field-row editor-date-field">
+            <label for="editor-date">日期</label>
+            <input id="editor-date" v-model="editorDate" type="date" :disabled="editorLoading || editorSaving || batchApplying" />
+          </div>
+          <button
+            type="button"
+            class="secondary-btn"
+            :disabled="editorLoading || editorSaving || batchApplying"
+            @click="handleLoadEditorDate"
+          >
+            {{ editorLoading ? '读取中...' : '读取日期' }}
+          </button>
+        </div>
+
+        <section class="delivery-mode-editor" aria-labelledby="delivery-mode-heading">
+          <div>
+            <h5 id="delivery-mode-heading">发送模式</h5>
+            <p class="muted">预览与每日发送使用同一模式。</p>
+          </div>
+          <div class="segmented-control" role="radiogroup" aria-label="发送模式">
+            <label
+              v-for="option in deliveryLanguageOptions"
+              :key="option.value"
+              :class="{ 'segmented-control__option--active': editorDeliveryLanguage === option.value }"
+            >
+              <input
+                v-model="editorDeliveryLanguage"
+                type="radio"
+                name="editor-delivery-language"
+                :value="option.value"
+                :disabled="editorSaving || !canUseDeliveryLanguage(editorBook, option.value)"
+              />
+              <span>{{ option.label }}</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            class="secondary-btn"
+            :disabled="!editorModeDirty || editorContentDirty || editorSaving || editorLoading || !canUseDeliveryLanguage(editorBook, editorDeliveryLanguage)"
+            @click="handleSaveDeliveryLanguage"
+          >
+            {{ editorModeSaving ? '保存中...' : '保存发送模式' }}
+          </button>
+        </section>
+
+        <div class="editor-language-tabs" role="tablist" aria-label="正文语言">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="editorLanguageTab === 'zh'"
+            :class="{ 'editor-language-tab--active': editorLanguageTab === 'zh' }"
+            @click="editorLanguageTab = 'zh'"
+          >
+            简体正文
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="editorLanguageTab === 'en'"
+            :class="{ 'editor-language-tab--active': editorLanguageTab === 'en' }"
+            @click="editorLanguageTab = 'en'"
+          >
+            英文正文
+          </button>
+        </div>
+
+        <div v-show="editorLanguageTab === 'zh'" class="field-row">
+          <label for="editor-content">简体正文</label>
+          <textarea
+            id="editor-content"
+            v-model="editorContent"
+            rows="16"
+            :disabled="editorLoading || editorSaving || batchApplying || !editorItem"
+          ></textarea>
+        </div>
+        <div v-show="editorLanguageTab === 'en'" class="field-row">
+          <label for="editor-content-en">英文正文</label>
+          <textarea
+            id="editor-content-en"
+            v-model="editorEnglishContent"
+            rows="16"
+            :disabled="editorLoading || editorSaving || batchApplying || !editorItem"
+          ></textarea>
+        </div>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary-btn"
+            :disabled="!editorItem || !editorContentDirty || editorLoading || editorSaving || batchApplying"
+            @click="handleSaveEditorDate"
+          >
+            {{ editorSaving && !editorModeSaving ? '保存中...' : '保存当日双语正文' }}
+          </button>
+        </div>
+
+        <section v-if="editorItem" class="delivery-preview" aria-labelledby="delivery-preview-heading">
+          <h5 id="delivery-preview-heading">发送预览</h5>
+          <pre>{{ editorDeliveryPreview || '当前发送模式没有可预览正文' }}</pre>
+        </section>
+
+        <section class="batch-transform" aria-labelledby="batch-transform-heading">
+          <div class="batch-transform__heading">
+            <h5 id="batch-transform-heading">整本书批量处理</h5>
+            <span class="muted">{{ editorBook.contentCount }} 条</span>
+          </div>
+
+          <label class="checkbox-row batch-checkbox">
+            <input
+              v-model="batchForm.toSimplified"
+              type="checkbox"
+              :disabled="batchPreviewLoading || batchApplying"
+              @change="invalidateBatchPreview"
+            />
+            <span>繁体中文转换为简体中文</span>
+          </label>
+
+          <div class="replacement-list">
+            <div v-for="(replacement, index) in batchForm.replacements" :key="index" class="replacement-row">
+              <div class="field-row">
+                <label :for="`replacement-from-${index}`">查找</label>
+                <input
+                  :id="`replacement-from-${index}`"
+                  v-model="replacement.from"
+                  type="text"
+                  maxlength="100"
+                  :disabled="batchPreviewLoading || batchApplying"
+                  @input="invalidateBatchPreview"
+                />
+              </div>
+              <span class="replacement-arrow" aria-hidden="true">→</span>
+              <div class="field-row">
+                <label :for="`replacement-to-${index}`">替换为</label>
+                <input
+                  :id="`replacement-to-${index}`"
+                  v-model="replacement.to"
+                  type="text"
+                  maxlength="100"
+                  :disabled="batchPreviewLoading || batchApplying"
+                  @input="invalidateBatchPreview"
+                />
+              </div>
+              <button
+                type="button"
+                class="icon-btn replacement-remove"
+                title="删除这组替换"
+                :aria-label="`删除第 ${index + 1} 组替换`"
+                :disabled="batchPreviewLoading || batchApplying"
+                @click="removeReplacement(index)"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button
+              type="button"
+              class="icon-btn"
+              title="添加词语替换"
+              aria-label="添加词语替换"
+              :disabled="batchForm.replacements.length >= 20 || batchPreviewLoading || batchApplying"
+              @click="addReplacement"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              class="secondary-btn"
+              :disabled="batchPreviewLoading || batchApplying || editorDirty"
+              :title="editorDirty ? '请先保存或放弃当前日期的修改' : '预览整本书变更'"
+              @click="handlePreviewBatchTransform"
+            >
+              {{ batchPreviewLoading ? '预览中...' : '预览批量变更' }}
+            </button>
+          </div>
+
+          <div v-if="batchPreview" class="batch-preview" aria-live="polite">
+            <div class="batch-summary">
+              <span>总条数</span><strong>{{ batchPreview.total }}</strong>
+              <span>将变更</span><strong>{{ batchPreview.changed }}</strong>
+              <span>繁简转换</span><strong>{{ batchPreview.converted }}</strong>
+              <span>词语替换</span><strong>{{ batchPreview.replaced }}</strong>
+            </div>
+            <p v-for="replacement in batchPreview.replacementCounts" :key="replacement.from" class="muted batch-replacement-count">
+              “{{ replacement.from }}” → “{{ replacement.to }}”：{{ replacement.count }} 处
+            </p>
+            <div v-for="sample in batchPreview.samples" :key="`${sample.id}-${sample.date}`" class="batch-sample">
+              <strong>{{ sample.date }}</strong>
+              <div class="batch-sample__columns">
+                <pre>{{ sample.before }}</pre>
+                <pre>{{ sample.after }}</pre>
+              </div>
+            </div>
+            <label v-if="batchPreview.changed > 0" class="checkbox-row batch-confirmation">
+              <input v-model="batchConfirmed" type="checkbox" :disabled="batchApplying" />
+              <span>确认将预览结果写入整本书</span>
+            </label>
+            <button
+              v-if="batchPreview.changed > 0"
+              type="button"
+              class="primary-btn"
+              :disabled="!batchConfirmed || batchApplying || editorDirty"
+              @click="handleApplyBatchTransform"
+            >
+              {{ batchApplying ? '应用中...' : '应用整本书变更' }}
+            </button>
+          </div>
+        </section>
+      </section>
+
       <div v-if="activationPreview" class="activation-preview" role="region" aria-live="polite">
         <div>
-          <strong>{{ activationPreview.bookName }} · {{ activationPreview.date }}</strong>
+          <strong>{{ activationPreview.bookName }} · {{ activationPreview.date }} · {{ deliveryLanguageLabel(activationPreview.deliveryLanguage) }}</strong>
           <pre>{{ activationPreview.content }}</pre>
         </div>
         <label class="checkbox-row activation-confirmation">
@@ -117,6 +359,15 @@
             <label for="book-emoji">emoji</label>
             <input id="book-emoji" v-model.trim="form.emoji" type="text" placeholder="可选" />
           </div>
+        </div>
+
+        <div class="field-row">
+          <label for="book-delivery-language">发送模式</label>
+          <select id="book-delivery-language" v-model="form.deliveryLanguage">
+            <option v-for="option in deliveryLanguageOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
         </div>
 
         <div class="two-cols">
@@ -237,7 +488,7 @@
 
         <div v-if="previewResult" class="preview-result">
           <p><strong>{{ previewResult.date || previewDate }}</strong></p>
-          <pre>{{ previewResult.content || '该日期暂无内容' }}</pre>
+          <pre>{{ renderDeliveryContent(previewResult, form.deliveryLanguage) || '该日期暂无内容' }}</pre>
         </div>
       </div>
     </fieldset>
@@ -255,6 +506,11 @@ const bookLoading = ref(false)
 const importing = ref(false)
 const querying = ref(false)
 const switching = ref(false)
+const editorLoading = ref(false)
+const editorSaving = ref(false)
+const editorModeSaving = ref(false)
+const batchPreviewLoading = ref(false)
+const batchApplying = ref(false)
 const activationPreviewLoading = ref(false)
 const activationPreviewBookKey = ref('')
 const selectedFileName = ref('')
@@ -265,6 +521,21 @@ const activationConfirmed = ref(false)
 const sourceText = ref('')
 const importResult = ref(null)
 const previewResult = ref(null)
+const editorBook = ref(null)
+const editorItem = ref(null)
+const editorContent = ref('')
+const editorOriginalContent = ref('')
+const editorEnglishContent = ref('')
+const editorOriginalEnglishContent = ref('')
+const editorLanguageTab = ref('zh')
+const editorDeliveryLanguage = ref('zh')
+const editorOriginalDeliveryLanguage = ref('zh')
+const batchPreview = ref(null)
+const batchConfirmed = ref(false)
+const batchForm = ref({
+  toSimplified: true,
+  replacements: [{ from: '上帝', to: '神' }]
+})
 const errorMessage = ref('')
 const successMessage = ref('')
 
@@ -274,6 +545,11 @@ const MAX_BOOK_KEY_LENGTH = 64
 const MAX_BOOK_FILE_LENGTH = 128
 const SAFE_BOOK_KEY_REGEX = /^[a-z0-9][a-z0-9_-]*$/
 const SAFE_JSON_FILE_REGEX = /^[a-z0-9][a-z0-9_-]*-calendar\.json$/
+const deliveryLanguageOptions = Object.freeze([
+  { value: 'zh', label: '仅简体' },
+  { value: 'en', label: '仅英文' },
+  { value: 'bilingual', label: '中英双语' }
+])
 const RESERVED_DATA_FILES = new Set([
   'reading-plans.json',
   'saint-calendar.json',
@@ -284,8 +560,11 @@ let booksRequestSequence = 0
 let bookRequestSequence = 0
 let fileReadSequence = 0
 let previewRequestSequence = 0
+let editorRequestSequence = 0
+let batchRequestSequence = 0
 
 const initialShanghaiDate = getShanghaiDateString()
+const editorDate = ref(initialShanghaiDate)
 const form = ref({
   bookKey: '',
   name: '',
@@ -294,12 +573,51 @@ const form = ref({
   suffix: '',
   file: '',
   note: '',
+  deliveryLanguage: 'zh',
   defaultYear: Number(initialShanghaiDate.slice(0, 4)),
   overwrite: false
 })
 
 const previewDate = ref(initialShanghaiDate)
 const activeBook = computed(() => books.value.find(book => book.key === activeBookKey.value) || null)
+const editorContentDirty = computed(() => (
+  Boolean(editorItem.value)
+  && (
+    editorContent.value !== editorOriginalContent.value
+    || editorEnglishContent.value !== editorOriginalEnglishContent.value
+  )
+))
+const editorModeDirty = computed(() => (
+  Boolean(editorBook.value)
+  && editorDeliveryLanguage.value !== editorOriginalDeliveryLanguage.value
+))
+const editorDirty = computed(() => editorContentDirty.value || editorModeDirty.value)
+const editorDeliveryPreview = computed(() => renderDeliveryContent({
+  content: editorContent.value,
+  content_en: editorEnglishContent.value
+}, editorDeliveryLanguage.value))
+
+function deliveryLanguageLabel(value) {
+  return deliveryLanguageOptions.find(option => option.value === value)?.label || '仅简体'
+}
+
+function renderDeliveryContent(item, deliveryLanguage = 'zh') {
+  const chineseContent = String(item?.content || '').trim()
+  const englishContent = String(item?.content_en || '').trim()
+  if (deliveryLanguage === 'en') return englishContent
+  if (deliveryLanguage === 'bilingual') {
+    return [chineseContent, englishContent].filter(Boolean).join('\n\n--------------------\n\n')
+  }
+  return chineseContent
+}
+
+function canUseDeliveryLanguage(book, deliveryLanguage) {
+  if (!book) return false
+  if (deliveryLanguage === 'en') return Number(book.englishCoveredDayCount || 0) >= 365
+  if (deliveryLanguage === 'bilingual') return book.bilingualReady === true
+    || Number(book.bilingualCoveredDayCount || 0) >= 365
+  return Number(book.coveredDayCount || 0) >= 365
+}
 
 function clearFeedback() {
   errorMessage.value = ''
@@ -353,7 +671,19 @@ function normalizeBooksPayload(response) {
       ...book,
       key,
       name: String(book.name || '').trim() || key,
-      file
+      file,
+      deliveryLanguage: ['zh', 'en', 'bilingual'].includes(book.deliveryLanguage)
+        ? book.deliveryLanguage
+        : 'zh',
+      coveredDayCount: Number(book.coveredDayCount || 0),
+      missingDayCount: Number(book.missingDayCount ?? 365),
+      englishCoveredDayCount: Number(book.englishCoveredDayCount || 0),
+      missingEnglishDayCount: Number(book.missingEnglishDayCount ?? 365),
+      bilingualCoveredDayCount: Number(book.bilingualCoveredDayCount || 0),
+      missingBilingualDayCount: Number(book.missingBilingualDayCount ?? 365),
+      deliveryCoveredDayCount: Number(book.deliveryCoveredDayCount ?? book.coveredDayCount ?? 0),
+      deliveryMissingDayCount: Number(book.deliveryMissingDayCount ?? book.missingDayCount ?? 365),
+      bilingualReady: book.bilingualReady === true
     }
   })
 
@@ -470,6 +800,316 @@ async function loadBooks(options = {}) {
   }
 }
 
+function confirmDiscardEditorChanges() {
+  return !editorDirty.value || window.confirm('当前日期有尚未保存的修改，确定放弃吗？')
+}
+
+function invalidateBatchPreview() {
+  batchRequestSequence += 1
+  batchPreview.value = null
+  batchConfirmed.value = false
+}
+
+function resetBatchTransform() {
+  invalidateBatchPreview()
+  batchForm.value = {
+    toSimplified: true,
+    replacements: [{ from: '上帝', to: '神' }]
+  }
+}
+
+function addReplacement() {
+  if (batchForm.value.replacements.length >= 20) return
+  batchForm.value.replacements.push({ from: '', to: '' })
+  invalidateBatchPreview()
+}
+
+function removeReplacement(index) {
+  batchForm.value.replacements.splice(index, 1)
+  invalidateBatchPreview()
+}
+
+function normalizeEditorItem(response, requestedDate) {
+  const item = response?.data
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new Error('该日期暂无可编辑内容')
+  }
+  const date = String(item.date || '').trim()
+  const content = String(item.content || '')
+  if (date !== requestedDate || !content.trim()) {
+    throw new Error('日期内容响应格式无效')
+  }
+  return { ...item, date, content, content_en: String(item.content_en || '') }
+}
+
+async function loadEditorDate({ skipDiscardConfirmation = false } = {}) {
+  const book = editorBook.value
+  const requestedDate = String(editorDate.value || '').trim()
+  if (!book?.key || !requestedDate || editorLoading.value) return false
+  if (!skipDiscardConfirmation && !confirmDiscardEditorChanges()) return false
+
+  const requestId = ++editorRequestSequence
+  editorLoading.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.getDevotionalCalendarByDate({
+      bookKey: book.key,
+      date: requestedDate
+    })
+    const item = normalizeEditorItem(response, requestedDate)
+    if (
+      requestId !== editorRequestSequence
+      || editorBook.value?.key !== book.key
+      || editorDate.value !== requestedDate
+    ) return false
+    editorItem.value = item
+    editorContent.value = item.content
+    editorOriginalContent.value = item.content
+    editorEnglishContent.value = item.content_en
+    editorOriginalEnglishContent.value = item.content_en
+    return true
+  } catch (error) {
+    if (requestId === editorRequestSequence) {
+      editorItem.value = null
+      editorContent.value = ''
+      editorOriginalContent.value = ''
+      editorEnglishContent.value = ''
+      editorOriginalEnglishContent.value = ''
+      setError(resolveErrorMessage(error, '读取日期内容失败'))
+    }
+    return false
+  } finally {
+    if (requestId === editorRequestSequence) editorLoading.value = false
+  }
+}
+
+async function handleOpenEditor(book) {
+  if (!book?.key || !book.contentCount || editorLoading.value || editorSaving.value || batchApplying.value) return
+  if (editorBook.value?.key !== book.key && !confirmDiscardEditorChanges()) return
+  editorRequestSequence += 1
+  editorBook.value = { ...book }
+  editorDate.value = initialShanghaiDate
+  editorItem.value = null
+  editorContent.value = ''
+  editorOriginalContent.value = ''
+  editorEnglishContent.value = ''
+  editorOriginalEnglishContent.value = ''
+  editorLanguageTab.value = 'zh'
+  editorDeliveryLanguage.value = book.deliveryLanguage || 'zh'
+  editorOriginalDeliveryLanguage.value = book.deliveryLanguage || 'zh'
+  resetBatchTransform()
+  await loadEditorDate({ skipDiscardConfirmation: true })
+}
+
+async function handleLoadEditorDate() {
+  await loadEditorDate()
+}
+
+function handleCloseEditor() {
+  if (editorSaving.value || batchApplying.value || !confirmDiscardEditorChanges()) return
+  editorRequestSequence += 1
+  batchRequestSequence += 1
+  editorBook.value = null
+  editorItem.value = null
+  editorContent.value = ''
+  editorOriginalContent.value = ''
+  editorEnglishContent.value = ''
+  editorOriginalEnglishContent.value = ''
+  editorLanguageTab.value = 'zh'
+  editorDeliveryLanguage.value = 'zh'
+  editorOriginalDeliveryLanguage.value = 'zh'
+  batchPreview.value = null
+  batchConfirmed.value = false
+}
+
+async function handleSaveEditorDate() {
+  const book = editorBook.value
+  const item = editorItem.value
+  const requestedDate = String(editorDate.value || '').trim()
+  const content = String(editorContent.value || '').trim()
+  const contentEn = String(editorEnglishContent.value || '').trim()
+  if (!book?.key || !item || !editorContentDirty.value || editorSaving.value) return
+  if (!content) {
+    setError('正文不能为空')
+    return
+  }
+
+  editorSaving.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.importDevotionalBook({
+      bookKey: book.key,
+      overwrite: true,
+      defaultYear: Number(requestedDate.slice(0, 4)),
+      data: [{ ...item, date: requestedDate, content, content_en: contentEn }]
+    })
+    const result = normalizeImportResult(response, book.key)
+    if (result.updated !== 1 || result.added !== 0) {
+      throw new Error('保存接口未确认更新当前日期')
+    }
+    editorItem.value = { ...item, date: requestedDate, content, content_en: contentEn }
+    editorContent.value = content
+    editorOriginalContent.value = content
+    editorEnglishContent.value = contentEn
+    editorOriginalEnglishContent.value = contentEn
+    invalidateBatchPreview()
+    setSuccess(`已保存 ${requestedDate} 正文${result.authoritySynced ? '，并同步当前发送源' : ''}`)
+    await loadBooks({ reportError: false })
+  } catch (error) {
+    setError(resolveErrorMessage(error, '保存日期正文失败'))
+  } finally {
+    editorSaving.value = false
+  }
+}
+
+async function handleSaveDeliveryLanguage() {
+  const book = editorBook.value
+  const deliveryLanguage = editorDeliveryLanguage.value
+  if (!book?.key || !editorModeDirty.value || editorSaving.value) return
+  if (editorContentDirty.value) {
+    setError('请先保存或放弃当前日期的正文修改，再保存发送模式')
+    return
+  }
+  if (!canUseDeliveryLanguage(book, deliveryLanguage)) {
+    setError('所选发送模式尚未覆盖全年，不能启用')
+    return
+  }
+
+  editorSaving.value = true
+  editorModeSaving.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.saveDevotionalBook(book.key, { deliveryLanguage })
+    const saved = response?.data
+    if (!saved || saved.key !== book.key || saved.deliveryLanguage !== deliveryLanguage) {
+      throw new Error('保存接口返回的发送模式无效')
+    }
+    editorOriginalDeliveryLanguage.value = deliveryLanguage
+    editorBook.value = { ...book, deliveryLanguage }
+    form.value.deliveryLanguage = deliveryLanguage
+    await loadBooks({ reportError: false })
+    const refreshedBook = books.value.find(item => item.key === book.key)
+    if (refreshedBook) editorBook.value = { ...refreshedBook }
+    setSuccess(`已保存发送模式：${deliveryLanguageLabel(deliveryLanguage)}${book.active ? '，并同步当前发送源' : ''}`)
+  } catch (error) {
+    editorDeliveryLanguage.value = editorOriginalDeliveryLanguage.value
+    setError(resolveErrorMessage(error, '保存发送模式失败'))
+  } finally {
+    editorModeSaving.value = false
+    editorSaving.value = false
+  }
+}
+
+function buildBatchTransformPayload({ dryRun, expectedDigest = '' }) {
+  const replacements = batchForm.value.replacements.map((replacement, index) => {
+    const from = String(replacement.from || '').trim()
+    const to = String(replacement.to || '').trim()
+    if (!from && !to) return null
+    if (!from || !to) throw new Error(`第 ${index + 1} 组词语替换不完整`)
+    if (from === to) throw new Error(`第 ${index + 1} 组词语替换前后相同`)
+    return { from, to }
+  }).filter(Boolean)
+  if (!batchForm.value.toSimplified && replacements.length === 0) {
+    throw new Error('请至少启用繁体转简体或填写一组词语替换')
+  }
+  return {
+    toSimplified: batchForm.value.toSimplified === true,
+    replacements,
+    dryRun,
+    ...(expectedDigest ? { expectedDigest } : {})
+  }
+}
+
+function normalizeBatchTransformResult(response, requestedBookKey, expectedDryRun) {
+  const result = response?.data
+  if (!result || typeof result !== 'object' || Array.isArray(result) || result.success !== true) {
+    throw new Error('批量处理接口返回格式无效')
+  }
+  if (String(result.bookKey || '').trim() !== requestedBookKey) {
+    throw new Error('批量处理接口返回的 bookKey 与请求不一致')
+  }
+  if (result.dryRun !== expectedDryRun || result.applied !== !expectedDryRun) {
+    throw new Error('批量处理接口返回的执行状态无效')
+  }
+  for (const field of ['total', 'changed', 'unchanged', 'converted', 'replaced', 'changedFields']) {
+    if (!Number.isInteger(result[field]) || result[field] < 0) {
+      throw new Error(`批量处理接口返回的 ${field} 无效`)
+    }
+  }
+  if (result.changed + result.unchanged !== result.total) {
+    throw new Error('批量处理接口返回的条目计数矛盾')
+  }
+  if (!/^[a-f0-9]{64}$/.test(String(result.sourceDigest || ''))) {
+    throw new Error('批量处理接口返回的源摘要无效')
+  }
+  if (!Array.isArray(result.replacementCounts) || !Array.isArray(result.samples)) {
+    throw new Error('批量处理接口返回的预览明细无效')
+  }
+  return result
+}
+
+async function handlePreviewBatchTransform() {
+  const book = editorBook.value
+  if (!book?.key || batchPreviewLoading.value || batchApplying.value) return
+  if (editorDirty.value) {
+    setError('请先保存或放弃当前日期的修改，再预览整本书批量处理')
+    return
+  }
+
+  const requestId = ++batchRequestSequence
+  batchPreviewLoading.value = true
+  batchPreview.value = null
+  batchConfirmed.value = false
+  clearFeedback()
+  try {
+    const payload = buildBatchTransformPayload({ dryRun: true })
+    const response = await apiService.transformDevotionalBook(book.key, payload)
+    const result = normalizeBatchTransformResult(response, book.key, true)
+    if (requestId !== batchRequestSequence || editorBook.value?.key !== book.key) return
+    batchPreview.value = result
+    setSuccess(result.changed > 0
+      ? `批量预览完成：${result.changed}/${result.total} 条将发生变化`
+      : '批量预览完成：没有内容需要变更')
+  } catch (error) {
+    if (requestId === batchRequestSequence) {
+      setError(resolveErrorMessage(error, '批量处理预览失败'))
+    }
+  } finally {
+    if (requestId === batchRequestSequence) batchPreviewLoading.value = false
+  }
+}
+
+async function handleApplyBatchTransform() {
+  const book = editorBook.value
+  const preview = batchPreview.value
+  if (!book?.key || !preview || !batchConfirmed.value || batchApplying.value) return
+  if (editorDirty.value) {
+    setError('请先保存或放弃当前日期的修改，再应用整本书批量处理')
+    return
+  }
+
+  batchApplying.value = true
+  clearFeedback()
+  try {
+    const payload = buildBatchTransformPayload({
+      dryRun: false,
+      expectedDigest: preview.sourceDigest
+    })
+    const response = await apiService.transformDevotionalBook(book.key, payload)
+    const result = normalizeBatchTransformResult(response, book.key, false)
+    batchPreview.value = null
+    batchConfirmed.value = false
+    editorOriginalContent.value = editorContent.value
+    await loadEditorDate({ skipDiscardConfirmation: true })
+    await loadBooks({ reportError: false })
+    setSuccess(`已应用整本书变更：更新 ${result.changed}/${result.total} 条${result.authoritySynced ? '，并同步当前发送源' : ''}`)
+  } catch (error) {
+    setError(resolveErrorMessage(error, '应用整本书批量处理失败'))
+  } finally {
+    batchApplying.value = false
+  }
+}
+
 async function handlePrepareSwitch(book) {
   if (!book?.key || book.active || !book.ready || activationPreviewLoading.value) return
   clearFeedback()
@@ -482,13 +1122,14 @@ async function handlePrepareSwitch(book) {
       bookKey: book.key,
       date: initialShanghaiDate
     })
-    const content = String(response?.data?.content || '').trim()
+    const content = renderDeliveryContent(response?.data, book.deliveryLanguage)
     if (!content) throw new Error('目标书籍没有当天内容，不能切换')
     activationPreview.value = {
       bookKey: book.key,
       bookName: book.name,
       date: initialShanghaiDate,
-      content
+      content,
+      deliveryLanguage: book.deliveryLanguage || 'zh'
     }
   } catch (error) {
     setError(resolveErrorMessage(error, '读取目标书籍当天内容失败'))
@@ -531,6 +1172,9 @@ function applyBook(book) {
   form.value.suffix = String(book?.suffix || '').trim()
   form.value.file = String(book?.file || '').trim()
   form.value.note = String(book?.note || '').trim()
+  form.value.deliveryLanguage = ['zh', 'en', 'bilingual'].includes(book?.deliveryLanguage)
+    ? book.deliveryLanguage
+    : 'zh'
 }
 
 async function handleSelectBook() {
@@ -638,7 +1282,7 @@ function buildImportPayload() {
     payload.defaultYear = defaultYear
   }
 
-  for (const key of ['name', 'author', 'emoji', 'suffix', 'file', 'note']) {
+  for (const key of ['name', 'author', 'emoji', 'suffix', 'file', 'note', 'deliveryLanguage']) {
     const value = String(form.value[key] || '').trim()
     if (value) {
       payload[key] = value
@@ -895,8 +1539,13 @@ onMounted(async () => {
   flex-basis: 100%;
 }
 
-.book-row__action {
-  width: 7.5rem;
+.book-row__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(7.5rem, auto));
+  gap: 0.45rem;
+}
+
+.book-row__actions button {
   white-space: nowrap;
 }
 
@@ -923,6 +1572,280 @@ onMounted(async () => {
 .status-badge--pending {
   color: #92400e;
   background: #fef3c7;
+}
+
+.status-badge--language {
+  color: #334155;
+  background: #e2e8f0;
+}
+
+.book-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.book-editor__header,
+.batch-transform__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.book-editor__header h4,
+.batch-transform__heading h5 {
+  margin: 0;
+  color: #0f172a;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: 0 0 2.25rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.editor-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+
+.editor-date-field {
+  width: min(18rem, 100%);
+  margin-bottom: 0;
+}
+
+.delivery-mode-editor {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.75rem;
+  border-block: 1px solid #e2e8f0;
+}
+
+.delivery-mode-editor h5,
+.delivery-preview h5 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 0.9rem;
+}
+
+.delivery-mode-editor p {
+  margin: 0.2rem 0 0;
+}
+
+.segmented-control {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(5.2rem, 1fr));
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.4rem;
+  background: #fff;
+}
+
+.segmented-control label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.65rem;
+  border-right: 1px solid #cbd5e1;
+  color: #475569;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.segmented-control label:last-child {
+  border-right: 0;
+}
+
+.segmented-control input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.segmented-control label:has(input:focus-visible) {
+  outline: 2px solid #0284c7;
+  outline-offset: -2px;
+}
+
+.segmented-control label:has(input:disabled) {
+  color: #94a3b8;
+  cursor: not-allowed;
+  background: #f8fafc;
+}
+
+.segmented-control__option--active {
+  color: #0f172a !important;
+  background: #e0f2fe !important;
+}
+
+.editor-language-tabs {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.editor-language-tabs button {
+  min-width: 7rem;
+  padding: 0.55rem 0.85rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+
+.editor-language-tabs .editor-language-tab--active {
+  border-bottom-color: #0284c7;
+  color: #0369a1;
+}
+
+.delivery-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.8rem;
+  border: 1px solid #dbe3ed;
+  border-radius: 0.4rem;
+  background: #f8fafc;
+}
+
+.delivery-preview pre {
+  max-height: 24rem;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #1e293b;
+  font: inherit;
+  font-size: 0.86rem;
+  line-height: 1.65;
+}
+
+.batch-transform {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  margin-top: 0.35rem;
+  padding-top: 1rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+.batch-checkbox,
+.batch-confirmation {
+  margin-top: 0;
+}
+
+.replacement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.replacement-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.55rem;
+}
+
+.replacement-row .field-row {
+  margin-bottom: 0;
+}
+
+.replacement-arrow {
+  padding-bottom: 0.55rem;
+  color: #64748b;
+}
+
+.replacement-remove {
+  margin-bottom: 0.05rem;
+}
+
+.batch-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 0.5rem;
+  background: #f8fbff;
+}
+
+.batch-summary {
+  display: grid;
+  grid-template-columns: repeat(4, auto minmax(2rem, 1fr));
+  gap: 0.35rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+.batch-summary span {
+  color: #64748b;
+}
+
+.batch-summary strong {
+  color: #0f172a;
+}
+
+.batch-replacement-count {
+  margin: 0;
+}
+
+.batch-sample {
+  min-width: 0;
+}
+
+.batch-sample > strong {
+  display: block;
+  margin-bottom: 0.35rem;
+  color: #334155;
+  font-size: 0.82rem;
+}
+
+.batch-sample__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.batch-sample pre {
+  max-height: 10rem;
+  margin: 0;
+  padding: 0.6rem;
+  overflow: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.4rem;
+  background: #fff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 0.8rem;
+  color: #334155;
 }
 
 .activation-preview {
@@ -1149,7 +2072,11 @@ button:disabled {
     gap: 0.65rem;
   }
 
-  .book-row__action {
+  .book-row__actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .book-row__actions button {
     width: 100%;
   }
 
@@ -1159,6 +2086,58 @@ button:disabled {
 
   .two-cols {
     grid-template-columns: 1fr;
+  }
+
+  .editor-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .editor-date-field {
+    width: 100%;
+  }
+
+  .delivery-mode-editor {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .segmented-control {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .segmented-control label {
+    min-width: 0;
+    padding-inline: 0.35rem;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .replacement-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .replacement-row .field-row {
+    grid-column: 1 / -1;
+  }
+
+  .replacement-arrow {
+    display: none;
+  }
+
+  .replacement-remove {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .batch-summary {
+    grid-template-columns: auto minmax(2rem, 1fr);
+  }
+
+  .batch-sample__columns {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .checkbox-row {

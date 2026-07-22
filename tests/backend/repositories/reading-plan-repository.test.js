@@ -23,6 +23,15 @@ function fullCommonYearCalendar(contentPrefix = '全年内容') {
   });
 }
 
+function fullBilingualYearCalendar(chinesePrefix = '中文内容', englishPrefix = 'English content') {
+  return fullCommonYearCalendar(chinesePrefix).map(item => ({
+    ...item,
+    content_en: `${englishPrefix} ${item.date}`,
+    title_en: `English title ${item.date}`,
+    verse_en: `English verse ${item.date}`,
+  }));
+}
+
 async function readDataFile(fileName) {
   return JSON.parse(await fs.readFile(path.join(dataDir, fileName), 'utf-8'));
 }
@@ -98,6 +107,7 @@ describe('reading-plan repository devotional authority contract', () => {
     for (const [bookKey, file] of [
       ['hmgq', 'hmgq-calendar.json'],
       ['qcgl', 'qcgl-calendar.json'],
+      ['faith-checkbook', 'faith-checkbook-calendar.json'],
     ]) {
       expect(books.find(book => book.key === bookKey)).toEqual(expect.objectContaining({
         key: bookKey,
@@ -194,6 +204,203 @@ describe('reading-plan repository devotional authority contract', () => {
       .rejects.toMatchObject({ code: 'ENOENT' });
     await expect(fs.access(path.join(dataDir, 'saint-calendar.json')))
       .rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('双语书按中英文分别统计覆盖，并以无语言标签的中英正文发送', async () => {
+    await writeDataFile('devotional-books.json', {
+      mrlg: {
+        name: '双语每日灵粮',
+        author: '慕安德烈',
+        file: 'mrlg-calendar.json',
+        deliveryLanguage: 'bilingual',
+      },
+    });
+    const calendar = fullBilingualYearCalendar();
+    await writeDataFile('mrlg-calendar.json', {
+      data: calendar,
+      total_count: calendar.length,
+      meta: { version: 2, bookKey: 'mrlg' },
+    });
+
+    const book = (await repository.listDevotionalBooks()).find(item => item.key === 'mrlg');
+    expect(book).toEqual(expect.objectContaining({
+      deliveryLanguage: 'bilingual',
+      ready: true,
+      bilingualReady: true,
+      coveredDayCount: 365,
+      englishContentCount: 365,
+      englishCoveredDayCount: 365,
+      missingEnglishDayCount: 0,
+      bilingualCoveredDayCount: 365,
+      missingBilingualDayCount: 0,
+      deliveryCoveredDayCount: 365,
+      deliveryMissingDayCount: 0,
+    }));
+
+    await repository.setActiveDevotionalBook('mrlg');
+    const sent = await repository.getSaintCalendar('2025-03-11', { forSend: true });
+    expect(sent.content).toContain('中文内容 2025-03-11\n\n--------------------\n\nEnglish content 2025-03-11');
+    expect(sent.content).not.toContain('\n中文\n');
+    expect(sent.content).not.toContain('\nEnglish\n');
+    expect(sent.content.match(/以上内容选自/g)).toHaveLength(1);
+
+    const authority = await readDataFile('saint-calendar.json');
+    expect(authority.data.find(item => item.date === '2025-03-11')).toEqual(expect.objectContaining({
+      content: '中文内容 2025-03-11',
+      content_en: 'English content 2025-03-11',
+      title_en: 'English title 2025-03-11',
+      verse_en: 'English verse 2025-03-11',
+    }));
+  });
+
+  test('当前书切换英文发送模式时原子重建投影，英文不完整或非法模式均拒绝', async () => {
+    process.env.DEVOTIONAL_BOOK = 'mrlg';
+    await writeDataFile('devotional-books.json', {
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
+    });
+    const calendar = fullBilingualYearCalendar();
+    await writeDataFile('mrlg-calendar.json', {
+      data: calendar,
+      total_count: calendar.length,
+      meta: { version: 1, bookKey: 'mrlg' },
+    });
+
+    await repository.getSaintCalendar('2025-03-11', { forSend: true });
+    const before = await readDataFile('saint-calendar.json');
+    const saved = await repository.saveDevotionalBook('mrlg', { deliveryLanguage: 'en' });
+    const after = await readDataFile('saint-calendar.json');
+
+    expect(saved.deliveryLanguage).toBe('en');
+    expect(after.meta.version).toBe(before.meta.version + 1);
+    expect(after.meta.bookConfigFingerprint).not.toBe(before.meta.bookConfigFingerprint);
+    const sent = await repository.getSaintCalendar('2025-03-11', { forSend: true });
+    expect(sent.content).toMatch(/^English content 2025-03-11/);
+    expect(sent.content).not.toContain('中文内容 2025-03-11');
+
+    calendar[0] = { ...calendar[0] };
+    delete calendar[0].content_en;
+    await writeDataFile('mrlg-calendar.json', {
+      data: calendar,
+      total_count: calendar.length,
+      meta: { version: 2, bookKey: 'mrlg' },
+    });
+    await expect(repository.saveDevotionalBook('mrlg', { deliveryLanguage: 'bilingual' }))
+      .rejects.toMatchObject({
+        code: 'DEVOTIONAL_BOOK_NOT_READY',
+        statusCode: 409,
+        details: expect.objectContaining({
+          missingEnglishDayCount: 1,
+          missingBilingualDayCount: 1,
+          deliveryMissingDayCount: 1,
+        }),
+      });
+    await expect(repository.saveDevotionalBook('mrlg', { deliveryLanguage: 'invalid' }))
+      .rejects.toMatchObject({ code: 'INVALID_DEVOTIONAL_BOOK', statusCode: 400 });
+  });
+
+  test('整本书批量处理须先预览，以 OpenCC 转简体并原子同步当前发送源', async () => {
+    process.env.DEVOTIONAL_BOOK = 'mrlg';
+    await writeDataFile('devotional-books.json', {
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
+    });
+    const calendar = fullCommonYearCalendar('上帝賜福');
+    await writeDataFile('mrlg-calendar.json', {
+      data: calendar,
+      total_count: calendar.length,
+      meta: { version: 4, bookKey: 'mrlg' },
+    });
+
+    const preview = await repository.transformDevotionalCalendar('mrlg', {
+      toSimplified: true,
+      replacements: [{ from: '上帝', to: '神' }],
+      dryRun: true,
+    });
+
+    expect(preview).toEqual(expect.objectContaining({
+      success: true,
+      bookKey: 'mrlg',
+      dryRun: true,
+      applied: false,
+      total: 365,
+      changed: 365,
+      converted: 365,
+      replaced: 365,
+      authoritySynced: false,
+    }));
+    expect(preview.sourceDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(preview.replacementCounts).toEqual([
+      { from: '上帝', to: '神', count: 365 },
+    ]);
+    expect(preview.samples[0]).toEqual(expect.objectContaining({
+      before: expect.stringContaining('上帝賜福'),
+      after: expect.stringContaining('神赐福'),
+    }));
+    await expect(fs.access(path.join(dataDir, 'saint-calendar.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+
+    const applied = await repository.transformDevotionalCalendar('mrlg', {
+      toSimplified: true,
+      replacements: [{ from: '上帝', to: '神' }],
+      dryRun: false,
+      expectedDigest: preview.sourceDigest,
+    });
+
+    expect(applied).toEqual(expect.objectContaining({
+      applied: true,
+      changed: 365,
+      authoritySynced: true,
+      authorityTotal: 365,
+    }));
+    expect(applied.resultDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(applied.resultDigest).not.toBe(preview.sourceDigest);
+    expect((await readDataFile('mrlg-calendar.json')).meta).toEqual(expect.objectContaining({
+      version: 5,
+      source: 'devotional-batch-transform',
+      bookKey: 'mrlg',
+    }));
+    await expect(repository.getDevotionalCalendarByBook('2025-03-11', 'mrlg'))
+      .resolves.toEqual(expect.objectContaining({ content: expect.stringContaining('神赐福') }));
+    expect((await readDataFile('saint-calendar.json')).data.every(item => (
+      item.content.includes('神赐福') && !item.content.includes('上帝')
+    ))).toBe(true);
+
+    await expect(repository.transformDevotionalCalendar('mrlg', {
+      toSimplified: true,
+      replacements: [{ from: '上帝', to: '神' }],
+      dryRun: false,
+      expectedDigest: preview.sourceDigest,
+    })).rejects.toMatchObject({
+      code: 'DEVOTIONAL_TRANSFORM_SOURCE_CHANGED',
+      statusCode: 409,
+    });
+  });
+
+  test('批量处理拒绝跳过预览、空操作和重复替换来源', async () => {
+    await expect(repository.transformDevotionalCalendar('kuangye', {
+      toSimplified: true,
+      dryRun: false,
+    })).rejects.toMatchObject({
+      code: 'INVALID_DEVOTIONAL_TRANSFORM',
+      statusCode: 400,
+    });
+    await expect(repository.transformDevotionalCalendar('kuangye', {
+      toSimplified: false,
+      replacements: [],
+      dryRun: true,
+    })).rejects.toMatchObject({
+      code: 'INVALID_DEVOTIONAL_TRANSFORM',
+      statusCode: 400,
+    });
+    await expect(repository.transformDevotionalCalendar('kuangye', {
+      replacements: [
+        { from: '上帝', to: '神' },
+        { from: '上帝', to: '主' },
+      ],
+      dryRun: true,
+    })).rejects.toMatchObject({
+      code: 'INVALID_DEVOTIONAL_TRANSFORM',
+      statusCode: 400,
+    });
   });
 
   test('设置文件写入失败时回滚已写入的 authority，保留原发送源', async () => {

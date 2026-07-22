@@ -44,6 +44,7 @@ const DEVOTIONAL_IMPORT_OPTION_FIELDS = Object.freeze([
     'suffix',
     'file',
     'note',
+    'deliveryLanguage',
 ]);
 const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
     INVALID_BOOK_KEY: 400,
@@ -51,6 +52,7 @@ const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
     INVALID_DEVOTIONAL_FILE: 400,
     INVALID_DEFAULT_YEAR: 400,
     INVALID_OVERWRITE: 400,
+    INVALID_DEVOTIONAL_TRANSFORM: 400,
     EMPTY_CALENDAR_IMPORT: 400,
     EMPTY_SAINT_CALENDAR: 400,
     INVALID_BIBLE_READING_PLANS: 400,
@@ -61,6 +63,7 @@ const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
     DEVOTIONAL_FILE_CONFLICT: 409,
     DEVOTIONAL_BOOK_NOT_READY: 409,
     DEVOTIONAL_BOOK_NOT_FOUND: 404,
+    DEVOTIONAL_TRANSFORM_SOURCE_CHANGED: 409,
     ACTIVE_DEVOTIONAL_BOOK_MISSING: 500,
     ACTIVE_DEVOTIONAL_BOOK_INVALID: 500,
     ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN: 409,
@@ -396,9 +399,27 @@ function buildDevotionalErrorResponse(error, options = {}) {
     };
 
     if (status < 500 && error?.details !== undefined) {
-        payload.details = error.details;
+        payload.details = sanitizeDevotionalErrorDetails(error.details);
     }
     return { status, payload };
+}
+
+function sanitizeDevotionalErrorDetails(details) {
+    if (Array.isArray(details)) {
+        return details.map(sanitizeDevotionalErrorDetails);
+    }
+    if (!isRecord(details)) return details;
+
+    const sanitized = {};
+    for (const [key, value] of Object.entries(details)) {
+        const isPathField = /(?:file|path)$/i.test(key);
+        const exposesPath = typeof value === 'string' && (value.includes('/') || value.includes('\\'));
+        if (isPathField && exposesPath) continue;
+        sanitized[key] = isRecord(value) || Array.isArray(value)
+            ? sanitizeDevotionalErrorDetails(value)
+            : value;
+    }
+    return sanitized;
 }
 
 function sendDevotionalError(res, error, options = {}) {
@@ -657,7 +678,18 @@ function normalizeImportedCalendarItems(input, options = {}) {
             content,
         };
 
-        for (const field of ['verse', 'quote', 'explanation', 'source']) {
+        for (const field of [
+            'title',
+            'verse',
+            'quote',
+            'explanation',
+            'title_en',
+            'verse_en',
+            'content_en',
+            'source',
+            'author',
+            'honorific',
+        ]) {
             const value = String(rawItem[field] || '').trim();
             if (value) {
                 normalized[field] = value;
@@ -925,6 +957,25 @@ export function buildContentRouter({
             rawBookKey: req.params.bookKey,
         });
         return res.status(result.status).json(result.payload);
+    });
+
+    router.post('/admin/devotional-books/:bookKey/transform', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.params.bookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            if (typeof db.transformDevotionalCalendar !== 'function') {
+                throw new Error('transformDevotionalCalendar 未配置');
+            }
+            const result = await db.transformDevotionalCalendar(bookKey, req.body);
+            return res.status(200).json(result);
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_TRANSFORM_FAILED',
+                fallbackMessage: '属灵书籍批量处理失败',
+            });
+        }
     });
 
     router.get('/user-reading-status', requireAdminAuth, async (req, res) => {
