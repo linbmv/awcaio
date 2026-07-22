@@ -11,7 +11,8 @@
     "author": "考门",
     "emoji": "🏜️",
     "file": "hmgq-calendar.json",
-    "suffix": "以上内容选自考门姐妹的《荒漠甘泉》，由泛亚基督徒聚会中文读经组按日转载"
+    "suffix": "以上内容选自考门姐妹的《荒漠甘泉》，由泛亚基督徒聚会中文读经组按日转载",
+    "note": "来源：https://www.ccbiblestudy.org/Topics/98Famous/100S.pdf；已转换为含 2 月 29 日的 366 日数据。"
   },
   "mrlg": {
     "name": "每日灵粮",
@@ -25,7 +26,8 @@
     "author": "司布真",
     "emoji": "🌅",
     "file": "qcgl-calendar.json",
-    "suffix": "以上内容选自司布真弟兄的《清晨甘露》，由泛亚基督徒聚会中文读经组按日转载"
+    "suffix": "以上内容选自司布真弟兄的《清晨甘露》，由泛亚基督徒聚会中文读经组按日转载",
+    "note": "来源：https://reformedsingapore.com/dailybread/；已转换为含 2 月 29 日的 366 日数据。"
   },
   "shengtulili": {
     "name": "圣徒日历",

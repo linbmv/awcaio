@@ -95,7 +95,22 @@ describe('reading-plan repository devotional authority contract', () => {
       missingDayCount: 0,
       contentSource: 'static',
     }));
-    expect(books.find(book => book.key === 'hmgq')).toEqual(expect.objectContaining({
+    for (const [bookKey, file] of [
+      ['hmgq', 'hmgq-calendar.json'],
+      ['qcgl', 'qcgl-calendar.json'],
+    ]) {
+      expect(books.find(book => book.key === bookKey)).toEqual(expect.objectContaining({
+        key: bookKey,
+        file,
+        active: false,
+        ready: true,
+        contentCount: 366,
+        coveredDayCount: 365,
+        missingDayCount: 0,
+        contentSource: 'static',
+      }));
+    }
+    expect(books.find(book => book.key === 'mrlg')).toEqual(expect.objectContaining({
       active: false,
       ready: false,
       contentCount: 0,
@@ -106,8 +121,8 @@ describe('reading-plan repository devotional authority contract', () => {
   });
 
   test('持久化设置存在后覆盖 DEVOTIONAL_BOOK，缺失时仍以环境变量作为部署默认值', async () => {
-    process.env.DEVOTIONAL_BOOK = 'hmgq';
-    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('hmgq');
+    process.env.DEVOTIONAL_BOOK = 'mrlg';
+    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('mrlg');
 
     await writeDataFile('devotional-settings.json', {
       version: 4,
@@ -133,43 +148,43 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('只有覆盖平年 365 天的书籍可以原子切换，并持久化发送权威源', async () => {
     await writeDataFile('devotional-books.json', {
-      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
     });
-    const hmgqCalendar = fullCommonYearCalendar('荒漠甘泉');
-    await writeDataFile('hmgq-calendar.json', {
-      data: hmgqCalendar,
-      total_count: hmgqCalendar.length,
-      meta: { version: 7, bookKey: 'hmgq' },
+    const mrlgCalendar = fullCommonYearCalendar('每日灵粮');
+    await writeDataFile('mrlg-calendar.json', {
+      data: mrlgCalendar,
+      total_count: mrlgCalendar.length,
+      meta: { version: 7, bookKey: 'mrlg' },
     });
 
-    const result = await repository.setActiveDevotionalBook('hmgq');
+    const result = await repository.setActiveDevotionalBook('mrlg');
 
     expect(result).toEqual(expect.objectContaining({
       changed: true,
       previousActiveBookKey: 'kuangye',
-      activeBookKey: 'hmgq',
+      activeBookKey: 'mrlg',
       authorityTotal: 365,
       settingsVersion: 1,
     }));
     expect(await readDataFile('devotional-settings.json')).toEqual(expect.objectContaining({
       version: 1,
-      activeBookKey: 'hmgq',
+      activeBookKey: 'mrlg',
       source: 'admin-switch',
     }));
     expect(await readDataFile('saint-calendar.json')).toEqual(expect.objectContaining({
       total_count: 365,
-      meta: expect.objectContaining({ bookKey: 'hmgq', bookFile: 'hmgq-calendar.json' }),
+      meta: expect.objectContaining({ bookKey: 'mrlg', bookFile: 'mrlg-calendar.json' }),
     }));
-    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('hmgq');
-    expect((await repository.listDevotionalBooks()).find(book => book.key === 'hmgq'))
+    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('mrlg');
+    expect((await repository.listDevotionalBooks()).find(book => book.key === 'mrlg'))
       .toEqual(expect.objectContaining({ active: true, ready: true, missingDayCount: 0 }));
   });
 
   test('缺失或内容不完整的书籍不能成为当前发送源', async () => {
-    await expect(repository.setActiveDevotionalBook('hmgq')).rejects.toMatchObject({
+    await expect(repository.setActiveDevotionalBook('mrlg')).rejects.toMatchObject({
       code: 'DEVOTIONAL_BOOK_NOT_READY',
       statusCode: 409,
-      details: expect.objectContaining({ bookKey: 'hmgq', missingDayCount: 365 }),
+      details: expect.objectContaining({ bookKey: 'mrlg', missingDayCount: 365 }),
     });
     await expect(repository.setActiveDevotionalBook('not-configured')).rejects.toMatchObject({
       code: 'DEVOTIONAL_BOOK_NOT_FOUND',
@@ -183,13 +198,13 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('设置文件写入失败时回滚已写入的 authority，保留原发送源', async () => {
     await writeDataFile('devotional-books.json', {
-      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
     });
-    const hmgqCalendar = fullCommonYearCalendar('荒漠甘泉');
-    await writeDataFile('hmgq-calendar.json', {
-      data: hmgqCalendar,
-      total_count: hmgqCalendar.length,
-      meta: { version: 1, bookKey: 'hmgq' },
+    const mrlgCalendar = fullCommonYearCalendar('每日灵粮');
+    await writeDataFile('mrlg-calendar.json', {
+      data: mrlgCalendar,
+      total_count: mrlgCalendar.length,
+      meta: { version: 1, bookKey: 'mrlg' },
     });
     const previousAuthority = authorityPayload();
     await writeDataFile('saint-calendar.json', previousAuthority);
@@ -200,7 +215,7 @@ describe('reading-plan repository devotional authority contract', () => {
     }), 'utf-8');
     await fs.symlink(externalSettingsPath, path.join(dataDir, 'devotional-settings.json'));
 
-    await expect(repository.setActiveDevotionalBook('hmgq')).rejects.toMatchObject({
+    await expect(repository.setActiveDevotionalBook('mrlg')).rejects.toMatchObject({
       code: 'UNSAFE_BACKUP_SOURCE',
     });
 
@@ -243,7 +258,7 @@ describe('reading-plan repository devotional authority contract', () => {
 
     for (const defaultYear of [-1, 1899, 3000, '2026']) {
       await expect(repository.saveDevotionalCalendar(
-        'hmgq',
+        'mrlg',
         [calendarItem('3-11', '年份边界内容')],
         { defaultYear },
       )).rejects.toMatchObject({
@@ -252,7 +267,7 @@ describe('reading-plan repository devotional authority contract', () => {
       });
     }
     await expect(repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('3-11', '非法覆盖选项')],
       { overwrite: 'true' },
     )).rejects.toMatchObject({
@@ -260,7 +275,7 @@ describe('reading-plan repository devotional authority contract', () => {
       statusCode: 400,
     });
     await expect(repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('3-11', '显式 undefined 也不是布尔值')],
       { overwrite: undefined },
     )).rejects.toMatchObject({
@@ -269,12 +284,12 @@ describe('reading-plan repository devotional authority contract', () => {
     });
 
     const valid = await repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('3-11', '合法年份内容')],
       { defaultYear: 1900 },
     );
     expect(valid.parsed).toBe(1);
-    expect((await readDataFile('hmgq-calendar.json')).year).toBe(1900);
+    expect((await readDataFile('mrlg-calendar.json')).year).toBe(1900);
   });
 
   test('首次 runtime 增量以 static 全量为基线，overwrite=false 时书文件与 authority 一致保留旧值', async () => {
@@ -392,16 +407,16 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('连续增量导入和并发同书导入均不丢数据', async () => {
     await repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('2027-01-01', '第一天')],
-      { file: 'hmgq-calendar.json' },
+      { file: 'mrlg-calendar.json' },
     );
     await Promise.all([
-      repository.saveDevotionalCalendar('hmgq', [calendarItem('2027-01-02', '第二天')]),
-      repository.saveDevotionalCalendar('hmgq', [calendarItem('2027-01-03', '第三天')]),
+      repository.saveDevotionalCalendar('mrlg', [calendarItem('2027-01-02', '第二天')]),
+      repository.saveDevotionalCalendar('mrlg', [calendarItem('2027-01-03', '第三天')]),
     ]);
 
-    const payload = await readDataFile('hmgq-calendar.json');
+    const payload = await readDataFile('mrlg-calendar.json');
     expect(payload.data.map(item => item.date)).toEqual([
       '2027-01-01',
       '2027-01-02',
@@ -415,13 +430,13 @@ describe('reading-plan repository devotional authority contract', () => {
     await fs.writeFile(authorityPath, '{ broken authority', 'utf-8');
 
     const result = await repository.saveDevotionalCalendar(
-      'hmgq',
-      [calendarItem('2027-02-01', '荒漠甘泉内容')],
-      { file: 'hmgq-calendar.json' },
+      'mrlg',
+      [calendarItem('2027-02-01', '每日灵粮内容')],
+      { file: 'mrlg-calendar.json' },
     );
 
     expect(result).toEqual(expect.objectContaining({
-      file: 'hmgq-calendar.json',
+      file: 'mrlg-calendar.json',
       authoritySynced: false,
       authorityTotal: null,
       total: 1,
@@ -431,39 +446,39 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('显式查询非启用书只读书文件，authority 损坏也不会触发 heal/rebuild', async () => {
     await writeDataFile('devotional-books.json', {
-      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
     });
-    await writeDataFile('hmgq-calendar.json', {
+    await writeDataFile('mrlg-calendar.json', {
       data: [calendarItem('2027-02-02', '只读预览内容')],
       meta: { version: 1 },
     });
     await fs.writeFile(path.join(dataDir, 'saint-calendar.json'), '{ damaged', 'utf-8');
 
-    const result = await repository.getSaintCalendar('2027-02-02', { bookKey: 'hmgq' });
+    const result = await repository.getSaintCalendar('2027-02-02', { bookKey: 'mrlg' });
 
     expect(result.content).toBe('只读预览内容');
     expect(await fs.readFile(path.join(dataDir, 'saint-calendar.json'), 'utf-8')).toBe('{ damaged');
   });
 
   test('部分元数据更新与并发更新保留 undefined 和未提供字段', async () => {
-    await repository.saveDevotionalBook('hmgq', {
-      name: '荒漠甘泉',
-      author: '考门',
+    await repository.saveDevotionalBook('mrlg', {
+      name: '每日灵粮',
+      author: '慕安德烈',
       note: '初始备注',
-      file: 'hmgq-calendar.json',
+      file: 'mrlg-calendar.json',
     });
     await Promise.all([
-      repository.saveDevotionalBook('hmgq', { author: undefined, note: '新备注' }),
-      repository.saveDevotionalBook('hmgq', { emoji: '🏜️' }),
+      repository.saveDevotionalBook('mrlg', { author: undefined, note: '新备注' }),
+      repository.saveDevotionalBook('mrlg', { emoji: '🌾' }),
     ]);
 
-    const book = await repository.getDevotionalBook('hmgq');
+    const book = await repository.getDevotionalBook('mrlg');
     expect(book).toEqual(expect.objectContaining({
-      name: '荒漠甘泉',
-      author: '考门',
+      name: '每日灵粮',
+      author: '慕安德烈',
       note: '新备注',
-      emoji: '🏜️',
-      file: 'hmgq-calendar.json',
+      emoji: '🌾',
+      file: 'mrlg-calendar.json',
     }));
   });
 
@@ -497,27 +512,27 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('既有书籍的增量导入拒绝隐式改名，避免从新空文件截断旧全量', async () => {
     await repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('2027-03-01', '旧文件中的完整内容')],
     );
 
     await expect(repository.saveDevotionalCalendar(
-      'hmgq',
+      'mrlg',
       [calendarItem('2027-03-02', '改名时的新批次')],
-      { file: 'renamed-hmgq-calendar.json' },
+      { file: 'renamed-mrlg-calendar.json' },
     )).rejects.toMatchObject({
       code: 'DEVOTIONAL_FILE_CONFLICT',
       statusCode: 409,
       details: expect.objectContaining({
-        currentFile: 'hmgq-calendar.json',
-        requestedFile: 'renamed-hmgq-calendar.json',
+        currentFile: 'mrlg-calendar.json',
+        requestedFile: 'renamed-mrlg-calendar.json',
         reason: 'migration_required',
       }),
     });
 
-    const original = await readDataFile('hmgq-calendar.json');
+    const original = await readDataFile('mrlg-calendar.json');
     expect(original.data.map(item => item.date)).toEqual(['2027-03-01']);
-    await expect(fs.access(path.join(dataDir, 'renamed-hmgq-calendar.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(dataDir, 'renamed-mrlg-calendar.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   test.each([
@@ -546,7 +561,7 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('单个日历源的重复日期、错误 total_count 与循环 id/date 冲突均失败关闭', async () => {
     await writeDataFile('devotional-books.json', {
-      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+      mrlg: { name: '每日灵粮', file: 'mrlg-calendar.json' },
     });
     const invalidPayloads = [
       {
@@ -567,8 +582,8 @@ describe('reading-plan repository devotional authority contract', () => {
     ];
 
     for (const payload of invalidPayloads) {
-      await writeDataFile('hmgq-calendar.json', payload);
-      await expect(repository.getDevotionalCalendarByBook('2026-01-01', 'hmgq')).rejects.toMatchObject({
+      await writeDataFile('mrlg-calendar.json', payload);
+      await expect(repository.getDevotionalCalendarByBook('2026-01-01', 'mrlg')).rejects.toMatchObject({
         code: 'DEVOTIONAL_CALENDAR_SOURCE_INVALID',
         statusCode: 500,
       });
@@ -576,7 +591,7 @@ describe('reading-plan repository devotional authority contract', () => {
   });
 
   test('direct import 拒绝循环 id 与 date 月日不一致并准确计入 rejected', async () => {
-    await expect(repository.saveDevotionalCalendar('hmgq', [
+    await expect(repository.saveDevotionalCalendar('mrlg', [
       { id: '1-1', date: '2026-02-02', content: '冲突输入' },
     ])).rejects.toMatchObject({
       code: 'EMPTY_CALENDAR_IMPORT',
@@ -618,7 +633,7 @@ describe('reading-plan repository devotional authority contract', () => {
   });
 
   test('准确报告 rejected/duplicates，重复日期以最后一个有效条目为准', async () => {
-    const result = await repository.saveDevotionalCalendar('hmgq', [
+    const result = await repository.saveDevotionalCalendar('mrlg', [
       { id: '5-1', date: '2027-05-01', content: '第一份' },
       { date: 'not-a-date', content: '无效项' },
       calendarItem('2027-05-01', '最后一份'),
@@ -630,16 +645,16 @@ describe('reading-plan repository devotional authority contract', () => {
       duplicates: 1,
       added: 1,
       total: 1,
-      file: 'hmgq-calendar.json',
+      file: 'mrlg-calendar.json',
     }));
-    expect((await readDataFile('hmgq-calendar.json')).data[0]).toEqual(expect.objectContaining({
+    expect((await readDataFile('mrlg-calendar.json')).data[0]).toEqual(expect.objectContaining({
       id: '5-1',
       content: '最后一份',
     }));
   });
 
   test('incoming 同 recurring id 跨年及 recurring/exact 同月日统一归并', async () => {
-    const result = await repository.saveDevotionalCalendar('hmgq', [
+    const result = await repository.saveDevotionalCalendar('mrlg', [
       { id: '1-1', date: '2026-01-01', content: '2026 循环内容' },
       { id: '1-1', date: '2027-01-01', content: '2027 循环内容' },
       { date: '2028-01-01', content: '最后的精确日期内容' },
@@ -651,7 +666,7 @@ describe('reading-plan repository devotional authority contract', () => {
       added: 1,
       total: 1,
     }));
-    expect((await readDataFile('hmgq-calendar.json')).data).toEqual([
+    expect((await readDataFile('mrlg-calendar.json')).data).toEqual([
       expect.objectContaining({
         id: '1-1',
         date: '2028-01-01',
@@ -662,7 +677,7 @@ describe('reading-plan repository devotional authority contract', () => {
 
   test('authority 的 meta.bookKey 与 active 不符时从 active 完整重建', async () => {
     await writeDataFile('saint-calendar.json', authorityPayload({
-      bookKey: 'hmgq',
+      bookKey: 'mrlg',
       version: 7,
       content: '错误发送源',
     }));
