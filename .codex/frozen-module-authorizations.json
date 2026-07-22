@@ -51,10 +51,10 @@
     {
       "path": "backend/repositories/reading-plan-repository.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-21T06:08:15Z",
-      "expiresAt": "2026-07-28T23:59:59Z",
-      "reason": "用户明确提供并授权闰年读经计划：2/21-3/15 共 24 天整段替换（民数记1-36章+申命记1-27章、马可福音3:1-14:53，入口衔接平年2/20利未记26-27，出口衔接平年3/16申命记28-29），本记录绑定闰年覆盖源选择、平年回退与 WEEKDAY 动态渲染逻辑；经文数据位于 static-data/reading-plans-leap.json，连续性经程序化校验零断档零重复",
-      "diffSha256": "ca260f414ec061f5e1b8540f902210f8a2c5db8f92308d56bbf2e7ba7e416eac"
+      "authorizedAt": "2026-07-22T10:36:36+08:00",
+      "expiresAt": "2026-07-29T23:59:59+08:00",
+      "reason": "用户明确要求按已确认的合理管理方式修复属灵书籍真实功能缺口；本记录绑定当前启用书持久化、全年内容就绪校验、发送权威源原子切换与回滚，以及活动书管理元数据的最终差异",
+      "diffSha256": "cbf774d7a463d4383a15dfacb29828f52e046f805e1014cc807b48083e2523f8"
     },
     {
       "path": "backend/routes/statistics.js",
@@ -75,10 +75,10 @@
     {
       "path": "frontend/src/components/DevotionalBookImportPanel.vue",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
-      "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "9426d80a42ff8f02e8eedde6410524a2f22f933cea57c7d12de46ddb6d92221f"
+      "authorizedAt": "2026-07-22T10:36:36+08:00",
+      "expiresAt": "2026-07-29T23:59:59+08:00",
+      "reason": "用户明确要求按已确认的合理管理方式修复属灵书籍真实功能缺口；本记录绑定当前发送书籍、内容覆盖状态、当天预览确认及无需重建容器切换入口的最终界面差异",
+      "diffSha256": "195dc47cc4a10fe404286974aca13cba073533f434a26c16ea0588b89d0c6501"
     },
     {
       "path": "frontend/src/components/MessageSenderPanel.scoped.css",

@@ -17,6 +17,7 @@ const CHECKINS_FILE = path.join(DATA_DIR, 'checkin-records.json');
 const CONTACTS_FILE = path.join(DATA_DIR, 'contacts.json');
 const GROUP_MEMBERS_FILE = path.join(DATA_DIR, 'group-memberships.json');
 const DEVOTIONAL_BOOKS_RUNTIME_FILE = path.join(DATA_DIR, 'devotional-books.json');
+const DEVOTIONAL_SETTINGS_RUNTIME_FILE = path.join(DATA_DIR, 'devotional-settings.json');
 const DEVOTIONAL_BOOKS_STATIC_FILE = path.join(__dirname, '../../static-data/devotional-books.json');
 const WEEKDAY_NAMES_ZH = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
@@ -142,6 +143,7 @@ export {
   CONTACTS_FILE,
   GROUP_MEMBERS_FILE,
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
+  DEVOTIONAL_SETTINGS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
   WEEKDAY_NAMES_ZH,
   readData,

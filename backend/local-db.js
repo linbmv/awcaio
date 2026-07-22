@@ -26,8 +26,10 @@ const db = {
   applyReadingStateMutation: usersRepo.applyReadingStateMutation,
 
   // ===== 灵修书籍 =====
+  getActiveDevotionalBookKey: readingPlanRepo.getActiveDevotionalBookKey,
   listDevotionalBooks: readingPlanRepo.listDevotionalBooks,
   getDevotionalBook: readingPlanRepo.getDevotionalBook,
+  setActiveDevotionalBook: readingPlanRepo.setActiveDevotionalBook,
   deleteDevotionalBook: readingPlanRepo.deleteDevotionalBook,
   saveDevotionalBook: readingPlanRepo.saveDevotionalBook,
   saveDevotionalCalendar: readingPlanRepo.saveDevotionalCalendar,

@@ -29,6 +29,7 @@ const RESERVED_DEVOTIONAL_FILES = new Set([
     'reading-plans.json',
     'saint-calendar.json',
     'devotional-books.json',
+    'devotional-settings.json',
 ]);
 const CONTENT_IMPORT_API_PATHS = Object.freeze([
     '/api/admin/content',
@@ -58,10 +59,13 @@ const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
     DUPLICATE_BIBLE_READING_PLAN_IDENTITY: 400,
     DEVOTIONAL_FILE_RESERVED: 409,
     DEVOTIONAL_FILE_CONFLICT: 409,
+    DEVOTIONAL_BOOK_NOT_READY: 409,
+    DEVOTIONAL_BOOK_NOT_FOUND: 404,
     ACTIVE_DEVOTIONAL_BOOK_MISSING: 500,
     ACTIVE_DEVOTIONAL_BOOK_INVALID: 500,
     ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN: 409,
     DEVOTIONAL_BOOKS_SOURCE_INVALID: 500,
+    DEVOTIONAL_SETTINGS_SOURCE_INVALID: 500,
     DEVOTIONAL_CALENDAR_SOURCE_INVALID: 500,
     DEVOTIONAL_SOURCE_READ_FAILED: 500,
     DEVOTIONAL_BOOKS_RESPONSE_INVALID: 500,
@@ -71,6 +75,7 @@ const DEVOTIONAL_IMPORT_ERROR_STATUS = Object.freeze({
 });
 const DEVOTIONAL_IMPORT_SERVER_ERROR_MESSAGES = Object.freeze({
     DEVOTIONAL_BOOKS_SOURCE_INVALID: '属灵书籍配置源无效',
+    DEVOTIONAL_SETTINGS_SOURCE_INVALID: '属灵书籍当前设置无效',
     DEVOTIONAL_CALENDAR_SOURCE_INVALID: '属灵日历数据源无效',
     DEVOTIONAL_SOURCE_READ_FAILED: '属灵书籍数据源读取失败',
     DEVOTIONAL_BOOKS_RESPONSE_INVALID: '属灵书籍列表响应无效',
@@ -810,11 +815,37 @@ export function buildContentRouter({
     router.get('/admin/devotional-books', requireAdminAuth, async (_req, res) => {
         try {
             const books = await db.listDevotionalBooks();
-            res.status(200).json({ books: normalizeDevotionalBooksList(books) });
+            const normalizedBooks = normalizeDevotionalBooksList(books);
+            const activeBookKey = typeof db.getActiveDevotionalBookKey === 'function'
+                ? await db.getActiveDevotionalBookKey()
+                : undefined;
+            res.status(200).json({
+                books: normalizedBooks,
+                ...(activeBookKey === undefined ? {} : { activeBookKey }),
+            });
         } catch (error) {
             return sendDevotionalError(res, error, {
                 fallbackCode: 'DEVOTIONAL_BOOKS_LIST_FAILED',
                 fallbackMessage: '属灵书籍列表读取失败',
+            });
+        }
+    });
+
+    router.put('/admin/devotional-books/active', requireAdminAuth, async (req, res) => {
+        try {
+            const bookKey = normalizeBookKey(req.body?.bookKey);
+            if (!bookKey) {
+                return res.status(400).json({ error: 'bookKey 无效' });
+            }
+            if (typeof db.setActiveDevotionalBook !== 'function') {
+                throw new Error('setActiveDevotionalBook 未配置');
+            }
+            const result = await db.setActiveDevotionalBook(bookKey);
+            return res.status(200).json(result);
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_BOOK_SWITCH_FAILED',
+                fallbackMessage: '当前属灵书籍切换失败',
             });
         }
     });
@@ -1108,7 +1139,14 @@ export function buildContentRouter({
             }
             if (req.query.type === 'devotional-books') {
                 const books = await db.listDevotionalBooks();
-                return res.status(200).json({ books: normalizeDevotionalBooksList(books) });
+                const normalizedBooks = normalizeDevotionalBooksList(books);
+                const activeBookKey = typeof db.getActiveDevotionalBookKey === 'function'
+                    ? await db.getActiveDevotionalBookKey()
+                    : undefined;
+                return res.status(200).json({
+                    books: normalizedBooks,
+                    ...(activeBookKey === undefined ? {} : { activeBookKey }),
+                });
             }
             if (req.query.type === 'devotional-book' && req.query.bookKey) {
                 const bookKey = normalizeBookKey(req.query.bookKey);

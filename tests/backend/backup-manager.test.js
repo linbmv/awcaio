@@ -107,12 +107,18 @@ describe('backup-manager', () => {
     const backupDir = path.join(dataDir, 'backups', '2026-05-14', '01-02-03');
     await fs.mkdir(backupDir, { recursive: true });
     await fs.writeFile(path.join(backupDir, 'local-data.json'), '{"ok":true}');
+    await fs.writeFile(path.join(backupDir, 'devotional-settings.json'), JSON.stringify({
+      version: 1,
+      activeBookKey: 'kuangye',
+    }));
     await fs.writeFile(path.join(backupDir, 'evil.js'), 'not allowed');
 
     const result = await restoreBackup('2026-05-14/01-02-03');
 
-    expect(result).toEqual({ success: true, count: 1 });
+    expect(result).toEqual({ success: true, count: 2 });
     await expect(fs.readFile(path.join(dataDir, 'local-data.json'), 'utf8')).resolves.toBe('{"ok":true}');
+    expect(JSON.parse(await fs.readFile(path.join(dataDir, 'devotional-settings.json'), 'utf8')))
+      .toEqual({ version: 1, activeBookKey: 'kuangye' });
     await expect(fs.access(path.join(dataDir, 'evil.js'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
@@ -138,12 +144,17 @@ describe('backup-manager', () => {
     await fs.writeFile(path.join(dataDir, 'checkin-records.json'), '[]');
     await fs.writeFile(path.join(dataDir, 'reading-plans.json'), '[{"id":"1-1","content":"plan"}]');
     await fs.writeFile(path.join(dataDir, 'reading-plans-leap.json'), '[{"id":"2-29","content":"leap"}]');
+    await fs.writeFile(path.join(dataDir, 'devotional-settings.json'), JSON.stringify({
+      version: 1,
+      activeBookKey: 'kuangye',
+    }));
 
     const result = await performBackup();
 
     expect(result.success).toBe(true);
     await expect(fs.access(path.join(result.layered.critical.path, 'reading-plans.json'))).resolves.toBeUndefined();
     await expect(fs.access(path.join(result.layered.critical.path, 'reading-plans-leap.json'))).resolves.toBeUndefined();
+    await expect(fs.access(path.join(result.layered.critical.path, 'devotional-settings.json'))).resolves.toBeUndefined();
     await expect(fs.access(path.join(result.layered.volatile.path, 'checkin-records.json'))).resolves.toBeUndefined();
     await expect(fs.readFile(path.join(result.layered.volatile.path, 'manifest.json'), 'utf8'))
       .resolves.toContain('"profile": "volatile-state"');
@@ -318,6 +329,16 @@ describe('backup-manager', () => {
     await expect(writeJSON(filePath, [{ id: 'bad-date', content: 'x' }], { useCache: false }))
       .rejects.toThrow('protected_data_invalid_date:reading-plans.json');
     await expect(fs.readFile(filePath, 'utf8')).resolves.toContain('1-1');
+  });
+
+  it('拒绝损坏的属灵书籍当前设置，避免备份或写入无效活动源', async () => {
+    const { writeJSON } = await loadDataStore(dataDir);
+    const filePath = path.join(dataDir, 'devotional-settings.json');
+    await fs.writeFile(filePath, JSON.stringify({ version: 1, activeBookKey: 'kuangye' }));
+
+    await expect(writeJSON(filePath, { version: 0, activeBookKey: '../unsafe' }, { useCache: false }))
+      .rejects.toThrow('protected_data_invalid_devotional_settings');
+    await expect(fs.readFile(filePath, 'utf8')).resolves.toContain('"activeBookKey":"kuangye"');
   });
 
   it('清理 volatile-state 日终快照只保留最近 3 天', async () => {

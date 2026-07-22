@@ -6,6 +6,7 @@ const apiServiceMock = vi.hoisted(() => ({
   getDevotionalBook: vi.fn(),
   importDevotionalBook: vi.fn(),
   getDevotionalCalendarByDate: vi.fn(),
+  setActiveDevotionalBook: vi.fn(),
 }))
 
 vi.mock('../services/api', () => ({ default: apiServiceMock }))
@@ -22,8 +23,13 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-async function mountPanel(books = []) {
-  apiServiceMock.listDevotionalBooks.mockResolvedValue({ data: { books } })
+async function mountPanel(books = [], activeBookKey) {
+  apiServiceMock.listDevotionalBooks.mockResolvedValue({
+    data: {
+      books,
+      ...(activeBookKey === undefined ? {} : { activeBookKey }),
+    },
+  })
   const wrapper = mount(DevotionalBookImportPanel)
   await flushPromises()
   return wrapper
@@ -61,6 +67,7 @@ describe('DevotionalBookImportPanel', () => {
     vi.clearAllMocks()
     apiServiceMock.getDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValue({ data: null })
+    apiServiceMock.setActiveDevotionalBook.mockResolvedValue({ data: null })
   })
 
   test('同时兼容真实数组与旧 Map 书籍契约，并稳定排序', async () => {
@@ -83,6 +90,93 @@ describe('DevotionalBookImportPanel', () => {
 
     expect(wrapper.get('[role="alert"]').text()).toContain('书籍列表响应格式无效')
     expect(wrapper.findAll('#existing-book option')).toHaveLength(1)
+  })
+
+  test('明确显示当前发送书籍、全年覆盖状态，并禁止切换不完整书籍', async () => {
+    const wrapper = await mountPanel([
+      {
+        key: 'kuangye',
+        name: '旷野的筵席',
+        file: 'kuangye-calendar.json',
+        ready: true,
+        contentCount: 365,
+        coveredDayCount: 365,
+        missingDayCount: 0,
+      },
+      {
+        key: 'hmgq',
+        name: '荒漠甘泉',
+        file: 'hmgq-calendar.json',
+        ready: false,
+        contentCount: 12,
+        coveredDayCount: 12,
+        missingDayCount: 353,
+      },
+    ], 'kuangye')
+
+    expect(wrapper.get('.active-book-label').text()).toContain('旷野的筵席 · 使用中')
+    const rows = wrapper.findAll('.book-row')
+    const activeRow = rows.find(row => row.text().includes('旷野的筵席'))
+    const incompleteRow = rows.find(row => row.text().includes('荒漠甘泉'))
+    expect(activeRow.text()).toContain('内容已就绪')
+    expect(activeRow.classes()).toContain('book-row--active')
+    expect(incompleteRow.text()).toContain('内容不完整')
+    expect(incompleteRow.text()).toContain('缺少 353 天')
+    expect(incompleteRow.get('button').attributes('disabled')).toBeDefined()
+    expect(incompleteRow.get('button').text()).toBe('需要先导入')
+  })
+
+  test('完整书籍须先预览当天内容并确认，切换成功后刷新当前状态', async () => {
+    const books = [
+      {
+        key: 'kuangye',
+        name: '旷野的筵席',
+        file: 'kuangye-calendar.json',
+        ready: true,
+        contentCount: 365,
+        coveredDayCount: 365,
+        missingDayCount: 0,
+      },
+      {
+        key: 'hmgq',
+        name: '荒漠甘泉',
+        file: 'hmgq-calendar.json',
+        ready: true,
+        contentCount: 365,
+        coveredDayCount: 365,
+        missingDayCount: 0,
+      },
+    ]
+    const wrapper = await mountPanel(books, 'kuangye')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: { content: '荒漠甘泉今日内容' },
+    })
+
+    const hmgqRow = wrapper.findAll('.book-row').find(row => row.text().includes('荒漠甘泉'))
+    await hmgqRow.get('button').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.getDevotionalCalendarByDate).toHaveBeenCalledWith({
+      bookKey: 'hmgq',
+      date: wrapper.vm.previewDate,
+    })
+    expect(wrapper.get('.activation-preview').text()).toContain('荒漠甘泉今日内容')
+    expect(wrapper.get('.activation-preview .primary-btn').attributes('disabled')).toBeDefined()
+
+    apiServiceMock.setActiveDevotionalBook.mockResolvedValueOnce({
+      data: { activeBookKey: 'hmgq', changed: true },
+    })
+    apiServiceMock.listDevotionalBooks.mockResolvedValueOnce({
+      data: { books, activeBookKey: 'hmgq' },
+    })
+    await wrapper.get('.activation-confirmation input').setValue(true)
+    await wrapper.get('.activation-preview .primary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.setActiveDevotionalBook).toHaveBeenCalledWith('hmgq')
+    expect(wrapper.get('.active-book-label').text()).toContain('荒漠甘泉 · 使用中')
+    expect(wrapper.get('.feedback--success').text()).toContain('已切换每日发送书籍：荒漠甘泉')
+    expect(wrapper.find('.activation-preview').exists()).toBe(false)
   })
 
   test('书籍详情响应的 key 与请求不一致时失败关闭且不覆盖表单', async () => {

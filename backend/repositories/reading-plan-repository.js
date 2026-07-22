@@ -5,6 +5,7 @@ import {
   writeJSON,
   DATA_DIR,
   DEVOTIONAL_BOOKS_RUNTIME_FILE,
+  DEVOTIONAL_SETTINGS_RUNTIME_FILE,
   DEVOTIONAL_BOOKS_STATIC_FILE,
   WEEKDAY_NAMES_ZH,
   buildDateFormats,
@@ -28,6 +29,7 @@ const RESERVED_DEVOTIONAL_FILES = new Set([
   'reading-plans.json',
   'saint-calendar.json',
   'devotional-books.json',
+  'devotional-settings.json',
 ]);
 const MAX_DEVOTIONAL_BOOK_KEY_LENGTH = 64;
 const MAX_DEVOTIONAL_FILE_NAME_LENGTH = 128;
@@ -39,6 +41,10 @@ const DEVOTIONAL_BOOK_FIELDS = Object.freeze([
   'note',
   'honorific',
 ]);
+const COMMON_YEAR_MONTH_DAYS = new Set(Array.from({ length: 365 }, (_, offset) => {
+  const date = new Date(Date.UTC(2025, 0, offset + 1));
+  return `${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+}));
 let devotionalMutationQueue = Promise.resolve();
 
 class DevotionalRepositoryError extends Error {
@@ -404,7 +410,7 @@ function resolveOverwriteOption(options = {}) {
   return options.overwrite;
 }
 
-function resolveActiveDevotionalBookKey() {
+function resolveBootstrapDevotionalBookKey() {
   const configuredBookKey = process.env.DEVOTIONAL_BOOK;
   if (configuredBookKey === undefined || String(configuredBookKey).trim() === '') return 'kuangye';
   const normalizedBookKey = normalizeDevotionalBookKey(configuredBookKey);
@@ -415,6 +421,49 @@ function resolveActiveDevotionalBookKey() {
     );
   }
   return normalizedBookKey;
+}
+
+async function readDevotionalSettingsSource() {
+  try {
+    const raw = JSON.parse(await fs.readFile(DEVOTIONAL_SETTINGS_RUNTIME_FILE, 'utf-8'));
+    if (!isPlainObject(raw)
+      || !Number.isInteger(raw.version)
+      || raw.version < 1
+      || !normalizeDevotionalBookKey(raw.activeBookKey)) {
+      throw new DevotionalRepositoryError(
+        'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
+        `属灵书籍当前设置无效: ${DEVOTIONAL_SETTINGS_RUNTIME_FILE}`,
+        { details: { file: DEVOTIONAL_SETTINGS_RUNTIME_FILE } },
+      );
+    }
+    return {
+      exists: true,
+      payload: raw,
+      activeBookKey: normalizeDevotionalBookKey(raw.activeBookKey),
+    };
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { exists: false, payload: null, activeBookKey: null };
+    }
+    if (error instanceof DevotionalRepositoryError) throw error;
+    if (error instanceof SyntaxError) {
+      throw new DevotionalRepositoryError(
+        'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
+        `属灵书籍当前设置 JSON 损坏: ${DEVOTIONAL_SETTINGS_RUNTIME_FILE}`,
+        { details: { file: DEVOTIONAL_SETTINGS_RUNTIME_FILE }, cause: error },
+      );
+    }
+    throw new DevotionalRepositoryError(
+      'DEVOTIONAL_SOURCE_READ_FAILED',
+      `读取属灵书籍当前设置失败: ${DEVOTIONAL_SETTINGS_RUNTIME_FILE}`,
+      { details: { file: DEVOTIONAL_SETTINGS_RUNTIME_FILE }, cause: error },
+    );
+  }
+}
+
+async function resolveActiveDevotionalBookKey() {
+  const settings = await readDevotionalSettingsSource();
+  return settings.activeBookKey || resolveBootstrapDevotionalBookKey();
 }
 
 function validateCalendarPayload(raw, filePath) {
@@ -688,6 +737,41 @@ async function readBookCalendarSource(bookKey, bookInfo = {}) {
   };
 }
 
+function summarizeDevotionalBookSource(source) {
+  const sourcePath = source.runtimeSource?.exists ? source.runtimePath : source.staticPath;
+  const dates = source.data
+    .map(item => calendarItemKey(item, { filePath: sourcePath }))
+    .sort();
+  const coveredMonthDays = new Set(dates.map(date => date.slice(5)));
+  const coveredDayCount = [...COMMON_YEAR_MONTH_DAYS]
+    .filter(monthDay => coveredMonthDays.has(monthDay))
+    .length;
+  const missingDayCount = COMMON_YEAR_MONTH_DAYS.size - coveredDayCount;
+  const contentSource = source.runtimeSource?.exists
+    ? (source.staticSource?.exists ? 'merged' : 'runtime')
+    : (source.staticSource?.exists ? 'static' : 'missing');
+
+  return {
+    ready: missingDayCount === 0,
+    contentCount: source.data.length,
+    coveredDayCount,
+    missingDayCount,
+    coverageStart: dates[0] || null,
+    coverageEnd: dates.at(-1) || null,
+    contentSource,
+  };
+}
+
+async function buildDevotionalBookManagementEntry(bookKey, bookInfo, activeBookKey) {
+  const source = await readBookCalendarSource(bookKey, bookInfo);
+  return {
+    key: bookKey,
+    ...bookInfo,
+    ...summarizeDevotionalBookSource(source),
+    active: bookKey === activeBookKey,
+  };
+}
+
 function findCalendarItemForDate(items = [], dateText = '') {
   const dateFormats = buildDateFormats(dateText);
   const matched = items.find(item => {
@@ -870,8 +954,11 @@ async function readCalendarItemsByBook(dateText, bookKey, booksMap = {}) {
   return findCalendarItemForDate(source.data, dateText);
 }
 
-async function rebuildSaintCalendarAuthorityFromBook(booksMap = {}, bookKey = resolveActiveDevotionalBookKey()) {
-  const normalizedBookKey = requireDevotionalBookKey(bookKey);
+async function rebuildSaintCalendarAuthorityFromBook(booksMap = {}, bookKey) {
+  const selectedBookKey = bookKey === undefined
+    ? await resolveActiveDevotionalBookKey()
+    : bookKey;
+  const normalizedBookKey = requireDevotionalBookKey(selectedBookKey);
   const selectedBook = booksMap[normalizedBookKey] || null;
   if (!selectedBook?.file) {
     throw new DevotionalRepositoryError(
@@ -906,8 +993,11 @@ async function rebuildSaintCalendarAuthorityFromBook(booksMap = {}, bookKey = re
   });
 }
 
-async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey = resolveActiveDevotionalBookKey()) {
-  const normalizedBookKey = requireDevotionalBookKey(bookKey);
+async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey) {
+  const selectedBookKey = bookKey === undefined
+    ? await resolveActiveDevotionalBookKey()
+    : bookKey;
+  const normalizedBookKey = requireDevotionalBookKey(selectedBookKey);
   const selectedBook = booksMap[normalizedBookKey] || null;
   if (!selectedBook?.file) {
     throw new DevotionalRepositoryError(
@@ -1145,19 +1235,99 @@ async function prepareAuthorityProjection(booksMap, bookKey, source) {
   });
 }
 
+function buildDevotionalSettingsPayload(settingsSource, activeBookKey) {
+  const currentVersion = settingsSource.exists ? settingsSource.payload.version : 0;
+  return {
+    version: currentVersion + 1,
+    activeBookKey,
+    updated_at: new Date().toISOString(),
+    source: 'admin-switch',
+  };
+}
+
+async function getActiveDevotionalBookKey() {
+  return await resolveActiveDevotionalBookKey();
+}
+
 async function listDevotionalBooks() {
-  const booksMap = await loadDevotionalBooksMap();
-  return Object.entries(booksMap)
+  const [booksMap, activeBookKey] = await Promise.all([
+    loadDevotionalBooksMap(),
+    resolveActiveDevotionalBookKey(),
+  ]);
+  return await Promise.all(Object.entries(booksMap)
     .sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
-    .map(([key, bookInfo]) => ({ key, ...bookInfo }));
+    .map(([key, bookInfo]) => (
+      buildDevotionalBookManagementEntry(key, bookInfo, activeBookKey)
+    )));
 }
 
 async function getDevotionalBook(bookKey) {
   const normalizedBookKey = requireDevotionalBookKey(bookKey);
-  const booksMap = await loadDevotionalBooksMap();
+  const [booksMap, activeBookKey] = await Promise.all([
+    loadDevotionalBooksMap(),
+    resolveActiveDevotionalBookKey(),
+  ]);
   const bookInfo = booksMap[normalizedBookKey];
   if (!bookInfo) return null;
-  return { key: normalizedBookKey, ...bookInfo };
+  return await buildDevotionalBookManagementEntry(
+    normalizedBookKey,
+    bookInfo,
+    activeBookKey,
+  );
+}
+
+async function setActiveDevotionalBook(bookKey) {
+  const normalizedBookKey = requireDevotionalBookKey(bookKey);
+  return await runDevotionalMutation(async () => {
+    const booksMap = await loadDevotionalBooksMap();
+    const bookInfo = booksMap[normalizedBookKey];
+    if (!bookInfo) {
+      throw new DevotionalRepositoryError(
+        'DEVOTIONAL_BOOK_NOT_FOUND',
+        `属灵书籍不存在: ${normalizedBookKey}`,
+        { statusCode: 404, details: { bookKey: normalizedBookKey } },
+      );
+    }
+
+    const bookSource = await readBookCalendarSource(normalizedBookKey, bookInfo);
+    const readiness = summarizeDevotionalBookSource(bookSource);
+    if (!readiness.ready) {
+      throw conflictError(
+        'DEVOTIONAL_BOOK_NOT_READY',
+        `属灵书籍内容尚未覆盖全年，不能设为当前书籍: ${normalizedBookKey}`,
+        { bookKey: normalizedBookKey, ...readiness },
+      );
+    }
+
+    const [previousActiveBookKey, settingsSource, authorityPayload] = await Promise.all([
+      resolveActiveDevotionalBookKey(),
+      readDevotionalSettingsSource(),
+      prepareAuthorityProjection(
+        booksMap,
+        normalizedBookKey,
+        `saint-calendar-authority:book-switch:${normalizedBookKey}`,
+      ),
+    ]);
+    const settingsPayload = buildDevotionalSettingsPayload(settingsSource, normalizedBookKey);
+    await applyAtomicWritesWithRollback([
+      { filePath: SAINT_CALENDAR_AUTHORITY_FILE, data: authorityPayload },
+      { filePath: DEVOTIONAL_SETTINGS_RUNTIME_FILE, data: settingsPayload },
+    ]);
+
+    return {
+      changed: previousActiveBookKey !== normalizedBookKey,
+      previousActiveBookKey,
+      activeBookKey: normalizedBookKey,
+      authorityTotal: authorityPayload.total_count,
+      settingsVersion: settingsPayload.version,
+      book: {
+        key: normalizedBookKey,
+        ...bookInfo,
+        ...readiness,
+        active: true,
+      },
+    };
+  });
 }
 
 async function deleteDevotionalBook(bookKey) {
@@ -1172,7 +1342,7 @@ async function deleteDevotionalBook(bookKey) {
     delete runtimeBooks[normalizedBookKey];
     const mergedBooks = mergeDevotionalBooksSources(state.staticBooks, runtimeBooks);
     const writes = [];
-    if (normalizedBookKey === resolveActiveDevotionalBookKey()) {
+    if (normalizedBookKey === await resolveActiveDevotionalBookKey()) {
       if (!mergedBooks[normalizedBookKey]) {
         throw conflictError(
           'ACTIVE_DEVOTIONAL_BOOK_DELETE_FORBIDDEN',
@@ -1204,7 +1374,7 @@ async function saveDevotionalBook(bookKey, bookInfo = {}) {
     const state = await loadDevotionalBooksState();
     const nextState = buildNextDevotionalBookState(state, normalizedBookKey, bookInfo);
     const writes = [];
-    if (normalizedBookKey === resolveActiveDevotionalBookKey()) {
+    if (normalizedBookKey === await resolveActiveDevotionalBookKey()) {
       writes.push({
         filePath: SAINT_CALENDAR_AUTHORITY_FILE,
         data: await prepareAuthorityProjection(
@@ -1268,7 +1438,7 @@ async function saveDevotionalCalendar(bookKey, items = [], options = {}) {
       defaultYear,
     });
     const writes = [{ filePath: bookSource.runtimePath, data: bookPayload }];
-    const activeBookKey = resolveActiveDevotionalBookKey();
+    const activeBookKey = await resolveActiveDevotionalBookKey();
     let authorityPayload = null;
 
     // 非启用书的导入不得读取 authority：即使 authority 已损坏，也不应阻塞独立书籍维护。
@@ -1567,7 +1737,7 @@ async function getSaintCalendar(date, options = {}) {
     throw inputError('INVALID_DEVOTIONAL_BOOK', '圣徒日历查询选项必须是普通对象');
   }
 
-  const activeBookKey = resolveActiveDevotionalBookKey();
+  const activeBookKey = await resolveActiveDevotionalBookKey();
   const requestedBookKey = options?.bookKey === undefined
     ? activeBookKey
     : requireDevotionalBookKey(options.bookKey);
@@ -1623,7 +1793,7 @@ async function saveSaintCalendar(items = []) {
   // 旧 saint-calendar 导入入口也必须写当前启用书主数据；authority 只能由同一份
   // merged 主数据派生，禁止再形成仅写投影的第二事实源。
   const result = await saveDevotionalCalendar(
-    resolveActiveDevotionalBookKey(),
+    await resolveActiveDevotionalBookKey(),
     normalizedResult.items,
     { overwrite: true },
   );
@@ -1939,8 +2109,10 @@ export {
   BibleReadingPlanRepositoryError,
   DevotionalRepositoryError,
   ReadingStatusRepositoryError,
+  getActiveDevotionalBookKey,
   listDevotionalBooks,
   getDevotionalBook,
+  setActiveDevotionalBook,
   deleteDevotionalBook,
   saveDevotionalBook,
   saveDevotionalCalendar,

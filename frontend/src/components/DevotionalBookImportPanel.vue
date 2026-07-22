@@ -13,6 +13,80 @@
     <p v-if="errorMessage" class="feedback feedback--error" role="alert" aria-live="assertive">{{ errorMessage }}</p>
     <p v-else-if="successMessage" class="feedback feedback--success" role="status" aria-live="polite">{{ successMessage }}</p>
 
+    <section class="book-management-panel" aria-labelledby="book-management-heading">
+      <div class="management-header">
+        <div>
+          <h4 id="book-management-heading">当前发送书籍</h4>
+          <p class="muted">只有覆盖全年日期的书籍可以切换为每日发送来源。</p>
+        </div>
+        <strong v-if="activeBook" class="active-book-label">
+          {{ activeBook.emoji || '📖' }} {{ activeBook.name }} · 使用中
+        </strong>
+        <strong v-else-if="activeBookKey" class="active-book-label active-book-label--warning">
+          {{ activeBookKey }} · 配置缺失
+        </strong>
+      </div>
+
+      <div class="book-list" role="list">
+        <p v-if="!booksLoading && books.length === 0" class="book-list__empty">暂无书籍配置</p>
+        <div
+          v-for="book in books"
+          :key="book.key"
+          class="book-row"
+          :class="{ 'book-row--active': book.active }"
+          role="listitem"
+        >
+          <div class="book-row__identity">
+            <strong>{{ book.emoji || '📖' }} {{ book.name }}</strong>
+            <span class="book-row__key">{{ book.key }} · {{ book.file }}</span>
+          </div>
+          <div class="book-row__status">
+            <span v-if="book.active" class="status-badge status-badge--active">使用中</span>
+            <span class="status-badge" :class="book.ready ? 'status-badge--ready' : 'status-badge--pending'">
+              {{ book.ready ? '内容已就绪' : '内容不完整' }}
+            </span>
+            <span class="book-row__coverage">
+              {{ book.contentCount }} 条 · 覆盖 {{ book.coveredDayCount }}/365 天
+              <template v-if="!book.ready"> · 缺少 {{ book.missingDayCount }} 天</template>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="secondary-btn book-row__action"
+            :disabled="book.active || !book.ready || switching || activationPreviewLoading"
+            @click="handlePrepareSwitch(book)"
+          >
+            {{ book.active
+              ? '当前使用中'
+              : !book.ready
+                ? '需要先导入'
+                : activationPreviewBookKey === book.key
+                  ? '读取预览中...'
+                  : '预览并切换' }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="activationPreview" class="activation-preview" role="region" aria-live="polite">
+        <div>
+          <strong>{{ activationPreview.bookName }} · {{ activationPreview.date }}</strong>
+          <pre>{{ activationPreview.content }}</pre>
+        </div>
+        <label class="checkbox-row activation-confirmation">
+          <input v-model="activationConfirmed" type="checkbox" :disabled="switching" />
+          <span>我已确认预览内容，将每日发送切换到这本书</span>
+        </label>
+        <button
+          type="button"
+          class="primary-btn"
+          :disabled="!activationConfirmed || switching"
+          @click="handleConfirmSwitch"
+        >
+          {{ switching ? '切换中...' : '确认切换' }}
+        </button>
+      </div>
+    </section>
+
     <fieldset class="panel-grid" :disabled="importing">
       <div class="card">
         <h4>1. 书籍配置</h4>
@@ -171,7 +245,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import apiService from '../services/api'
 import { getShanghaiDateString } from '../utils/shanghai-date'
 
@@ -180,8 +254,14 @@ const booksLoading = ref(false)
 const bookLoading = ref(false)
 const importing = ref(false)
 const querying = ref(false)
+const switching = ref(false)
+const activationPreviewLoading = ref(false)
+const activationPreviewBookKey = ref('')
 const selectedFileName = ref('')
 const selectedBookKey = ref('')
+const activeBookKey = ref('')
+const activationPreview = ref(null)
+const activationConfirmed = ref(false)
 const sourceText = ref('')
 const importResult = ref(null)
 const previewResult = ref(null)
@@ -197,7 +277,8 @@ const SAFE_JSON_FILE_REGEX = /^[a-z0-9][a-z0-9_-]*-calendar\.json$/
 const RESERVED_DATA_FILES = new Set([
   'reading-plans.json',
   'saint-calendar.json',
-  'devotional-books.json'
+  'devotional-books.json',
+  'devotional-settings.json'
 ])
 let booksRequestSequence = 0
 let bookRequestSequence = 0
@@ -218,6 +299,7 @@ const form = ref({
 })
 
 const previewDate = ref(initialShanghaiDate)
+const activeBook = computed(() => books.value.find(book => book.key === activeBookKey.value) || null)
 
 function clearFeedback() {
   errorMessage.value = ''
@@ -244,6 +326,7 @@ function resolveErrorMessage(error, fallback = '请求失败') {
 
 function normalizeBooksPayload(response) {
   const rawBooks = response?.data?.books
+  const rawActiveBookKey = String(response?.data?.activeBookKey || '').trim().toLowerCase()
   let entries
   if (Array.isArray(rawBooks)) {
     entries = rawBooks
@@ -285,7 +368,15 @@ function normalizeBooksPayload(response) {
     }
     files.set(fileKey, book.key)
   }
-  return normalized.sort((left, right) => left.key.localeCompare(right.key))
+  const sorted = normalized.sort((left, right) => left.key.localeCompare(right.key))
+  const derivedActiveBookKey = rawActiveBookKey || sorted.find(book => book.active)?.key || ''
+  if (rawActiveBookKey && !SAFE_BOOK_KEY_REGEX.test(rawActiveBookKey)) {
+    throw new Error('书籍列表返回的当前 bookKey 无效')
+  }
+  return {
+    books: sorted.map(book => ({ ...book, active: book.key === derivedActiveBookKey })),
+    activeBookKey: derivedActiveBookKey
+  }
 }
 
 function requireImportCount(result, field) {
@@ -358,7 +449,12 @@ async function loadBooks(options = {}) {
     const response = await apiService.listDevotionalBooks()
     const nextBooks = normalizeBooksPayload(response)
     if (requestId !== booksRequestSequence) return { success: false, stale: true }
-    books.value = nextBooks
+    books.value = nextBooks.books
+    activeBookKey.value = nextBooks.activeBookKey
+    if (activationPreview.value && activationPreview.value.bookKey === activeBookKey.value) {
+      activationPreview.value = null
+      activationConfirmed.value = false
+    }
     return { success: true }
   } catch (error) {
     if (requestId === booksRequestSequence && reportError) {
@@ -371,6 +467,59 @@ async function loadBooks(options = {}) {
     }
   } finally {
     if (requestId === booksRequestSequence) booksLoading.value = false
+  }
+}
+
+async function handlePrepareSwitch(book) {
+  if (!book?.key || book.active || !book.ready || activationPreviewLoading.value) return
+  clearFeedback()
+  activationPreviewLoading.value = true
+  activationPreviewBookKey.value = book.key
+  activationPreview.value = null
+  activationConfirmed.value = false
+  try {
+    const response = await apiService.getDevotionalCalendarByDate({
+      bookKey: book.key,
+      date: initialShanghaiDate
+    })
+    const content = String(response?.data?.content || '').trim()
+    if (!content) throw new Error('目标书籍没有当天内容，不能切换')
+    activationPreview.value = {
+      bookKey: book.key,
+      bookName: book.name,
+      date: initialShanghaiDate,
+      content
+    }
+  } catch (error) {
+    setError(resolveErrorMessage(error, '读取目标书籍当天内容失败'))
+  } finally {
+    activationPreviewLoading.value = false
+    activationPreviewBookKey.value = ''
+  }
+}
+
+async function handleConfirmSwitch() {
+  const target = activationPreview.value
+  if (!target || !activationConfirmed.value || switching.value) return
+  switching.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.setActiveDevotionalBook(target.bookKey)
+    const result = response?.data
+    if (!result || result.activeBookKey !== target.bookKey) {
+      throw new Error('切换接口返回的当前书籍与请求不一致')
+    }
+    activationPreview.value = null
+    activationConfirmed.value = false
+    setSuccess(`已切换每日发送书籍：${target.bookName}`)
+    const refresh = await loadBooks({ reportError: false })
+    if (!refresh.success && !refresh.stale) {
+      setSuccess(`${successMessage.value}；书籍状态刷新失败，请稍后手动刷新`)
+    }
+  } catch (error) {
+    setError(resolveErrorMessage(error, '切换当前书籍失败'))
+  } finally {
+    switching.value = false
   }
 }
 
@@ -648,6 +797,167 @@ onMounted(async () => {
   font-size: 0.9rem;
 }
 
+.book-management-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem 0;
+  border-block: 1px solid #e2e8f0;
+}
+
+.management-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.management-header h4 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 1rem;
+}
+
+.management-header p {
+  margin: 0.25rem 0 0;
+}
+
+.active-book-label {
+  flex: none;
+  color: #166534;
+  font-size: 0.88rem;
+}
+
+.active-book-label--warning {
+  color: #b45309;
+}
+
+.book-list {
+  overflow: hidden;
+  border: 1px solid #dbe3ed;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.book-list__empty {
+  margin: 0;
+  padding: 1rem;
+  color: #64748b;
+  font-size: 0.88rem;
+  text-align: center;
+}
+
+.book-row {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(15rem, 1.25fr) auto;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+  padding: 0.8rem 0.9rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.book-row:last-child {
+  border-bottom: 0;
+}
+
+.book-row--active {
+  background: #f0fdf4;
+  box-shadow: inset 3px 0 #16a34a;
+}
+
+.book-row__identity,
+.book-row__status {
+  display: flex;
+  min-width: 0;
+}
+
+.book-row__identity {
+  flex-direction: column;
+  gap: 0.2rem;
+  color: #0f172a;
+}
+
+.book-row__key,
+.book-row__coverage {
+  overflow-wrap: anywhere;
+  color: #64748b;
+  font-size: 0.78rem;
+}
+
+.book-row__status {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.45rem;
+}
+
+.book-row__coverage {
+  flex-basis: 100%;
+}
+
+.book-row__action {
+  width: 7.5rem;
+  white-space: nowrap;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.5rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.35rem;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.status-badge--active {
+  color: #166534;
+  background: #dcfce7;
+}
+
+.status-badge--ready {
+  color: #155e75;
+  background: #cffafe;
+}
+
+.status-badge--pending {
+  color: #92400e;
+  background: #fef3c7;
+}
+
+.activation-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.85rem 1rem;
+  padding: 0.9rem;
+  border: 1px solid #bfdbfe;
+  border-radius: 0.5rem;
+  background: #f8fbff;
+}
+
+.activation-preview > div {
+  grid-column: 1 / -1;
+  min-width: 0;
+  color: #0f172a;
+}
+
+.activation-preview pre {
+  max-height: 14rem;
+  margin: 0.55rem 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 0.85rem;
+  color: #334155;
+}
+
+.activation-confirmation {
+  min-width: 0;
+  margin: 0;
+}
+
 .panel-grid {
   display: grid;
   gap: 1rem;
@@ -827,6 +1137,24 @@ button:disabled {
   .panel-header {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .management-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .book-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.65rem;
+  }
+
+  .book-row__action {
+    width: 100%;
+  }
+
+  .activation-preview {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .two-cols {

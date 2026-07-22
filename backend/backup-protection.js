@@ -30,6 +30,7 @@ const CRITICAL_CONTENT_FILES = [
   'reading-plans-leap.json',
   'saint-calendar.json',
   'devotional-books.json',
+  'devotional-settings.json',
   'scheduled-messages.json',
   ...RUNTIME_DB_FILES,
 ];
@@ -384,6 +385,13 @@ function validateCriticalContent(fileName, data) {
   }
   if (fileName === 'scheduled-messages.json' && !Array.isArray(data?.messages)) {
     throw new Error('protected_data_invalid_scheduled_messages');
+  }
+  if (fileName === 'devotional-settings.json'
+    && (!data
+      || !Number.isInteger(data.version)
+      || data.version < 1
+      || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(String(data.activeBookKey || '')))) {
+    throw new Error('protected_data_invalid_devotional_settings');
   }
   if (isReadingPlanFile(fileName) || isSaintCalendarFile(fileName) || isDevotionalCalendarFile(fileName)) {
     const items = extractDataArray(data);

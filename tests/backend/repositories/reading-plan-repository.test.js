@@ -16,6 +16,13 @@ function bibleReadingPlan(identity, content = `读经内容 ${identity}`, extra 
   return { id: identity, date: identity, content, ...extra };
 }
 
+function fullCommonYearCalendar(contentPrefix = '全年内容') {
+  return Array.from({ length: 365 }, (_, offset) => {
+    const date = new Date(Date.UTC(2025, 0, offset + 1)).toISOString().slice(0, 10);
+    return calendarItem(date, `${contentPrefix} ${date}`);
+  });
+}
+
 async function readDataFile(fileName) {
   return JSON.parse(await fs.readFile(path.join(dataDir, fileName), 'utf-8'));
 }
@@ -68,6 +75,8 @@ afterAll(async () => {
 describe('reading-plan repository devotional authority contract', () => {
   test('导出按书查询函数，并返回带 key 的稳定排序书籍数组', async () => {
     expect(typeof repository.getDevotionalCalendarByBook).toBe('function');
+    expect(typeof repository.getActiveDevotionalBookKey).toBe('function');
+    expect(typeof repository.setActiveDevotionalBook).toBe('function');
     expect(repository.DevotionalRepositoryError).toBeDefined();
 
     const books = await repository.listDevotionalBooks();
@@ -79,7 +88,128 @@ describe('reading-plan repository devotional authority contract', () => {
     expect(books.find(book => book.key === 'kuangye')).toEqual(expect.objectContaining({
       key: 'kuangye',
       file: 'kuangye-calendar.json',
+      active: true,
+      ready: true,
+      contentCount: 365,
+      coveredDayCount: 365,
+      missingDayCount: 0,
+      contentSource: 'static',
     }));
+    expect(books.find(book => book.key === 'hmgq')).toEqual(expect.objectContaining({
+      active: false,
+      ready: false,
+      contentCount: 0,
+      coveredDayCount: 0,
+      missingDayCount: 365,
+      contentSource: 'missing',
+    }));
+  });
+
+  test('持久化设置存在后覆盖 DEVOTIONAL_BOOK，缺失时仍以环境变量作为部署默认值', async () => {
+    process.env.DEVOTIONAL_BOOK = 'hmgq';
+    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('hmgq');
+
+    await writeDataFile('devotional-settings.json', {
+      version: 4,
+      activeBookKey: 'kuangye',
+      source: 'admin-switch',
+    });
+
+    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('kuangye');
+  });
+
+  test('损坏的持久化设置失败关闭，不静默回退到环境变量', async () => {
+    await fs.writeFile(path.join(dataDir, 'devotional-settings.json'), '{ broken settings', 'utf-8');
+
+    await expect(repository.getActiveDevotionalBookKey()).rejects.toMatchObject({
+      code: 'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
+      statusCode: 500,
+    });
+    await expect(repository.listDevotionalBooks()).rejects.toMatchObject({
+      code: 'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
+      statusCode: 500,
+    });
+  });
+
+  test('只有覆盖平年 365 天的书籍可以原子切换，并持久化发送权威源', async () => {
+    await writeDataFile('devotional-books.json', {
+      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+    });
+    const hmgqCalendar = fullCommonYearCalendar('荒漠甘泉');
+    await writeDataFile('hmgq-calendar.json', {
+      data: hmgqCalendar,
+      total_count: hmgqCalendar.length,
+      meta: { version: 7, bookKey: 'hmgq' },
+    });
+
+    const result = await repository.setActiveDevotionalBook('hmgq');
+
+    expect(result).toEqual(expect.objectContaining({
+      changed: true,
+      previousActiveBookKey: 'kuangye',
+      activeBookKey: 'hmgq',
+      authorityTotal: 365,
+      settingsVersion: 1,
+    }));
+    expect(await readDataFile('devotional-settings.json')).toEqual(expect.objectContaining({
+      version: 1,
+      activeBookKey: 'hmgq',
+      source: 'admin-switch',
+    }));
+    expect(await readDataFile('saint-calendar.json')).toEqual(expect.objectContaining({
+      total_count: 365,
+      meta: expect.objectContaining({ bookKey: 'hmgq', bookFile: 'hmgq-calendar.json' }),
+    }));
+    await expect(repository.getActiveDevotionalBookKey()).resolves.toBe('hmgq');
+    expect((await repository.listDevotionalBooks()).find(book => book.key === 'hmgq'))
+      .toEqual(expect.objectContaining({ active: true, ready: true, missingDayCount: 0 }));
+  });
+
+  test('缺失或内容不完整的书籍不能成为当前发送源', async () => {
+    await expect(repository.setActiveDevotionalBook('hmgq')).rejects.toMatchObject({
+      code: 'DEVOTIONAL_BOOK_NOT_READY',
+      statusCode: 409,
+      details: expect.objectContaining({ bookKey: 'hmgq', missingDayCount: 365 }),
+    });
+    await expect(repository.setActiveDevotionalBook('not-configured')).rejects.toMatchObject({
+      code: 'DEVOTIONAL_BOOK_NOT_FOUND',
+      statusCode: 404,
+    });
+    await expect(fs.access(path.join(dataDir, 'devotional-settings.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.access(path.join(dataDir, 'saint-calendar.json')))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('设置文件写入失败时回滚已写入的 authority，保留原发送源', async () => {
+    await writeDataFile('devotional-books.json', {
+      hmgq: { name: '荒漠甘泉', file: 'hmgq-calendar.json' },
+    });
+    const hmgqCalendar = fullCommonYearCalendar('荒漠甘泉');
+    await writeDataFile('hmgq-calendar.json', {
+      data: hmgqCalendar,
+      total_count: hmgqCalendar.length,
+      meta: { version: 1, bookKey: 'hmgq' },
+    });
+    const previousAuthority = authorityPayload();
+    await writeDataFile('saint-calendar.json', previousAuthority);
+    const externalSettingsPath = path.join(dataDir, 'settings-target.json');
+    await fs.writeFile(externalSettingsPath, JSON.stringify({
+      version: 1,
+      activeBookKey: 'kuangye',
+    }), 'utf-8');
+    await fs.symlink(externalSettingsPath, path.join(dataDir, 'devotional-settings.json'));
+
+    await expect(repository.setActiveDevotionalBook('hmgq')).rejects.toMatchObject({
+      code: 'UNSAFE_BACKUP_SOURCE',
+    });
+
+    expect(await readDataFile('saint-calendar.json')).toEqual(previousAuthority);
+    expect(JSON.parse(await fs.readFile(externalSettingsPath, 'utf-8'))).toEqual({
+      version: 1,
+      activeBookKey: 'kuangye',
+    });
+    expect((await fs.lstat(path.join(dataDir, 'devotional-settings.json'))).isSymbolicLink()).toBe(true);
   });
 
   test('公开按书读取接口严格拒绝非法 key，合法但不存在的书返回 null', async () => {

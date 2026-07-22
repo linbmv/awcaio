@@ -23,6 +23,12 @@ function createAdminAuthHeaders() {
 function createDbStub() {
   return {
     listDevotionalBooks: jest.fn(async () => ({})),
+    getActiveDevotionalBookKey: jest.fn(async () => 'kuangye'),
+    setActiveDevotionalBook: jest.fn(async bookKey => ({
+      changed: true,
+      previousActiveBookKey: 'kuangye',
+      activeBookKey: bookKey,
+    })),
     getDevotionalBook: jest.fn(async () => null),
     getDevotionalCalendarByBook: jest.fn(async () => null),
     saveDevotionalBook: jest.fn(async (bookKey, bookInfo) => ({ key: bookKey, ...bookInfo })),
@@ -123,6 +129,54 @@ describe('content import API contract', () => {
       { key: 'shengtulili', name: '圣徒日历', file: 'shengtulili-calendar.json' },
     ]);
     expect(genericResponse.body.books).toEqual(dedicatedResponse.body.books);
+    expect(dedicatedResponse.body.activeBookKey).toBe('kuangye');
+    expect(genericResponse.body.activeBookKey).toBe('kuangye');
+  });
+
+  test('当前书籍切换接口需要管理员认证，并委托仓储完成原子切换', async () => {
+    const unauthenticated = await request(app)
+      .put('/api/admin/devotional-books/active')
+      .send({ bookKey: 'hmgq' });
+    expect(unauthenticated.status).toBe(401);
+    expect(db.setActiveDevotionalBook).not.toHaveBeenCalled();
+
+    const invalid = await request(app)
+      .put('/api/admin/devotional-books/active')
+      .set(authHeaders)
+      .send({ bookKey: '../hmgq' });
+    expect(invalid.status).toBe(400);
+    expect(db.setActiveDevotionalBook).not.toHaveBeenCalled();
+
+    const switched = await request(app)
+      .put('/api/admin/devotional-books/active')
+      .set(authHeaders)
+      .send({ bookKey: ' HMGQ ' });
+    expect(switched.status).toBe(200);
+    expect(switched.body).toEqual(expect.objectContaining({ activeBookKey: 'hmgq' }));
+    expect(db.setActiveDevotionalBook).toHaveBeenCalledWith('hmgq');
+  });
+
+  test('不完整目标书籍按 409 返回可操作错误且不泄露内部路径', async () => {
+    db.setActiveDevotionalBook.mockRejectedValueOnce(repositoryError(
+      'DEVOTIONAL_BOOK_NOT_READY',
+      '属灵书籍内容尚未覆盖全年，不能设为当前书籍: hmgq',
+      409,
+      { bookKey: 'hmgq', missingDayCount: 353 },
+    ));
+
+    const response = await request(app)
+      .put('/api/admin/devotional-books/active')
+      .set(authHeaders)
+      .send({ bookKey: 'hmgq' });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      success: false,
+      code: 'DEVOTIONAL_BOOK_NOT_READY',
+      error: '属灵书籍内容尚未覆盖全年，不能设为当前书籍: hmgq',
+      details: { bookKey: 'hmgq', missingDayCount: 353 },
+    });
+    expect(JSON.stringify(response.body)).not.toContain('/private');
   });
 
   test.each([

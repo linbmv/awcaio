@@ -4,7 +4,12 @@ import { listContacts as contactsListContacts } from './contacts-api'
 const MAX_DEVOTIONAL_BOOK_KEY_LENGTH = 64
 const MAX_DEVOTIONAL_FILE_LENGTH = 128
 const DEVOTIONAL_FILE_PATTERN = /^[a-z0-9][a-z0-9_-]*-calendar\.json$/
-const RESERVED_DEVOTIONAL_FILES = new Set(['saint-calendar.json'])
+const RESERVED_DEVOTIONAL_FILES = new Set([
+  'reading-plans.json',
+  'saint-calendar.json',
+  'devotional-books.json',
+  'devotional-settings.json'
+])
 
 export function resolvePreferredGroupId(config = {}, fallbackGroupId = '') {
   const monitoredGroups = Array.isArray(config?.monitoredGroups)
@@ -218,6 +223,15 @@ export const apiService = {
       throw new Error('bookKey 不能为空')
     }
     return await api.get(`/admin/devotional-books/${normalizedBookKey}`)
+  },
+
+  // 切换每日发送使用的属灵书籍
+  async setActiveDevotionalBook(bookKey) {
+    const normalizedBookKey = normalizeDevotionalBookKey(bookKey)
+    if (!normalizedBookKey) {
+      throw new Error('bookKey 不能为空')
+    }
+    return await api.put('/admin/devotional-books/active', { bookKey: normalizedBookKey })
   },
 
   // 导入属灵书籍内容（专用导入接口）
