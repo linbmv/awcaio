@@ -41,6 +41,8 @@ const DEVOTIONAL_IMPORT_OPTION_FIELDS = Object.freeze([
     'name',
     'author',
     'emoji',
+    'citationTitle',
+    'honorific',
     'suffix',
     'file',
     'note',

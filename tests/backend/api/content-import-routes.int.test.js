@@ -463,6 +463,8 @@ describe('content import API contract', () => {
         overwrite: true,
         defaultYear: 2026,
         name: '旷野的筵席',
+        citationTitle: '旷野的筵席',
+        honorific: '弟兄',
         deliveryLanguage: 'bilingual',
       });
 
@@ -471,6 +473,8 @@ describe('content import API contract', () => {
       overwrite: true,
       defaultYear: 2026,
       name: '旷野的筵席',
+      citationTitle: '旷野的筵席',
+      honorific: '弟兄',
       deliveryLanguage: 'bilingual',
     });
   });

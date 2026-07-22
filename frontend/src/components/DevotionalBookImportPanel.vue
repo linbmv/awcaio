@@ -196,6 +196,64 @@
           </button>
         </section>
 
+        <section class="delivery-metadata-editor" aria-labelledby="delivery-metadata-heading">
+          <h5 id="delivery-metadata-heading">标题与署名</h5>
+          <div class="two-cols">
+            <div class="field-row">
+              <label for="editor-citation-title">引用书名</label>
+              <input
+                id="editor-citation-title"
+                v-model.trim="editorMetadataForm.citationTitle"
+                type="text"
+                maxlength="200"
+                :disabled="editorLoading || editorSaving || batchApplying"
+              />
+            </div>
+            <div class="field-row">
+              <label for="editor-author">作者</label>
+              <input
+                id="editor-author"
+                v-model.trim="editorMetadataForm.author"
+                type="text"
+                maxlength="200"
+                :disabled="editorLoading || editorSaving || batchApplying"
+              />
+            </div>
+          </div>
+          <div class="two-cols">
+            <div class="field-row">
+              <label for="editor-honorific">作者称谓</label>
+              <select
+                id="editor-honorific"
+                v-model="editorMetadataForm.honorific"
+                :disabled="editorLoading || editorSaving || batchApplying"
+              >
+                <option value="弟兄">弟兄</option>
+                <option value="姐妹">姐妹</option>
+                <option value="弟兄/姐妹">弟兄/姐妹</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="editor-emoji">标题图标</label>
+              <input
+                id="editor-emoji"
+                v-model.trim="editorMetadataForm.emoji"
+                type="text"
+                maxlength="20"
+                :disabled="editorLoading || editorSaving || batchApplying"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            class="secondary-btn"
+            :disabled="!editorMetadataDirty || editorLoading || editorSaving || batchApplying"
+            @click="handleSaveEditorMetadata"
+          >
+            {{ editorMetadataSaving ? '保存中...' : '保存标题与署名' }}
+          </button>
+        </section>
+
         <div class="editor-language-tabs" role="tablist" aria-label="正文语言">
           <button
             type="button"
@@ -413,6 +471,21 @@
           </div>
         </div>
 
+        <div class="two-cols">
+          <div class="field-row">
+            <label for="book-citation-title">引用书名</label>
+            <input id="book-citation-title" v-model.trim="form.citationTitle" type="text" placeholder="留空时使用书名" />
+          </div>
+          <div class="field-row">
+            <label for="book-honorific">作者称谓</label>
+            <select id="book-honorific" v-model="form.honorific">
+              <option value="">弟兄/姐妹</option>
+              <option value="弟兄">弟兄</option>
+              <option value="姐妹">姐妹</option>
+            </select>
+          </div>
+        </div>
+
         <div class="field-row">
           <label for="book-delivery-language">发送模式</label>
           <select id="book-delivery-language" v-model="form.deliveryLanguage">
@@ -534,7 +607,7 @@
 
         <div v-if="previewResult" class="preview-result">
           <p><strong>{{ previewResult.date || previewDate }}</strong></p>
-          <pre>{{ renderDeliveryContent(previewResult, form.deliveryLanguage) || '该日期暂无内容' }}</pre>
+          <pre>{{ renderDevotionalSendContent(previewResult, form.deliveryLanguage, form, previewDate, footnoteForm) || '该日期暂无内容' }}</pre>
         </div>
       </div>
     </fieldset>
@@ -558,6 +631,7 @@ const footnoteSaving = ref(false)
 const editorLoading = ref(false)
 const editorSaving = ref(false)
 const editorModeSaving = ref(false)
+const editorMetadataSaving = ref(false)
 const batchPreviewLoading = ref(false)
 const batchApplying = ref(false)
 const activationPreviewLoading = ref(false)
@@ -579,6 +653,8 @@ const editorOriginalEnglishContent = ref('')
 const editorLanguageTab = ref('zh')
 const editorDeliveryLanguage = ref('zh')
 const editorOriginalDeliveryLanguage = ref('zh')
+const editorMetadataForm = ref({ author: '', citationTitle: '', honorific: '弟兄/姐妹', emoji: '' })
+const editorOriginalMetadata = ref({ author: '', citationTitle: '', honorific: '弟兄/姐妹', emoji: '' })
 const batchPreview = ref(null)
 const batchConfirmed = ref(false)
 const batchForm = ref({
@@ -620,6 +696,8 @@ const form = ref({
   name: '',
   author: '',
   emoji: '',
+  citationTitle: '',
+  honorific: '',
   file: '',
   note: '',
   deliveryLanguage: 'zh',
@@ -646,24 +724,134 @@ const editorModeDirty = computed(() => (
   Boolean(editorBook.value)
   && editorDeliveryLanguage.value !== editorOriginalDeliveryLanguage.value
 ))
-const editorDirty = computed(() => editorContentDirty.value || editorModeDirty.value)
-const editorDeliveryPreview = computed(() => renderDeliveryContent({
+const editorMetadataDirty = computed(() => (
+  Boolean(editorBook.value)
+  && ['author', 'citationTitle', 'honorific', 'emoji'].some(field => (
+    String(editorMetadataForm.value[field] || '').trim()
+      !== String(editorOriginalMetadata.value[field] || '').trim()
+  ))
+))
+const editorDirty = computed(() => (
+  editorContentDirty.value || editorModeDirty.value || editorMetadataDirty.value
+))
+const editorPreviewBook = computed(() => ({
+  ...(editorBook.value || {}),
+  ...editorMetadataForm.value
+}))
+const editorDeliveryPreview = computed(() => renderDevotionalSendContent({
   content: editorContent.value,
   content_en: editorEnglishContent.value
-}, editorDeliveryLanguage.value))
+}, editorDeliveryLanguage.value, editorPreviewBook.value, editorDate.value, footnoteForm.value))
 
 function deliveryLanguageLabel(value) {
   return deliveryLanguageOptions.find(option => option.value === value)?.label || '仅简体'
 }
 
 function renderDeliveryContent(item, deliveryLanguage = 'zh') {
-  const chineseContent = String(item?.content || '').trim()
-  const englishContent = String(item?.content_en || '').trim()
+  const chineseContent = removeDevotionalFootnote(item?.content)
+  const englishContent = removeDevotionalFootnote(item?.content_en)
   if (deliveryLanguage === 'en') return englishContent
   if (deliveryLanguage === 'bilingual') {
     return [chineseContent, englishContent].filter(Boolean).join('\n\n--------------------\n\n')
   }
   return chineseContent
+}
+
+function normalizeDevotionalBookTitle(value = '') {
+  return String(value || '').trim().replace(/^《+|》+$/g, '').trim()
+}
+
+function resolveDevotionalBookTitle(book = {}, item = {}) {
+  return normalizeDevotionalBookTitle(
+    book?.citationTitle || book?.name || item?.bookName || item?.source
+  ) || '圣徒日历'
+}
+
+function resolveDevotionalMonthDay(date = '', item = {}) {
+  const rawDate = String(date || item?.date || item?.id || '').trim()
+  const match = rawDate.match(/^(?:\d{4}-)?(\d{1,2})-(\d{1,2})$/)
+  if (!match) return ''
+  const month = Number(match[1])
+  const day = Number(match[2])
+  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(day) || day < 1 || day > 31) {
+    return ''
+  }
+  return `${month}.${day}`
+}
+
+function isLikelyDevotionalFootnote(value = '') {
+  const normalized = String(value || '').trim()
+  return normalized.startsWith('以上') && normalized.includes('按日转载')
+}
+
+function removeDevotionalFootnote(value = '') {
+  const paragraphs = String(value || '').trimEnd().split(/\n{2,}/)
+  if (isLikelyDevotionalFootnote(paragraphs[paragraphs.length - 1])) paragraphs.pop()
+  return paragraphs.filter(Boolean).join('\n\n').trim()
+}
+
+function removeExistingDevotionalTitleLayer(content = '', book = {}, item = {}, date = '') {
+  const normalizedContent = String(content || '').trimStart()
+  const [firstLine = '', ...remainingLines] = normalizedContent.split('\n')
+  const monthDay = resolveDevotionalMonthDay(date, item)
+  if (!firstLine.trim() || !monthDay) return normalizedContent
+
+  const [month, day] = monthDay.split('.')
+  const hasMatchingDate = [
+    `${month}.${day}`,
+    `${month}．${day}`,
+    `${month}月${day}日`
+  ].some(token => firstLine.includes(token))
+  if (!hasMatchingDate) return normalizedContent
+
+  const knownTitles = [book?.citationTitle, book?.name, item?.bookName, item?.source]
+    .map(normalizeDevotionalBookTitle)
+    .filter(Boolean)
+  if (!knownTitles.some(title => firstLine.includes(title))) return normalizedContent
+  return remainingLines.join('\n').trimStart()
+}
+
+function applyDevotionalTitleLayer(content = '', book = {}, item = {}, date = '') {
+  const bookTitle = resolveDevotionalBookTitle(book, item)
+  const monthDay = resolveDevotionalMonthDay(date, item)
+  const emoji = String(book?.emoji || '').trim() || '📖'
+  const titleLayer = monthDay ? `${emoji}${bookTitle} ${monthDay}${emoji}` : `${emoji}${bookTitle}${emoji}`
+  const body = removeExistingDevotionalTitleLayer(content, book, item, date).trim()
+  return body ? `${titleLayer}\n\n${body}` : titleLayer
+}
+
+function resolveDevotionalHonorific(value = '') {
+  const normalized = String(value || '').trim()
+  const hasBrother = normalized.includes('弟兄')
+  const hasSister = normalized.includes('姐妹')
+  if (hasBrother && !hasSister) return '弟兄'
+  if (hasSister && !hasBrother) return '姐妹'
+  return '弟兄/姐妹'
+}
+
+function renderDevotionalFootnote(template = '', book = {}, item = {}) {
+  const normalizedTemplate = String(template || '').trim()
+  if (!normalizedTemplate) return ''
+  return normalizedTemplate
+    .replace(/\{作者\}/g, String(book?.author || item?.author || '').trim())
+    .replace(/\{弟兄\/姐妹\}/g, resolveDevotionalHonorific(book?.honorific || item?.honorific))
+    .replace(/\{书名\}/g, resolveDevotionalBookTitle(book, item))
+    .trim()
+}
+
+function renderDevotionalSendContent(
+  item,
+  deliveryLanguage = 'zh',
+  book = {},
+  date = '',
+  footnoteSettings = {}
+) {
+  const deliveryContent = renderDeliveryContent(item, deliveryLanguage)
+  if (!deliveryContent) return ''
+  const content = applyDevotionalTitleLayer(deliveryContent, book, item, date)
+  if (footnoteSettings?.enabled === false) return content
+  const footnote = renderDevotionalFootnote(footnoteSettings?.template, book, item)
+  return footnote ? `${content}\n\n${footnote}` : content
 }
 
 function canUseDeliveryLanguage(book, deliveryLanguage) {
@@ -672,6 +860,21 @@ function canUseDeliveryLanguage(book, deliveryLanguage) {
   if (deliveryLanguage === 'bilingual') return book.bilingualReady === true
     || Number(book.bilingualCoveredDayCount || 0) >= 365
   return Number(book.coveredDayCount || 0) >= 365
+}
+
+function normalizeEditorMetadata(book = {}) {
+  return {
+    author: String(book?.author || '').trim(),
+    citationTitle: resolveDevotionalBookTitle(book),
+    honorific: resolveDevotionalHonorific(book?.honorific),
+    emoji: String(book?.emoji || '').trim() || '📖'
+  }
+}
+
+function applyEditorMetadata(book = {}) {
+  const metadata = normalizeEditorMetadata(book)
+  editorMetadataForm.value = { ...metadata }
+  editorOriginalMetadata.value = { ...metadata }
 }
 
 function clearFeedback() {
@@ -915,7 +1118,7 @@ async function handleSaveFootnoteSettings() {
 }
 
 function confirmDiscardEditorChanges() {
-  return !editorDirty.value || window.confirm('当前日期有尚未保存的修改，确定放弃吗？')
+  return !editorDirty.value || window.confirm('当前编辑器有尚未保存的修改，确定放弃吗？')
 }
 
 function invalidateBatchPreview() {
@@ -1011,6 +1214,7 @@ async function handleOpenEditor(book) {
   editorLanguageTab.value = 'zh'
   editorDeliveryLanguage.value = book.deliveryLanguage || 'zh'
   editorOriginalDeliveryLanguage.value = book.deliveryLanguage || 'zh'
+  applyEditorMetadata(book)
   resetBatchTransform()
   await loadEditorDate({ skipDiscardConfirmation: true })
 }
@@ -1033,6 +1237,8 @@ function handleCloseEditor({ skipDiscardConfirmation = false } = {}) {
   editorLanguageTab.value = 'zh'
   editorDeliveryLanguage.value = 'zh'
   editorOriginalDeliveryLanguage.value = 'zh'
+  editorMetadataForm.value = { author: '', citationTitle: '', honorific: '弟兄/姐妹', emoji: '' }
+  editorOriginalMetadata.value = { author: '', citationTitle: '', honorific: '弟兄/姐妹', emoji: '' }
   batchPreview.value = null
   batchConfirmed.value = false
 }
@@ -1111,6 +1317,58 @@ async function handleSaveDeliveryLanguage() {
     setError(resolveErrorMessage(error, '保存发送模式失败'))
   } finally {
     editorModeSaving.value = false
+    editorSaving.value = false
+  }
+}
+
+async function handleSaveEditorMetadata() {
+  const book = editorBook.value
+  if (!book?.key || !editorMetadataDirty.value || editorSaving.value) return
+
+  const requested = {
+    author: String(editorMetadataForm.value.author || '').trim(),
+    citationTitle: normalizeDevotionalBookTitle(editorMetadataForm.value.citationTitle),
+    honorific: resolveDevotionalHonorific(editorMetadataForm.value.honorific),
+    emoji: String(editorMetadataForm.value.emoji || '').trim()
+  }
+  if (!requested.author || !requested.citationTitle || !requested.emoji) {
+    setError('作者、引用书名和标题图标不能为空')
+    return
+  }
+
+  editorSaving.value = true
+  editorMetadataSaving.value = true
+  clearFeedback()
+  try {
+    const response = await apiService.saveDevotionalBook(book.key, requested)
+    const saved = response?.data
+    if (!saved || saved.key !== book.key) {
+      throw new Error('保存接口返回的书籍配置无效')
+    }
+    const savedMetadata = normalizeEditorMetadata(saved)
+    for (const field of ['author', 'citationTitle', 'honorific', 'emoji']) {
+      if (savedMetadata[field] !== requested[field]) {
+        throw new Error('保存接口返回的标题与署名不一致')
+      }
+    }
+
+    editorBook.value = { ...book, ...saved }
+    editorMetadataForm.value = { ...savedMetadata }
+    editorOriginalMetadata.value = { ...savedMetadata }
+    if (form.value.bookKey === book.key) {
+      form.value.author = savedMetadata.author
+      form.value.citationTitle = savedMetadata.citationTitle
+      form.value.honorific = savedMetadata.honorific
+      form.value.emoji = savedMetadata.emoji
+    }
+    await loadBooks({ reportError: false })
+    const refreshedBook = books.value.find(item => item.key === book.key)
+    if (refreshedBook) editorBook.value = { ...refreshedBook }
+    setSuccess(`已保存标题与署名${book.active ? '，并同步当前发送源' : ''}`)
+  } catch (error) {
+    setError(resolveErrorMessage(error, '保存标题与署名失败'))
+  } finally {
+    editorMetadataSaving.value = false
     editorSaving.value = false
   }
 }
@@ -1318,6 +1576,8 @@ function applyBook(book) {
   form.value.name = String(book?.name || '').trim()
   form.value.author = String(book?.author || '').trim()
   form.value.emoji = String(book?.emoji || '').trim()
+  form.value.citationTitle = String(book?.citationTitle || '').trim()
+  form.value.honorific = String(book?.honorific || '').trim()
   form.value.file = String(book?.file || '').trim()
   form.value.note = String(book?.note || '').trim()
   form.value.deliveryLanguage = ['zh', 'en', 'bilingual'].includes(book?.deliveryLanguage)
@@ -1430,7 +1690,16 @@ function buildImportPayload() {
     payload.defaultYear = defaultYear
   }
 
-  for (const key of ['name', 'author', 'emoji', 'file', 'note', 'deliveryLanguage']) {
+  for (const key of [
+    'name',
+    'author',
+    'emoji',
+    'citationTitle',
+    'honorific',
+    'file',
+    'note',
+    'deliveryLanguage'
+  ]) {
     const value = String(form.value[key] || '').trim()
     if (value) {
       payload[key] = value
@@ -1823,6 +2092,20 @@ onMounted(async () => {
 
 .delivery-mode-editor p {
   margin: 0.2rem 0 0;
+}
+
+.delivery-metadata-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.delivery-metadata-editor h5 {
+  margin: 0;
+  color: #0f172a;
+  font-size: 0.9rem;
 }
 
 .segmented-control {

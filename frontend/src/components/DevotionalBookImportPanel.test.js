@@ -362,6 +362,10 @@ describe('DevotionalBookImportPanel', () => {
     const books = [{
       key: 'faith-checkbook',
       name: '信心的支票簿',
+      author: '司布真',
+      citationTitle: '信心的支票簿',
+      honorific: '弟兄',
+      emoji: '✅',
       file: 'faith-checkbook-calendar.json',
       deliveryLanguage: 'bilingual',
       ready: true,
@@ -384,8 +388,16 @@ describe('DevotionalBookImportPanel', () => {
     await wrapper.get('.book-row').findAll('button')[0].trigger('click')
     await flushPromises()
 
+    const [, monthText, dayText] = wrapper.vm.previewDate.split('-')
+    const monthDay = `${Number(monthText)}.${Number(dayText)}`
     const preview = wrapper.get('.delivery-preview pre').text()
-    expect(preview).toBe('简体旧正文\n\n--------------------\n\nOld English content')
+    expect(preview).toBe([
+      `✅信心的支票簿 ${monthDay}✅`,
+      '简体旧正文',
+      '--------------------',
+      'Old English content',
+      '以上内容选自司布真弟兄的《信心的支票簿》，由泛亚基督徒聚会中文读经组按日转载',
+    ].join('\n\n'))
     expect(preview).not.toContain('\n中文\n')
     expect(preview).not.toContain('\nEnglish\n')
 
@@ -416,7 +428,84 @@ describe('DevotionalBookImportPanel', () => {
       })],
     }))
     expect(wrapper.vm.editorContentDirty).toBe(false)
-    expect(wrapper.get('.delivery-preview pre').text()).toContain('简体新正文\n\n--------------------\n\nNew English content')
+    expect(wrapper.get('.delivery-preview pre').text()).toContain(
+      `✅信心的支票簿 ${monthDay}✅\n\n简体新正文\n\n--------------------\n\nNew English content`,
+    )
+  })
+
+  test('编辑器实时预览未保存的标题、署名和全局脚标，并可独立保存书籍元数据', async () => {
+    const book = {
+      key: 'murray-devotional',
+      name: '慕安德烈每日灵修（GloryPress）',
+      author: '慕安德烈',
+      citationTitle: '每日灵修',
+      honorific: '弟兄',
+      emoji: '🌾',
+      file: 'murray-devotional-calendar.json',
+      deliveryLanguage: 'zh',
+      ready: true,
+      contentCount: 366,
+      coveredDayCount: 365,
+      deliveryMissingDayCount: 0,
+    }
+    const wrapper = await mountPanel([book], 'murray-devotional')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: {
+        id: wrapper.vm.previewDate,
+        date: wrapper.vm.previewDate,
+        content: '日日更新\n\n正文\n\n以上内容选自旧作者弟兄的《旧书名》，由旧来源按日转载',
+      },
+    })
+    await wrapper.get('.book-row').findAll('button')[0].trigger('click')
+    await flushPromises()
+
+    await wrapper.get('#editor-citation-title').setValue('更新的每日灵修')
+    await wrapper.get('#editor-author').setValue('新作者')
+    await wrapper.get('#editor-honorific').setValue('姐妹')
+    await wrapper.get('#editor-emoji').setValue('✨')
+    await wrapper.get('#devotional-footnote-template').setValue('来源：{作者}{弟兄/姐妹}《{书名}》')
+
+    const [, monthText, dayText] = wrapper.vm.previewDate.split('-')
+    const preview = wrapper.get('.delivery-preview pre').text()
+    expect(preview).toMatch(new RegExp(`^✨更新的每日灵修 ${Number(monthText)}\\.${Number(dayText)}✨`))
+    expect(preview).toContain('\n\n日日更新\n\n正文\n\n来源：新作者姐妹《更新的每日灵修》')
+    expect(preview).not.toContain('旧来源按日转载')
+
+    apiServiceMock.saveDevotionalBook.mockResolvedValueOnce({
+      data: {
+        ...book,
+        author: '新作者',
+        citationTitle: '更新的每日灵修',
+        honorific: '姐妹',
+        emoji: '✨',
+      },
+    })
+    apiServiceMock.listDevotionalBooks.mockResolvedValueOnce({
+      data: {
+        books: [{
+          ...book,
+          author: '新作者',
+          citationTitle: '更新的每日灵修',
+          honorific: '姐妹',
+          emoji: '✨',
+        }],
+        activeBookKey: 'murray-devotional',
+      },
+    })
+    await wrapper.get('.delivery-metadata-editor .secondary-btn').trigger('click')
+    await flushPromises()
+
+    expect(apiServiceMock.saveDevotionalBook).toHaveBeenCalledWith('murray-devotional', {
+      author: '新作者',
+      citationTitle: '更新的每日灵修',
+      honorific: '姐妹',
+      emoji: '✨',
+    })
+    expect(wrapper.get('.feedback--success').text()).toContain('已保存标题与署名，并同步当前发送源')
+    expect(wrapper.vm.editorMetadataDirty).toBe(false)
+
+    await wrapper.get('.footnote-settings input[type="checkbox"]').setValue(false)
+    expect(wrapper.get('.delivery-preview pre').text()).not.toContain('来源：新作者姐妹')
   })
 
   test('全年英文完整时可保存双语发送模式，且切换预览使用实际双语正文', async () => {

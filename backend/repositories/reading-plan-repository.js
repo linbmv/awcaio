@@ -1161,7 +1161,7 @@ async function ensureSaintCalendarAuthorityFresh(booksMap = {}, bookKey) {
   return await rebuildSaintCalendarAuthorityFromBook(booksMap, normalizedBookKey);
 }
 
-// --- 灵修脚注 ---
+// --- 灵修发送格式 ---
 
 function resolveDevotionalFootnoteTemplate(footnoteSettings = {}) {
   return String(footnoteSettings?.template || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim()
@@ -1170,8 +1170,10 @@ function resolveDevotionalFootnoteTemplate(footnoteSettings = {}) {
 
 function resolveDevotionalHonorific(meta = {}) {
   const explicitHonorific = String(meta?.honorific || '').trim();
-  if (explicitHonorific.includes('姐妹')) return '姐妹';
-  if (explicitHonorific.includes('弟兄')) return '弟兄';
+  const hasBrother = explicitHonorific.includes('弟兄');
+  const hasSister = explicitHonorific.includes('姐妹');
+  if (hasBrother && !hasSister) return '弟兄';
+  if (hasSister && !hasBrother) return '姐妹';
 
   return '弟兄/姐妹';
 }
@@ -1184,6 +1186,65 @@ function normalizeDevotionalBookTitleForFootnote(bookName = '') {
 function resolveDevotionalBookTitleForFootnote(bookInfo = {}, calendarEntry = {}) {
   return String(bookInfo?.citationTitle || '').trim()
     || String(bookInfo?.name || calendarEntry?.bookName || calendarEntry?.source || '').trim();
+}
+
+function resolveDevotionalDeliveryMonthDay(calendarEntry = {}, deliveryDate = '') {
+  const normalizedDate = normalizeCalendarDate(
+    deliveryDate || calendarEntry?.date || calendarEntry?.id,
+    Number(calendarEntry?.year) || new Date().getFullYear(),
+  );
+  if (!normalizedDate) return '';
+  const [, monthText, dayText] = normalizedDate.split('-');
+  return `${Number(monthText)}.${Number(dayText)}`;
+}
+
+function renderDevotionalTitleLayer(bookInfo = {}, calendarEntry = {}, deliveryDate = '') {
+  const bookTitle = normalizeDevotionalBookTitleForFootnote(
+    resolveDevotionalBookTitleForFootnote(bookInfo, calendarEntry),
+  );
+  const monthDay = resolveDevotionalDeliveryMonthDay(calendarEntry, deliveryDate);
+  const emoji = String(bookInfo?.emoji || '').trim() || '📖';
+  return monthDay ? `${emoji}${bookTitle} ${monthDay}${emoji}` : `${emoji}${bookTitle}${emoji}`;
+}
+
+function removeExistingDevotionalTitleLayer(
+  content = '',
+  bookInfo = {},
+  calendarEntry = {},
+  deliveryDate = '',
+) {
+  const normalizedContent = String(content || '').trimStart();
+  const [firstLine = '', ...remainingLines] = normalizedContent.split('\n');
+  const normalizedFirstLine = firstLine.trim();
+  const monthDay = resolveDevotionalDeliveryMonthDay(calendarEntry, deliveryDate);
+  if (!normalizedFirstLine || !monthDay) return normalizedContent;
+
+  const [month, day] = monthDay.split('.');
+  const hasMatchingDate = [
+    `${month}.${day}`,
+    `${month}．${day}`,
+    `${month}月${day}日`,
+  ].some(token => normalizedFirstLine.includes(token));
+  if (!hasMatchingDate) return normalizedContent;
+
+  const knownTitles = [
+    bookInfo?.citationTitle,
+    bookInfo?.name,
+    calendarEntry?.bookName,
+    calendarEntry?.source,
+  ]
+    .filter(value => String(value || '').trim())
+    .map(normalizeDevotionalBookTitleForFootnote)
+    .filter(Boolean);
+  if (!knownTitles.some(title => normalizedFirstLine.includes(title))) return normalizedContent;
+
+  return remainingLines.join('\n').trimStart();
+}
+
+function applyDevotionalTitleLayer(content, bookInfo = {}, calendarEntry = {}, deliveryDate = '') {
+  const titleLayer = renderDevotionalTitleLayer(bookInfo, calendarEntry, deliveryDate);
+  const body = removeExistingDevotionalTitleLayer(content, bookInfo, calendarEntry, deliveryDate).trim();
+  return body ? `${titleLayer}\n\n${body}` : titleLayer;
 }
 
 function renderDevotionalFootnote(template, meta = {}) {
@@ -1228,7 +1289,12 @@ function appendDevotionalFootnote(content, footnote) {
   return `${normalizedContent}\n\n${normalizedFootnote}`;
 }
 
-function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}, footnoteSettings = {}) {
+function buildSaintCalendarContentForSend(
+  calendarEntry,
+  bookInfo = {},
+  footnoteSettings = {},
+  { deliveryDate = '' } = {},
+) {
   if (!calendarEntry || typeof calendarEntry !== 'object') return calendarEntry;
 
   const chineseContent = removeDevotionalFootnote(calendarEntry.content);
@@ -1236,12 +1302,19 @@ function buildSaintCalendarContentForSend(calendarEntry, bookInfo = {}, footnote
   const deliveryLanguage = DEVOTIONAL_DELIVERY_LANGUAGES.has(bookInfo?.deliveryLanguage)
     ? bookInfo.deliveryLanguage
     : 'zh';
-  const content = deliveryLanguage === 'en'
+  const deliveryContent = deliveryLanguage === 'en'
     ? englishContent
     : deliveryLanguage === 'bilingual'
       ? [chineseContent, englishContent].filter(Boolean).join('\n\n--------------------\n\n')
       : chineseContent;
-  if (!content) return calendarEntry;
+  if (!deliveryContent) return calendarEntry;
+
+  const content = applyDevotionalTitleLayer(
+    deliveryContent,
+    bookInfo,
+    calendarEntry,
+    deliveryDate,
+  );
 
   if (footnoteSettings?.enabled === false) {
     return { ...calendarEntry, content };
@@ -2254,6 +2327,7 @@ async function getSaintCalendar(date, options = {}) {
       entry,
       booksMap[requestedBookKey] || {},
       footnoteSettings,
+      { deliveryDate: dateText },
     );
   }
 
@@ -2278,7 +2352,12 @@ async function getSaintCalendar(date, options = {}) {
 
     if (!authorityEntry) return null;
     return options?.forSend === true
-      ? buildSaintCalendarContentForSend(authorityEntry, activeBook, footnoteSettings)
+      ? buildSaintCalendarContentForSend(
+        authorityEntry,
+        activeBook,
+        footnoteSettings,
+        { deliveryDate: dateText },
+      )
       : authorityEntry;
   });
 }

@@ -54,6 +54,8 @@ export function buildDevotionalImportPayload(payload = {}) {
     name,
     author,
     emoji,
+    citationTitle,
+    honorific,
     file,
     note,
     deliveryLanguage,
@@ -78,6 +80,8 @@ export function buildDevotionalImportPayload(payload = {}) {
   const normalizedName = normalizeOptionalText(name)
   const normalizedAuthor = normalizeOptionalText(author)
   const normalizedEmoji = normalizeOptionalText(emoji)
+  const normalizedCitationTitle = normalizeOptionalText(citationTitle)
+  const normalizedHonorific = normalizeOptionalText(honorific)
   const normalizedFile = normalizeOptionalText(file)
   const normalizedNote = normalizeOptionalText(note)
   const normalizedDeliveryLanguage = normalizeOptionalText(deliveryLanguage)
@@ -104,6 +108,8 @@ export function buildDevotionalImportPayload(payload = {}) {
     ...(normalizedName ? { name: normalizedName } : {}),
     ...(normalizedAuthor ? { author: normalizedAuthor } : {}),
     ...(normalizedEmoji ? { emoji: normalizedEmoji } : {}),
+    ...(normalizedCitationTitle ? { citationTitle: normalizedCitationTitle } : {}),
+    ...(normalizedHonorific ? { honorific: normalizedHonorific } : {}),
     ...(normalizedFile ? { file: normalizedFile } : {}),
     ...(normalizedNote ? { note: normalizedNote } : {}),
     ...(normalizedDeliveryLanguage ? { deliveryLanguage: normalizedDeliveryLanguage } : {})

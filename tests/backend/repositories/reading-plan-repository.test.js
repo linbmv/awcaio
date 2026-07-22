@@ -261,8 +261,31 @@ describe('reading-plan repository devotional authority contract', () => {
     const customTemplate = '来源：{作者}{弟兄/姐妹}《{书名}》';
     await repository.saveDevotionalFootnoteSettings({ enabled: true, template: customTemplate });
     const withFootnote = await repository.getSaintCalendar('2026-03-11', { forSend: true });
+    expect(withFootnote.content).toMatch(/^🌿旷野的筵席 3\.11🌿\n\n/);
+    expect(withFootnote.content.match(/🌿旷野的筵席 3\.11🌿/g)).toHaveLength(1);
     expect(withFootnote.content).toContain('来源：倪柝声弟兄《旷野的筵席》');
     expect(withFootnote.content.match(/来源：倪柝声弟兄《旷野的筵席》/g)).toHaveLength(1);
+
+    await repository.saveDevotionalBook('kuangye', {
+      citationTitle: '更新后的旷野',
+      emoji: '✨',
+    });
+    const withUpdatedTitle = await repository.getSaintCalendar('2026-03-11', { forSend: true });
+    expect(withUpdatedTitle.content).toMatch(/^✨更新后的旷野 3\.11✨\n\n/);
+    expect(withUpdatedTitle.content).not.toContain('🌿旷野的筵席 3.11🌿');
+    expect(withUpdatedTitle.content).toContain('来源：倪柝声弟兄《更新后的旷野》');
+  });
+
+  test('五本双语书预览保留每日文章标题，并按实际日期生成书名标题层和单一脚标', async () => {
+    const sent = await repository.getSaintCalendar('2028-01-01', {
+      bookKey: 'faith-checkbook',
+      forSend: true,
+    });
+
+    expect(sent.content).toMatch(/^✅信心的支票簿 1\.1✅\n\n圣经的第一个应许\n\n/);
+    expect(sent.content).toContain('\n\n--------------------\n\nThe Bible\'s First Promise');
+    expect(sent.content.match(/✅信心的支票簿 1\.1✅/g)).toHaveLength(1);
+    expect(sent.content.match(/以上内容选自司布真弟兄的《信心的支票簿》/g)).toHaveLength(1);
   });
 
   test('切换每日发送书籍时保留独立脚标设置', async () => {
@@ -432,7 +455,7 @@ describe('reading-plan repository devotional authority contract', () => {
     expect(after.meta.version).toBe(before.meta.version + 1);
     expect(after.meta.bookConfigFingerprint).not.toBe(before.meta.bookConfigFingerprint);
     const sent = await repository.getSaintCalendar('2025-03-11', { forSend: true });
-    expect(sent.content).toMatch(/^English content 2025-03-11/);
+    expect(sent.content).toMatch(/^🌾每日灵粮 3\.11🌾\n\nEnglish content 2025-03-11/);
     expect(sent.content).not.toContain('中文内容 2025-03-11');
 
     calendar[0] = { ...calendar[0] };
