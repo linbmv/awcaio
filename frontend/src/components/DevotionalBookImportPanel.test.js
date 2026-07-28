@@ -1,5 +1,5 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const apiServiceMock = vi.hoisted(() => ({
   listDevotionalBooks: vi.fn(),
@@ -12,11 +12,14 @@ const apiServiceMock = vi.hoisted(() => ({
   deleteDevotionalBook: vi.fn(),
   saveDevotionalBook: vi.fn(),
   transformDevotionalBook: vi.fn(),
+  renderDevotionalPreview: vi.fn(),
 }))
 
 vi.mock('../services/api', () => ({ default: apiServiceMock }))
 
 import DevotionalBookImportPanel from './DevotionalBookImportPanel.vue'
+
+enableAutoUnmount(afterEach)
 
 function deferred() {
   let resolve
@@ -43,6 +46,11 @@ async function mountPanel(books = [], activeBookKey) {
 async function fillMinimumDraft(wrapper, { content = '[{"date":"2026-07-15","content":"正文"}]' } = {}) {
   await wrapper.get('#book-key').setValue('kuangye')
   await wrapper.get('#source-text').setValue(content)
+}
+
+async function waitForEditorPreview() {
+  await new Promise(resolve => setTimeout(resolve, 150))
+  await flushPromises()
 }
 
 function successfulImportResult(overrides = {}) {
@@ -113,6 +121,7 @@ describe('DevotionalBookImportPanel', () => {
     apiServiceMock.deleteDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.saveDevotionalBook.mockResolvedValue({ data: null })
     apiServiceMock.transformDevotionalBook.mockResolvedValue({ data: null })
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({ data: { content: '后端发送预览' } })
   })
 
   test('同时兼容真实数组与旧 Map 书籍契约，并稳定排序', async () => {
@@ -251,6 +260,27 @@ describe('DevotionalBookImportPanel', () => {
     expect(wrapper.find('.activation-preview').exists()).toBe(false)
   })
 
+  test('快速校验直接展示后端真实发送内容', async () => {
+    const wrapper = await mountPanel([])
+    await wrapper.get('#book-key').setValue('kuangye')
+    apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
+      data: {
+        date: wrapper.vm.previewDate,
+        content: '后端真实发送内容',
+      },
+    })
+
+    await wrapper.vm.handleQueryByDate()
+    await flushPromises()
+
+    expect(apiServiceMock.getDevotionalCalendarByDate).toHaveBeenLastCalledWith({
+      bookKey: 'kuangye',
+      date: wrapper.vm.previewDate,
+      forSend: true,
+    })
+    expect(wrapper.get('.preview-result pre').text()).toBe('后端真实发送内容')
+  })
+
   test('非当前书籍经二次确认后物理删除并刷新列表，当前书不可删除', async () => {
     const activeBook = {
       key: 'kuangye',
@@ -293,6 +323,7 @@ describe('DevotionalBookImportPanel', () => {
         mode: 'deleted',
         fileDeleted: true,
         filesDeleted: 1,
+        archivePath: 'backups/devotional-trash/old-book-20260728-000000-abcdef',
       },
     })
     apiServiceMock.listDevotionalBooks.mockResolvedValueOnce({
@@ -302,11 +333,13 @@ describe('DevotionalBookImportPanel', () => {
     await flushPromises()
 
     expect(confirmSpy).toHaveBeenLastCalledWith(
-      '确定永久删除“待删除书籍”吗？\n\n该书籍的配置和全部内容文件将被物理删除。',
+      '确定删除“待删除书籍”吗？\n\n该书籍的配置和内容文件将被删除，现存内容文件会先归档到数据备份目录。',
     )
     expect(apiServiceMock.deleteDevotionalBook).toHaveBeenCalledWith('old-book')
     expect(wrapper.findAll('.book-row')).toHaveLength(1)
-    expect(wrapper.get('.feedback--success').text()).toContain('已物理删除书籍：待删除书籍')
+    expect(wrapper.get('.feedback--success').text()).toContain(
+      '已删除书籍：待删除书籍；内容已归档至 backups/devotional-trash/old-book-',
+    )
     confirmSpy.mockRestore()
   })
 
@@ -377,6 +410,10 @@ describe('DevotionalBookImportPanel', () => {
       deliveryMissingDayCount: 0,
     }]
     const wrapper = await mountPanel(books, 'faith-checkbook')
+    const initialBackendPreview = '后端双语预览：简体旧正文\n\n--------------------\n\nOld English content'
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({
+      data: { content: initialBackendPreview },
+    })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
       data: {
         id: wrapper.vm.previewDate,
@@ -387,24 +424,30 @@ describe('DevotionalBookImportPanel', () => {
     })
     await wrapper.get('.book-row').findAll('button')[0].trigger('click')
     await flushPromises()
+    await waitForEditorPreview()
 
-    const [, monthText, dayText] = wrapper.vm.previewDate.split('-')
-    const monthDay = `${Number(monthText)}.${Number(dayText)}`
     const preview = wrapper.get('.delivery-preview pre').text()
-    expect(preview).toBe([
-      `✅信心的支票簿 ${monthDay}✅`,
-      '简体旧正文',
-      '--------------------',
-      'Old English content',
-      '以上内容选自司布真弟兄的《信心的支票簿》，由泛亚基督徒聚会中文读经组按日转载',
-    ].join('\n\n'))
+    expect(preview).toBe(initialBackendPreview)
     expect(preview).not.toContain('\n中文\n')
     expect(preview).not.toContain('\nEnglish\n')
+    expect(apiServiceMock.renderDevotionalPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      book: expect.objectContaining({ deliveryLanguage: 'bilingual' }),
+      entry: expect.objectContaining({
+        content: '简体旧正文',
+        content_en: 'Old English content',
+      }),
+      date: wrapper.vm.previewDate,
+    }))
 
+    const updatedBackendPreview = '后端双语预览：简体新正文\n\n--------------------\n\nNew English content'
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({
+      data: { content: updatedBackendPreview },
+    })
     await wrapper.get('.editor-language-tabs button:nth-child(2)').trigger('click')
     expect(wrapper.vm.editorLanguageTab).toBe('en')
     await wrapper.get('#editor-content').setValue('简体新正文')
     await wrapper.get('#editor-content-en').setValue('New English content')
+    await waitForEditorPreview()
     apiServiceMock.importDevotionalBook.mockResolvedValueOnce({
       data: successfulImportResult({
         bookKey: 'faith-checkbook',
@@ -418,6 +461,7 @@ describe('DevotionalBookImportPanel', () => {
     })
     await wrapper.get('.book-editor > .actions .primary-btn').trigger('click')
     await flushPromises()
+    await waitForEditorPreview()
 
     expect(apiServiceMock.importDevotionalBook).toHaveBeenCalledWith(expect.objectContaining({
       bookKey: 'faith-checkbook',
@@ -428,9 +472,7 @@ describe('DevotionalBookImportPanel', () => {
       })],
     }))
     expect(wrapper.vm.editorContentDirty).toBe(false)
-    expect(wrapper.get('.delivery-preview pre').text()).toContain(
-      `✅信心的支票簿 ${monthDay}✅\n\n简体新正文\n\n--------------------\n\nNew English content`,
-    )
+    expect(wrapper.get('.delivery-preview pre').text()).toBe(updatedBackendPreview)
   })
 
   test('编辑器实时预览未保存的标题、署名和全局脚标，并可独立保存书籍元数据', async () => {
@@ -449,6 +491,9 @@ describe('DevotionalBookImportPanel', () => {
       deliveryMissingDayCount: 0,
     }
     const wrapper = await mountPanel([book], 'murray-devotional')
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({
+      data: { content: '后端初始预览' },
+    })
     apiServiceMock.getDevotionalCalendarByDate.mockResolvedValueOnce({
       data: {
         id: wrapper.vm.previewDate,
@@ -458,18 +503,34 @@ describe('DevotionalBookImportPanel', () => {
     })
     await wrapper.get('.book-row').findAll('button')[0].trigger('click')
     await flushPromises()
+    await waitForEditorPreview()
 
+    const editedBackendPreview = '✨更新的每日灵修✨\n\n日日更新\n\n正文\n\n来源：新作者姐妹《更新的每日灵修》'
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({
+      data: { content: editedBackendPreview },
+    })
     await wrapper.get('#editor-citation-title').setValue('更新的每日灵修')
     await wrapper.get('#editor-author').setValue('新作者')
     await wrapper.get('#editor-honorific').setValue('姐妹')
     await wrapper.get('#editor-emoji').setValue('✨')
     await wrapper.get('#devotional-footnote-template').setValue('来源：{作者}{弟兄/姐妹}《{书名}》')
+    await waitForEditorPreview()
 
-    const [, monthText, dayText] = wrapper.vm.previewDate.split('-')
     const preview = wrapper.get('.delivery-preview pre').text()
-    expect(preview).toMatch(new RegExp(`^✨更新的每日灵修 ${Number(monthText)}\\.${Number(dayText)}✨`))
-    expect(preview).toContain('\n\n日日更新\n\n正文\n\n来源：新作者姐妹《更新的每日灵修》')
+    expect(preview).toBe(editedBackendPreview)
     expect(preview).not.toContain('旧来源按日转载')
+    expect(apiServiceMock.renderDevotionalPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      book: expect.objectContaining({
+        author: '新作者',
+        citationTitle: '更新的每日灵修',
+        honorific: '姐妹',
+        emoji: '✨',
+      }),
+      footnoteSettings: {
+        enabled: true,
+        template: '来源：{作者}{弟兄/姐妹}《{书名}》',
+      },
+    }))
 
     apiServiceMock.saveDevotionalBook.mockResolvedValueOnce({
       data: {
@@ -504,7 +565,11 @@ describe('DevotionalBookImportPanel', () => {
     expect(wrapper.get('.feedback--success').text()).toContain('已保存标题与署名，并同步当前发送源')
     expect(wrapper.vm.editorMetadataDirty).toBe(false)
 
+    apiServiceMock.renderDevotionalPreview.mockResolvedValue({
+      data: { content: '✨更新的每日灵修✨\n\n日日更新\n\n正文' },
+    })
     await wrapper.get('.footnote-settings input[type="checkbox"]').setValue(false)
+    await waitForEditorPreview()
     expect(wrapper.get('.delivery-preview pre').text()).not.toContain('来源：新作者姐妹')
   })
 

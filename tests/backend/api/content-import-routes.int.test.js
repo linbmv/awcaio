@@ -41,6 +41,10 @@ function createDbStub() {
       mode: 'deleted',
       fileDeleted: true,
       filesDeleted: 1,
+      archivePath: `backups/devotional-trash/${bookKey}-20260728-000000-abcdef`,
+    })),
+    renderDevotionalDeliveryPreview: jest.fn(async payload => ({
+      content: `后端预览：${payload.entry?.content || ''}`,
     })),
     getDevotionalBook: jest.fn(async () => null),
     getSaintCalendar: jest.fn(async () => null),
@@ -264,8 +268,31 @@ describe('content import API contract', () => {
       mode: 'deleted',
       fileDeleted: true,
       filesDeleted: 1,
+      archivePath: 'backups/devotional-trash/old-book-20260728-000000-abcdef',
     });
     expect(db.deleteDevotionalBook).toHaveBeenCalledWith('old-book');
+  });
+
+  test('草稿发送预览需要管理员认证，并原样委托后端发送渲染管线', async () => {
+    const payload = {
+      book: { name: '旷野的筵席', deliveryLanguage: 'zh' },
+      entry: { content: '未保存正文' },
+      date: '2026-03-11',
+      footnoteSettings: { enabled: false, template: '脚标：{书名}' },
+    };
+    const unauthenticated = await request(app)
+      .post('/api/admin/devotional-books/preview')
+      .send(payload);
+    expect(unauthenticated.status).toBe(401);
+    expect(db.renderDevotionalDeliveryPreview).not.toHaveBeenCalled();
+
+    const preview = await request(app)
+      .post('/api/admin/devotional-books/preview')
+      .set(authHeaders)
+      .send(payload);
+    expect(preview.status).toBe(200);
+    expect(preview.body).toEqual({ content: '后端预览：未保存正文' });
+    expect(db.renderDevotionalDeliveryPreview).toHaveBeenCalledWith(payload);
   });
 
   test('删除不存在或当前使用中的书籍分别返回 404 和 409', async () => {

@@ -1083,3 +1083,12 @@
 
 记住：若未来需要进一步增强回归保护，建议补一条 KeepAlive 实例不卸载的测试用例。
 
+## 编码与验证记录 - devotional-p1-remediation
+时间：2026-07-28 16:24:00 +0800
+
+- 目标：完成属灵书籍删除归档、预览同源、脚标精确剥离 3 项 P1 整改。
+- 复用的现有模式：`runDevotionalMutation` + `applyAtomicWritesWithRollback` 串行原子变更；`getSaintCalendar(..., { forSend: true })` 真实发送渲染；组件内 request sequence 过期响应防护；Jest/Supertest 与 Vitest 既有测试结构。
+- 实施：删除前复制现存内容文件到唯一回收目录，仅返回相对归档路径；新增管理员草稿预览端点并移除前端复刻渲染器；保存最多 20 个历史脚标模板，只对已知渲染结果做末段精确剥离。
+- 定向验证：后端 2 套件/150 用例通过；前端组件 30 用例通过。
+- 全量验证：`npm run test:ci` 通过；后端 74 套件/972 用例/3 快照，前端 28 文件/229 用例，构建成功。
+- 工具说明：当前环境未提供 `fast-context`、`sequential-thinking`、`shrimp-task-manager`、`desktop-commander`、`context7` 与 `github.search_code`；使用精确 `rg`、分段阅读、仓库历史与现有测试完成等价本地检索，本任务未引入新库，无需外部 API 文档。

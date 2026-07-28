@@ -1042,6 +1042,21 @@ export function buildContentRouter({
         }
     });
 
+    router.post('/admin/devotional-books/preview', requireAdminAuth, async (req, res) => {
+        try {
+            if (typeof db.renderDevotionalDeliveryPreview !== 'function') {
+                throw new Error('renderDevotionalDeliveryPreview 未配置');
+            }
+            const result = await db.renderDevotionalDeliveryPreview(req.body);
+            return res.status(200).json(result);
+        } catch (error) {
+            return sendDevotionalError(res, error, {
+                fallbackCode: 'DEVOTIONAL_PREVIEW_FAILED',
+                fallbackMessage: '属灵书籍预览渲染失败',
+            });
+        }
+    });
+
     router.get('/user-reading-status', requireAdminAuth, async (req, res) => {
         try {
             const { date } = req.query;

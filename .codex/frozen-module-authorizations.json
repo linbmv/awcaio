@@ -51,10 +51,10 @@
     {
       "path": "backend/repositories/reading-plan-repository.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-22T10:36:36+08:00",
-      "expiresAt": "2026-07-29T23:59:59+08:00",
-      "reason": "用户明确要求按已确认的合理管理方式修复属灵书籍真实功能缺口；本记录绑定当前启用书持久化、全年内容就绪校验、发送权威源原子切换与回滚，以及活动书管理元数据的最终差异",
-      "diffSha256": "cbf774d7a463d4383a15dfacb29828f52e046f805e1014cc807b48083e2523f8"
+      "authorizedAt": "2026-07-28T16:22:23+08:00",
+      "expiresAt": "2026-08-04T23:59:59+08:00",
+      "reason": "用户继续执行已确认的 3 项属灵书籍 P1 整改；本记录仅绑定删除前内容归档、后端同源预览、当前及历史脚标模板精确剥离的最终差异",
+      "diffSha256": "c4885c3d17d63e724f0917292e6cf89c12d6a424d2eb7d62b2eebd131163e3eb"
     },
     {
       "path": "backend/routes/statistics.js",
@@ -75,10 +75,10 @@
     {
       "path": "frontend/src/components/DevotionalBookImportPanel.vue",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-22T10:36:36+08:00",
-      "expiresAt": "2026-07-29T23:59:59+08:00",
-      "reason": "用户明确要求按已确认的合理管理方式修复属灵书籍真实功能缺口；本记录绑定当前发送书籍、内容覆盖状态、当天预览确认及无需重建容器切换入口的最终界面差异",
-      "diffSha256": "195dc47cc4a10fe404286974aca13cba073533f434a26c16ea0588b89d0c6501"
+      "authorizedAt": "2026-07-28T16:22:23+08:00",
+      "expiresAt": "2026-08-04T23:59:59+08:00",
+      "reason": "用户继续执行已确认的 3 项属灵书籍 P1 整改；本记录仅绑定删除归档提示、快速校验与未保存编辑器草稿统一改走后端发送渲染管线的最终差异",
+      "diffSha256": "01de72779f8f5590a5642a184f2ec48169b19e6d6d71c4a82ffb693d71cc7f54"
     },
     {
       "path": "frontend/src/components/MessageSenderPanel.scoped.css",

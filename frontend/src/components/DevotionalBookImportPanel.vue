@@ -118,7 +118,7 @@
             <button
               type="button"
               class="danger-btn"
-              :title="book.active ? '当前使用中的书籍不能删除，请先切换' : '永久删除书籍配置和内容文件'"
+              :title="book.active ? '当前使用中的书籍不能删除，请先切换' : '删除书籍配置，内容文件会先归档'"
               :disabled="book.active || !book.deletable || deletingBookKey || switching || editorSaving || batchApplying"
               @click="handleDeleteBook(book)"
             >
@@ -306,7 +306,9 @@
 
         <section v-if="editorItem" class="delivery-preview" aria-labelledby="delivery-preview-heading">
           <h5 id="delivery-preview-heading">发送预览</h5>
-          <pre>{{ editorDeliveryPreview || '当前发送模式没有可预览正文' }}</pre>
+          <p v-if="editorPreviewLoading" class="muted">正在通过发送管线渲染预览...</p>
+          <p v-else-if="editorPreviewError" class="feedback feedback--error">{{ editorPreviewError }}</p>
+          <pre v-else>{{ editorDeliveryPreview || '当前发送模式没有可预览正文' }}</pre>
         </section>
 
         <section class="batch-transform" aria-labelledby="batch-transform-heading">
@@ -607,7 +609,7 @@
 
         <div v-if="previewResult" class="preview-result">
           <p><strong>{{ previewResult.date || previewDate }}</strong></p>
-          <pre>{{ renderDevotionalSendContent(previewResult, form.deliveryLanguage, form, previewDate, footnoteForm) || '该日期暂无内容' }}</pre>
+          <pre>{{ previewResult.content || '该日期暂无内容' }}</pre>
         </div>
       </div>
     </fieldset>
@@ -615,7 +617,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import apiService from '../services/api'
 import { getShanghaiDateString } from '../utils/shanghai-date'
 
@@ -650,6 +652,9 @@ const editorContent = ref('')
 const editorOriginalContent = ref('')
 const editorEnglishContent = ref('')
 const editorOriginalEnglishContent = ref('')
+const editorDeliveryPreview = ref('')
+const editorPreviewLoading = ref(false)
+const editorPreviewError = ref('')
 const editorLanguageTab = ref('zh')
 const editorDeliveryLanguage = ref('zh')
 const editorOriginalDeliveryLanguage = ref('zh')
@@ -665,6 +670,7 @@ const errorMessage = ref('')
 const successMessage = ref('')
 
 const DEFAULT_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载'
+const EDITOR_PREVIEW_DEBOUNCE_MS = 120
 const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024
 const MAX_IMPORT_TEXT_BYTES = 1_900_000
 const MAX_BOOK_KEY_LENGTH = 64
@@ -688,6 +694,8 @@ let fileReadSequence = 0
 let previewRequestSequence = 0
 let editorRequestSequence = 0
 let batchRequestSequence = 0
+let editorPreviewRequestSequence = 0
+let editorPreviewTimer = null
 
 const initialShanghaiDate = getShanghaiDateString()
 const editorDate = ref(initialShanghaiDate)
@@ -738,23 +746,79 @@ const editorPreviewBook = computed(() => ({
   ...(editorBook.value || {}),
   ...editorMetadataForm.value
 }))
-const editorDeliveryPreview = computed(() => renderDevotionalSendContent({
-  content: editorContent.value,
-  content_en: editorEnglishContent.value
-}, editorDeliveryLanguage.value, editorPreviewBook.value, editorDate.value, footnoteForm.value))
+
+function cancelEditorDeliveryPreview({ clearContent = true } = {}) {
+  editorPreviewRequestSequence += 1
+  if (editorPreviewTimer) {
+    clearTimeout(editorPreviewTimer)
+    editorPreviewTimer = null
+  }
+  editorPreviewLoading.value = false
+  editorPreviewError.value = ''
+  if (clearContent) editorDeliveryPreview.value = ''
+}
+
+async function requestEditorDeliveryPreview(requestId, payload) {
+  try {
+    const response = await apiService.renderDevotionalPreview(payload)
+    if (requestId !== editorPreviewRequestSequence) return
+    const content = response?.data?.content
+    if (typeof content !== 'string') throw new Error('发送预览响应格式无效')
+    editorDeliveryPreview.value = content
+  } catch (error) {
+    if (requestId !== editorPreviewRequestSequence) return
+    editorDeliveryPreview.value = ''
+    editorPreviewError.value = resolveErrorMessage(error, '发送预览加载失败')
+  } finally {
+    if (requestId === editorPreviewRequestSequence) editorPreviewLoading.value = false
+  }
+}
+
+function scheduleEditorDeliveryPreview() {
+  if (!editorItem.value || !editorBook.value) {
+    cancelEditorDeliveryPreview()
+    return
+  }
+  if (editorPreviewTimer) clearTimeout(editorPreviewTimer)
+  const requestId = ++editorPreviewRequestSequence
+  const payload = {
+    book: {
+      ...editorPreviewBook.value,
+      deliveryLanguage: editorDeliveryLanguage.value
+    },
+    entry: {
+      ...editorItem.value,
+      content: editorContent.value,
+      content_en: editorEnglishContent.value
+    },
+    date: editorDate.value,
+    footnoteSettings: {
+      enabled: footnoteForm.value.enabled === true,
+      template: footnoteForm.value.template
+    }
+  }
+  editorDeliveryPreview.value = ''
+  editorPreviewError.value = ''
+  editorPreviewLoading.value = true
+  editorPreviewTimer = setTimeout(() => {
+    editorPreviewTimer = null
+    void requestEditorDeliveryPreview(requestId, payload)
+  }, EDITOR_PREVIEW_DEBOUNCE_MS)
+}
+
+watch([
+  editorItem,
+  editorContent,
+  editorEnglishContent,
+  editorDeliveryLanguage,
+  editorPreviewBook,
+  () => editorDate.value,
+  () => footnoteForm.value.enabled,
+  () => footnoteForm.value.template
+], scheduleEditorDeliveryPreview, { deep: true })
 
 function deliveryLanguageLabel(value) {
   return deliveryLanguageOptions.find(option => option.value === value)?.label || '仅简体'
-}
-
-function renderDeliveryContent(item, deliveryLanguage = 'zh') {
-  const chineseContent = removeDevotionalFootnote(item?.content)
-  const englishContent = removeDevotionalFootnote(item?.content_en)
-  if (deliveryLanguage === 'en') return englishContent
-  if (deliveryLanguage === 'bilingual') {
-    return [chineseContent, englishContent].filter(Boolean).join('\n\n--------------------\n\n')
-  }
-  return chineseContent
 }
 
 function normalizeDevotionalBookTitle(value = '') {
@@ -767,59 +831,6 @@ function resolveDevotionalBookTitle(book = {}, item = {}) {
   ) || '圣徒日历'
 }
 
-function resolveDevotionalMonthDay(date = '', item = {}) {
-  const rawDate = String(date || item?.date || item?.id || '').trim()
-  const match = rawDate.match(/^(?:\d{4}-)?(\d{1,2})-(\d{1,2})$/)
-  if (!match) return ''
-  const month = Number(match[1])
-  const day = Number(match[2])
-  if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(day) || day < 1 || day > 31) {
-    return ''
-  }
-  return `${month}.${day}`
-}
-
-function isLikelyDevotionalFootnote(value = '') {
-  const normalized = String(value || '').trim()
-  return normalized.startsWith('以上') && normalized.includes('按日转载')
-}
-
-function removeDevotionalFootnote(value = '') {
-  const paragraphs = String(value || '').trimEnd().split(/\n{2,}/)
-  if (isLikelyDevotionalFootnote(paragraphs[paragraphs.length - 1])) paragraphs.pop()
-  return paragraphs.filter(Boolean).join('\n\n').trim()
-}
-
-function removeExistingDevotionalTitleLayer(content = '', book = {}, item = {}, date = '') {
-  const normalizedContent = String(content || '').trimStart()
-  const [firstLine = '', ...remainingLines] = normalizedContent.split('\n')
-  const monthDay = resolveDevotionalMonthDay(date, item)
-  if (!firstLine.trim() || !monthDay) return normalizedContent
-
-  const [month, day] = monthDay.split('.')
-  const hasMatchingDate = [
-    `${month}.${day}`,
-    `${month}．${day}`,
-    `${month}月${day}日`
-  ].some(token => firstLine.includes(token))
-  if (!hasMatchingDate) return normalizedContent
-
-  const knownTitles = [book?.citationTitle, book?.name, item?.bookName, item?.source]
-    .map(normalizeDevotionalBookTitle)
-    .filter(Boolean)
-  if (!knownTitles.some(title => firstLine.includes(title))) return normalizedContent
-  return remainingLines.join('\n').trimStart()
-}
-
-function applyDevotionalTitleLayer(content = '', book = {}, item = {}, date = '') {
-  const bookTitle = resolveDevotionalBookTitle(book, item)
-  const monthDay = resolveDevotionalMonthDay(date, item)
-  const emoji = String(book?.emoji || '').trim() || '📖'
-  const titleLayer = monthDay ? `${emoji}${bookTitle} ${monthDay}${emoji}` : `${emoji}${bookTitle}${emoji}`
-  const body = removeExistingDevotionalTitleLayer(content, book, item, date).trim()
-  return body ? `${titleLayer}\n\n${body}` : titleLayer
-}
-
 function resolveDevotionalHonorific(value = '') {
   const normalized = String(value || '').trim()
   const hasBrother = normalized.includes('弟兄')
@@ -827,31 +838,6 @@ function resolveDevotionalHonorific(value = '') {
   if (hasBrother && !hasSister) return '弟兄'
   if (hasSister && !hasBrother) return '姐妹'
   return '弟兄/姐妹'
-}
-
-function renderDevotionalFootnote(template = '', book = {}, item = {}) {
-  const normalizedTemplate = String(template || '').trim()
-  if (!normalizedTemplate) return ''
-  return normalizedTemplate
-    .replace(/\{作者\}/g, String(book?.author || item?.author || '').trim())
-    .replace(/\{弟兄\/姐妹\}/g, resolveDevotionalHonorific(book?.honorific || item?.honorific))
-    .replace(/\{书名\}/g, resolveDevotionalBookTitle(book, item))
-    .trim()
-}
-
-function renderDevotionalSendContent(
-  item,
-  deliveryLanguage = 'zh',
-  book = {},
-  date = '',
-  footnoteSettings = {}
-) {
-  const deliveryContent = renderDeliveryContent(item, deliveryLanguage)
-  if (!deliveryContent) return ''
-  const content = applyDevotionalTitleLayer(deliveryContent, book, item, date)
-  if (footnoteSettings?.enabled === false) return content
-  const footnote = renderDevotionalFootnote(footnoteSettings?.template, book, item)
-  return footnote ? `${content}\n\n${footnote}` : content
 }
 
 function canUseDeliveryLanguage(book, deliveryLanguage) {
@@ -1228,6 +1214,7 @@ function handleCloseEditor({ skipDiscardConfirmation = false } = {}) {
     || (!skipDiscardConfirmation && !confirmDiscardEditorChanges())) return
   editorRequestSequence += 1
   batchRequestSequence += 1
+  cancelEditorDeliveryPreview()
   editorBook.value = null
   editorItem.value = null
   editorContent.value = ''
@@ -1542,7 +1529,7 @@ async function handleDeleteBook(book) {
   if (!book?.key || book.active || !book.deletable || deletingBookKey.value) return
   if (editorBook.value?.key === book.key && !confirmDiscardEditorChanges()) return
 
-  if (!window.confirm(`确定永久删除“${book.name}”吗？\n\n该书籍的配置和全部内容文件将被物理删除。`)) return
+  if (!window.confirm(`确定删除“${book.name}”吗？\n\n该书籍的配置和内容文件将被删除，现存内容文件会先归档到数据备份目录。`)) return
 
   deletingBookKey.value = book.key
   clearFeedback()
@@ -1560,7 +1547,10 @@ async function handleDeleteBook(book) {
       activationConfirmed.value = false
     }
     const refresh = await loadBooks({ reportError: false })
-    const message = `已物理删除书籍：${book.name}`
+    const archiveMessage = result.archivePath
+      ? `；内容已归档至 ${result.archivePath}`
+      : '；没有现存内容文件需要归档'
+    const message = `已删除书籍：${book.name}${archiveMessage}`
     setSuccess(!refresh.success && !refresh.stale
       ? `${message}；书籍列表刷新失败，请稍后手动刷新`
       : message)
@@ -1808,7 +1798,8 @@ async function handleQueryByDate() {
   try {
     const response = await apiService.getDevotionalCalendarByDate({
       bookKey: requestedBookKey,
-      date: requestedDate
+      date: requestedDate,
+      forSend: true
     })
     if (
       requestId !== previewRequestSequence
@@ -1829,6 +1820,10 @@ async function handleQueryByDate() {
 
 onMounted(async () => {
   await refreshManagementData()
+})
+
+onBeforeUnmount(() => {
+  cancelEditorDeliveryPreview()
 })
 </script>
 

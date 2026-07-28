@@ -163,13 +163,20 @@ describe('reading-plan repository devotional authority contract', () => {
       meta: { version: 1, bookKey },
     });
 
-    await expect(repository.deleteDevotionalBook(bookKey)).resolves.toEqual({
+    const result = await repository.deleteDevotionalBook(bookKey);
+    expect(result).toEqual({
       deleted: true,
       bookKey,
       mode: 'deleted',
       fileDeleted: true,
       filesDeleted: 2,
+      archivePath: expect.stringMatching(/^backups\/devotional-trash\/delete-static-book-/),
     });
+    const archiveDir = path.join(dataDir, result.archivePath);
+    await expect(readDataFile(path.join(result.archivePath, `data__${file}`)))
+      .resolves.toEqual(expect.objectContaining({ total_count: 1 }));
+    await expect(fs.readFile(path.join(archiveDir, `static__${file}`), 'utf-8'))
+      .resolves.toContain('静态正文');
     expect(await readDataFile('devotional-books.json')).toEqual({});
     expect(JSON.parse(await fs.readFile(staticBooksPath, 'utf-8'))).not.toHaveProperty(bookKey);
     await expect(fs.access(path.join(dataDir, file))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -191,16 +198,43 @@ describe('reading-plan repository devotional authority contract', () => {
       meta: { version: 1, bookKey },
     });
 
-    await expect(repository.deleteDevotionalBook(bookKey)).resolves.toEqual({
+    const result = await repository.deleteDevotionalBook(bookKey);
+    expect(result).toEqual({
       deleted: true,
       bookKey,
       mode: 'deleted',
       fileDeleted: true,
       filesDeleted: 1,
+      archivePath: expect.stringMatching(/^backups\/devotional-trash\/runtime-only-book-/),
     });
+    await expect(readDataFile(path.join(result.archivePath, `data__${file}`)))
+      .resolves.toEqual(expect.objectContaining({ total_count: 1 }));
     expect(await readDataFile('devotional-books.json')).toEqual({});
     expect(await fs.readFile(staticBooksPath, 'utf-8')).toBe(staticBefore);
     await expect(fs.access(path.join(dataDir, file))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  test('内容归档失败时中止删除，保留书籍配置和原文件', async () => {
+    const bookKey = 'archive-failure-book';
+    const file = `${bookKey}-calendar.json`;
+    await writeDataFile('devotional-books.json', {
+      [bookKey]: { name: '归档失败测试', file },
+    });
+    await writeDataFile(file, {
+      data: [calendarItem('2025-01-01', '不可丢失的正文')],
+      total_count: 1,
+      meta: { version: 1, bookKey },
+    });
+    const copySpy = jest.spyOn(fs, 'copyFile').mockRejectedValueOnce(new Error('模拟归档失败'));
+
+    try {
+      await expect(repository.deleteDevotionalBook(bookKey)).rejects.toThrow('模拟归档失败');
+    } finally {
+      copySpy.mockRestore();
+    }
+
+    expect(await readDataFile('devotional-books.json')).toHaveProperty(bookKey);
+    await expect(readDataFile(file)).resolves.toEqual(expect.objectContaining({ total_count: 1 }));
   });
 
   test('当前使用中的书籍拒绝删除且不修改配置或内容', async () => {
@@ -237,6 +271,7 @@ describe('reading-plan repository devotional authority contract', () => {
     await expect(repository.getDevotionalFootnoteSettings()).resolves.toEqual({
       enabled: true,
       template: defaultTemplate,
+      historicalTemplates: [],
       version: 0,
     });
 
@@ -246,12 +281,14 @@ describe('reading-plan repository devotional authority contract', () => {
     })).resolves.toEqual(expect.objectContaining({
       enabled: false,
       template: defaultTemplate,
+      historicalTemplates: [],
       version: 1,
     }));
     expect(await readDataFile('devotional-settings.json')).toEqual(expect.objectContaining({
       activeBookKey: 'kuangye',
       footnoteEnabled: false,
       footnoteTemplate: defaultTemplate,
+      footnoteTemplateHistory: [],
       source: 'admin-footnote',
     }));
 
@@ -260,6 +297,10 @@ describe('reading-plan repository devotional authority contract', () => {
 
     const customTemplate = '来源：{作者}{弟兄/姐妹}《{书名}》';
     await repository.saveDevotionalFootnoteSettings({ enabled: true, template: customTemplate });
+    await expect(repository.getDevotionalFootnoteSettings()).resolves.toEqual(expect.objectContaining({
+      template: customTemplate,
+      historicalTemplates: [defaultTemplate],
+    }));
     const withFootnote = await repository.getSaintCalendar('2026-03-11', { forSend: true });
     expect(withFootnote.content).toMatch(/^🌿旷野的筵席 3\.11🌿\n\n/);
     expect(withFootnote.content.match(/🌿旷野的筵席 3\.11🌿/g)).toHaveLength(1);
@@ -274,6 +315,51 @@ describe('reading-plan repository devotional authority contract', () => {
     expect(withUpdatedTitle.content).toMatch(/^✨更新后的旷野 3\.11✨\n\n/);
     expect(withUpdatedTitle.content).not.toContain('🌿旷野的筵席 3.11🌿');
     expect(withUpdatedTitle.content).toContain('来源：倪柝声弟兄《更新后的旷野》');
+  });
+
+  test('预览仅精确剥离已知历史脚标，并保留相似的正文末段', async () => {
+    const defaultTemplate = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载';
+    const historicalFootnote = '以上内容选自倪柝声弟兄的《旷野的筵席》，由泛亚基督徒聚会处中文读经组按日转载';
+    const known = await repository.renderDevotionalDeliveryPreview({
+      book: {
+        name: '旷野的筵席',
+        author: '倪柝声',
+        honorific: '弟兄',
+        emoji: '🌿',
+        deliveryLanguage: 'zh',
+      },
+      entry: { content: `正文\n\n${historicalFootnote}` },
+      date: '2026-03-11',
+    });
+    expect(known.content).toContain('\n\n正文\n\n');
+    expect(known.content).not.toContain('聚会处中文读经组');
+    expect(known.content.match(/以上内容选自/g)).toHaveLength(1);
+
+    const bodyEnding = '以上原则值得每日研读并按日转载';
+    const preserved = await repository.renderDevotionalDeliveryPreview({
+      book: { name: '测试书籍', deliveryLanguage: 'zh' },
+      entry: { content: `正文\n\n${bodyEnding}` },
+      date: '2026-03-11',
+      footnoteSettings: { enabled: false, template: defaultTemplate },
+    });
+    expect(preserved.content).toContain(`正文\n\n${bodyEnding}`);
+
+    const previousTemplate = '旧脚标：{作者}{弟兄/姐妹}《{书名}》';
+    const currentTemplate = '新脚标：{作者}{弟兄/姐妹}《{书名}》';
+    await repository.saveDevotionalFootnoteSettings({ enabled: true, template: previousTemplate });
+    await repository.saveDevotionalFootnoteSettings({ enabled: true, template: currentTemplate });
+    const replacedHistorical = await repository.renderDevotionalDeliveryPreview({
+      book: {
+        name: '测试书籍',
+        author: '测试作者',
+        honorific: '弟兄',
+        deliveryLanguage: 'zh',
+      },
+      entry: { content: '正文\n\n旧脚标：测试作者弟兄《测试书籍》' },
+      date: '2026-03-11',
+    });
+    expect(replacedHistorical.content).not.toContain('旧脚标：测试作者');
+    expect(replacedHistorical.content).toContain('新脚标：测试作者弟兄《测试书籍》');
   });
 
   test('五本双语书预览保留每日文章标题，并按实际日期生成书名标题层和单一脚标', async () => {

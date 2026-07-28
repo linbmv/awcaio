@@ -43,6 +43,12 @@ const DEVOTIONAL_BOOK_FIELDS = Object.freeze([
 const DEVOTIONAL_DELIVERY_LANGUAGES = new Set(['zh', 'en', 'bilingual']);
 const DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE = '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会中文读经组按日转载';
 const MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH = 1000;
+const MAX_DEVOTIONAL_FOOTNOTE_HISTORY = 20;
+const HISTORICAL_DEVOTIONAL_FOOTNOTE_TEMPLATES = Object.freeze([
+  '以上内容选自{作者}{弟兄/姐妹}的《{书名}》，由泛亚基督徒聚会处中文读经组按日转载',
+  '以上为{作者}{弟兄/姐妹}之信息选辑，由天粮书室出版，本网页按日转载。',
+  '以上为{作者}{弟兄/姐妹}的信息选辑，由活泉出版社出版，本网页按日转载。',
+]);
 const DEVOTIONAL_TRANSFORM_TEXT_FIELDS = Object.freeze([
   'content',
   'title',
@@ -488,7 +494,15 @@ async function readDevotionalSettingsSource() {
       || (raw.footnoteTemplate !== undefined
         && (typeof raw.footnoteTemplate !== 'string'
           || !raw.footnoteTemplate.trim()
-          || raw.footnoteTemplate.trim().length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH))) {
+          || raw.footnoteTemplate.trim().length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH))
+      || (raw.footnoteTemplateHistory !== undefined
+        && (!Array.isArray(raw.footnoteTemplateHistory)
+          || raw.footnoteTemplateHistory.length > MAX_DEVOTIONAL_FOOTNOTE_HISTORY
+          || raw.footnoteTemplateHistory.some(template => (
+            typeof template !== 'string'
+            || !template.trim()
+            || template.trim().length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH
+          ))))) {
       throw new DevotionalRepositoryError(
         'DEVOTIONAL_SETTINGS_SOURCE_INVALID',
         `属灵书籍当前设置无效: ${DEVOTIONAL_SETTINGS_RUNTIME_FILE}`,
@@ -501,6 +515,8 @@ async function readDevotionalSettingsSource() {
       activeBookKey: normalizeDevotionalBookKey(raw.activeBookKey),
       footnoteEnabled: raw.footnoteEnabled !== false,
       footnoteTemplate: String(raw.footnoteTemplate || DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE).trim(),
+      footnoteTemplateHistory: [...new Set((raw.footnoteTemplateHistory || [])
+        .map(template => template.trim()))],
     };
   } catch (error) {
     if (error?.code === 'ENOENT') {
@@ -510,6 +526,7 @@ async function readDevotionalSettingsSource() {
         activeBookKey: null,
         footnoteEnabled: true,
         footnoteTemplate: DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE,
+        footnoteTemplateHistory: [],
       };
     }
     if (error instanceof DevotionalRepositoryError) throw error;
@@ -1260,15 +1277,59 @@ function renderDevotionalFootnote(template, meta = {}) {
     .trim();
 }
 
-function isLikelyDevotionalFootnote(text = '') {
-  const normalized = String(text || '').trim();
-  return normalized.startsWith('以上') && normalized.includes('按日转载');
+// 只剥离与已知模板渲染结果完全一致的末段，未知内容宁可保留也不误删正文。
+function removeDevotionalFootnote(content = '', knownFootnotes = []) {
+  const normalizedContent = String(content || '').trimEnd();
+  if (!normalizedContent) return '';
+  const normalizedKnown = [...new Set((Array.isArray(knownFootnotes) ? knownFootnotes : [])
+    .map(item => String(item || '').trim())
+    .filter(Boolean))];
+
+  for (const candidate of normalizedKnown) {
+    const candidateStart = normalizedContent.length - candidate.length;
+    if (candidateStart < 0 || normalizedContent.slice(candidateStart) !== candidate) continue;
+    const prefix = normalizedContent.slice(0, candidateStart);
+    if (candidateStart !== 0 && !/\n{2,}$/.test(prefix)) continue;
+    return prefix.replace(/\n{2,}$/, '').trimEnd();
+  }
+  return normalizedContent;
 }
 
-function removeDevotionalFootnote(content = '') {
-  const paragraphs = String(content || '').trimEnd().split(/\n{2,}/);
-  if (isLikelyDevotionalFootnote(paragraphs[paragraphs.length - 1])) paragraphs.pop();
-  return paragraphs.filter(Boolean).join('\n\n').trimEnd();
+// 汇总当前、已持久化历史与仓库已知旧模板的精确渲染结果。
+function buildKnownDevotionalFootnotes(bookInfo = {}, calendarEntry = {}, footnoteSettings = {}) {
+  const templates = new Set([
+    resolveDevotionalFootnoteTemplate(footnoteSettings),
+    ...(Array.isArray(footnoteSettings?.historicalTemplates)
+      ? footnoteSettings.historicalTemplates
+      : []),
+    DEFAULT_DEVOTIONAL_FOOTNOTE_TEMPLATE,
+    ...HISTORICAL_DEVOTIONAL_FOOTNOTE_TEMPLATES,
+  ]);
+  const authors = new Set([
+    String(bookInfo?.author || '').trim(),
+    String(calendarEntry?.author || '').trim(),
+  ]);
+  const bookNames = new Set([
+    bookInfo?.citationTitle,
+    bookInfo?.name,
+    calendarEntry?.bookName,
+    calendarEntry?.source,
+  ].map(normalizeDevotionalBookTitleForFootnote));
+  const honorifics = new Set([
+    String(bookInfo?.honorific || '').trim(),
+    String(calendarEntry?.honorific || '').trim(),
+  ]);
+  return [...templates].flatMap(template => (
+    [...authors].flatMap(author => (
+      [...bookNames].flatMap(bookName => (
+        [...honorifics].map(honorific => renderDevotionalFootnote(template, {
+          author,
+          bookName,
+          honorific,
+        }))
+      ))
+    ))
+  ));
 }
 
 function appendDevotionalFootnote(content, footnote) {
@@ -1276,15 +1337,8 @@ function appendDevotionalFootnote(content, footnote) {
   const normalizedFootnote = String(footnote || '').trim();
 
   if (!normalizedContent || !normalizedFootnote) return normalizedContent || '';
-  if (normalizedContent.includes(normalizedFootnote)) return normalizedContent;
-
-  const paragraphs = normalizedContent.split(/\n{2,}/);
-  const lastParagraph = String(paragraphs[paragraphs.length - 1] || '').trim();
-
-  if (isLikelyDevotionalFootnote(lastParagraph)) {
-    paragraphs[paragraphs.length - 1] = normalizedFootnote;
-    return paragraphs.filter(Boolean).join('\n\n');
-  }
+  if (normalizedContent === normalizedFootnote
+    || normalizedContent.endsWith(`\n\n${normalizedFootnote}`)) return normalizedContent;
 
   return `${normalizedContent}\n\n${normalizedFootnote}`;
 }
@@ -1297,8 +1351,9 @@ function buildSaintCalendarContentForSend(
 ) {
   if (!calendarEntry || typeof calendarEntry !== 'object') return calendarEntry;
 
-  const chineseContent = removeDevotionalFootnote(calendarEntry.content);
-  const englishContent = removeDevotionalFootnote(calendarEntry.content_en);
+  const knownFootnotes = buildKnownDevotionalFootnotes(bookInfo, calendarEntry, footnoteSettings);
+  const chineseContent = removeDevotionalFootnote(calendarEntry.content, knownFootnotes);
+  const englishContent = removeDevotionalFootnote(calendarEntry.content_en, knownFootnotes);
   const deliveryLanguage = DEVOTIONAL_DELIVERY_LANGUAGES.has(bookInfo?.deliveryLanguage)
     ? bookInfo.deliveryLanguage
     : 'zh';
@@ -1331,6 +1386,53 @@ function buildSaintCalendarContentForSend(
   if (!nextContent) return calendarEntry;
 
   return { ...calendarEntry, content: nextContent };
+}
+
+// 预览渲染（未保存草稿走后端同一渲染管线，消除前端复刻导致的预览/发送不一致）：
+// 输入书籍元数据与草稿内容，按当前脚标设置渲染出与真实发送一致的内容。
+async function renderDevotionalDeliveryPreview({
+  book = {},
+  entry = {},
+  date = '',
+  footnoteSettings: requestedFootnoteSettings,
+} = {}) {
+  if (!isPlainObject(book) || !isPlainObject(entry)) {
+    throw inputError('INVALID_DEVOTIONAL_PREVIEW', '预览渲染需要 book 与 entry 对象');
+  }
+  if ((entry.content !== undefined && typeof entry.content !== 'string')
+    || (entry.content_en !== undefined && typeof entry.content_en !== 'string')
+    || (book.deliveryLanguage !== undefined
+      && !DEVOTIONAL_DELIVERY_LANGUAGES.has(book.deliveryLanguage))) {
+    throw inputError('INVALID_DEVOTIONAL_PREVIEW', '预览正文或发送语言无效');
+  }
+  const persistedFootnoteSettings = await getDevotionalFootnoteSettings();
+  let footnoteSettings = persistedFootnoteSettings;
+  if (requestedFootnoteSettings !== undefined) {
+    if (!isPlainObject(requestedFootnoteSettings)
+      || typeof requestedFootnoteSettings.enabled !== 'boolean'
+      || typeof requestedFootnoteSettings.template !== 'string') {
+      throw inputError('INVALID_DEVOTIONAL_PREVIEW', '预览脚标设置无效');
+    }
+    const template = requestedFootnoteSettings.template.trim();
+    if (!template || template.length > MAX_DEVOTIONAL_FOOTNOTE_TEMPLATE_LENGTH) {
+      throw inputError('INVALID_DEVOTIONAL_PREVIEW', '预览脚标模板无效');
+    }
+    footnoteSettings = {
+      enabled: requestedFootnoteSettings.enabled,
+      template,
+      historicalTemplates: [
+        persistedFootnoteSettings.template,
+        ...(persistedFootnoteSettings.historicalTemplates || []),
+      ],
+    };
+  }
+  const rendered = buildSaintCalendarContentForSend(
+    { ...entry },
+    book,
+    footnoteSettings,
+    { deliveryDate: String(date || '').trim() },
+  );
+  return { content: String(rendered?.content || '') };
 }
 
 // --- db 方法实现 ---
@@ -1453,6 +1555,7 @@ function buildDevotionalSettingsPayload(settingsSource, activeBookKey, patch = {
     activeBookKey,
     footnoteEnabled: patch.footnoteEnabled ?? settingsSource.footnoteEnabled,
     footnoteTemplate: patch.footnoteTemplate ?? settingsSource.footnoteTemplate,
+    footnoteTemplateHistory: patch.footnoteTemplateHistory ?? settingsSource.footnoteTemplateHistory,
     updated_at: new Date().toISOString(),
     source,
   };
@@ -1467,6 +1570,7 @@ async function getDevotionalFootnoteSettings() {
   return {
     enabled: settingsSource.footnoteEnabled,
     template: settingsSource.footnoteTemplate,
+    historicalTemplates: settingsSource.footnoteTemplateHistory,
     version: settingsSource.exists ? settingsSource.payload.version : 0,
   };
 }
@@ -1488,9 +1592,16 @@ async function saveDevotionalFootnoteSettings(settings = {}) {
   return await runDevotionalMutation(async () => {
     const settingsSource = await readDevotionalSettingsSource();
     const activeBookKey = settingsSource.activeBookKey || resolveBootstrapDevotionalBookKey();
+    const footnoteTemplateHistory = [...new Set([
+      settingsSource.footnoteTemplate,
+      ...settingsSource.footnoteTemplateHistory,
+    ])]
+      .filter(previousTemplate => previousTemplate !== template)
+      .slice(0, MAX_DEVOTIONAL_FOOTNOTE_HISTORY);
     const settingsPayload = buildDevotionalSettingsPayload(settingsSource, activeBookKey, {
       footnoteEnabled: settings.enabled,
       footnoteTemplate: template,
+      footnoteTemplateHistory,
     }, 'admin-footnote');
     await applyAtomicWritesWithRollback([
       { filePath: DEVOTIONAL_SETTINGS_RUNTIME_FILE, data: settingsPayload },
@@ -1498,6 +1609,7 @@ async function saveDevotionalFootnoteSettings(settings = {}) {
     return {
       enabled: settingsPayload.footnoteEnabled,
       template: settingsPayload.footnoteTemplate,
+      historicalTemplates: settingsPayload.footnoteTemplateHistory,
       version: settingsPayload.version,
       updatedAt: settingsPayload.updated_at,
     };
@@ -1585,6 +1697,21 @@ async function setActiveDevotionalBook(bookKey) {
   });
 }
 
+// 删除前归档：把即将物理删除的内容文件复制到 data/backups/devotional-trash/<bookKey>-<时间戳>/。
+// 归档目录带来源标记（data/static），任何一步失败都抛错中止删除，保证"先归档、后删除"。
+async function archiveDevotionalContentToTrash(bookKey, existingContentPaths = []) {
+  if (!existingContentPaths.length) return null;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+$/, '').replace('T', '-');
+  const trashRoot = path.join(DATA_DIR, 'backups', 'devotional-trash');
+  await fs.mkdir(trashRoot, { recursive: true });
+  const trashDir = await fs.mkdtemp(path.join(trashRoot, `${bookKey}-${stamp}-`));
+  for (const { filePath } of existingContentPaths) {
+    const originPrefix = filePath.startsWith(`${STATIC_DATA_DIR}${path.sep}`) ? 'static' : 'data';
+    await fs.copyFile(filePath, path.join(trashDir, `${originPrefix}__${path.basename(filePath)}`));
+  }
+  return path.relative(DATA_DIR, trashDir).split(path.sep).join('/');
+}
+
 async function deleteDevotionalBook(bookKey) {
   const normalizedBookKey = requireDevotionalBookKey(bookKey);
   return await runDevotionalMutation(async () => {
@@ -1630,6 +1757,8 @@ async function deleteDevotionalBook(bookKey) {
       filePath,
       exists: await fileExists(filePath),
     })))).filter(item => item.exists);
+    // 物理删除前先把内容文件归档到回收目录：删错可人工恢复，且归档失败即中止删除。
+    const archivePath = await archiveDevotionalContentToTrash(normalizedBookKey, existingContentPaths);
     for (const filePath of contentPaths) writes.push({ filePath, delete: true });
     await applyAtomicWritesWithRollback(writes);
     return {
@@ -1638,6 +1767,7 @@ async function deleteDevotionalBook(bookKey) {
       mode: 'deleted',
       fileDeleted: existingContentPaths.length > 0,
       filesDeleted: existingContentPaths.length,
+      archivePath,
     };
   });
 }
@@ -2701,6 +2831,7 @@ export {
   getActiveDevotionalBookKey,
   getDevotionalFootnoteSettings,
   saveDevotionalFootnoteSettings,
+  renderDevotionalDeliveryPreview,
   listDevotionalBooks,
   getDevotionalBook,
   setActiveDevotionalBook,

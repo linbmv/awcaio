@@ -305,6 +305,11 @@ export const apiService = {
     return await api.post(`/admin/devotional-books/${normalizedBookKey}/transform`, payload)
   },
 
+  // 渲染预览（走后端同一管线，确保预览与真实发送一致）
+  async renderDevotionalPreview(payload = {}) {
+    return await api.post('/admin/devotional-books/preview', payload)
+  },
+
   // 登录获取token
   async login(password) {
     return await api.post('/auth/login', { password });
