@@ -514,7 +514,7 @@ export function useScheduleManagement() {
     if (!beginScheduleMutation(task.id)) return false;
 
     try {
-      await api.put('/scheduled-messages', buildSchedulePayload({ ...task, enabled: !task.enabled }), {
+      await api.put('/scheduled-messages', { enabled: !task.enabled }, {
         params: { id: task.id }
       });
       await loadScheduledMessages();

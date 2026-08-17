@@ -301,7 +301,7 @@ describe('useScheduleManagement triggerSchedule', () => {
     await expect(schedules.toggleSchedule(otherTask)).resolves.toBe(true)
     expect(mocks.api.put).toHaveBeenCalledWith(
       '/scheduled-messages',
-      expect.objectContaining({ id: 'task-b', enabled: false }),
+      { enabled: false },
       { params: { id: 'task-b' } },
     )
     expect(schedules.isScheduleMutating(otherTask.id)).toBe(false)

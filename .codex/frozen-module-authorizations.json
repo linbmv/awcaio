@@ -107,10 +107,10 @@
     {
       "path": "frontend/src/composables/use-schedule-management.js",
       "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
-      "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "052dcd5c7b3185752eebe0a935df26752822e094716bb55cda93a36e2a12974d"
+      "authorizedAt": "2026-08-17T21:09:00+08:00",
+      "expiresAt": "2026-08-24T23:59:59+08:00",
+      "reason": "用户明确授权修复定时消息启用/禁用请求：PUT body 仅提交 enabled，保留 URL 中的任务 id；同步更新回归测试断言，且不得修改 daily-reading-plan 与 daily-saint-calendar 配置",
+      "diffSha256": "2fb080265746ceab05ce81a49a04e73bda637a9cccd87ffa5d43eeac57637694"
     },
     {
       "path": "frontend/src/composables/use-send-workflow.js",
