@@ -70,6 +70,85 @@ async function resetContactProfileStore() {
   `);
 }
 
+describe('POST /api/contacts security contract', () => {
+  it('assistant 不能通过联系人创建或更新改变读经身份、状态和绑定关系', async () => {
+    const addContact = jest.fn(async contact => ({ id: 'c-plain', ...contact }));
+    const updateContact = jest.fn(async (id, updates) => ({ id, displayName: '普通联系人', ...updates }));
+    const { app } = createApp({ addContact, updateContact });
+    const auth = `Bearer ${createToken('assistant')}`;
+    for (const body of [
+      { displayName: '越权身份', isReadingUser: true },
+      { displayName: '越权状态', isRead: true, unreadDays: 0 },
+      { displayName: '越权关联', linkedUserIds: ['u-target'] },
+    ]) {
+      const response = await request(app).post('/api/contacts').set('Authorization', auth).send(body);
+      expect(response.status).toBe(400);
+    }
+    const updated = await request(app).put('/api/contacts/c-plain')
+      .set('Authorization', auth).send({ isReadingUser: true, frozen: true, linkedUserIds: ['u-target'] });
+    expect(updated.status).toBe(400);
+    expect(addContact).not.toHaveBeenCalled();
+    expect(updateContact).not.toHaveBeenCalled();
+  });
+
+  it('联系人类型异常在写入前拒绝，正常联系人资料仍可维护', async () => {
+    const addContact = jest.fn(async contact => ({ id: 'c-valid', ...contact }));
+    const updateContact = jest.fn(async (id, updates) => ({ id, displayName: '普通联系人', ...updates }));
+    const { app } = createApp({ addContact, updateContact });
+    const auth = `Bearer ${createToken('assistant')}`;
+    const malformed = await request(app).post('/api/contacts').set('Authorization', auth)
+      .send({ displayName: '格式错误', phones: 'not-an-array' });
+    expect(malformed.status).toBe(400);
+    expect(addContact).not.toHaveBeenCalled();
+    const created = await request(app).post('/api/contacts').set('Authorization', auth)
+      .send({ displayName: '正常联系人', phones: [{ number: '12345' }] });
+    expect(created.status).toBe(201);
+    const updated = await request(app).put('/api/contacts/c-valid').set('Authorization', auth)
+      .send({ note: '普通备注', tags: ['家人'] });
+    expect(updated.status).toBe(200);
+    expect(updateContact).toHaveBeenCalledWith('c-valid', { note: '普通备注', tags: ['家人'] });
+  });
+
+  it('联系人字段长度和数组上限在写入前拒绝', async () => {
+    const addContact = jest.fn(async contact => ({ id: 'c-limit', ...contact }));
+    const updateContact = jest.fn(async (id, updates) => ({ id, ...updates }));
+    const { app } = createApp({ addContact, updateContact });
+    const auth = `Bearer ${createToken('assistant')}`;
+    const invalidBodies = [
+      { displayName: '联系人', note: 'n'.repeat(1001) },
+      { displayName: '联系人', tags: Array.from({ length: 51 }, () => 'tag') },
+      { displayName: '联系人', tags: ['t'.repeat(61)] },
+      { displayName: '联系人', phones: Array.from({ length: 21 }, () => ({ number: '1' })) },
+      { displayName: '联系人', phones: [{ number: '1'.repeat(41) }] },
+      { displayName: '联系人', whatsappJids: [{ jid: 'j'.repeat(129) }] },
+    ];
+    for (const body of invalidBodies) {
+      const response = await request(app).post('/api/contacts').set('Authorization', auth).send(body);
+      expect(response.status).toBe(400);
+    }
+    expect(addContact).not.toHaveBeenCalled();
+    expect(updateContact).not.toHaveBeenCalled();
+  });
+
+  it('identity 辅助接口校验身份字段类型和长度，同时保留空显示名兼容性', async () => {
+    const { app } = createApp({ findContactByJid: jest.fn(async () => ({ id: 'existing-contact' })) });
+    const auth = `Bearer ${createToken('assistant')}`;
+    for (const body of [
+      { whatsappId: 'jid-1', displayName: 123 },
+      { whatsappId: 'jid-1', phone: 123 },
+      { whatsappId: '15550000000@s.whatsapp.net', displayName: '普通联系人', isReadingUser: true },
+      { whatsappId: 'j'.repeat(129), displayName: '', phone: '' },
+    ]) {
+      const response = await request(app).post('/api/contacts/ensure-whatsapp-identity').set('Authorization', auth).send(body);
+      expect(response.status).toBe(400);
+    }
+    const accepted = await request(app).post('/api/contacts/ensure-whatsapp-identity')
+      .set('Authorization', auth).send({ whatsappId: '1234567890@s.whatsapp.net', displayName: '', phone: '' });
+    expect([200, 201]).toContain(accepted.status);
+  });
+});
+
+
 describe('GET /api/contacts', () => {
   beforeEach(() => {
     process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';

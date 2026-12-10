@@ -19,6 +19,7 @@ function createApp({ dbOverrides = {}, validateUser = jest.fn(() => true) } = {}
   const db = {
     getUsers: jest.fn(async () => []),
     getUserById: jest.fn(async () => null),
+    getContactById: jest.fn(async id => ({ id })),
     addUser: jest.fn(async payload => ({ id: `u-${payload.name}`, ...payload })),
     updateUser: jest.fn(async (userId, updates) => ({ id: userId, name: '测试用户', ...updates })),
     deleteUser: jest.fn(async () => true),
@@ -43,6 +44,43 @@ function createApp({ dbOverrides = {}, validateUser = jest.fn(() => true) } = {}
 
   return { app, db };
 }
+
+describe('PUT /api/users/:id checkinProxyContactId 校验', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret';
+    process.env.ADMIN_SECRET = 'Admin@Secret456!';
+    process.env.APP_PASSWORD = 'Admin@Pass123!';
+  });
+
+  it('拒绝非字符串和不存在的代理联系人，不写入数据库', async () => {
+    const updateUser = jest.fn(async (id, updates) => ({ id, ...updates }));
+    const { app, db } = createApp({ dbOverrides: { updateUser, getContactById: jest.fn(async () => null) } });
+    const auth = `Bearer ${createToken('admin')}`;
+    for (const value of [123, {}]) {
+      const response = await request(app).put('/api/users/u-1').set('Authorization', auth).send({ checkinProxyContactId: value });
+      expect(response.status).toBe(400);
+    }
+    const missing = await request(app).put('/api/users/u-1').set('Authorization', auth).send({ checkinProxyContactId: 'missing' });
+    expect(missing.status).toBe(400);
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(db.getContactById).toHaveBeenCalledWith('missing');
+  });
+
+  it('接受已存在代理联系人并规范化，空值可清除', async () => {
+    const updateUser = jest.fn(async (id, updates) => ({ id, ...updates }));
+    const { app, db } = createApp({ dbOverrides: { updateUser, getContactById: jest.fn(async id => ({ id })) } });
+    const auth = `Bearer ${createToken('admin')}`;
+    const accepted = await request(app).put('/api/users/u-1').set('Authorization', auth)
+      .send({ checkinProxyContactId: '  c-proxy  ' });
+    expect(accepted.status).toBe(200);
+    expect(updateUser).toHaveBeenCalledWith('u-1', { checkinProxyContactId: 'c-proxy' });
+    const cleared = await request(app).put('/api/users/u-1').set('Authorization', auth)
+      .send({ checkinProxyContactId: '' });
+    expect(cleared.status).toBe(200);
+    expect(updateUser).toHaveBeenLastCalledWith('u-1', { checkinProxyContactId: null });
+    expect(db.getContactById).toHaveBeenCalledWith('c-proxy');
+  });
+});
 
 describe('GET /api/users', () => {
   beforeEach(() => {

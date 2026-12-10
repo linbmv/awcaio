@@ -195,7 +195,7 @@ function applyUserModificationInTx(db, userId, transformFn) {
     UPDATE contacts
     SET display_name = ?, primary_group_id = ?, is_read = ?, unread_days = ?, max_unread_days = ?, frozen = ?,
       is_devotional_user = ?, devotional_evidence = ?, devotional_marked_at = ?, devotional_marked_by = ?,
-      devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?
+      devotional_source = ?, phones_json = ?, whatsapp_jids_json = ?, updated_at = ?, checkin_proxy_contact_id = ?
     WHERE id = ?
   `);
   stmt.run(
@@ -213,6 +213,7 @@ function applyUserModificationInTx(db, userId, transformFn) {
     phonesJson,
     jidsJson,
     new Date().toISOString(),
+    updates.checkinProxyContactId !== undefined ? updates.checkinProxyContactId : currentUser.checkinProxyContactId,
     row.id
   );
 

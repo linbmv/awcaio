@@ -260,6 +260,28 @@ export function buildUsersRouter({ db, validateUser }) {
         return res.status(400).json({ error: '包含不支持的用户字段', disallowedFields: disallowedAdminFields });
       }
 
+      if (Object.prototype.hasOwnProperty.call(updates, 'checkinProxyContactId')) {
+        const rawProxyId = updates.checkinProxyContactId;
+        if (rawProxyId === null || rawProxyId === '') {
+          updates = { ...updates, checkinProxyContactId: null };
+        } else if (typeof rawProxyId !== 'string') {
+          return res.status(400).json({ error: 'checkinProxyContactId 必须是字符串或 null' });
+        } else {
+          const proxyId = rawProxyId.trim();
+          if (!proxyId) {
+            updates = { ...updates, checkinProxyContactId: null };
+          } else if (proxyId.length > 128) {
+            return res.status(400).json({ error: 'checkinProxyContactId 长度不能超过 128 个字符' });
+          } else {
+            if (typeof db.getContactById === 'function') {
+              const proxyContact = await db.getContactById(proxyId);
+              if (!proxyContact) return res.status(400).json({ error: '指定的代打卡联系人不存在' });
+            }
+            updates = { ...updates, checkinProxyContactId: proxyId };
+          }
+        }
+      }
+
       const updatedUser = await db.updateUser(req.params.id, updates);
       if (!updatedUser) return res.status(404).json({ error: '用户不存在' });
       res.json(await enrichUserWithReadingStateMeta(db, updatedUser));

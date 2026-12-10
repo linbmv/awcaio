@@ -13,6 +13,40 @@ const DEFAULT_CONTACT_PAGE = 1;
 const DEFAULT_CONTACT_PAGE_SIZE = 50;
 const MAX_CONTACT_PAGE_SIZE = 200;
 
+// M1：通讯录 CRUD 不承担读经身份、状态或绑定关系变更。
+const CONTACT_CREATE_FIELDS = new Set([
+  'displayName', 'pushName', 'phones', 'whatsappJids', 'tags', 'note',
+  'directoryVisibility', 'directoryGroupIds', 'directorySortName', 'directoryNote',
+]);
+const CONTACT_UPDATE_FIELDS = new Set([
+  'pushName', 'phones', 'whatsappJids', 'tags', 'note',
+  'directoryVisibility', 'directoryGroupIds', 'directorySortName', 'directoryNote',
+]);
+const CONTACT_IDENTITY_FIELDS = new Set(['whatsappId', 'displayName', 'phone']);
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function validateContactPayload(body, allowedFields, { requireDisplayName = false } = {}) {
+  if (!isPlainObject(body) || Object.keys(body).length === 0) return '请求体必须是非空对象';
+  const unknown = Object.keys(body).filter(key => !allowedFields.has(key));
+  if (unknown.length) return `包含不允许的字段: ${unknown.join(', ')}`;
+  if (requireDisplayName && (typeof body.displayName !== 'string' || !body.displayName.trim())) return '联系人名称不能为空';
+  if (body.phones !== undefined && (!Array.isArray(body.phones) || body.phones.length > 20 || body.phones.some(item => !isPlainObject(item) || typeof item.number !== 'string' || item.number.length > 40))) return 'phones 必须是最多 20 项且号码不超过 40 个字符的对象数组';
+  if (body.whatsappJids !== undefined && (!Array.isArray(body.whatsappJids) || body.whatsappJids.length > 20 || body.whatsappJids.some(item => !isPlainObject(item) || typeof item.jid !== 'string' || item.jid.length > 128))) return 'whatsappJids 必须是最多 20 项且 JID 不超过 128 个字符的对象数组';
+  if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.length > 50 || body.tags.some(item => typeof item !== 'string' || item.length > 60))) return 'tags 必须是最多 50 项且每项不超过 60 个字符的字符串数组';
+  if (body.directoryGroupIds !== undefined && (!Array.isArray(body.directoryGroupIds) || body.directoryGroupIds.length > 50 || body.directoryGroupIds.some(item => typeof item !== 'string' || item.length > 60))) return 'directoryGroupIds 必须是最多 50 项且每项不超过 60 个字符的字符串数组';
+  if (body.directoryVisibility !== undefined && !['hidden', 'public', 'full'].includes(body.directoryVisibility)) return 'directoryVisibility 无效';
+  const fieldLengths = { displayName: 120, pushName: 120, note: 1000, directorySortName: 120, directoryNote: 500 };
+  for (const [field, maxLength] of Object.entries(fieldLengths)) {
+    if (body[field] !== undefined && (typeof body[field] !== 'string' || body[field].length > maxLength)) return `${field} 必须是字符串且不超过 ${maxLength} 个字符`;
+  }
+  return null;
+}
+
 function buildBindingAudit(users = []) {
   const items = users.map(user => {
     const whatsappJid = String(user?.whatsapp_contact_id || '').trim()
@@ -118,7 +152,8 @@ function appendIndexValue(index, key, userId) {
   index.set(key, values);
 }
 
-function buildUserIdentityIndexes(users = []) {
+// M1：不再从手机号/JID 反向推断联系人更新的读经用户副作用。
+function _buildUserIdentityIndexes(users = []) {
   const jidToUserIds = new Map();
   const phoneToUserIds = new Map();
   for (const user of users) {
@@ -129,7 +164,7 @@ function buildUserIdentityIndexes(users = []) {
   return { jidToUserIds, phoneToUserIds };
 }
 
-function inferLinkedUserIds(contact = {}, indexes = {}) {
+function _inferLinkedUserIds(contact = {}, indexes = {}) {
   const inferred = new Set(normalizeEntityIdList(contact.linkedUserIds || []));
   for (const jid of collectContactJids(contact)) {
     for (const userId of indexes.jidToUserIds?.get(jid) || []) inferred.add(userId);
@@ -668,10 +703,8 @@ export function buildContactsRouter({
   // 创建联系人
   router.post('/', requireAssistantAuth, async (req, res) => {
     try {
-      const { displayName } = req.body;
-      if (!displayName || !displayName.trim()) {
-        return res.status(400).json({ error: '联系人名称不能为空' });
-      }
+      const validationError = validateContactPayload(req.body, CONTACT_CREATE_FIELDS, { requireDisplayName: true });
+      if (validationError) return res.status(400).json({ error: validationError });
       const contact = await db.addContact(req.body);
       res.status(201).json(contact);
     } catch (error) {
@@ -681,13 +714,23 @@ export function buildContactsRouter({
 
   router.post('/ensure-whatsapp-identity', requireAssistantAuth, async (req, res) => {
     try {
-      const whatsappId = String(req.body?.whatsappId || '').trim();
-      if (!whatsappId) return res.status(400).json({ error: '缺少 whatsappId 参数' });
+      if (!isPlainObject(req.body) || Object.keys(req.body).some(key => !CONTACT_IDENTITY_FIELDS.has(key))) {
+        return res.status(400).json({ error: '联系人身份请求包含不允许的字段' });
+      }
+      const rawWhatsappId = req.body?.whatsappId;
+      const whatsappId = typeof rawWhatsappId === 'string' ? rawWhatsappId.trim() : '';
+      if (!whatsappId || whatsappId.length > 128) return res.status(400).json({ error: 'whatsappId 必须是非空字符串且不超过 128 个字符' });
+      if (req.body?.displayName !== undefined && req.body.displayName !== null && (typeof req.body.displayName !== 'string' || req.body.displayName.length > 120)) {
+        return res.status(400).json({ error: 'displayName 必须是不超过 120 个字符的字符串' });
+      }
+      if (req.body?.phone !== undefined && req.body.phone !== null && (typeof req.body.phone !== 'string' || req.body.phone.length > 40)) {
+        return res.status(400).json({ error: 'phone 必须是不超过 40 个字符的字符串' });
+      }
 
       const result = await ensureContactForWhatsappIdentity({
         db,
         whatsappId,
-        user: { name: req.body?.displayName || '' },
+        user: { name: req.body?.displayName ?? '' },
         phone: req.body?.phone || null,
         source: 'identity-link',
       });
@@ -708,20 +751,10 @@ export function buildContactsRouter({
   // 更新联系人
   router.put('/:id', requireAssistantAuth, async (req, res) => {
     try {
+      const validationError = validateContactPayload(req.body, CONTACT_UPDATE_FIELDS);
+      if (validationError) return res.status(400).json({ error: validationError });
       const updated = await db.updateContact(req.params.id, req.body);
       if (!updated) return res.status(404).json({ error: '联系人不存在' });
-
-      // displayName 变更时同步到已关联用户的 name
-      if (req.body.displayName) {
-        // 静态关联 + JID 反向推断，确保所有关联用户都同步
-        const users = await db.getUsers();
-        const identityIndexes = buildUserIdentityIndexes(users);
-        const allLinkedIds = inferLinkedUserIds(updated, identityIndexes);
-        for (const uid of allLinkedIds) {
-          await db.updateUser(uid, { name: req.body.displayName });
-        }
-      }
-
       res.json(updated);
     } catch (error) {
       res.status(500).json({ error: '更新联系人失败', message: error.message });
