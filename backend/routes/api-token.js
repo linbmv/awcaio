@@ -13,7 +13,7 @@ const TOKEN_FILE_MODE = 0o600;
 const DEFAULT_TOKEN_TTL_DAYS = 90;
 const MAX_TOKEN_TTL_DAYS = 365;
 const LAST_USED_WRITE_INTERVAL_MS = 5 * 60 * 1000;
-const VALID_ROLES = new Set(['admin', 'assistant']);
+const VALID_ROLES = new Set(['admin', 'assistant', 'muse']); // [MUSE-ROLE] 独立 Muse Token 角色
 const VALID_PERMISSIONS = new Set(['read', 'write']);
 const TOKEN_PATTERN = /^awc_[a-f0-9]{64}$/u;
 const HASH_PATTERN = /^[a-f0-9]{64}$/u;
@@ -27,6 +27,14 @@ function resolveTokensFile() {
 
 function resolveLegacyTokensFile() {
   return path.resolve(process.cwd(), 'data', 'api-tokens.json');
+}
+
+function resolveMuseTokensFile() {
+  return path.resolve(process.cwd(), process.env.DATA_DIR || 'data', 'muse-api-tokens.json');
+}
+
+async function fileExists(filePath) {
+  try { await fs.access(filePath); return true; } catch { return false; }
 }
 
 function emptyStore() {
@@ -252,6 +260,9 @@ export async function initializeApiTokenStore() {
   if (legacyFile !== activeFile) {
     await sanitizeStoreAtPath(legacyFile, { create: false });
   }
+  if (await fileExists(resolveMuseTokensFile())) {
+    await sanitizeStoreAtPath(resolveMuseTokensFile(), { create: false });
+  }
   return { filePath: activeFile, version: STORE_VERSION };
 }
 
@@ -267,7 +278,7 @@ export async function generateApiToken(req, res) {
       return res.status(400).json({ error: '请提供 1 至 100 个字符的 token 名称' });
     }
     if (!VALID_ROLES.has(role)) {
-      return res.status(400).json({ error: '无效的角色，仅支持: admin, assistant' });
+      return res.status(400).json({ error: '无效的角色，仅支持: admin, assistant, muse' });
     }
     if (!permissions) {
       return res.status(400).json({ error: 'permissions 仅支持非空的 read/write 数组' });
@@ -290,7 +301,7 @@ export async function generateApiToken(req, res) {
     await updateTokenStore(store => ({
       store: { ...store, tokens: [...store.tokens, newToken] },
       changed: true,
-    }));
+    }), { filePath: role === 'muse' ? resolveMuseTokensFile() : resolveTokensFile() });
 
     setNoStoreHeaders(res);
     return res.json({
@@ -308,7 +319,7 @@ export async function generateApiToken(req, res) {
 }
 
 // 验证 API Token：摘要恒定时间比较；lastUsed 最多每五分钟写一次。
-export async function verifyApiToken(token) {
+export async function verifyApiToken(token, filePath = resolveTokensFile()) {
   if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null;
   const expectedHash = hashToken(token);
   const nowMs = Date.now();
@@ -343,7 +354,7 @@ export async function verifyApiToken(token) {
       const tokens = store.tokens.slice();
       tokens[matchedIndex] = { ...found, lastUsed: now };
       return { store: { ...store, tokens }, changed: true };
-    });
+    }, { filePath });
   } catch (error) {
     // 摘要已在串行读改写中确认时，lastUsed 的落盘失败不应把有效认证降为 401。
     if (matched) {
@@ -352,7 +363,16 @@ export async function verifyApiToken(token) {
     }
     throw error;
   }
+  if (!matched && filePath === resolveTokensFile() && await fileExists(resolveMuseTokensFile())) {
+    return verifyApiToken(token, resolveMuseTokensFile());
+  }
   return matched;
+}
+
+function mapTokenMetadata(record) {
+  return { id: record.id, name: record.name, tokenPreview: record.tokenPreview, permissions: record.permissions,
+    role: record.role, expiresAt: record.expiresAt, createdAt: record.createdAt, lastUsed: record.lastUsed,
+    revokedAt: record.revokedAt || null, revokedReason: record.revokedReason || null };
 }
 
 // 列出 Token 元数据；响应永远不包含明文或 tokenHash。
@@ -361,21 +381,13 @@ export async function listApiTokens(req, res) {
     const tokens = await updateTokenStore(store => ({
       store,
       changed: false,
-      result: store.tokens.map(record => ({
-        id: record.id,
-        name: record.name,
-        tokenPreview: record.tokenPreview,
-        permissions: record.permissions,
-        role: record.role,
-        expiresAt: record.expiresAt,
-        createdAt: record.createdAt,
-        lastUsed: record.lastUsed,
-        revokedAt: record.revokedAt || null,
-        revokedReason: record.revokedReason || null,
-      })),
+      result: store.tokens.map(mapTokenMetadata),
     }));
+    const museTokens = await (await fileExists(resolveMuseTokensFile())
+      ? updateTokenStore(store => ({ store, changed: false, result: store.tokens.map(mapTokenMetadata) }), { filePath: resolveMuseTokensFile() })
+      : Promise.resolve([]));
     setNoStoreHeaders(res);
-    return res.json({ tokens });
+    return res.json({ tokens: [...tokens, ...museTokens] });
   } catch (error) {
     console.error('读取 API Token 失败:', error);
     return res.status(500).json({ error: '读取失败' });
@@ -394,6 +406,13 @@ export async function deleteApiToken(req, res) {
         changed: found,
       };
     });
+    if (!found && await fileExists(resolveMuseTokensFile())) {
+      await updateTokenStore(store => {
+        const tokens = store.tokens.filter(record => record.id !== id);
+        found = tokens.length !== store.tokens.length;
+        return { store: found ? { ...store, tokens } : store, changed: found };
+      }, { filePath: resolveMuseTokensFile() });
+    }
     if (!found) return res.status(404).json({ error: 'Token 不存在' });
     return res.json({ success: true, message: 'Token 已删除' });
   } catch (error) {

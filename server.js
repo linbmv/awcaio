@@ -72,6 +72,9 @@ import { buildContentRouter, installContentImportBodyParser } from './backend/ro
 import { buildContactsRouter } from './backend/routes/contacts.js';
 import { buildContactProfilesRouter } from './backend/routes/contact-profiles.js';
 import { buildReadingStateRouter } from './backend/routes/reading-state.js';
+// [MUSE-ROLE] BEGIN: 挂载 Muse 受限 API 路由
+import { buildMuseRouter } from './backend/routes/muse.js';
+// [MUSE-ROLE] END
 import {
     deleteApiToken,
     generateApiToken,
@@ -146,6 +149,12 @@ app.use('/api/notification', notificationHandler);
 
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api/reading-state', buildReadingStateRouter({ db: dbModule }));
+// [MUSE-ROLE] BEGIN: Muse 只允许访问独立策略白名单中的操作
+app.use('/api/muse', buildMuseRouter({
+  db: dbModule,
+  schedulerRegistry,
+}));
+// [MUSE-ROLE] END
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent }));
 app.use('/api/contacts', buildContactProfilesRouter({ db: dbModule }));

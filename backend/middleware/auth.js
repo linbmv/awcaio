@@ -1,10 +1,15 @@
 // backend/middleware/auth.js
 import { verifyAccessToken } from '../auth/jwt.js';
 import { AppError } from '../observability/errors/error-types.js';
+// [MUSE-ROLE] BEGIN: Muse 使用独立白名单策略
+import { evaluateMuseRequest, MUSE_ROLE } from './muse-policy.js';
+// [MUSE-ROLE] END
 
 export const AUTH_ROLES = Object.freeze({
   ADMIN: 'admin',
-  ASSISTANT: 'assistant'
+  ASSISTANT: 'assistant',
+  // [MUSE-ROLE] 不将 Muse 并入管理员或助理权限集合。
+  MUSE: MUSE_ROLE
 });
 
 const ADMIN_ROLES = [AUTH_ROLES.ADMIN];
@@ -85,13 +90,31 @@ function createRoleGuard(allowedRoles) {
 
       const payload = await authenticateToken(token);
 
-      if (!allowedRoles.includes(payload.role)) {
+      // [MUSE-ROLE] BEGIN: Muse 仅接受专用 API Token 并执行策略白名单
+      if (payload.role === AUTH_ROLES.MUSE) {
+        if (payload.method !== 'api-token') {
+          throw new AppError({
+            message: 'Muse 角色仅允许通过专用 API Token 访问',
+            statusCode: 403,
+            code: 'MUSE_TOKEN_ONLY'
+          });
+        }
+        const decision = evaluateMuseRequest(req);
+        if (!decision.allowed) {
+          throw new AppError({
+            message: decision.reason,
+            statusCode: 403,
+            code: decision.code || 'MUSE_FORBIDDEN'
+          });
+        }
+      } else if (!allowedRoles.includes(payload.role)) {
         throw new AppError({
           message: '无权限访问该资源',
           statusCode: 403,
           code: 'FORBIDDEN'
         });
       }
+      // [MUSE-ROLE] END
 
       if (payload.method === 'api-token') {
         const requiredPermission = API_TOKEN_READ_METHODS.has(String(req.method || '').toUpperCase())
