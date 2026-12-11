@@ -33,6 +33,10 @@ function resolveMuseTokensFile() {
   return path.resolve(process.cwd(), process.env.DATA_DIR || 'data', 'muse-api-tokens.json');
 }
 
+function resolveScopedMuseTokensFile() {
+  return path.resolve(process.cwd(), process.env.DATA_DIR || 'data', 'muse-scoped-tokens.json');
+}
+
 async function fileExists(filePath) {
   try { await fs.access(filePath); return true; } catch { return false; }
 }
@@ -286,6 +290,9 @@ export async function initializeApiTokenStore() {
   if (await fileExists(resolveMuseTokensFile())) {
     await sanitizeStoreAtPath(resolveMuseTokensFile(), { create: false });
   }
+  if (await fileExists(resolveScopedMuseTokensFile())) {
+    await sanitizeStoreAtPath(resolveScopedMuseTokensFile(), { create: false });
+  }
   return { filePath: activeFile, version: STORE_VERSION };
 }
 
@@ -329,7 +336,7 @@ export async function generateApiToken(req, res) {
     await updateTokenStore(store => ({
       store: { ...store, tokens: [...store.tokens, newToken] },
       changed: true,
-    }), { filePath: role === 'muse' ? resolveMuseTokensFile() : resolveTokensFile() });
+    }), { filePath: role === 'muse' ? (scope ? resolveScopedMuseTokensFile() : resolveMuseTokensFile()) : resolveTokensFile() });
 
     setNoStoreHeaders(res);
     return res.json({
@@ -395,8 +402,12 @@ export async function verifyApiToken(token, filePath = resolveTokensFile()) {
     }
     throw error;
   }
-  if (!matched && filePath === resolveTokensFile() && await fileExists(resolveMuseTokensFile())) {
-    return verifyApiToken(token, resolveMuseTokensFile());
+  if (!matched && filePath === resolveTokensFile()) {
+    if (await fileExists(resolveMuseTokensFile())) return verifyApiToken(token, resolveMuseTokensFile());
+    if (await fileExists(resolveScopedMuseTokensFile())) return verifyApiToken(token, resolveScopedMuseTokensFile());
+  }
+  if (!matched && filePath === resolveMuseTokensFile() && await fileExists(resolveScopedMuseTokensFile())) {
+    return verifyApiToken(token, resolveScopedMuseTokensFile());
   }
   return matched;
 }
@@ -418,8 +429,11 @@ export async function listApiTokens(req, res) {
     const museTokens = await (await fileExists(resolveMuseTokensFile())
       ? updateTokenStore(store => ({ store, changed: false, result: store.tokens.map(mapTokenMetadata) }), { filePath: resolveMuseTokensFile() })
       : Promise.resolve([]));
+    const scopedMuseTokens = await (await fileExists(resolveScopedMuseTokensFile())
+      ? updateTokenStore(store => ({ store, changed: false, result: store.tokens.map(mapTokenMetadata) }), { filePath: resolveScopedMuseTokensFile() })
+      : Promise.resolve([]));
     setNoStoreHeaders(res);
-    return res.json({ tokens: [...tokens, ...museTokens] });
+    return res.json({ tokens: [...tokens, ...museTokens, ...scopedMuseTokens] });
   } catch (error) {
     console.error('读取 API Token 失败:', error);
     return res.status(500).json({ error: '读取失败' });
@@ -444,6 +458,13 @@ export async function deleteApiToken(req, res) {
         found = tokens.length !== store.tokens.length;
         return { store: found ? { ...store, tokens } : store, changed: found };
       }, { filePath: resolveMuseTokensFile() });
+    }
+    if (!found && await fileExists(resolveScopedMuseTokensFile())) {
+      await updateTokenStore(store => {
+        const tokens = store.tokens.filter(record => record.id !== id);
+        found = tokens.length !== store.tokens.length;
+        return { store: found ? { ...store, tokens } : store, changed: found };
+      }, { filePath: resolveScopedMuseTokensFile() });
     }
     if (!found) return res.status(404).json({ error: 'Token 不存在' });
     return res.json({ success: true, message: 'Token 已删除' });

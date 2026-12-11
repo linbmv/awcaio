@@ -38,12 +38,18 @@ async function evaluateDailyMessageStatus({ id, schedulerRegistry, ledger, now, 
   const task = schedulerRegistry?.getTask?.(`scheduled-msg-${id}`);
   const result = { id, scheduledSentToday: false, lastRunAt: task?.lastRunAt || null, lastSuccessAt: task?.lastSuccessAt || null, resendRecord: ledger[`${clock.beijingDate}|${id}`] || null, resendEligible: false, blockCode: null };
   if (!task) { result.blockCode = 'MUSE_DAILY_STATUS_UNAVAILABLE'; return { ...clock, ...result }; }
+  if (task.enabled === false) { result.blockCode = 'MUSE_DAILY_TASK_DISABLED'; return { ...clock, ...result }; }
+  if (task.running === true) { result.blockCode = 'MUSE_DAILY_TASK_RUNNING'; return { ...clock, ...result }; }
   if (task.lastSuccessAt && beijingDate(task.lastSuccessAt) === clock.beijingDate) { result.scheduledSentToday = true; result.blockCode = 'MUSE_DAILY_ALREADY_SENT'; return { ...clock, ...result }; }
-  if (task.lastRunAt && beijingDate(task.lastRunAt) === clock.beijingDate && (task.lastResult?.deliveryUnknown || task.lastResult?.status === 'partial')) { result.blockCode = 'MUSE_DAILY_DELIVERY_UNCERTAIN'; return { ...clock, ...result }; }
+  if (task.lastRunAt && beijingDate(task.lastRunAt) === clock.beijingDate) {
+    const lastResult = task.lastResult;
+    const provenNoDelivery = lastResult?.status === 'failed' && lastResult?.deliveryUnknown !== true && Number(lastResult?.summary?.succeeded || 0) === 0;
+    if (!provenNoDelivery) { result.blockCode = 'MUSE_DAILY_DELIVERY_UNCERTAIN'; return { ...clock, ...result }; }
+  }
   if (result.resendRecord) { result.blockCode = 'MUSE_DAILY_ALREADY_RESENT'; return { ...clock, ...result }; }
   if (!clock.afterResendWindow) { result.blockCode = 'MUSE_DAILY_RESEND_TOO_EARLY'; return { ...clock, ...result }; }
   const started = beijingClock(typeof processStartedAt === 'function' ? processStartedAt() : processStartedAt);
-  if (started.beijingDate === clock.beijingDate && (started.hour > 4 || (started.hour === 4 && started.minute >= 0)) && !(task.lastRunAt && beijingDate(task.lastRunAt) === clock.beijingDate)) { result.blockCode = 'MUSE_DAILY_RESTART_UNCERTAIN'; return { ...clock, ...result }; }
+  if (started.beijingDate === clock.beijingDate && started.hour >= 4) { result.blockCode = 'MUSE_DAILY_RESTART_UNCERTAIN'; return { ...clock, ...result }; }
   if (!whatsappReady) { result.blockCode = 'MUSE_DAILY_RESEND_WHATSAPP_NOT_READY'; return { ...clock, ...result }; }
   result.resendEligible = true;
   return { ...clock, ...result };
@@ -244,7 +250,7 @@ export function buildMuseRouter({
     restrictedScheduleAllowedFields: RESTRICTED_SCHEDULE_ALLOWED_FIELDS,
     flexibleScheduleAllowedFields: FLEXIBLE_SCHEDULE_ALLOWED_FIELDS,
     desensitizedUsersEndpoint: '/api/muse/users', contactWriteAllowed: false,
-    readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
+    accuracyGuarantee: false,
   }));
   router.get('/diagnostics', requireKnownAuth, async (req, res) => {
     const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
@@ -252,15 +258,13 @@ export function buildMuseRouter({
     const date = typeof req.query.date === 'string' ? req.query.date : new Date().toISOString().slice(0, 10);
     const diagnostics = await getDiagnostics({ db, date, groupId });
     const pending = await db.listNoKeywordInbox({ groupId, date, status: 'pending', limit: 50 });
-      const consistencyIssues = Array.isArray(diagnostics?.dayHealth?.consistencyIssues)
-        ? diagnostics.dayHealth.consistencyIssues.map(issue => Object.fromEntries(Object.entries(issue || {}).filter(([key]) => !['senderId', 'phone', 'whatsapp_phone', 'whatsappJid', 'whatsappLid', 'whatsapp_contact_id', 'whatsapp_lid'].includes(key))))
-        : [];
-      return res.json({ success: true, groupId, date, dayHealth: { ...(diagnostics?.dayHealth || {}), consistencyIssues },
+    const groupUserIds = new Set((await db.getUsers()).filter(user => user.primaryGroupId === groupId).map(user => String(user.id)));
+    const sourceIssues = Array.isArray(diagnostics?.dayHealth?.consistencyIssues) ? diagnostics.dayHealth.consistencyIssues : [];
+    const consistencyIssues = sourceIssues.filter(issue => !issue?.userId || groupUserIds.has(String(issue.userId))).map(issue => ({ code: issue?.code || null, type: issue?.type || null, userId: issue?.userId || null, userName: issue?.userName || null, date: issue?.date || null }));
+    const dh = diagnostics?.dayHealth || {};
+    return res.json({ success: true, groupId, date, dayHealth: { totalRecords: Number(dh.totalRecords || 0), autoDetectedRecords: Number(dh.autoDetectedRecords || 0), lockedRecords: Number(dh.lockedRecords || 0), consistencyIssues },
       pendingNoKeywordCount: Array.isArray(pending) ? pending.length : 0,
-      pendingNoKeywordItems: (Array.isArray(pending) ? pending : []).slice(0, 50).map(item => ({
-        id: item.id, timestamp: item.timestamp, groupId: item.groupId,
-        textPreview: String(item.text || '').slice(0, 120), reason: item.reason,
-      })), limitation: '仅供排错参考，不保证统计完整性' });
+      pendingNoKeywordItems: (Array.isArray(pending) ? pending : []).slice(0, 50).map(item => ({ id: item.id, timestamp: item.timestamp, groupId: item.groupId, reason: item.reason })), limitation: '仅供排错参考，不保证统计完整性' });
   });
   router.post('/reading-state', requireKnownAuth, async (req, res) => {
     const { userId, action, payload = {}, reason } = req.body || {};
@@ -268,9 +272,10 @@ export function buildMuseRouter({
     const user = await db.getUserById(userId);
     if (!user) return res.status(404).json({ code: 'USER_NOT_FOUND' });
     if (!isMuseGroupAllowed(req.admin, user.primaryGroupId)) return res.status(403).json({ code: 'MUSE_GROUP_SCOPE_FORBIDDEN' });
-    if ((action === 'set_unread_days' && (!Number.isInteger(payload?.unreadDays) || payload.unreadDays < 0 || payload.unreadDays > 30))
+    if ((action === 'set_unread_days' && (!Number.isInteger(payload?.unreadDays) || payload.unreadDays < 0 || payload.unreadDays > 30 || Object.keys(payload).some(key => key !== 'unreadDays')))
       || (action !== 'set_unread_days' && Object.keys(payload || {}).length > 0)) return res.status(400).json({ code: 'INVALID_READING_STATE_PAYLOAD' });
-    const result = await executeReadingStateCommand({ db, userId, action, payload, source: 'muse_assisted', operator: { operatorId: req.admin?.name || req.admin?.id, operatorRole: 'muse' } });
+    const safePayload = action === 'set_unread_days' ? { unreadDays: payload.unreadDays } : {};
+    const result = await executeReadingStateCommand({ db, userId, action, payload: safePayload, source: 'muse_assisted', operator: { operatorId: req.admin?.name || req.admin?.id, operatorRole: 'muse' } });
     if (!result.success) return res.status(400).json({ success: false, ...result });
     await notify({ title: 'Muse 修改西区读经状态', message: `用户 ${user.name}：${String(reason || action).slice(0, 160)}`, severity: 'warning' }).catch(() => {});
     return res.json({ success: true, user: { id: result.user?.id, name: result.user?.name, primaryGroupId: result.user?.primaryGroupId, isRead: result.nextState?.isRead, unreadDays: result.nextState?.unreadDays, frozen: result.nextState?.frozen, maxUnreadDays: result.user?.maxUnreadDays }, previousState: result.previousState, nextState: result.nextState, changed: result.changed });
@@ -315,7 +320,7 @@ export function buildMuseRouter({
     if (existing) return res.status(409).json({ success: false, code: 'MUSE_DAILY_ALREADY_RESENT', status: existing.status });
     try {
       const result = await triggerDailyJob(id);
-      if (result?.success === false) throw Object.assign(new Error(result.error || 'scheduler reported failure'), { result });
+      if (result?.success !== true || (result.status && result.status !== 'success')) throw Object.assign(new Error(result.error || 'scheduler reported failure'), { result });
       await finishSend(dailyResendLedgerPath(), key, { status: 'sent', sentAt: now.toISOString() });
       await notify({ title: 'Muse 已补发每日消息', message: `${id} ${clock.beijingDate} ${clock.beijingTime} ${reason || ''}`.trim(), severity: 'warning' }).catch(() => {});
       return res.json({ success: true, id, beijingDate: clock.beijingDate, beijingTime: clock.beijingTime });
