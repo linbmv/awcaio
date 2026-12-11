@@ -108,6 +108,25 @@ function sanitizeLegacyToken(record, index, now) {
   };
 }
 
+function normalizeMuseScope(scope) {
+  if (!isPlainObject(scope)) return null;
+  const allowedKeys = new Set(['allowedGroupIds', 'allowDiagnostics', 'allowReadingStateWrite', 'allowOnboardingProposal', 'allowScheduleWrite', 'allowDevotionalWrite', 'allowDailyResend']);
+  if (Object.keys(scope).some(key => !allowedKeys.has(key))) return null;
+  const result = {};
+  if (scope.allowedGroupIds !== undefined) {
+    if (!Array.isArray(scope.allowedGroupIds) || scope.allowedGroupIds.length < 1 || scope.allowedGroupIds.length > 10
+      || scope.allowedGroupIds.some(id => typeof id !== 'string' || !/^[^@\s|]+@g\.us$/u.test(id))
+      || new Set(scope.allowedGroupIds).size !== scope.allowedGroupIds.length) return null;
+    result.allowedGroupIds = [...scope.allowedGroupIds];
+  }
+  for (const key of allowedKeys) {
+    if (key === 'allowedGroupIds') continue;
+    if (scope[key] !== undefined && typeof scope[key] !== 'boolean') return null;
+    result[key] = scope[key] === true;
+  }
+  return result;
+}
+
 function normalizeVersion2Token(record, index) {
   const context = `tokens[${index}]`;
   const id = String(record.id || '').trim();
@@ -118,6 +137,9 @@ function normalizeVersion2Token(record, index) {
     throw tokenStoreError(`${context} contains plaintext token material`);
   }
 
+  const scope = record.scope == null ? null : normalizeMuseScope(record.scope);
+  if (record.role === 'muse' && record.scope != null && scope === null) throw tokenStoreError(`${context}.scope is invalid`);
+  if (record.role !== 'muse' && record.scope != null) throw tokenStoreError(`${context}.scope is only valid for muse tokens`);
   const revokedAt = normalizeIsoDate(record.revokedAt, `${context}.revokedAt`, { nullable: true });
   const revoked = Boolean(revokedAt);
   const tokenHash = record.tokenHash == null ? null : String(record.tokenHash);
@@ -145,6 +167,7 @@ function normalizeVersion2Token(record, index) {
     tokenPreview,
     permissions: normalizeStoredPermissions(record.permissions, { revoked }),
     role: VALID_ROLES.has(record.role) ? record.role : null,
+    ...(record.role === 'muse' ? { scope } : {}),
     expiresAt: revoked && record.expiresAt == null
       ? null
       : normalizeIsoDate(record.expiresAt, `${context}.expiresAt`),
@@ -272,6 +295,7 @@ export async function generateApiToken(req, res) {
     const body = req.body || {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const role = body.role ?? 'assistant';
+    const scope = body.scope === undefined ? undefined : normalizeMuseScope(body.scope);
     const permissions = validateCreatePermissions(body.permissions ?? ['read', 'write']);
 
     if (!name || name.length > 100 || PLAINTEXT_TOKEN_FRAGMENT.test(name)) {
@@ -283,6 +307,9 @@ export async function generateApiToken(req, res) {
     if (!permissions) {
       return res.status(400).json({ error: 'permissions 仅支持非空的 read/write 数组' });
     }
+    if (body.scope !== undefined && (role !== 'muse' || !scope)) {
+      return res.status(400).json({ error: 'scope 仅允许用于 Muse Token，且必须符合封闭结构' });
+    }
 
     const plaintext = `${TOKEN_PREFIX}${crypto.randomBytes(TOKEN_RANDOM_BYTES).toString('hex')}`;
     const now = new Date().toISOString();
@@ -293,6 +320,7 @@ export async function generateApiToken(req, res) {
       tokenPreview: `${TOKEN_PREFIX}…${plaintext.slice(-8)}`,
       permissions,
       role,
+      ...(role === 'muse' ? { scope: scope ?? null } : {}),
       expiresAt: buildExpiry(),
       createdAt: now,
       lastUsed: null,
@@ -309,6 +337,9 @@ export async function generateApiToken(req, res) {
       token: plaintext,
       id: newToken.id,
       name: newToken.name,
+      role: newToken.role,
+      permissions: newToken.permissions,
+      ...(newToken.role === 'muse' ? { scope: newToken.scope ?? null } : {}),
       expiresAt: newToken.expiresAt,
       message: '请妥善保存此 token，它不会再次显示',
     });
@@ -345,6 +376,7 @@ export async function verifyApiToken(token, filePath = resolveTokensFile()) {
         name: found.name,
         permissions: [...found.permissions],
         role: found.role,
+        scope: found.scope ?? null,
       };
 
       const lastUsedMs = found.lastUsed ? new Date(found.lastUsed).getTime() : null;
@@ -371,7 +403,7 @@ export async function verifyApiToken(token, filePath = resolveTokensFile()) {
 
 function mapTokenMetadata(record) {
   return { id: record.id, name: record.name, tokenPreview: record.tokenPreview, permissions: record.permissions,
-    role: record.role, expiresAt: record.expiresAt, createdAt: record.createdAt, lastUsed: record.lastUsed,
+    role: record.role, scope: record.scope ?? null, expiresAt: record.expiresAt, createdAt: record.createdAt, lastUsed: record.lastUsed,
     revokedAt: record.revokedAt || null, revokedReason: record.revokedReason || null };
 }
 

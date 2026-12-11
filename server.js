@@ -154,6 +154,17 @@ app.use('/api/muse', buildMuseRouter({
   db: dbModule,
   schedulerRegistry,
 }));
+const { buildMuseOnboardingAdminRouter } = await import('./backend/routes/muse-onboarding-admin.js');
+app.use('/api/admin/muse-onboarding-requests', buildMuseOnboardingAdminRouter({
+  db: dbModule,
+  onLinkUser: async ({ user }) => {
+    const svc = await initWhatsAppService();
+    const whatsappId = user?.whatsapp_contact_id || user?.whatsapp_lid;
+    if (!svc?.isConnected?.() || !whatsappId || typeof svc.linkReadingUser !== 'function') return { synced: false };
+    await svc.linkReadingUser(user.id, whatsappId, user.whatsapp_phone || null);
+    return { synced: true };
+  },
+}));
 // [MUSE-ROLE] END
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));
 app.use('/api', buildContentRouter({ db: dbModule, ingestManualCheckinEvent }));

@@ -99,7 +99,7 @@ function createRoleGuard(allowedRoles) {
             code: 'MUSE_TOKEN_ONLY'
           });
         }
-        const decision = evaluateMuseRequest(req);
+        const decision = evaluateMuseRequest(req, payload);
         if (!decision.allowed) {
           throw new AppError({
             message: decision.reason,

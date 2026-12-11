@@ -1,18 +1,59 @@
 // [MUSE-ROLE] BEGIN: 受限操作与保守的统计发送检查；不承诺统计绝对准确。
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
 import { requireKnownAuth } from '../middleware/auth.js';
 import {
   FLEXIBLE_SCHEDULE_ALLOWED_FIELDS, getMuseStatsSendMode, isMuseRoleEnabled,
+  getMuseAllowedGroupIds, hasMuseCapability, isMuseGroupAllowed,
   PROTECTED_SCHEDULE_IDS, RESTRICTED_SCHEDULE_ALLOWED_FIELDS, RESTRICTED_SCHEDULE_IDS,
 } from '../middleware/muse-policy.js';
 import { resolveOperationalDate } from '../domain/checkin/recompute-service.js';
 import { JSON_NO_CHANGE, updateJSON } from '../data-store.js';
+import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
 
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
 const GROUP_PATTERN = /^[^@\s|]+@g\.us$/u;
 const SNAPSHOT_MAX_AGE_MS = 15 * 60 * 1000;
+function onboardingPath() { return path.resolve(process.env.DATA_DIR || 'data', 'muse-onboarding-requests.json'); }
+async function readOnboardingRequests() {
+  try { return await fs.readFile(onboardingPath(), 'utf8').then(JSON.parse); } catch (error) { if (error?.code === 'ENOENT') return []; throw error; }
+}
+function maskValue(value) { const text = String(value || ''); return text ? `***${text.slice(-4)}` : null; }
+function maskOnboardingRequest(record) { return { ...record, phone: maskValue(record.phone), whatsappJid: maskValue(record.whatsappJid), whatsappLid: maskValue(record.whatsappLid) }; }
+
+function beijingClock(value = Date.now()) {
+  const date = value instanceof Date ? value : new Date(value);
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  const hour = Number(values.hour); const minute = Number(values.minute);
+  return { beijingDate: `${values.year}-${values.month}-${values.day}`, hour, minute, beijingTime: `${values.hour}:${values.minute}`, afterResendWindow: hour > 4 || (hour === 4 && minute >= 10) };
+}
+function beijingDate(value) { return beijingClock(value).beijingDate; }
+function dailyResendLedgerPath() { return path.resolve(process.env.DATA_DIR || 'data', 'muse-daily-resends.json'); }
+async function readLedger(file) { try { const value = JSON.parse(await fs.readFile(file, 'utf8')); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch (error) { if (error?.code === 'ENOENT') return {}; throw error; } }
+async function evaluateDailyMessageStatus({ id, schedulerRegistry, ledger, now, processStartedAt, whatsappReady }) {
+  const clock = beijingClock(now);
+  const task = schedulerRegistry?.getTask?.(`scheduled-msg-${id}`);
+  const result = { id, scheduledSentToday: false, lastRunAt: task?.lastRunAt || null, lastSuccessAt: task?.lastSuccessAt || null, resendRecord: ledger[`${clock.beijingDate}|${id}`] || null, resendEligible: false, blockCode: null };
+  if (!task) { result.blockCode = 'MUSE_DAILY_STATUS_UNAVAILABLE'; return { ...clock, ...result }; }
+  if (task.lastSuccessAt && beijingDate(task.lastSuccessAt) === clock.beijingDate) { result.scheduledSentToday = true; result.blockCode = 'MUSE_DAILY_ALREADY_SENT'; return { ...clock, ...result }; }
+  if (task.lastRunAt && beijingDate(task.lastRunAt) === clock.beijingDate && (task.lastResult?.deliveryUnknown || task.lastResult?.status === 'partial')) { result.blockCode = 'MUSE_DAILY_DELIVERY_UNCERTAIN'; return { ...clock, ...result }; }
+  if (result.resendRecord) { result.blockCode = 'MUSE_DAILY_ALREADY_RESENT'; return { ...clock, ...result }; }
+  if (!clock.afterResendWindow) { result.blockCode = 'MUSE_DAILY_RESEND_TOO_EARLY'; return { ...clock, ...result }; }
+  const started = beijingClock(typeof processStartedAt === 'function' ? processStartedAt() : processStartedAt);
+  if (started.beijingDate === clock.beijingDate && (started.hour > 4 || (started.hour === 4 && started.minute >= 0)) && !(task.lastRunAt && beijingDate(task.lastRunAt) === clock.beijingDate)) { result.blockCode = 'MUSE_DAILY_RESTART_UNCERTAIN'; return { ...clock, ...result }; }
+  if (!whatsappReady) { result.blockCode = 'MUSE_DAILY_RESEND_WHATSAPP_NOT_READY'; return { ...clock, ...result }; }
+  result.resendEligible = true;
+  return { ...clock, ...result };
+}
+async function defaultTriggerDailyJob(id) {
+  const { registry } = await import('../service-registry.js');
+  const scheduler = registry.get('messageScheduler');
+  if (!scheduler || typeof scheduler.triggerJob !== 'function') throw new Error('调度器未初始化');
+  return scheduler.triggerJob(id);
+}
 
 async function defaultStatus() {
   return (await import('../services/whatsapp/connection-enhanced.js')).getConnectionStatus();
@@ -156,7 +197,8 @@ export async function evaluateMuseStatisticsReadiness({
 export function buildMuseRouter({
   db, schedulerRegistry, getConnectionStatus = defaultStatus, getDiagnostics = defaultDiagnostics,
   fetchPreview = defaultPreview, sendStats = sendMuseSnapshot, notify = defaultAlert,
-  nowProvider = () => new Date(),
+  nowProvider = () => new Date(), triggerDailyJob = defaultTriggerDailyJob,
+  processStartedAt = Date.now() - Math.floor(process.uptime() * 1000),
 }) {
   const router = Router();
   const evaluate = (req, groupId) => evaluateMuseStatisticsReadiness({
@@ -166,7 +208,9 @@ export function buildMuseRouter({
   router.get('/users', requireKnownAuth, async (req, res) => {
     try {
       const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
-      const users = (await db.getUsers()).filter(user => !groupId || user.primaryGroupId === groupId).map(user => ({
+      const allowed = getMuseAllowedGroupIds(req.admin);
+      if (groupId && !isMuseGroupAllowed(req.admin, groupId)) return res.status(403).json({ code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
+      const users = (await db.getUsers()).filter(user => (!groupId || user.primaryGroupId === groupId) && (!allowed || allowed.includes(user.primaryGroupId))).map(user => ({
         id: user.id,
         name: user.name,
         primaryGroupId: user.primaryGroupId ?? null,
@@ -180,17 +224,111 @@ export function buildMuseRouter({
       return res.status(503).json({ success: false, error: '用户摘要不可用' });
     }
   });
-  router.get('/capabilities', requireKnownAuth, (_req, res) => res.json({
+  router.get('/groups', requireKnownAuth, async (req, res) => {
+    const allowed = getMuseAllowedGroupIds(req.admin);
+    const snapshots = typeof db.listGroupMemberSnapshots === 'function' ? await db.listGroupMemberSnapshots() : [];
+    const groups = (snapshots || []).filter(item => !allowed || allowed.includes(item.groupId)).map(item => ({ groupId: item.groupId, groupName: item.groupName || item.groupId }));
+    return res.json({ success: true, groups });
+  });
+  router.get('/capabilities', requireKnownAuth, (req, res) => res.json({
     enabled: isMuseRoleEnabled(), statsSendMode: getMuseStatsSendMode(),
+    scope: req.admin?.scope || null, allowedGroupIds: getMuseAllowedGroupIds(req.admin),
+    diagnosticsAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
+    readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
+    onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
+    scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
+    devotionalWriteAllowed: hasMuseCapability(req.admin, 'allowDevotionalWrite'), userDeleteAllowed: false,
+    dailyResendAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowDailyResend', true),
+    dailyResendWindow: '04:10+ Asia/Shanghai',
     protectedScheduleIds: PROTECTED_SCHEDULE_IDS, restrictedScheduleIds: RESTRICTED_SCHEDULE_IDS,
     restrictedScheduleAllowedFields: RESTRICTED_SCHEDULE_ALLOWED_FIELDS,
     flexibleScheduleAllowedFields: FLEXIBLE_SCHEDULE_ALLOWED_FIELDS,
     desensitizedUsersEndpoint: '/api/muse/users', contactWriteAllowed: false,
-    readingStateWriteAllowed: false, accuracyGuarantee: false,
+    readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
   }));
+  router.get('/diagnostics', requireKnownAuth, async (req, res) => {
+    const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
+    if (!isMuseGroupAllowed(req.admin, groupId) || !hasMuseCapability(req.admin, 'allowDiagnostics')) return res.status(403).json({ code: 'MUSE_GROUP_SCOPE_FORBIDDEN' });
+    const date = typeof req.query.date === 'string' ? req.query.date : new Date().toISOString().slice(0, 10);
+    const diagnostics = await getDiagnostics({ db, date, groupId });
+    const pending = await db.listNoKeywordInbox({ groupId, date, status: 'pending', limit: 50 });
+      const consistencyIssues = Array.isArray(diagnostics?.dayHealth?.consistencyIssues)
+        ? diagnostics.dayHealth.consistencyIssues.map(issue => Object.fromEntries(Object.entries(issue || {}).filter(([key]) => !['senderId', 'phone', 'whatsapp_phone', 'whatsappJid', 'whatsappLid', 'whatsapp_contact_id', 'whatsapp_lid'].includes(key))))
+        : [];
+      return res.json({ success: true, groupId, date, dayHealth: { ...(diagnostics?.dayHealth || {}), consistencyIssues },
+      pendingNoKeywordCount: Array.isArray(pending) ? pending.length : 0,
+      pendingNoKeywordItems: (Array.isArray(pending) ? pending : []).slice(0, 50).map(item => ({
+        id: item.id, timestamp: item.timestamp, groupId: item.groupId,
+        textPreview: String(item.text || '').slice(0, 120), reason: item.reason,
+      })), limitation: '仅供排错参考，不保证统计完整性' });
+  });
+  router.post('/reading-state', requireKnownAuth, async (req, res) => {
+    const { userId, action, payload = {}, reason } = req.body || {};
+    if (!hasMuseCapability(req.admin, 'allowReadingStateWrite')) return res.status(403).json({ code: 'MUSE_READING_STATE_FORBIDDEN' });
+    const user = await db.getUserById(userId);
+    if (!user) return res.status(404).json({ code: 'USER_NOT_FOUND' });
+    if (!isMuseGroupAllowed(req.admin, user.primaryGroupId)) return res.status(403).json({ code: 'MUSE_GROUP_SCOPE_FORBIDDEN' });
+    if ((action === 'set_unread_days' && (!Number.isInteger(payload?.unreadDays) || payload.unreadDays < 0 || payload.unreadDays > 30))
+      || (action !== 'set_unread_days' && Object.keys(payload || {}).length > 0)) return res.status(400).json({ code: 'INVALID_READING_STATE_PAYLOAD' });
+    const result = await executeReadingStateCommand({ db, userId, action, payload, source: 'muse_assisted', operator: { operatorId: req.admin?.name || req.admin?.id, operatorRole: 'muse' } });
+    if (!result.success) return res.status(400).json({ success: false, ...result });
+    await notify({ title: 'Muse 修改西区读经状态', message: `用户 ${user.name}：${String(reason || action).slice(0, 160)}`, severity: 'warning' }).catch(() => {});
+    return res.json({ success: true, user: { id: result.user?.id, name: result.user?.name, primaryGroupId: result.user?.primaryGroupId, isRead: result.nextState?.isRead, unreadDays: result.nextState?.unreadDays, frozen: result.nextState?.frozen, maxUnreadDays: result.user?.maxUnreadDays }, previousState: result.previousState, nextState: result.nextState, changed: result.changed });
+  });
+  router.get('/onboarding-requests', requireKnownAuth, async (req, res) => {
+    const data = await readOnboardingRequests();
+    return res.json({ success: true, requests: data.filter(item => !getMuseAllowedGroupIds(req.admin) || getMuseAllowedGroupIds(req.admin).includes(item.groupId)).map(maskOnboardingRequest) });
+  });
+  router.post('/onboarding-requests', requireKnownAuth, async (req, res) => {
+    const { groupId, name, phone, whatsappJid, whatsappLid, note } = req.body || {};
+    if (!isMuseGroupAllowed(req.admin, groupId) || !name?.trim()) return res.status(400).json({ code: 'MUSE_ONBOARDING_INVALID' });
+    const record = { id: randomUUID(), status: 'pending', groupId, name: name.trim(), phone: phone || null, whatsappJid: whatsappJid || null, whatsappLid: whatsappLid || null, note: note || '', requestedBy: req.admin?.name || null, requestedByTokenId: req.admin?.id || null, createdAt: new Date().toISOString() };
+    await updateJSON(onboardingPath(), raw => [...raw, record], { defaultValue: [], mode: 0o600, useCache: false });
+    await notify({ title: 'Muse 新成员绑定待审核', message: `${record.name} (${groupId})，联系方式 ${maskValue(phone || whatsappJid || whatsappLid || '')}`, severity: 'warning' }).catch(() => {});
+    return res.status(202).json({ success: true, request: maskOnboardingRequest(record) });
+  });
+
+  router.get('/daily-message/status', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowDailyResend', true)) return res.status(403).json({ success: false, code: 'MUSE_DAILY_RESEND_FORBIDDEN' });
+    const clock = beijingClock(nowProvider());
+    const ledger = await readLedger(dailyResendLedgerPath());
+    let whatsappReady = false;
+    try { const status = await getConnectionStatus(); whatsappReady = status?.connected === true && status?.phase === 'ready_for_send'; } catch { /* fail closed */ }
+    const items = await Promise.all(PROTECTED_SCHEDULE_IDS.map(async id => evaluateDailyMessageStatus({ id, schedulerRegistry, ledger, now: nowProvider(), processStartedAt, whatsappReady })));
+    return res.json({ success: true, beijingDate: clock.beijingDate, beijingTime: clock.beijingTime, afterResendWindow: clock.afterResendWindow, whatsappReady, items });
+  });
+  router.post('/daily-message/resend', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowDailyResend', true)) return res.status(403).json({ success: false, code: 'MUSE_DAILY_RESEND_FORBIDDEN' });
+    const { id, reason } = req.body || {};
+    if (!PROTECTED_SCHEDULE_IDS.includes(id) || Object.keys(req.body || {}).some(key => !['id', 'reason'].includes(key)) || (reason !== undefined && (typeof reason !== 'string' || reason.length > 200))) return res.status(403).json({ success: false, code: 'MUSE_DAILY_RESEND_FORBIDDEN' });
+    const now = nowProvider(); const clock = beijingClock(now); let whatsappReady = false;
+    try { const status = await getConnectionStatus(); whatsappReady = status?.connected === true && status?.phase === 'ready_for_send'; } catch { /* fail closed */ }
+    let ledger;
+    try { ledger = await readLedger(dailyResendLedgerPath()); } catch { return res.status(503).json({ success: false, code: 'MUSE_DAILY_STATUS_UNAVAILABLE' }); }
+    const item = await evaluateDailyMessageStatus({ id, schedulerRegistry, ledger, now, processStartedAt, whatsappReady });
+    if (!item.resendEligible) {
+      const statusCode = item.blockCode === 'MUSE_DAILY_STATUS_UNAVAILABLE' ? 503 : 409;
+      return res.status(statusCode).json({ success: false, code: item.blockCode, item });
+    }
+    const key = `${clock.beijingDate}|${id}`;
+    const existing = await claimSend(dailyResendLedgerPath(), key, now, id);
+    if (existing) return res.status(409).json({ success: false, code: 'MUSE_DAILY_ALREADY_RESENT', status: existing.status });
+    try {
+      const result = await triggerDailyJob(id);
+      if (result?.success === false) throw Object.assign(new Error(result.error || 'scheduler reported failure'), { result });
+      await finishSend(dailyResendLedgerPath(), key, { status: 'sent', sentAt: now.toISOString() });
+      await notify({ title: 'Muse 已补发每日消息', message: `${id} ${clock.beijingDate} ${clock.beijingTime} ${reason || ''}`.trim(), severity: 'warning' }).catch(() => {});
+      return res.json({ success: true, id, beijingDate: clock.beijingDate, beijingTime: clock.beijingTime });
+    } catch {
+      await finishSend(dailyResendLedgerPath(), key, { status: 'failed_manual_review', failedAt: now.toISOString() }).catch(() => {});
+      await notify({ title: 'Muse 每日消息补发结果待核查', message: `${id} 状态未知，请人工核查，禁止自动重试`, severity: 'error' }).catch(() => {});
+      return res.status(503).json({ success: false, code: 'MUSE_DAILY_RESEND_UNCERTAIN' });
+    }
+  });
   router.get('/statistics/readiness', requireKnownAuth, async (req, res) => {
     const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
     if (!GROUP_PATTERN.test(groupId)) return res.status(400).json({ error: '必须提供有效的 groupId' });
+    if (!isMuseGroupAllowed(req.admin, groupId)) return res.status(403).json({ code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
     try {
       return res.json({ success: true, mode: getMuseStatsSendMode(), ...await evaluate(req, groupId) });
     } catch {
@@ -202,6 +340,7 @@ export function buildMuseRouter({
       return res.status(403).json({ success: false, code: 'MUSE_STATS_SEND_DISABLED', error: 'Muse 统计群发尚未开放' });
     }
     const { groupId, previewHash } = req.body || {};
+    if (!isMuseGroupAllowed(req.admin, groupId)) return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN' });
     if (typeof groupId !== 'string' || !GROUP_PATTERN.test(groupId)
       || typeof previewHash !== 'string' || !/^[a-f0-9]{64}$/u.test(previewHash)
       || Object.keys(req.body).some(key => !['groupId', 'previewHash'].includes(key))) {

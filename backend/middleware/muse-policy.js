@@ -9,12 +9,13 @@ const EXACT_GET_PATHS = new Set([
   '/api/auth/session', '/api/whatsapp/status', '/api/statistics', '/api/statistics-preview',
   '/api/group-tabs', '/api/daily-plan', '/api/reading-state/health', '/api/scheduled-messages',
   '/api/admin/devotional-books', '/api/admin/devotional-footnote', '/api/muse/capabilities',
-  '/api/muse/users', '/api/muse/statistics/readiness',
+  '/api/muse/users', '/api/muse/statistics/readiness', '/api/muse/daily-message/status',
 ]);
 const PARAMETERIZED_GET_PATHS = Object.freeze([
   /^\/api\/admin\/devotional-books\/[^/]+$/u,
   /^\/api\/admin\/devotional-books\/[^/]+\/calendar$/u,
 ]);
+const GROUP_RE = /^[^@\s|]+@g\.us$/u;
 function isPlainObject(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
@@ -28,9 +29,20 @@ function allow() { return { allowed: true, code: 'MUSE_ALLOWED', reason: 'Muse �
 function normalizeRequest(req) {
   const raw = String(req?.originalUrl || req?.url || '');
   const index = raw.indexOf('?');
-  const path = (index >= 0 ? raw.slice(0, index) : raw).replace(/\/+$/u, '') || '/';
+  const pathname = (index >= 0 ? raw.slice(0, index) : raw).replace(/\/+$/u, '') || '/';
   const query = req?.query && Object.keys(req.query).length ? req.query : Object.fromEntries(new URLSearchParams(index >= 0 ? raw.slice(index + 1) : ''));
-  return { method: String(req?.method || '').toUpperCase(), pathname: path, query };
+  return { method: String(req?.method || '').toUpperCase(), pathname, query };
+}
+export function getMuseAllowedGroupIds(actor) {
+  return Array.isArray(actor?.scope?.allowedGroupIds) ? actor.scope.allowedGroupIds : null;
+}
+export function isMuseGroupAllowed(actor, groupId) {
+  const allowed = getMuseAllowedGroupIds(actor);
+  return GROUP_RE.test(String(groupId || '')) && (!allowed || allowed.includes(groupId));
+}
+export function hasMuseCapability(actor, flag, defaultWhenUnscoped = false) {
+  if (!actor?.scope) return defaultWhenUnscoped;
+  return actor.scope[flag] === true;
 }
 function validScheduleBody(body, fields) {
   if (!allowFields(body, fields)) return false;
@@ -44,15 +56,56 @@ function validScheduleBody(body, fields) {
 }
 export function isMuseRoleEnabled() { return process.env.MUSE_ROLE_ENABLED === 'true'; }
 export function getMuseStatsSendMode() { return process.env.MUSE_STATS_SEND_MODE === 'gated' ? 'gated' : 'off'; }
-export function evaluateMuseRequest(req) {
+export function evaluateMuseRequest(req, actor = null) {
   if (!isMuseRoleEnabled()) return deny('MUSE_ROLE_DISABLED', 'Muse 角色当前未启用');
   const { method, pathname, query } = normalizeRequest(req);
-  if (method === 'GET' || method === 'HEAD') return EXACT_GET_PATHS.has(pathname) || PARAMETERIZED_GET_PATHS.some(pattern => pattern.test(pathname))
-    ? allow() : deny('MUSE_FORBIDDEN', 'Muse 角色无权访问该接口');
+  const scoped = Boolean(getMuseAllowedGroupIds(actor));
+  if (pathname.startsWith('/api/admin/muse-onboarding-requests') || pathname.startsWith('/api/users')) return deny('MUSE_FORBIDDEN', 'Muse 角色无权访问该接口');
+  if (scoped && (pathname === '/api/statistics' || pathname === '/api/group-tabs')) return deny('MUSE_GROUP_SCOPE_FORBIDDEN', '此接口包含跨群信息');
+  if (scoped && pathname === '/api/statistics-preview' && !isMuseGroupAllowed(actor, query.groupId)) return deny('MUSE_GROUP_SCOPE_FORBIDDEN', '群组超出 Token 范围');
+  if (scoped && pathname === '/api/muse/users' && query.groupId && !isMuseGroupAllowed(actor, query.groupId)) return deny('MUSE_GROUP_SCOPE_FORBIDDEN', '群组超出 Token 范围');
+  if (scoped && pathname === '/api/muse/statistics/readiness' && !isMuseGroupAllowed(actor, query.groupId)) return deny('MUSE_GROUP_SCOPE_FORBIDDEN', '群组超出 Token 范围');
+  if (scoped && pathname.startsWith('/api/admin/devotional-') && !hasMuseCapability(actor, 'allowDevotionalWrite', false)) return deny('MUSE_FORBIDDEN', '属灵书籍接口未授权');
+  if (scoped && pathname === '/api/scheduled-messages' && !hasMuseCapability(actor, 'allowScheduleWrite', false)) return deny('MUSE_FORBIDDEN', '定时消息接口未授权');
+  if (pathname === '/api/muse/daily-message/status' && method === 'GET') return !scoped && hasMuseCapability(actor, 'allowDailyResend', true) ? allow() : deny('MUSE_DAILY_RESEND_FORBIDDEN', '每日消息补发仅总控 Muse 可用');
+  if (pathname === '/api/muse/daily-message/resend' && method === 'POST') {
+    const body = req.body || {};
+    const valid = !scoped && hasMuseCapability(actor, 'allowDailyResend', true) && isPlainObject(body)
+      && Object.keys(body).every(key => ['id', 'reason'].includes(key))
+      && PROTECTED_SCHEDULE_IDS.includes(body.id)
+      && (body.reason === undefined || (typeof body.reason === 'string' && body.reason.length <= 200));
+    return valid ? allow() : deny('MUSE_DAILY_RESEND_FORBIDDEN', '每日消息补发仅限总控 Muse 且只能补发两个核心任务');
+  }
+  if (pathname === '/api/muse/groups' && method === 'GET') return allow();
+  if (pathname === '/api/muse/diagnostics' && method === 'GET') return hasMuseCapability(actor, 'allowDiagnostics') && isMuseGroupAllowed(actor, query.groupId) ? allow() : deny('MUSE_FORBIDDEN', '排错接口未授权或群组超范围');
+  if (pathname === '/api/muse/reading-state' && method === 'POST') {
+    const body = req.body || {};
+    const allowedKeys = ['userId', 'action', 'payload', 'reason'];
+    const valid = hasMuseCapability(actor, 'allowReadingStateWrite') && isPlainObject(body)
+      && Object.keys(body).every(key => allowedKeys.includes(key))
+      && typeof body.userId === 'string' && body.userId.trim().length > 0 && body.userId.length <= 128
+      && ['mark_read', 'set_unread_days', 'freeze_user', 'unfreeze_user'].includes(body.action)
+      && (body.payload === undefined || isPlainObject(body.payload))
+      && (body.reason === undefined || (typeof body.reason === 'string' && body.reason.length <= 200));
+    return valid ? allow() : deny('MUSE_READING_STATE_FORBIDDEN', '读经状态变更请求无效或未授权');
+  }
+  if ((pathname === '/api/muse/onboarding-requests' && method === 'POST') || (pathname === '/api/muse/onboarding-requests' && method === 'GET')) {
+    if (!hasMuseCapability(actor, 'allowOnboardingProposal')) return deny('MUSE_ONBOARDING_FORBIDDEN', '新增用户申请未授权');
+    if (method === 'GET') return allow();
+    const body = req.body || {};
+    const keys = ['groupId', 'name', 'phone', 'whatsappJid', 'whatsappLid', 'note'];
+    const valid = isPlainObject(body) && Object.keys(body).every(key => keys.includes(key))
+      && isMuseGroupAllowed(actor, body.groupId) && typeof body.name === 'string' && body.name.trim().length > 0 && body.name.length <= 60;
+    return valid ? allow() : deny('MUSE_ONBOARDING_INVALID', '新增用户申请字段无效或群组超范围');
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    return EXACT_GET_PATHS.has(pathname) || PARAMETERIZED_GET_PATHS.some(pattern => pattern.test(pathname)) ? allow() : deny('MUSE_FORBIDDEN', 'Muse 角色无权访问该接口');
+  }
   if (method === 'PUT' && pathname === '/api/admin/devotional-books/active') return isPlainObject(req.body) && allowFields(req.body, ['bookKey']) && typeof req.body.bookKey === 'string' && req.body.bookKey.trim().length > 0 && req.body.bookKey.trim().length <= 64 ? allow() : deny('MUSE_DEVOTIONAL_FIELD_FORBIDDEN', 'bookKey 无效');
   if (method === 'PUT' && pathname === '/api/admin/devotional-footnote') return allowFields(req.body, ['enabled', 'template']) && (req.body.enabled === undefined || typeof req.body.enabled === 'boolean') && (req.body.template === undefined || (typeof req.body.template === 'string' && req.body.template.length <= 500)) ? allow() : deny('MUSE_DEVOTIONAL_FIELD_FORBIDDEN', '脚标字段无效');
   if (method === 'POST' && pathname === '/api/admin/devotional-books/preview') return isPlainObject(req.body) && Object.keys(req.body).length > 0 ? allow() : deny('MUSE_DEVOTIONAL_PREVIEW_FORBIDDEN', '预览参数无效');
   if (method === 'PUT' && pathname === '/api/scheduled-messages') {
+    if (scoped && !hasMuseCapability(actor, 'allowScheduleWrite')) return deny('MUSE_FORBIDDEN', '定时消息修改未授权');
     if (Object.keys(query).some(key => key !== 'id')) return deny('MUSE_SCHEDULE_SCOPE_FORBIDDEN', '禁止修改全局模板或广播群组');
     const id = typeof query.id === 'string' ? query.id.trim() : '';
     if (!id) return deny('MUSE_SCHEDULE_BULK_FORBIDDEN', '必须指定单条定时消息 id');
@@ -60,6 +113,9 @@ export function evaluateMuseRequest(req) {
     const fields = RESTRICTED_SCHEDULE_IDS.includes(id) ? RESTRICTED_SCHEDULE_ALLOWED_FIELDS : FLEXIBLE_SCHEDULE_ALLOWED_FIELDS;
     return validScheduleBody(req.body, fields) ? allow() : deny('MUSE_SCHEDULE_FIELD_FORBIDDEN', '定时消息字段或类型无效');
   }
-  if (method === 'POST' && pathname === '/api/muse/statistics/send') return allow();
+  if (method === 'POST' && pathname === '/api/muse/statistics/send') {
+    if (!isMuseGroupAllowed(actor, req.body?.groupId)) return deny('MUSE_GROUP_SCOPE_FORBIDDEN', '群组超出 Token 范围');
+    return allow();
+  }
   return deny('MUSE_FORBIDDEN', 'Muse 角色无权访问该接口');
 }
