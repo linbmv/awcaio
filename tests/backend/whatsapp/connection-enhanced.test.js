@@ -143,3 +143,124 @@ describe('connection-enhanced 放弃后恢复探测（P1-3）', () => {
     await module.disconnect();
   });
 });
+
+describe('connection-enhanced 500 Stream Errored 重连分类', () => {
+  const OLD_ENV = { ...process.env };
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.resetModules();
+    process.env = { ...OLD_ENV };
+  });
+
+  async function setupConnectionModule({ connectMock }) {
+    jest.resetModules();
+    const ev = new EventEmitter();
+    let connected = true;
+    const service = {
+      sock: { ev, end: jest.fn(async () => {}) },
+      connect: connectMock ?? jest.fn(async () => {
+        connected = true;
+        return service;
+      }),
+      isConnected: jest.fn(() => connected),
+      getQRCode: jest.fn(() => null),
+      getConnectionStatus: jest.fn(() => ({ phase: connected ? 'ready_for_send' : 'connecting' })),
+    };
+
+    const sendAlert = jest.fn(async () => {});
+    jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({ default: service }));
+    jest.unstable_mockModule('../../../backend/observability/logger/index.js', () => ({
+      default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    }));
+    jest.unstable_mockModule('../../../backend/observability/metrics/counter.js', () => ({
+      incrementCounter: jest.fn(),
+    }));
+    jest.unstable_mockModule('../../../backend/observability/alerts/notifier.js', () => ({
+      sendAlert,
+    }));
+
+    const module = await import(`../../../backend/services/whatsapp/connection-enhanced.js?classification=${Date.now()}-${Math.random()}`);
+    await module.getService();
+
+    return {
+      module,
+      ev,
+      service,
+      sendAlert,
+      setConnected: (next) => { connected = next; },
+    };
+  }
+
+  it('statusCode 500 且为 Stream Errored (ack) 时自动重连并恢复 connected: true', async () => {
+    process.env.WHATSAPP_DISCONNECT_MAX_RETRIES = '1';
+    process.env.WHATSAPP_RETRY_BASE_MS = '1';
+    process.env.WHATSAPP_MAX_BACKOFF_MS = '5';
+
+    let reconnectToTrue = false;
+    const connectMock = jest.fn(async () => {
+      reconnectToTrue = true;
+      return ctx.service;
+    });
+    const ctx = await setupConnectionModule({ connectMock });
+    ctx.service.isConnected.mockImplementation(() => reconnectToTrue);
+    ctx.service.getConnectionStatus.mockImplementation(() => ({
+      phase: reconnectToTrue ? 'ready_for_send' : 'connecting',
+    }));
+
+    ctx.setConnected(false);
+    const ackError = Object.assign(new Error('Stream Errored (ack)'), { output: { statusCode: 500 } });
+    ctx.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: ackError } });
+
+    await waitFor(() => ctx.module.getConnectionStatus().connected, 400);
+
+    expect(connectMock).toHaveBeenCalledTimes(1);
+    expect(ctx.module.getConnectionStatus().connected).toBe(true);
+
+    await ctx.module.disconnect();
+  });
+
+  it('statusCode 500 且为 Stream Errored (conflict) 时不自动重连', async () => {
+    process.env.WHATSAPP_DISCONNECT_MAX_RETRIES = '1';
+    process.env.WHATSAPP_RETRY_BASE_MS = '1';
+    process.env.WHATSAPP_MAX_BACKOFF_MS = '5';
+
+    const connectMock = jest.fn(async () => ({}));
+    const ctx = await setupConnectionModule({ connectMock });
+
+    ctx.setConnected(false);
+    const conflictError = Object.assign(new Error('Stream Errored (conflict)'), { output: { statusCode: 500 } });
+    ctx.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: conflictError } });
+
+    await waitFor(() => ctx.sendAlert.mock.calls.some(([a]) => a.severity === 'critical'), 400);
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    expect(connectMock).not.toHaveBeenCalled();
+    expect(ctx.module.getConnectionStatus().connected).toBe(false);
+    expect(ctx.sendAlert).toHaveBeenCalledWith(expect.objectContaining({ severity: 'critical' }));
+
+    await ctx.module.disconnect();
+  });
+
+  it('statusCode 401 (loggedOut) 时不自动重连', async () => {
+    process.env.WHATSAPP_DISCONNECT_MAX_RETRIES = '1';
+    process.env.WHATSAPP_RETRY_BASE_MS = '1';
+    process.env.WHATSAPP_MAX_BACKOFF_MS = '5';
+
+    const connectMock = jest.fn(async () => ({}));
+    const ctx = await setupConnectionModule({ connectMock });
+
+    ctx.setConnected(false);
+    const loggedOutError = Object.assign(new Error('Connection Failure (logged out)'), { output: { statusCode: 401 } });
+    ctx.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: loggedOutError } });
+
+    await waitFor(() => ctx.sendAlert.mock.calls.some(([a]) => a.severity === 'critical'), 400);
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    expect(connectMock).not.toHaveBeenCalled();
+    expect(ctx.module.getConnectionStatus().connected).toBe(false);
+    expect(ctx.sendAlert).toHaveBeenCalledWith(expect.objectContaining({ severity: 'critical' }));
+
+    await ctx.module.disconnect();
+  });
+});

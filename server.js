@@ -150,20 +150,22 @@ app.use('/api/notification', notificationHandler);
 app.use('/api/users', buildUsersRouter({ db: dbModule, validateUser }));
 app.use('/api/reading-state', buildReadingStateRouter({ db: dbModule }));
 // [MUSE-ROLE] BEGIN: Muse 只允许访问独立策略白名单中的操作
+const syncMuseLinkedUser = async ({ user }) => {
+  const svc = await initWhatsAppService();
+  const whatsappId = user?.whatsapp_contact_id || user?.whatsapp_lid;
+  if (!svc?.isConnected?.() || !whatsappId || typeof svc.linkReadingUser !== 'function') return { synced: false };
+  await svc.linkReadingUser(user.id, whatsappId, user.whatsapp_phone || null);
+  return { synced: true };
+};
 app.use('/api/muse', buildMuseRouter({
   db: dbModule,
   schedulerRegistry,
+  onLinkUser: syncMuseLinkedUser,
 }));
 const { buildMuseOnboardingAdminRouter } = await import('./backend/routes/muse-onboarding-admin.js');
 app.use('/api/admin/muse-onboarding-requests', buildMuseOnboardingAdminRouter({
   db: dbModule,
-  onLinkUser: async ({ user }) => {
-    const svc = await initWhatsAppService();
-    const whatsappId = user?.whatsapp_contact_id || user?.whatsapp_lid;
-    if (!svc?.isConnected?.() || !whatsappId || typeof svc.linkReadingUser !== 'function') return { synced: false };
-    await svc.linkReadingUser(user.id, whatsappId, user.whatsapp_phone || null);
-    return { synced: true };
-  },
+  onLinkUser: syncMuseLinkedUser,
 }));
 // [MUSE-ROLE] END
 app.use('/api', buildStatisticsRouter({ db: dbModule, buildStatistics, metrics: metricsApi, getWhatsAppService: initWhatsAppService }));

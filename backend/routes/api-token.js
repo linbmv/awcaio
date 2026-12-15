@@ -114,7 +114,18 @@ function sanitizeLegacyToken(record, index, now) {
 
 function normalizeMuseScope(scope) {
   if (!isPlainObject(scope)) return null;
-  const allowedKeys = new Set(['allowedGroupIds', 'allowDiagnostics', 'allowReadingStateWrite', 'allowOnboardingProposal', 'allowScheduleWrite', 'allowDevotionalWrite', 'allowDailyResend']);
+  const allowedKeys = new Set([
+    'allowedGroupIds',
+    'allowDiagnostics',
+    'allowReadingStateWrite',
+    'allowOnboardingProposal',
+    'allowOnboardingReview',
+    'allowScheduleWrite',
+    'allowDevotionalWrite',
+    'allowDailyResend',
+    'allowLogsRead',
+    'allowWhatsAppReconnect',
+  ]);
   if (Object.keys(scope).some(key => !allowedKeys.has(key))) return null;
   const result = {};
   if (scope.allowedGroupIds !== undefined) {

@@ -13,13 +13,15 @@ import { signAccessToken } from '../../../backend/auth/jwt.js';
 const WEST = '120363307329726249@g.us';
 const EAST = '120363320187783071@g.us';
 const NORTH = '120363322577252489@g.us';
-let dir, app, westToken, globalToken, db, notify, schedulerRegistry, triggerDailyJob, currentNow, processStartedAt;
+let dir, logDir, app, westToken, globalToken, chiefToken, partialGlobalToken, db, notify, schedulerRegistry, triggerDailyJob, currentNow, processStartedAt, connectionStatus, reconnectWhatsApp, onLinkUser;
 const admin = () => `Bearer ${signAccessToken({ role: 'admin', name: 'admin' })}`;
 const auth = token => ({ Authorization: `Bearer ${token}` });
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-scope-'));
-  process.env.DATA_DIR = dir; process.env.MUSE_ROLE_ENABLED = 'true'; process.env.MUSE_STATS_SEND_MODE = 'gated';
+  logDir = path.join(dir, 'logs');
+  await fs.mkdir(logDir, { recursive: true });
+  process.env.DATA_DIR = dir; process.env.LOG_DIR = logDir; process.env.MUSE_ROLE_ENABLED = 'true'; process.env.MUSE_STATS_SEND_MODE = 'gated';
   const users = [
     { id: 'w1', name: 'West User', primaryGroupId: WEST, isRead: false, unreadDays: 2, frozen: false, maxUnreadDays: 7 },
     { id: 'e1', name: 'East User', primaryGroupId: EAST, isRead: false, unreadDays: 1, frozen: false, maxUnreadDays: 7 },
@@ -46,6 +48,12 @@ beforeEach(async () => {
   triggerDailyJob = jest.fn(async id => ({ success: true, status: 'success', jobId: id }));
   currentNow = new Date('2026-12-11T04:12:00+08:00');
   processStartedAt = new Date('2026-12-11T03:30:00+08:00');
+  connectionStatus = { connected: true, phase: 'ready_for_send', lastError: null, reconnectAttempts: 0, since: 1700000000000 };
+  reconnectWhatsApp = jest.fn(async () => {
+    connectionStatus = { connected: true, phase: 'ready_for_send', lastError: null, reconnectAttempts: 1, since: 1700000001000 };
+    return {};
+  });
+  onLinkUser = jest.fn(async () => ({ synced: true }));
   app = express(); app.use(express.json());
   app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
   app.get('/api/users', requireKnownAuth, (_req, res) => res.json([{ id: 'sensitive' }]));
@@ -55,10 +63,13 @@ beforeEach(async () => {
   app.get('/api/statistics-preview', requireKnownAuth, (_req, res) => res.json({}));
   app.put('/api/scheduled-messages', requireKnownAuth, (_req, res) => res.json({}));
   app.put('/api/admin/devotional-books/active', requireKnownAuth, (_req, res) => res.json({}));
+  app.put('/api/admin/devotional-footnote', requireKnownAuth, (_req, res) => res.json({}));
+  app.post('/api/admin/devotional-books/preview', requireKnownAuth, (_req, res) => res.json({}));
   app.use('/api/muse', buildMuseRouter({
-    db, schedulerRegistry, notify, getConnectionStatus: async () => ({ connected: true, phase: 'ready_for_send' }),
+    db, schedulerRegistry, notify, getConnectionStatus: async () => connectionStatus,
     getDiagnostics: async () => ({ dayHealth: { totalRecords: 1, consistencyIssues: [{ code: 'BAD', userId: 'e1', phone: 'secret' }, { code: 'WARN', userId: 'w1', senderId: 'secret' }] } }),
     triggerDailyJob, nowProvider: () => currentNow, processStartedAt: () => processStartedAt,
+    reconnectWhatsApp, onLinkUser,
   }));
   app.use('/api/admin/muse-onboarding-requests', buildMuseOnboardingAdminRouter({ db }));
   app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ error: error.message, code: error.code }));
@@ -66,8 +77,32 @@ beforeEach(async () => {
   expect(west.status).toBe(200); westToken = west.body.token;
   const global = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({ name: 'global', role: 'muse', permissions: ['read', 'write'] });
   expect(global.status).toBe(200); globalToken = global.body.token;
+  const chief = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({
+    name: 'chief-ops',
+    role: 'muse',
+    permissions: ['read', 'write'],
+    scope: {
+      allowDiagnostics: true,
+      allowReadingStateWrite: true,
+      allowOnboardingProposal: true,
+      allowOnboardingReview: true,
+      allowScheduleWrite: true,
+      allowDevotionalWrite: true,
+      allowDailyResend: true,
+      allowLogsRead: true,
+      allowWhatsAppReconnect: true,
+    },
+  });
+  expect(chief.status).toBe(200); chiefToken = chief.body.token;
+  const partial = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({
+    name: 'partial-global',
+    role: 'muse',
+    permissions: ['read', 'write'],
+    scope: { allowLogsRead: true },
+  });
+  expect(partial.status).toBe(200); partialGlobalToken = partial.body.token;
 });
-afterEach(async () => { delete process.env.DATA_DIR; delete process.env.MUSE_ROLE_ENABLED; delete process.env.MUSE_STATS_SEND_MODE; await fs.rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { delete process.env.DATA_DIR; delete process.env.LOG_DIR; delete process.env.MUSE_ROLE_ENABLED; delete process.env.MUSE_STATS_SEND_MODE; await fs.rm(dir, { recursive: true, force: true }); });
 
 test('scoped/global Muse tokens are stored in separate stores and groups are isolated', async () => {
   const scopedStore = JSON.parse(await fs.readFile(path.join(dir, 'muse-scoped-tokens.json'), 'utf8'));
@@ -161,4 +196,144 @@ test('daily resend fails closed on clock, scheduler state, restart, delivery amb
   expect(typeof result).toBe('function');
   check = await request(app).post('/api/muse/daily-message/resend').set(auth(globalToken)).send({ id: 'daily-reading-plan' }); expect(check.status).toBe(409); expect(check.body.code).toBe('MUSE_DAILY_ALREADY_RESENT');
   expect((await request(app).post('/api/muse/daily-message/resend').set(auth(globalToken)).send({ id: 'msg-1763146584891' })).status).toBe(403);
+});
+
+test('Global Chief Muse exposes scoped capabilities, scrubs logs, and enforces devotional/schedule capability flags', async () => {
+  const cap = await request(app).get('/api/muse/capabilities').set(auth(chiefToken));
+  expect(cap.status).toBe(200);
+  expect(cap.body).toEqual(expect.objectContaining({
+    allowedGroupIds: null,
+    diagnosticsAllowed: true,
+    readingStateWriteAllowed: true,
+    onboardingProposalAllowed: true,
+    onboardingReviewAllowed: true,
+    scheduleWriteAllowed: true,
+    devotionalWriteAllowed: true,
+    dailyResendAllowed: true,
+    logsReadAllowed: true,
+    whatsappReconnectAllowed: true,
+    userDeleteAllowed: false,
+  }));
+
+  expect((await request(app).get('/api/muse/diagnostics').query({ groupId: EAST }).set(auth(chiefToken))).status).toBe(200);
+  expect((await request(app).post('/api/muse/reading-state').set(auth(chiefToken)).send({ userId: 'e1', action: 'mark_read', reason: 'chief' })).status).toBe(200);
+
+  expect((await request(app).put('/api/scheduled-messages?id=meeting-1').set(auth(chiefToken)).send({ enabled: true })).status).toBe(200);
+  expect((await request(app).put('/api/admin/devotional-books/active').set(auth(chiefToken)).send({ bookKey: 'kuangye' })).status).toBe(200);
+  expect((await request(app).put('/api/admin/devotional-footnote').set(auth(chiefToken)).send({ enabled: true })).status).toBe(200);
+  expect((await request(app).post('/api/admin/devotional-books/preview').set(auth(chiefToken)).send({ bookKey: 'kuangye' })).status).toBe(200);
+
+  expect((await request(app).put('/api/scheduled-messages?id=meeting-1').set(auth(partialGlobalToken)).send({ enabled: true })).status).toBe(403);
+  expect((await request(app).put('/api/admin/devotional-books/active').set(auth(partialGlobalToken)).send({ bookKey: 'kuangye' })).status).toBe(403);
+  expect((await request(app).put('/api/admin/devotional-footnote').set(auth(partialGlobalToken)).send({ enabled: true })).status).toBe(403);
+  expect((await request(app).post('/api/admin/devotional-books/preview').set(auth(partialGlobalToken)).send({ bookKey: 'kuangye' })).status).toBe(403);
+
+  const longMsg = `${'x'.repeat(260)}`;
+  const lines = [
+    JSON.stringify({
+      timestamp: '2026-12-15T15:00:00.000Z',
+      level: 'warn',
+      message: `[WhatsApp] Connection closed 6581234567@s.whatsapp.net 123456789012345@lid +65 81234567 Bearer awc_0123456789abcdef0123456789abcdef awc_deadbeef1234 ${longMsg}`,
+      statusCode: 500,
+      reason: 'Stream Errored (ack)',
+      phase: 'disconnected',
+      error: 'send failed for 13800138000',
+      attempt: 1,
+      phone: '81234567',
+      senderId: '6581234567@s.whatsapp.net',
+      extraSecret: 'leak-me-not',
+    }),
+    JSON.stringify({
+      timestamp: '2026-12-15T15:01:00.000Z',
+      level: 'info',
+      message: 'scheduler daily-reset completed',
+    }),
+  ].join('\n');
+  await fs.writeFile(path.join(logDir, 'app-2026-12-15.log'), `${lines}\n`, 'utf8');
+  await fs.writeFile(path.join(logDir, 'error-2026-12-15.log'), `${JSON.stringify({ timestamp: '2026-12-15T15:02:00.000Z', level: 'error', message: '[WhatsApp] Connect failed', statusCode: 500, error: 'Stream Errored (ack) 6588887777' })}\n`, 'utf8');
+
+  const waLogs = await request(app).get('/api/muse/logs').query({ category: 'whatsapp', limit: 10 }).set(auth(chiefToken));
+  expect(waLogs.status).toBe(200);
+  expect(waLogs.body.total).toBe(1);
+  expect(waLogs.body.whatsappStatus).toEqual(expect.objectContaining({ connected: true, phase: 'ready_for_send' }));
+  expect(JSON.stringify(waLogs.body)).not.toMatch(/81234567|13800138000|s\.whatsapp\.net|@lid|awc_0123|awc_deadbeef|leak-me-not|senderId|extraSecret/);
+  const entry = waLogs.body.entries[0];
+  expect(Object.keys(entry).sort()).toEqual(['attempt', 'error', 'level', 'message', 'phase', 'reason', 'statusCode', 'timestamp']);
+  expect(entry.message.length).toBeLessThanOrEqual(240);
+  expect(entry.statusCode).toBe(500);
+
+  const errLogs = await request(app).get('/api/muse/logs').query({ category: 'error', limit: 5 }).set(auth(chiefToken));
+  expect(errLogs.status).toBe(200);
+  expect(errLogs.body.entries).toHaveLength(1);
+  expect(JSON.stringify(errLogs.body)).not.toMatch(/6588887777/);
+});
+
+test('Global Chief Muse guarded WhatsApp reconnect blocks qr_ready/loggedOut and allows safe disconnected reconnect', async () => {
+  const already = await request(app).post('/api/muse/whatsapp/reconnect').set(auth(chiefToken)).send({});
+  expect(already.status).toBe(200);
+  expect(already.body.alreadyConnected).toBe(true);
+  expect(reconnectWhatsApp).not.toHaveBeenCalled();
+
+  connectionStatus = { connected: false, phase: 'qr_ready', lastError: null, reconnectAttempts: 0, since: 1700000000000 };
+  const qr = await request(app).post('/api/muse/whatsapp/reconnect').set(auth(chiefToken)).send({});
+  expect(qr.status).toBe(409);
+  expect(qr.body.code).toBe('WHATSAPP_QR_REQUIRED');
+  expect(reconnectWhatsApp).not.toHaveBeenCalled();
+
+  for (const authError of ['Connection Failure (logged out)', 'HTTP 401 unauthorized', 'Stream Errored (conflict)', 'connection replaced']) {
+    connectionStatus = { connected: false, phase: 'disconnected', lastError: authError, reconnectAttempts: 2, since: 1700000000000 };
+    const blocked = await request(app).post('/api/muse/whatsapp/reconnect').set(auth(chiefToken)).send({});
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.code).toBe('WHATSAPP_AUTH_INTERVENTION_REQUIRED');
+  }
+  expect(reconnectWhatsApp).not.toHaveBeenCalled();
+
+  expect((await request(app).post('/api/muse/whatsapp/reconnect').set(auth(chiefToken)).send({ logout: true })).status).toBe(403);
+
+  connectionStatus = { connected: false, phase: 'disconnected', lastError: 'Stream Errored (ack)', reconnectAttempts: 3, since: 1700000000000 };
+  const reconnected = await request(app).post('/api/muse/whatsapp/reconnect').set(auth(chiefToken)).send({ reason: 'recover transient 500' });
+  expect(reconnected.status).toBe(200);
+  expect(reconnected.body).toEqual(expect.objectContaining({
+    success: true,
+    reconnected: true,
+    status: expect.objectContaining({ connected: true, phase: 'ready_for_send' }),
+  }));
+  expect(reconnectWhatsApp).toHaveBeenCalledTimes(1);
+  expect(notify).toHaveBeenCalled();
+});
+
+test('Global Chief Muse can review onboarding requests while West Partner Muse and redlines remain blocked', async () => {
+  const first = await request(app).post('/api/muse/onboarding-requests').set(auth(westToken)).send({ groupId: WEST, name: 'Chief Approved', phone: '+65 81234567' });
+  expect(first.status).toBe(202);
+  const second = await request(app).post('/api/muse/onboarding-requests').set(auth(westToken)).send({ groupId: WEST, name: 'Chief Rejected' });
+  expect(second.status).toBe(202);
+
+  const list = await request(app).get('/api/muse/onboarding-requests').set(auth(chiefToken));
+  expect(list.status).toBe(200);
+  expect(list.body.requests).toHaveLength(2);
+  expect(JSON.stringify(list.body)).not.toMatch(/81234567/);
+
+  expect((await request(app).post(`/api/muse/onboarding-requests/${first.body.request.id}/approve`).set(auth(chiefToken)).send({ extra: true })).status).toBe(403);
+  const approved = await request(app).post(`/api/muse/onboarding-requests/${first.body.request.id}/approve`).set(auth(chiefToken)).send({});
+  expect(approved.status).toBe(200);
+  expect(db.addUser).toHaveBeenCalledWith(expect.objectContaining({ name: 'Chief Approved', primaryGroupId: WEST }));
+  expect(onLinkUser).toHaveBeenCalledTimes(1);
+
+  const beforeReject = db.addUser.mock.calls.length;
+  const rejected = await request(app).post(`/api/muse/onboarding-requests/${second.body.request.id}/reject`).set(auth(chiefToken)).send({ reason: 'unverified identity' });
+  expect(rejected.status).toBe(200);
+  expect(db.addUser).toHaveBeenCalledTimes(beforeReject);
+
+  // West Partner Muse must get 403 on all new Chief endpoints
+  expect((await request(app).get('/api/muse/logs').set(auth(westToken))).status).toBe(403);
+  expect((await request(app).post('/api/muse/whatsapp/reconnect').set(auth(westToken)).send({})).status).toBe(403);
+  expect((await request(app).post(`/api/muse/onboarding-requests/${first.body.request.id}/approve`).set(auth(westToken)).send({})).status).toBe(403);
+  expect((await request(app).post(`/api/muse/onboarding-requests/${second.body.request.id}/reject`).set(auth(westToken)).send({})).status).toBe(403);
+
+  // Chief Muse must still be blocked from admin-only endpoints
+  expect((await request(app).delete('/api/users/w1').set(auth(chiefToken))).status).toBe(403);
+  expect((await request(app).get('/api/users').set(auth(chiefToken))).status).toBe(403);
+  expect((await request(app).post('/api/auth/tokens').set(auth(chiefToken)).send({})).status).toBe(403);
+  expect((await request(app).get('/api/admin/muse-onboarding-requests').set(auth(chiefToken))).status).toBe(403);
+  expect((await request(app).post('/api/admin/muse-onboarding-requests/fake/approve').set(auth(chiefToken)).send({})).status).toBe(403);
 });

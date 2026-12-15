@@ -12,10 +12,144 @@ import {
 import { resolveOperationalDate } from '../domain/checkin/recompute-service.js';
 import { JSON_NO_CHANGE, updateJSON } from '../data-store.js';
 import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
+import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
 
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
 const GROUP_PATTERN = /^[^@\s|]+@g\.us$/u;
 const SNAPSHOT_MAX_AGE_MS = 15 * 60 * 1000;
+const LOG_TAIL_MAX_BYTES = 512 * 1024;
+const LOG_TEXT_MAX_LENGTH = 240;
+const VALID_LOG_CATEGORIES = new Set(['whatsapp', 'scheduler', 'error', 'all']);
+const WHATSAPP_LOG_PATTERN = /whatsapp|baileys|stream\s*errored|connection|disconnect|reconnect|heartbeat|qr_ready|qr|lease|断线|重连|扫码|恢复探测/iu;
+const SCHEDULER_LOG_PATTERN = /scheduler|cron|daily[-_ ]?(reset|content|message)|scheduled|warmup|auto[-_ ]?checkin|补发|定时消息|预热|打卡/iu;
+const WHATSAPP_AUTH_INTERVENTION_PATTERN = /\b(logged\s*out|401|forbidden|403|connection\s*replaced|440|conflict)\b/iu;
+
+function scrubLogText(value) {
+  if (value === undefined || value === null) return null;
+  const scrubbed = String(value)
+    .replace(/[^@\s"'`<>()[\]=,;]+@(?:s\.whatsapp\.net|lid)\b/giu, '[redacted-jid]')
+    .replace(/\bBearer\s+\S+/giu, 'Bearer [redacted]')
+    .replace(/\bawc_[a-f0-9]+\b/giu, '[redacted-token]')
+    .replace(/\b\d{8,15}\b/gu, '[redacted-phone]');
+  return scrubbed.length > LOG_TEXT_MAX_LENGTH ? scrubbed.slice(0, LOG_TEXT_MAX_LENGTH) : scrubbed;
+}
+
+function toFiniteNumberOrNull(value) {
+  if (value === undefined || value === null || value === '' || typeof value === 'boolean') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+function projectWhatsAppStatus(status) {
+  if (!status || typeof status !== 'object') {
+    return { connected: false, phase: 'disconnected', lastError: null, reconnectAttempts: 0, since: null };
+  }
+  return {
+    connected: Boolean(status.connected),
+    phase: typeof status.phase === 'string' ? status.phase : 'disconnected',
+    lastError: status.lastError ? scrubLogText(status.lastError) : null,
+    reconnectAttempts: Number(status.reconnectAttempts || 0),
+    since: status.since ?? null,
+  };
+}
+
+function projectLogEntry(entry) {
+  const rawError = entry?.error && typeof entry.error === 'object'
+    ? entry.error.message || JSON.stringify(entry.error)
+    : entry?.error;
+  return {
+    timestamp: entry?.timestamp != null ? scrubLogText(entry.timestamp) : null,
+    level: entry?.level != null ? scrubLogText(entry.level) : null,
+    message: entry?.message != null ? scrubLogText(entry.message) : null,
+    statusCode: toFiniteNumberOrNull(entry?.statusCode),
+    reason: entry?.reason != null ? scrubLogText(entry.reason) : null,
+    phase: entry?.phase != null ? scrubLogText(entry.phase) : null,
+    error: rawError != null ? scrubLogText(rawError) : null,
+    attempt: toFiniteNumberOrNull(entry?.attempt),
+  };
+}
+
+function matchesLogCategory(entry, category) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (category === 'all') return true;
+  if (category === 'error') return String(entry.level || '').toLowerCase() === 'error' || entry.category === 'error';
+  const haystack = [entry.category, entry.message, entry.reason, entry.phase, entry.error, entry.jobId, entry.taskId]
+    .filter(value => typeof value === 'string' || typeof value === 'number')
+    .join(' ');
+  if (category === 'whatsapp') return entry.category === 'whatsapp' || WHATSAPP_LOG_PATTERN.test(haystack);
+  if (category === 'scheduler') return entry.category === 'scheduler' || SCHEDULER_LOG_PATTERN.test(haystack);
+  return false;
+}
+
+async function readTailLines(filePath) {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.size) return [];
+    const start = Math.max(0, stat.size - LOG_TAIL_MAX_BYTES);
+    const length = stat.size - start;
+    const buffer = Buffer.alloc(length);
+    let totalRead = 0;
+    while (totalRead < length) {
+      const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, start + totalRead);
+      if (!bytesRead) break;
+      totalRead += bytesRead;
+    }
+    let text = buffer.subarray(0, totalRead).toString('utf8');
+    if (start > 0) {
+      const firstNewline = text.indexOf('\n');
+      text = firstNewline >= 0 ? text.slice(firstNewline + 1) : '';
+    }
+    const entries = [];
+    for (const line of text.split(/\r?\n/u)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) entries.push(parsed);
+      } catch { /* ignore malformed log lines */ }
+    }
+    return entries;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function defaultReadLogEntries({ category = 'whatsapp' } = {}) {
+  const logDir = process.env.LOG_DIR || path.join(process.cwd(), 'logs');
+  let names;
+  try {
+    names = await fs.readdir(logDir);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return [];
+    throw error;
+  }
+  const appFiles = names.filter(name => /^app-\d{4}-\d{2}-\d{2}\.log$/u.test(name)).sort().reverse();
+  const errorFiles = names.filter(name => /^error-\d{4}-\d{2}-\d{2}\.log$/u.test(name)).sort().reverse();
+  const latestApp = appFiles[0] || null;
+  const latestError = errorFiles[0] || null;
+  const extractDate = file => (file ? file.slice(file.indexOf('-') + 1, -4) : '');
+  let target = null;
+  if (category === 'error') {
+    target = latestError && (!latestApp || extractDate(latestError) >= extractDate(latestApp))
+      ? latestError
+      : latestApp;
+  } else {
+    target = latestApp || latestError;
+  }
+  if (!target) return [];
+  return readTailLines(path.join(logDir, target));
+}
+
+async function defaultReconnectWhatsApp() {
+  const { ensureConnectedWithLease } = await import('../services/whatsapp/connection-enhanced.js');
+  const lease = await ensureConnectedWithLease(false, { reason: 'muse-reconnect', ttlMs: 60000 });
+  try {
+    return lease.service;
+  } finally {
+    lease.release('muse-reconnect-complete');
+  }
+}
 function onboardingPath() { return path.resolve(process.env.DATA_DIR || 'data', 'muse-onboarding-requests.json'); }
 async function readOnboardingRequests() {
   try { return await fs.readFile(onboardingPath(), 'utf8').then(JSON.parse); } catch (error) { if (error?.code === 'ENOENT') return []; throw error; }
@@ -205,6 +339,8 @@ export function buildMuseRouter({
   fetchPreview = defaultPreview, sendStats = sendMuseSnapshot, notify = defaultAlert,
   nowProvider = () => new Date(), triggerDailyJob = defaultTriggerDailyJob,
   processStartedAt = Date.now() - Math.floor(process.uptime() * 1000),
+  readLogEntries = defaultReadLogEntries, reconnectWhatsApp = defaultReconnectWhatsApp,
+  onLinkUser = async () => {},
 }) {
   const router = Router();
   const evaluate = (req, groupId) => evaluateMuseStatisticsReadiness({
@@ -245,6 +381,9 @@ export function buildMuseRouter({
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
     devotionalWriteAllowed: hasMuseCapability(req.admin, 'allowDevotionalWrite'), userDeleteAllowed: false,
     dailyResendAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowDailyResend', true),
+    logsReadAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowLogsRead'),
+    whatsappReconnectAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowWhatsAppReconnect'),
+    onboardingReviewAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowOnboardingReview'),
     dailyResendWindow: '04:10+ Asia/Shanghai',
     protectedScheduleIds: PROTECTED_SCHEDULE_IDS, restrictedScheduleIds: RESTRICTED_SCHEDULE_IDS,
     restrictedScheduleAllowedFields: RESTRICTED_SCHEDULE_ALLOWED_FIELDS,
@@ -291,6 +430,114 @@ export function buildMuseRouter({
     await updateJSON(onboardingPath(), raw => [...raw, record], { defaultValue: [], mode: 0o600, useCache: false });
     await notify({ title: 'Muse 新成员绑定待审核', message: `${record.name} (${groupId})，联系方式 ${maskValue(phone || whatsappJid || whatsappLid || '')}`, severity: 'warning' }).catch(() => {});
     return res.status(202).json({ success: true, request: maskOnboardingRequest(record) });
+  });
+  router.post('/onboarding-requests/:id/approve', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowOnboardingReview')) {
+      return res.status(403).json({ success: false, code: 'MUSE_ONBOARDING_REVIEW_FORBIDDEN' });
+    }
+    const result = await approveOnboardingRequest({
+      db,
+      id: req.params.id,
+      reviewer: req.admin?.name || req.admin?.id,
+      onLinkUser,
+    });
+    if (result.statusCode === 200) {
+      await notify({
+        title: 'Muse 已批准新成员入群申请',
+        message: `${result.body?.user?.name || req.params.id} (${result.body?.user?.primaryGroupId || ''})`,
+        severity: 'info',
+      }).catch(() => {});
+    }
+    return res.status(result.statusCode).json(result.body);
+  });
+  router.post('/onboarding-requests/:id/reject', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowOnboardingReview')) {
+      return res.status(403).json({ success: false, code: 'MUSE_ONBOARDING_REVIEW_FORBIDDEN' });
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : '';
+    const result = await rejectOnboardingRequest({
+      id: req.params.id,
+      reviewer: req.admin?.name || req.admin?.id,
+      reason,
+    });
+    if (result.statusCode === 200) {
+      await notify({
+        title: 'Muse 已驳回新成员入群申请',
+        message: `${req.params.id}${reason ? `：${reason}` : ''}`,
+        severity: 'info',
+      }).catch(() => {});
+    }
+    return res.status(result.statusCode).json(result.body);
+  });
+  router.get('/logs', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowLogsRead')) {
+      return res.status(403).json({ success: false, code: 'MUSE_LOGS_FORBIDDEN' });
+    }
+    const rawCategory = req.query.category === undefined ? 'whatsapp' : String(req.query.category).trim();
+    const category = rawCategory || 'whatsapp';
+    if (!VALID_LOG_CATEGORIES.has(category)) {
+      return res.status(400).json({ success: false, code: 'INVALID_LOG_CATEGORY' });
+    }
+    const parsedLimit = req.query.limit === undefined ? 40 : Number(req.query.limit);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, Math.trunc(parsedLimit))) : 40;
+    try {
+      const [rawEntries, rawStatus] = await Promise.all([
+        readLogEntries({ category, limit }),
+        Promise.resolve().then(() => getConnectionStatus()).catch(() => null),
+      ]);
+      const matched = (Array.isArray(rawEntries) ? rawEntries : []).filter(entry => matchesLogCategory(entry, category));
+      const entries = matched.slice(-limit).reverse().map(projectLogEntry);
+      return res.json({
+        success: true,
+        category,
+        whatsappStatus: projectWhatsAppStatus(rawStatus),
+        total: matched.length,
+        entries,
+      });
+    } catch {
+      return res.status(503).json({ success: false, code: 'MUSE_LOGS_UNAVAILABLE' });
+    }
+  });
+  router.post('/whatsapp/reconnect', requireKnownAuth, async (req, res) => {
+    if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowWhatsAppReconnect')) {
+      return res.status(403).json({ success: false, code: 'MUSE_WHATSAPP_RECONNECT_FORBIDDEN' });
+    }
+    let status;
+    try {
+      status = await getConnectionStatus();
+    } catch {
+      return res.status(503).json({ success: false, code: 'WHATSAPP_STATUS_UNAVAILABLE' });
+    }
+    if (status?.connected === true && status?.phase === 'ready_for_send') {
+      return res.json({ success: true, alreadyConnected: true, status: projectWhatsAppStatus(status) });
+    }
+    if (status?.phase === 'qr_ready' || status?.qrReady === true) {
+      return res.status(409).json({ success: false, code: 'WHATSAPP_QR_REQUIRED', status: projectWhatsAppStatus(status) });
+    }
+    if (WHATSAPP_AUTH_INTERVENTION_PATTERN.test(String(status?.lastError || ''))) {
+      return res.status(409).json({
+        success: false,
+        code: 'WHATSAPP_AUTH_INTERVENTION_REQUIRED',
+        status: projectWhatsAppStatus(status),
+      });
+    }
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+    try {
+      await reconnectWhatsApp();
+      const updatedStatus = await Promise.resolve().then(() => getConnectionStatus()).catch(() => status);
+      await notify({
+        title: 'Muse 触发 WhatsApp 重连',
+        message: reason || 'Muse 请求恢复 WhatsApp 连接',
+        severity: 'warning',
+      }).catch(() => {});
+      return res.json({ success: true, reconnected: true, status: projectWhatsAppStatus(updatedStatus) });
+    } catch (error) {
+      return res.status(503).json({
+        success: false,
+        code: 'WHATSAPP_RECONNECT_FAILED',
+        error: scrubLogText(error?.message || 'WhatsApp 重连失败'),
+      });
+    }
   });
 
   router.get('/daily-message/status', requireKnownAuth, async (req, res) => {

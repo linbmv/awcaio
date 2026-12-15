@@ -38,13 +38,23 @@ const RECOVERY_PROBE_MS = parseInt(process.env.WHATSAPP_RECOVERY_PROBE_MS ?? '30
 const NON_RETRYABLE_CODES = new Set([
   DisconnectReason.loggedOut,           // 401
   DisconnectReason.forbidden,           // 403
-  DisconnectReason.badSession,          // 500
   DisconnectReason.connectionReplaced,  // 440
   405,                                  // Connection Failure / session invalid
 ]);
 
+const NON_RETRYABLE_REASON_PATTERN = /\b(conflict|replaced|logged\s*out|bad\s*session)\b/i;
+
 function getStatusCode(error) {
   return error?.output?.statusCode;
+}
+
+function isNonRetryableError(error) {
+  const statusCode = getStatusCode(error);
+  if (NON_RETRYABLE_CODES.has(statusCode)) return true;
+  if (statusCode === DisconnectReason.badSession) {
+    return NON_RETRYABLE_REASON_PATTERN.test(String(error?.message || ''));
+  }
+  return false;
 }
 
 function computeBackoffMs(attempt) {
@@ -208,7 +218,7 @@ const handleConnectionUpdate = async (update) => {
 
     updateState({ phase: 'disconnected', since: Date.now(), lastError: reason });
 
-    if (NON_RETRYABLE_CODES.has(statusCode)) {
+    if (isNonRetryableError(error)) {
       disconnectRetryAbortId++;
       await sendAlert({
         title: 'WhatsApp 连接已终止',
@@ -260,7 +270,7 @@ const handleConnectionUpdate = async (update) => {
           return;
         } catch (err) {
           const errCode = getStatusCode(err);
-          if (NON_RETRYABLE_CODES.has(errCode)) {
+          if (isNonRetryableError(err)) {
             if (disconnectRetryAbortId === abortId) {
               await sendAlert({
                 title: 'WhatsApp 连接已终止',
@@ -522,7 +532,7 @@ async function runConnectWithRetry(service) {
       connectionState.lastError = err.message;
       incrementCounter('whatsapp_connection_retry_total');
       logger.error('[WhatsApp] Connect failed', { attempt, error: err.message });
-      if (NON_RETRYABLE_CODES.has(getStatusCode(err))) {
+      if (isNonRetryableError(err)) {
         updateState({ phase: 'disconnected', lastError: err.message });
         await sendAlert({
           title: 'WhatsApp 连接已终止',
