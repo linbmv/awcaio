@@ -17,6 +17,7 @@ import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboar
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
 const GROUP_PATTERN = /^[^@\s|]+@g\.us$/u;
 const SNAPSHOT_MAX_AGE_MS = 15 * 60 * 1000;
+const SNAPSHOT_FUTURE_SKEW_MS = 60 * 1000;
 const LOG_TAIL_MAX_BYTES = 512 * 1024;
 const LOG_TEXT_MAX_LENGTH = 240;
 const VALID_LOG_CATEGORIES = new Set(['whatsapp', 'scheduler', 'error', 'all']);
@@ -313,7 +314,7 @@ export async function evaluateMuseStatisticsReadiness({
   const age = now.getTime() - snapshotTime;
   const snapshotValid = preview?.snapshot?.groupId === groupId
     && Number(preview?.snapshot?.memberCount) > 0
-    && Number.isFinite(age) && age >= 0 && age <= SNAPSHOT_MAX_AGE_MS;
+    && Number.isFinite(age) && age >= -SNAPSHOT_FUTURE_SKEW_MS && age <= SNAPSHOT_MAX_AGE_MS;
   const mentionable = preview?.mentionableUsers;
   const mentionsValid = Array.isArray(mentionable)
     && mentionable.every(user => typeof user?.mentionJid === 'string'

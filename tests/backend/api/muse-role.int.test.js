@@ -7,7 +7,7 @@ import { jest } from '@jest/globals';
 import { evaluateMuseRequest, getMuseStatsSendMode } from '../../../backend/middleware/muse-policy.js';
 import { requireAdminAuth } from '../../../backend/middleware/auth.js';
 import { generateApiToken, deleteApiToken, verifyApiToken, listApiTokens } from '../../../backend/routes/api-token.js';
-import { buildMuseRouter } from '../../../backend/routes/muse.js';
+import { buildMuseRouter, evaluateMuseStatisticsReadiness } from '../../../backend/routes/muse.js';
 import { signAccessToken } from '../../../backend/auth/jwt.js';
 
 const GROUP = '120000000000000000@g.us';
@@ -68,6 +68,42 @@ afterEach(async () => { process.env = originalEnv; await fs.rm(directory, { recu
     expect(policy('PUT', '/api/scheduled-messages?id=meeting-1', { template: '文案', enabled: true, variables: { meetingDay: '一' } }).allowed).toBe(true);
     expect(policy('PUT', '/api/scheduled-messages?id=meeting-1', { variables: { includeDailyPlan: true } }).allowed).toBe(false);
     expect(policy('PUT', '/api/scheduled-messages?id=meeting-1', { enabled: 'true' }).allowed).toBe(false);
+  });
+});
+
+describe('Muse readiness snapshot timing', () => {
+  test('accepts a snapshot created during the preview call but rejects excessive future skew', async () => {
+    const groupId = GROUP;
+    const now = new Date('2026-12-16T01:00:00.000Z');
+    const base = {
+      db: {
+        getConfig: async () => ({ resetHour: 4, resetMinute: 5 }),
+        getAutoCheckinConfig: async () => ({ monitoredGroups: [groupId] }),
+        listNoKeywordInbox: async () => [],
+      },
+      schedulerRegistry: { getTask: () => ({ lastSuccessAt: now.toISOString() }) },
+      getConnectionStatus: async () => ({ connected: true, phase: 'ready_for_send' }),
+      getDiagnostics: async () => ({ dayHealth: { consistencyIssues: [] } }),
+      groupId,
+      now,
+    };
+    const preview = syncedAt => ({
+      text: '统计预览',
+      snapshot: { groupId, memberCount: 10, syncedAt },
+      mentionableUsers: [{ mentionJid: '12345@s.whatsapp.net' }],
+    });
+    const liveSync = await evaluateMuseStatisticsReadiness({
+      ...base,
+      fetchPreview: async () => preview(new Date(now.getTime() + 1000).toISOString()),
+    });
+    expect(liveSync.ready).toBe(true);
+    expect(liveSync.checks.find(check => check.name === 'preview_non_empty').pass).toBe(true);
+    const excessiveSkew = await evaluateMuseStatisticsReadiness({
+      ...base,
+      fetchPreview: async () => preview(new Date(now.getTime() + 60001).toISOString()),
+    });
+    expect(excessiveSkew.ready).toBe(false);
+    expect(excessiveSkew.checks.find(check => check.name === 'preview_non_empty').pass).toBe(false);
   });
 });
 
