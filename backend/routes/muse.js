@@ -9,7 +9,12 @@ import {
   getMuseAllowedGroupIds, hasMuseCapability, isMuseGroupAllowed,
   PROTECTED_SCHEDULE_IDS, RESTRICTED_SCHEDULE_ALLOWED_FIELDS, RESTRICTED_SCHEDULE_IDS,
 } from '../middleware/muse-policy.js';
-import { resolveOperationalDate } from '../domain/checkin/recompute-service.js';
+import {
+  expandRecordCoverageDates,
+  normalizeOperationalDateString,
+  resolveOperationalDate,
+} from '../domain/checkin/recompute-service.js';
+import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
 import { JSON_NO_CHANGE, updateJSON } from '../data-store.js';
 import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
 import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
@@ -24,6 +29,115 @@ const VALID_LOG_CATEGORIES = new Set(['whatsapp', 'scheduler', 'error', 'all']);
 const WHATSAPP_LOG_PATTERN = /whatsapp|baileys|stream\s*errored|connection|disconnect|reconnect|heartbeat|qr_ready|qr|lease|断线|重连|扫码|恢复探测/iu;
 const SCHEDULER_LOG_PATTERN = /scheduler|cron|daily[-_ ]?(reset|content|message)|scheduled|warmup|auto[-_ ]?checkin|补发|定时消息|预热|打卡/iu;
 const WHATSAPP_AUTH_INTERVENTION_PATTERN = /\b(logged\s*out|401|forbidden|403|connection\s*replaced|440|conflict)\b/iu;
+
+const BEIJING_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
+const ISO_DATE_STRICT_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const REPORT_PARSE_TYPES = Object.freeze(['today_read', 'backfill', 'no_keyword', 'duplicate', 'ambiguous', 'other']);
+const REPORT_EVENTS_DEFINITION = 'recordsCoveringDate 与 diagnostics.dayHealth.totalRecords 同口径；totalEvents 额外包含当日提交的补读旧日期记录、无关键字待处理项与重复/含糊审计事件。';
+
+function formatBeijingIso(value) {
+  const timestamp = normalizeTimestamp(value);
+  if (timestamp === null) return null;
+  const shifted = new Date(timestamp + BEIJING_UTC_OFFSET_MS);
+  const year = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  const hour = String(shifted.getUTCHours()).padStart(2, '0');
+  const minute = String(shifted.getUTCMinutes()).padStart(2, '0');
+  const second = String(shifted.getUTCSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day}T${hour}:${minute}:${second}+08:00`;
+}
+
+function hashOpaqueId(prefix, raw) {
+  return `${prefix}:${createHash('sha256').update(String(raw)).digest('hex').slice(0, 16)}`;
+}
+
+function formatReportEventRecord(record, { targetDate, config, userById, now }) {
+  const dates = expandRecordCoverageDates(record, config);
+  const includesTargetDate = dates.includes(targetDate);
+  const coveredDates = dates.length > 0
+    ? {
+        from: dates[dates.length - 1],
+        to: dates[0],
+        days: dates.length,
+        includesTargetDate,
+      }
+    : null;
+  let parseType = 'other';
+  if (record.needsAdminReview) {
+    parseType = 'ambiguous';
+  } else if (coveredDates && (coveredDates.to < targetDate || coveredDates.days > 1)) {
+    parseType = 'backfill';
+  } else if (coveredDates?.includesTargetDate) {
+    parseType = 'today_read';
+  }
+  const applied = !record.locked && !record.needsAdminReview;
+  const appliedEffect = record.locked
+    ? 'locked'
+    : (record.needsAdminReview
+        ? 'pending'
+        : (coveredDates?.includesTargetDate ? 'marked_read' : 'backfill_recorded'));
+  const rawRecordId = record.id ? String(record.id) : '';
+  const eventId = rawRecordId && !/@(?:s\.whatsapp\.net|lid)\b/iu.test(rawRecordId)
+    ? `rec:${rawRecordId}`
+    : hashOpaqueId('rec', `${rawRecordId}|${record.userId ?? ''}|${record.timestamp ?? ''}`);
+  const user = record.userId !== null && record.userId !== undefined
+    ? userById.get(String(record.userId))
+    : null;
+  return {
+    includesTargetDate,
+    event: {
+      eventId,
+      reportedAt: formatBeijingIso(record.timestamp)
+        || formatBeijingIso(record.createdAt)
+        || formatBeijingIso(now),
+      userId: record.userId ?? null,
+      name: user?.name || (record.userName ? scrubLogText(record.userName) : null),
+      parseType,
+      coveredDates,
+      applied,
+      appliedEffect,
+      source: (record.autoDetected || String(record.source || '').includes('whatsapp-auto')) ? 'auto' : 'manual',
+    },
+  };
+}
+
+function formatNoKeywordReportEvent(item) {
+  return {
+    eventId: hashOpaqueId('inbox', item.id || `${item.timestamp ?? ''}|${item.date ?? ''}`),
+    reportedAt: formatBeijingIso(item.timestamp) || formatBeijingIso(item.addedAt),
+    userId: null,
+    name: item.senderName ? scrubLogText(item.senderName) : null,
+    parseType: 'no_keyword',
+    coveredDates: null,
+    applied: item.status === 'processed',
+    appliedEffect: item.status === 'processed'
+      ? 'marked_read'
+      : (item.status === 'dismissed' ? 'dismissed' : 'pending'),
+    source: 'inbox',
+  };
+}
+
+function formatAuditReportEvent(entry, { userById }) {
+  const auditTag = `${entry.result || ''} ${entry.reason || ''}`;
+  const isDuplicate = /duplicate|重复/iu.test(auditTag);
+  const isAmbiguous = /ambiguous|needs_review|review|含糊|不确定/iu.test(auditTag);
+  if (!isDuplicate && !isAmbiguous) return null;
+  const user = entry.userId !== null && entry.userId !== undefined
+    ? userById.get(String(entry.userId))
+    : null;
+  return {
+    eventId: hashOpaqueId('audit', entry.id || `${entry.createdAt ?? ''}|${entry.userId ?? ''}`),
+    reportedAt: formatBeijingIso(entry.createdAt),
+    userId: entry.userId ?? null,
+    name: user?.name || (entry.userName ? scrubLogText(entry.userName) : null),
+    parseType: isDuplicate ? 'duplicate' : 'ambiguous',
+    coveredDates: null,
+    applied: false,
+    appliedEffect: 'none',
+    source: 'audit',
+  };
+}
 
 function scrubLogText(value) {
   if (value === undefined || value === null) return null;
@@ -202,6 +316,9 @@ async function defaultStatus() {
 async function defaultDiagnostics(options) {
   return (await import('../domain/checkin/auto-checkin-audit-log-service.js')).buildAutoCheckinDiagnostics(options);
 }
+async function defaultListAuditLogs(options) {
+  return (await import('../domain/checkin/auto-checkin-audit-log-service.js')).listAutoCheckinAuditLogs(options);
+}
 async function defaultAlert(payload) {
   return (await import('../observability/alerts/notifier.js')).sendAlert(payload);
 }
@@ -341,6 +458,7 @@ export function buildMuseRouter({
   nowProvider = () => new Date(), triggerDailyJob = defaultTriggerDailyJob,
   processStartedAt = Date.now() - Math.floor(process.uptime() * 1000),
   readLogEntries = defaultReadLogEntries, reconnectWhatsApp = defaultReconnectWhatsApp,
+  listAuditLogs = defaultListAuditLogs,
   onLinkUser = async () => {},
 }) {
   const router = Router();
@@ -377,6 +495,7 @@ export function buildMuseRouter({
     enabled: isMuseRoleEnabled(), statsSendMode: getMuseStatsSendMode(),
     scope: req.admin?.scope || null, allowedGroupIds: getMuseAllowedGroupIds(req.admin),
     diagnosticsAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
+    reportEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
     onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
@@ -402,9 +521,104 @@ export function buildMuseRouter({
     const sourceIssues = Array.isArray(diagnostics?.dayHealth?.consistencyIssues) ? diagnostics.dayHealth.consistencyIssues : [];
     const consistencyIssues = sourceIssues.filter(issue => !issue?.userId || groupUserIds.has(String(issue.userId))).map(issue => ({ code: issue?.code || null, type: issue?.type || null, userId: issue?.userId || null, userName: issue?.userName || null, date: issue?.date || null }));
     const dh = diagnostics?.dayHealth || {};
-    return res.json({ success: true, groupId, date, dayHealth: { totalRecords: Number(dh.totalRecords || 0), autoDetectedRecords: Number(dh.autoDetectedRecords || 0), lockedRecords: Number(dh.lockedRecords || 0), consistencyIssues },
+    return res.json({ success: true, groupId, date, dayHealth: { totalRecords: Number(dh.totalRecords || 0), autoDetectedRecords: Number(dh.autoDetectedRecords ?? dh.autoRecords ?? 0), lockedRecords: Number(dh.lockedRecords || 0), consistencyIssues },
       pendingNoKeywordCount: Array.isArray(pending) ? pending.length : 0,
       pendingNoKeywordItems: (Array.isArray(pending) ? pending : []).slice(0, 50).map(item => ({ id: item.id, timestamp: item.timestamp, groupId: item.groupId, reason: item.reason })), limitation: '仅供排错参考，不保证统计完整性' });
+  });
+  router.get('/report-events', requireKnownAuth, async (req, res) => {
+    if (!hasMuseCapability(req.admin, 'allowDiagnostics')) {
+      return res.status(403).json({ success: false, code: 'MUSE_REPORT_EVENTS_FORBIDDEN', error: '汇报事件接口未授权' });
+    }
+    const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
+    if (!GROUP_PATTERN.test(groupId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_REPORT_EVENTS_QUERY', error: '必须提供有效的 groupId' });
+    }
+    if (!isMuseGroupAllowed(req.admin, groupId)) {
+      return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
+    }
+    try {
+      const config = (typeof db.getConfig === 'function' ? await db.getConfig() : null) || {};
+      const now = nowProvider();
+      let targetDate;
+      if (req.query.date !== undefined) {
+        const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+        targetDate = ISO_DATE_STRICT_PATTERN.test(rawDate) ? normalizeOperationalDateString(rawDate) : null;
+      } else {
+        targetDate = resolveOperationalDate(normalizeTimestamp(now), config);
+      }
+      if (!targetDate) {
+        return res.status(400).json({ success: false, code: 'INVALID_REPORT_EVENTS_QUERY', error: 'date 必须为有效 YYYY-MM-DD 日期' });
+      }
+      const [usersRaw, rawRecords, inboxRaw, auditRaw] = await Promise.all([
+        db.getUsers(),
+        typeof db.getCheckinRecords === 'function' ? db.getCheckinRecords({ chatId: groupId }) : [],
+        typeof db.listNoKeywordInbox === 'function' ? db.listNoKeywordInbox({ groupId, date: targetDate, limit: 100 }) : [],
+        Promise.resolve().then(() => listAuditLogs({ groupId, limit: 300 })).catch(() => []),
+      ]);
+      const users = Array.isArray(usersRaw) ? usersRaw : [];
+      const userById = new Map(users.map(user => [String(user.id), user]));
+      const groupUserIds = new Set(users.filter(user => user.primaryGroupId === groupId).map(user => String(user.id)));
+      const records = Array.isArray(rawRecords) ? rawRecords : (Array.isArray(rawRecords?.records) ? rawRecords.records : []);
+      const inboxItems = Array.isArray(inboxRaw) ? inboxRaw : [];
+      const auditLogs = Array.isArray(auditRaw) ? auditRaw : [];
+
+      const events = [];
+      let recordsCoveringDate = 0;
+
+      for (const record of records) {
+        if (!record) continue;
+        if (record.chatId && record.chatId !== groupId) continue;
+        if (!record.chatId && record.userId && !groupUserIds.has(String(record.userId))) continue;
+        const dates = expandRecordCoverageDates(record, config);
+        const timestampDate = resolveOperationalDate(record.timestamp, config);
+        if (!dates.includes(targetDate) && timestampDate !== targetDate) continue;
+        const formatted = formatReportEventRecord(record, { targetDate, config, userById, now });
+        if (formatted.includesTargetDate) recordsCoveringDate += 1;
+        events.push(formatted.event);
+      }
+
+      for (const item of inboxItems) {
+        if (!item) continue;
+        if (item.groupId && item.groupId !== groupId) continue;
+        if (item.date && item.date !== targetDate) continue;
+        events.push(formatNoKeywordReportEvent(item));
+      }
+
+      for (const entry of auditLogs) {
+        if (!entry) continue;
+        if (entry.groupId && entry.groupId !== groupId) continue;
+        if (!entry.groupId && entry.userId && !groupUserIds.has(String(entry.userId))) continue;
+        if (resolveOperationalDate(entry.createdAt, config) !== targetDate) continue;
+        if (entry.result === 'saved' || entry.result === 'recorded') continue;
+        const formatted = formatAuditReportEvent(entry, { userById });
+        if (formatted) events.push(formatted);
+      }
+
+      events.sort((left, right) =>
+        String(left.reportedAt || '').localeCompare(String(right.reportedAt || ''))
+        || String(left.eventId || '').localeCompare(String(right.eventId || '')));
+
+      const byParseType = Object.fromEntries(REPORT_PARSE_TYPES.map(type => [type, 0]));
+      for (const event of events) {
+        const key = Object.hasOwn(byParseType, event.parseType) ? event.parseType : 'other';
+        byParseType[key] += 1;
+      }
+
+      return res.json({
+        success: true,
+        groupId,
+        date: targetDate,
+        summary: {
+          totalEvents: events.length,
+          recordsCoveringDate,
+          byParseType,
+        },
+        definition: REPORT_EVENTS_DEFINITION,
+        events,
+      });
+    } catch {
+      return res.status(503).json({ success: false, code: 'MUSE_REPORT_EVENTS_UNAVAILABLE', error: '汇报事件查询不可用' });
+    }
   });
   router.post('/reading-state', requireKnownAuth, async (req, res) => {
     const { userId, action, payload = {}, reason } = req.body || {};

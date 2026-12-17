@@ -13,7 +13,7 @@ import { signAccessToken } from '../../../backend/auth/jwt.js';
 const WEST = '120363307329726249@g.us';
 const EAST = '120363320187783071@g.us';
 const NORTH = '120363322577252489@g.us';
-let dir, logDir, app, westToken, globalToken, chiefToken, partialGlobalToken, db, notify, schedulerRegistry, triggerDailyJob, currentNow, processStartedAt, connectionStatus, reconnectWhatsApp, onLinkUser;
+let dir, logDir, app, westToken, globalToken, chiefToken, partialGlobalToken, db, notify, schedulerRegistry, triggerDailyJob, currentNow, processStartedAt, connectionStatus, reconnectWhatsApp, listAuditLogs, onLinkUser;
 const admin = () => `Bearer ${signAccessToken({ role: 'admin', name: 'admin' })}`;
 const auth = token => ({ Authorization: `Bearer ${token}` });
 
@@ -53,6 +53,7 @@ beforeEach(async () => {
     connectionStatus = { connected: true, phase: 'ready_for_send', lastError: null, reconnectAttempts: 1, since: 1700000001000 };
     return {};
   });
+  listAuditLogs = jest.fn(async () => []);
   onLinkUser = jest.fn(async () => ({ synced: true }));
   app = express(); app.use(express.json());
   app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
@@ -67,9 +68,9 @@ beforeEach(async () => {
   app.post('/api/admin/devotional-books/preview', requireKnownAuth, (_req, res) => res.json({}));
   app.use('/api/muse', buildMuseRouter({
     db, schedulerRegistry, notify, getConnectionStatus: async () => connectionStatus,
-    getDiagnostics: async () => ({ dayHealth: { totalRecords: 1, consistencyIssues: [{ code: 'BAD', userId: 'e1', phone: 'secret' }, { code: 'WARN', userId: 'w1', senderId: 'secret' }] } }),
+    getDiagnostics: async () => ({ dayHealth: { totalRecords: 1, autoRecords: 1, consistencyIssues: [{ code: 'BAD', userId: 'e1', phone: 'secret' }, { code: 'WARN', userId: 'w1', senderId: 'secret' }] } }),
     triggerDailyJob, nowProvider: () => currentNow, processStartedAt: () => processStartedAt,
-    reconnectWhatsApp, onLinkUser,
+    reconnectWhatsApp, listAuditLogs, onLinkUser,
   }));
   app.use('/api/admin/muse-onboarding-requests', buildMuseOnboardingAdminRouter({ db }));
   app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ error: error.message, code: error.code }));
@@ -146,6 +147,7 @@ test('reading-state payload is closed and cannot override target user', async ()
 test('diagnostics exposes only West projection and no raw identifiers or text', async () => {
   const response = await request(app).get('/api/muse/diagnostics').query({ groupId: WEST }).set(auth(westToken));
   expect(response.status).toBe(200); expect(JSON.stringify(response.body)).not.toMatch(/secret|textPreview|senderId|phone/);
+  expect(response.body.dayHealth.autoDetectedRecords).toBe(1);
   expect(response.body.dayHealth.consistencyIssues).toEqual([{ code: 'WARN', type: null, userId: 'w1', userName: null, date: null }]);
 });
 
@@ -336,4 +338,287 @@ test('Global Chief Muse can review onboarding requests while West Partner Muse a
   expect((await request(app).post('/api/auth/tokens').set(auth(chiefToken)).send({})).status).toBe(403);
   expect((await request(app).get('/api/admin/muse-onboarding-requests').set(auth(chiefToken))).status).toBe(403);
   expect((await request(app).post('/api/admin/muse-onboarding-requests/fake/approve').set(auth(chiefToken)).send({})).status).toBe(403);
+});
+
+test('report-events returns sanitized scoped events, enforces capabilities and scope, and validates query parameters', async () => {
+  expect((await request(app).get('/api/muse/capabilities').set(auth(chiefToken))).body.reportEventsReadAllowed).toBe(true);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(westToken))).body.reportEventsReadAllowed).toBe(true);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(globalToken))).body.reportEventsReadAllowed).toBe(false);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(partialGlobalToken))).body.reportEventsReadAllowed).toBe(false);
+
+  db.getCheckinRecords.mockResolvedValue([
+    {
+      id: 'r-today',
+      userId: 'w1',
+      userName: 'West User',
+      chatId: WEST,
+      date: '2026-12-17',
+      days: 1,
+      timestamp: Date.parse('2026-12-17T08:10:00+08:00'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      content: 'secret-text-today',
+      whatsappId: '6581234567@s.whatsapp.net',
+      messageId: 'msg-secret-1',
+    },
+    {
+      id: 'r-backfill',
+      userId: 'w1',
+      userName: 'West User',
+      chatId: WEST,
+      date: '2026-12-15',
+      days: 2,
+      timestamp: Date.parse('2026-12-17T09:15:00+08:00'),
+      autoDetected: true,
+      source: 'whatsapp-auto',
+      content: 'secret-text-backfill',
+      whatsappId: '123456789012345@lid',
+      messageId: 'msg-secret-2',
+    },
+    {
+      id: 'r-ambiguous',
+      userId: 'w1',
+      userName: 'West User',
+      chatId: WEST,
+      date: '2026-12-17',
+      days: 1,
+      needsAdminReview: true,
+      locked: true,
+      timestamp: Date.parse('2026-12-17T10:00:00+08:00'),
+      autoDetected: false,
+      source: 'manual',
+      content: 'secret-text-ambiguous',
+    },
+    {
+      id: 'r-east',
+      userId: 'e1',
+      userName: 'East User',
+      chatId: EAST,
+      date: '2026-12-17',
+      days: 1,
+      timestamp: Date.parse('2026-12-17T08:30:00+08:00'),
+      content: 'east-secret',
+    },
+  ]);
+
+  db.listNoKeywordInbox.mockResolvedValue([
+    {
+      id: `nokeyword-${WEST}-msg-secret-3`,
+      groupId: WEST,
+      date: '2026-12-17',
+      senderId: '6581234567@s.whatsapp.net',
+      senderName: '6581234567@s.whatsapp.net',
+      messageId: 'msg-secret-3',
+      rawText: 'secret-raw-nokeyword',
+      normalizedText: 'secret-norm-nokeyword',
+      timestamp: Date.parse('2026-12-17T11:00:00+08:00'),
+      status: 'pending',
+    },
+    {
+      id: `nokeyword-${EAST}-msg-secret-4`,
+      groupId: EAST,
+      date: '2026-12-17',
+      senderName: 'East Sender',
+      messageId: 'msg-secret-4',
+      rawText: 'east-raw',
+      timestamp: Date.parse('2026-12-17T11:05:00+08:00'),
+      status: 'pending',
+    },
+  ]);
+
+  listAuditLogs.mockResolvedValue([
+    {
+      id: 'au-dup',
+      createdAt: '2026-12-17T12:00:00+08:00',
+      groupId: WEST,
+      messageId: 'msg-secret-5',
+      senderId: '6581234567@s.whatsapp.net',
+      rawText: 'secret-dup',
+      userId: 'w1',
+      userName: 'West User',
+      result: 'processed',
+      reason: 'duplicate_message_event',
+    },
+    {
+      id: 'au-amb',
+      createdAt: '2026-12-17T12:30:00+08:00',
+      groupId: WEST,
+      messageId: 'msg-secret-6',
+      senderId: '123456789012345@lid',
+      rawText: 'secret-amb',
+      userId: null,
+      userName: '13800138000',
+      result: 'ignored',
+      reason: 'ambiguous_date',
+    },
+    {
+      id: 'au-saved',
+      createdAt: '2026-12-17T08:10:00+08:00',
+      groupId: WEST,
+      userId: 'w1',
+      result: 'saved',
+      reason: 'ambiguous_override',
+    },
+    {
+      id: 'au-prev-day',
+      createdAt: '2026-12-16T20:00:00+08:00',
+      groupId: WEST,
+      userId: 'w1',
+      result: 'processed',
+      reason: 'duplicate_message_event',
+    },
+  ]);
+
+  const westRes = await request(app)
+    .get('/api/muse/report-events')
+    .query({ groupId: WEST, date: '2026-12-17' })
+    .set(auth(westToken));
+  expect(westRes.status).toBe(200);
+  expect(westRes.body.success).toBe(true);
+  expect(westRes.body.groupId).toBe(WEST);
+  expect(westRes.body.date).toBe('2026-12-17');
+  expect(westRes.body.summary).toEqual({
+    totalEvents: 6,
+    recordsCoveringDate: 2,
+    byParseType: {
+      today_read: 1,
+      backfill: 1,
+      no_keyword: 1,
+      duplicate: 1,
+      ambiguous: 2,
+      other: 0,
+    },
+  });
+  expect(westRes.body.events).toHaveLength(6);
+  expect(westRes.body.events.map(item => item.parseType)).toEqual([
+    'today_read',
+    'backfill',
+    'ambiguous',
+    'no_keyword',
+    'duplicate',
+    'ambiguous',
+  ]);
+  expect(westRes.body.events[0]).toEqual({
+    eventId: 'rec:r-today',
+    reportedAt: '2026-12-17T08:10:00+08:00',
+    userId: 'w1',
+    name: 'West User',
+    parseType: 'today_read',
+    coveredDates: { from: '2026-12-17', to: '2026-12-17', days: 1, includesTargetDate: true },
+    applied: true,
+    appliedEffect: 'marked_read',
+    source: 'auto',
+  });
+  expect(westRes.body.events[1]).toEqual({
+    eventId: 'rec:r-backfill',
+    reportedAt: '2026-12-17T09:15:00+08:00',
+    userId: 'w1',
+    name: 'West User',
+    parseType: 'backfill',
+    coveredDates: { from: '2026-12-14', to: '2026-12-15', days: 2, includesTargetDate: false },
+    applied: true,
+    appliedEffect: 'backfill_recorded',
+    source: 'auto',
+  });
+  expect(westRes.body.events[2]).toEqual({
+    eventId: 'rec:r-ambiguous',
+    reportedAt: '2026-12-17T10:00:00+08:00',
+    userId: 'w1',
+    name: 'West User',
+    parseType: 'ambiguous',
+    coveredDates: { from: '2026-12-17', to: '2026-12-17', days: 1, includesTargetDate: true },
+    applied: false,
+    appliedEffect: 'locked',
+    source: 'manual',
+  });
+  expect(westRes.body.events[3]).toEqual({
+    eventId: expect.stringMatching(/^inbox:[a-f0-9]{16}$/u),
+    reportedAt: '2026-12-17T11:00:00+08:00',
+    userId: null,
+    name: '[redacted-jid]',
+    parseType: 'no_keyword',
+    coveredDates: null,
+    applied: false,
+    appliedEffect: 'pending',
+    source: 'inbox',
+  });
+  expect(westRes.body.events[4]).toEqual({
+    eventId: expect.stringMatching(/^audit:[a-f0-9]{16}$/u),
+    reportedAt: '2026-12-17T12:00:00+08:00',
+    userId: 'w1',
+    name: 'West User',
+    parseType: 'duplicate',
+    coveredDates: null,
+    applied: false,
+    appliedEffect: 'none',
+    source: 'audit',
+  });
+  expect(westRes.body.events[5]).toEqual({
+    eventId: expect.stringMatching(/^audit:[a-f0-9]{16}$/u),
+    reportedAt: '2026-12-17T12:30:00+08:00',
+    userId: null,
+    name: '[redacted-phone]',
+    parseType: 'ambiguous',
+    coveredDates: null,
+    applied: false,
+    appliedEffect: 'none',
+    source: 'audit',
+  });
+  expect(JSON.stringify(westRes.body)).not.toMatch(
+    /"(rawText|normalizedText|phone|whatsappId|senderId|messageId)"|@s\.whatsapp\.net|@lid|6581234567|13800138000|nokeyword-|msg-secret|secret-text|secret-raw|secret-norm|secret-dup|secret-amb|east-raw|East Sender|east-secret|r-east/,
+  );
+
+  const chiefRes = await request(app)
+    .get('/api/muse/report-events')
+    .query({ groupId: WEST, date: '2026-12-17' })
+    .set(auth(chiefToken));
+  expect(chiefRes.status).toBe(200);
+  expect(chiefRes.body.summary).toEqual(westRes.body.summary);
+
+  currentNow = new Date('2026-12-11T03:59:00+08:00');
+  const defaultDateRes = await request(app)
+    .get('/api/muse/report-events')
+    .query({ groupId: WEST })
+    .set(auth(westToken));
+  expect(defaultDateRes.status).toBe(200);
+  expect(defaultDateRes.body.date).toBe('2026-12-10');
+
+  const crossGroup = await request(app)
+    .get('/api/muse/report-events')
+    .query({ groupId: EAST, date: '2026-12-17' })
+    .set(auth(westToken));
+  expect(crossGroup.status).toBe(403);
+  expect(crossGroup.body.code).toBe('MUSE_GROUP_SCOPE_FORBIDDEN');
+
+  for (const deniedToken of [globalToken, partialGlobalToken]) {
+    const denied = await request(app)
+      .get('/api/muse/report-events')
+      .query({ groupId: WEST, date: '2026-12-17' })
+      .set(auth(deniedToken));
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('MUSE_REPORT_EVENTS_FORBIDDEN');
+  }
+
+  for (const badQuery of [
+    {},
+    { groupId: 'invalid-group' },
+    { groupId: WEST, date: 'bad' },
+    { groupId: WEST, date: '2026-02-30' },
+    { groupId: WEST, date: '2026-12-17extra' },
+  ]) {
+    const bad = await request(app)
+      .get('/api/muse/report-events')
+      .query(badQuery)
+      .set(auth(westToken));
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe('INVALID_REPORT_EVENTS_QUERY');
+  }
+
+  db.getCheckinRecords.mockRejectedValueOnce(new Error('db read failed'));
+  const unavailable = await request(app)
+    .get('/api/muse/report-events')
+    .query({ groupId: WEST, date: '2026-12-17' })
+    .set(auth(westToken));
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.body.code).toBe('MUSE_REPORT_EVENTS_UNAVAILABLE');
 });
