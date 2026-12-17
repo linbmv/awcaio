@@ -107,6 +107,43 @@ describe('Muse readiness snapshot timing', () => {
   });
 });
 
+describe('Muse readiness persisted reset evidence', () => {
+  test('accepts current persisted reset after restart but rejects stale or missing evidence', async () => {
+    const groupId = GROUP;
+    const now = new Date('2026-12-16T11:00:00.000Z');
+    const preview = {
+      text: '统计预览',
+      snapshot: { groupId, memberCount: 10, syncedAt: now.toISOString() },
+      mentionableUsers: [{ mentionJid: '12345@s.whatsapp.net' }],
+    };
+    const build = lastReset => evaluateMuseStatisticsReadiness({
+      db: {
+        getConfig: async () => ({ resetHour: 4, resetMinute: 5, lastReset }),
+        getAutoCheckinConfig: async () => ({ monitoredGroups: [groupId] }),
+        listNoKeywordInbox: async () => [],
+      },
+      schedulerRegistry: { getTask: () => null },
+      getConnectionStatus: async () => ({ connected: true, phase: 'ready_for_send' }),
+      getDiagnostics: async () => ({ dayHealth: { consistencyIssues: [] } }),
+      fetchPreview: async () => preview,
+      groupId,
+      now,
+    });
+    const current = await build('2026-12-16');
+    const currentCheck = current.checks.find(check => check.name === 'daily_reset_done');
+    expect(currentCheck.pass).toBe(true);
+    expect(currentCheck.detail).toContain('持久化重置日志');
+    expect(current.ready).toBe(true);
+    const stale = await build('2026-12-15');
+    const staleCheck = stale.checks.find(check => check.name === 'daily_reset_done');
+    expect(staleCheck.pass).toBe(false);
+    expect(staleCheck.detail).toContain('2026-12-15');
+    expect(stale.ready).toBe(false);
+    const missing = await build(null);
+    expect(missing.checks.find(check => check.name === 'daily_reset_done').pass).toBe(false);
+  });
+});
+
 describe('Muse sanitized users endpoint', () => {
   test('returns only group-filtered non-sensitive projection', async () => {
     const response = await request(app).get('/api/muse/users?groupId=' + encodeURIComponent(GROUP)).set('Authorization', `Bearer ${token}`);

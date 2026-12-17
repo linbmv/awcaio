@@ -790,9 +790,19 @@ export async function evaluateMuseStatisticsReadiness({
   try { status = await getConnectionStatus(); } catch { /* 缺少状态证据不得放行。 */ }
   checks.push({ name: 'whatsapp_ready', pass: status?.connected === true && status?.phase === 'ready_for_send', detail: '必须明确处于 ready_for_send' });
   const lastSuccess = schedulerRegistry?.getTask?.('daily-reset')?.lastSuccessAt;
-  const resetDone = validResetAt(lastSuccess, now, config, businessDate)
+  const inMemoryReset = validResetAt(lastSuccess, now, config, businessDate)
     || validResetAt(config?.lastResetTime, now, config, businessDate);
-  checks.push({ name: 'daily_reset_done', pass: resetDone, detail: resetDone ? '存在本业务日的成功重置记录' : '缺少成功重置证据；进程重启不能视为重置成功' });
+  const persistedResetDate = typeof config?.lastReset === 'string' ? config.lastReset.slice(0, 10) : '';
+  const persistedReset = persistedResetDate === businessDate;
+  const resetDone = inMemoryReset || persistedReset;
+  const resetSource = inMemoryReset ? 'scheduler' : (persistedReset ? 'daily_reset_log' : null);
+  checks.push({
+    name: 'daily_reset_done',
+    pass: resetDone,
+    detail: resetDone
+      ? `存在本业务日的成功重置记录（来源：${resetSource === 'scheduler' ? '调度器运行记录' : '持久化重置日志'}）`
+      : `缺少本业务日成功重置证据（持久化最近重置业务日：${persistedResetDate || '无'}；当前业务日：${businessDate}）`,
+  });
 
   let pending = null;
   try { pending = await db.listNoKeywordInbox({ groupId, date: businessDate, status: 'pending', limit: 1000 }); } catch { /* 失败关闭。 */ }
