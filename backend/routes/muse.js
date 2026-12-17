@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { requireKnownAuth } from '../middleware/auth.js';
 import {
   FLEXIBLE_SCHEDULE_ALLOWED_FIELDS, getMuseStatsSendMode, isMuseRoleEnabled,
@@ -15,7 +15,7 @@ import {
   resolveOperationalDate,
 } from '../domain/checkin/recompute-service.js';
 import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
-import { JSON_NO_CHANGE, updateJSON } from '../data-store.js';
+import { JSON_NO_CHANGE, updateJSON, writeJSON } from '../data-store.js';
 import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
 import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
 
@@ -34,6 +34,384 @@ const BEIJING_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
 const ISO_DATE_STRICT_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 const REPORT_PARSE_TYPES = Object.freeze(['today_read', 'backfill', 'no_keyword', 'duplicate', 'ambiguous', 'other']);
 const REPORT_EVENTS_DEFINITION = 'recordsCoveringDate 与 diagnostics.dayHealth.totalRecords 同口径；totalEvents 额外包含当日提交的补读旧日期记录、无关键字待处理项与重复/含糊审计事件。';
+
+const DEVOTIONAL_IMPORT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
+const DEVOTIONAL_IMPORT_ROUTE_PATH = '/api/muse/devotional-books/:key/content';
+const DEVOTIONAL_BOOK_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+const DEVOTIONAL_BOOK_FILE_PATTERN = /^[a-z0-9][a-z0-9_-]*-calendar\.json$/u;
+const RESERVED_DEVOTIONAL_FILES = new Set([
+  'reading-plans.json',
+  'saint-calendar.json',
+  'devotional-books.json',
+  'devotional-settings.json',
+]);
+const ALLOWED_IMPORT_TOP_KEYS = new Set(['entries', 'mode', 'reason']);
+const ALLOWED_IMPORT_MODES = new Set(['merge', 'replace']);
+const ALLOWED_IMPORT_ENTRY_KEYS = new Set(['date', 'title', 'scripture', 'body']);
+const MAX_DEVOTIONAL_IMPORT_ENTRIES = 366;
+const MAX_DEVOTIONAL_IMPORT_FAILED_ENTRIES = 20;
+const MAX_DEVOTIONAL_ENTRY_TITLE_LENGTH = 200;
+const MAX_DEVOTIONAL_ENTRY_SCRIPTURE_LENGTH = 1000;
+const MAX_DEVOTIONAL_ENTRY_BODY_LENGTH = 12000;
+const COMMON_YEAR_MONTH_DAYS = new Set(Array.from({ length: 365 }, (_, offset) => {
+  const date = new Date(Date.UTC(2025, 0, offset + 1));
+  return `${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+}));
+
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function canImportDevotionalContent(actor) {
+  if (!actor || actor.role === 'assistant') return false;
+  return !getMuseAllowedGroupIds(actor) && hasMuseCapability(actor, 'allowDevotionalWrite', true);
+}
+
+function toStrictIsoDate(year, month, day) {
+  if (!Number.isInteger(year) || year < 1900 || year > 2999) return null;
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  if (candidate.getUTCFullYear() !== year
+    || candidate.getUTCMonth() !== month - 1
+    || candidate.getUTCDate() !== day) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function parseDevotionalImportDate(rawDate) {
+  if (typeof rawDate !== 'string') return null;
+  const text = rawDate.trim();
+  let match = text.match(/^(\d{2})-(\d{2})$/u);
+  if (match) {
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    const monthDay = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const year = monthDay === '02-29' ? 2024 : 2026;
+    const isoDate = toStrictIsoDate(year, month, day);
+    if (!isoDate) return null;
+    return { isoDate, year, month, day, monthDay, recurringId: `${month}-${day}` };
+  }
+  match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/u);
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const isoDate = toStrictIsoDate(year, month, day);
+    if (!isoDate) return null;
+    const monthDay = `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { isoDate, year, month, day, monthDay, recurringId: `${month}-${day}` };
+  }
+  return null;
+}
+
+function countCommonYearCoverage(items = []) {
+  const covered = new Set();
+  for (const item of items) {
+    const md = `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`;
+    if (COMMON_YEAR_MONTH_DAYS.has(md)) covered.add(md);
+  }
+  return covered.size;
+}
+
+function extractMonthDayFromStoredItem(item) {
+  const raw = String(item?.date || item?.id || '').trim();
+  if (!raw) return null;
+  let match = raw.match(/^\d{4}[-/.](\d{1,2})[-/.](\d{1,2})$/u);
+  if (match) {
+    return `${String(Number(match[1])).padStart(2, '0')}-${String(Number(match[2])).padStart(2, '0')}`;
+  }
+  match = raw.match(/^(\d{1,2})[-/.](\d{1,2})$/u);
+  if (match) {
+    return `${String(Number(match[1])).padStart(2, '0')}-${String(Number(match[2])).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+function resolveSafeBookFileName(bookInfo) {
+  const file = typeof bookInfo?.file === 'string' ? bookInfo.file.trim() : '';
+  if (!file || !DEVOTIONAL_BOOK_FILE_PATTERN.test(file) || RESERVED_DEVOTIONAL_FILES.has(file.toLowerCase())) {
+    return null;
+  }
+  return file;
+}
+
+function resolveBookFileInDir(baseDir, fileName) {
+  const root = path.resolve(baseDir);
+  const target = path.resolve(root, fileName);
+  const relative = path.relative(root, target);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`)
+    || path.isAbsolute(relative) || path.dirname(relative) !== '.') {
+    return null;
+  }
+  return target;
+}
+
+function validateAndNormalizeDevotionalImportPayload(body, bookInfo, bookKey) {
+  if (!isPlainObject(body)) {
+    return { ok: false, error: '请求体必须是 JSON 对象', failedEntries: [] };
+  }
+  const unknownTopKeys = Object.keys(body).filter(key => !ALLOWED_IMPORT_TOP_KEYS.has(key));
+  if (unknownTopKeys.length > 0) {
+    return { ok: false, error: `存在未允许的请求字段: ${unknownTopKeys.join(', ')}`, failedEntries: [] };
+  }
+  const mode = body.mode === undefined ? 'merge' : body.mode;
+  if (typeof mode !== 'string' || !ALLOWED_IMPORT_MODES.has(mode)) {
+    return { ok: false, error: 'mode 必须是 merge 或 replace', failedEntries: [] };
+  }
+  if (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 200)) {
+    return { ok: false, error: 'reason 必须是长度不超过 200 的字符串', failedEntries: [] };
+  }
+  const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+  if (!Array.isArray(body.entries) || body.entries.length < 1 || body.entries.length > MAX_DEVOTIONAL_IMPORT_ENTRIES) {
+    return { ok: false, error: `entries 必须是包含 1..${MAX_DEVOTIONAL_IMPORT_ENTRIES} 条目的数组`, failedEntries: [] };
+  }
+
+  const failedEntries = [];
+  let failedCount = 0;
+  const seenMonthDays = new Set();
+  const incomingMonthDays = new Set();
+  const normalizedItems = [];
+  const sourceName = String(bookInfo?.citationTitle || bookInfo?.name || bookKey).trim();
+  const author = String(bookInfo?.author || '').trim();
+  const honorific = String(bookInfo?.honorific || '').trim();
+
+  const recordFailure = (index, rawDate, reasonText) => {
+    failedCount += 1;
+    if (failedEntries.length < MAX_DEVOTIONAL_IMPORT_FAILED_ENTRIES) {
+      failedEntries.push({
+        index,
+        date: rawDate === undefined || rawDate === null ? null : String(rawDate).slice(0, 32),
+        reason: reasonText,
+      });
+    }
+  };
+
+  for (const [index, entry] of body.entries.entries()) {
+    if (!isPlainObject(entry)) {
+      recordFailure(index, null, '条目必须是 JSON 对象');
+      continue;
+    }
+    const unknownFields = Object.keys(entry).filter(key => !ALLOWED_IMPORT_ENTRY_KEYS.has(key));
+    if (unknownFields.length > 0) {
+      recordFailure(index, entry.date, `存在未允许的字段: ${unknownFields.join(', ')}`);
+      continue;
+    }
+    if (typeof entry.date !== 'string' || !entry.date.trim()) {
+      recordFailure(index, entry.date, 'date 不能为空');
+      continue;
+    }
+    const parsedDate = parseDevotionalImportDate(entry.date);
+    if (!parsedDate) {
+      recordFailure(index, entry.date, 'date 必须是有效的 MM-DD 或 YYYY-MM-DD');
+      continue;
+    }
+    if (seenMonthDays.has(parsedDate.monthDay)) {
+      recordFailure(index, entry.date, `批次内月日重复: ${parsedDate.monthDay}`);
+      continue;
+    }
+    seenMonthDays.add(parsedDate.monthDay);
+
+    if (entry.title !== undefined && typeof entry.title !== 'string') {
+      recordFailure(index, entry.date, 'title 必须是字符串');
+      continue;
+    }
+    const title = typeof entry.title === 'string' ? entry.title.trim() : '';
+    if (title.length > MAX_DEVOTIONAL_ENTRY_TITLE_LENGTH) {
+      recordFailure(index, entry.date, `title 不能超过 ${MAX_DEVOTIONAL_ENTRY_TITLE_LENGTH} 字符`);
+      continue;
+    }
+
+    if (entry.scripture !== undefined && typeof entry.scripture !== 'string') {
+      recordFailure(index, entry.date, 'scripture 必须是字符串');
+      continue;
+    }
+    const scripture = typeof entry.scripture === 'string' ? entry.scripture.trim() : '';
+    if (scripture.length > MAX_DEVOTIONAL_ENTRY_SCRIPTURE_LENGTH) {
+      recordFailure(index, entry.date, `scripture 不能超过 ${MAX_DEVOTIONAL_ENTRY_SCRIPTURE_LENGTH} 字符`);
+      continue;
+    }
+
+    if (typeof entry.body !== 'string') {
+      recordFailure(index, entry.date, 'body 必须是非空字符串');
+      continue;
+    }
+    const bodyText = entry.body.trim();
+    if (!bodyText || bodyText.length > MAX_DEVOTIONAL_ENTRY_BODY_LENGTH) {
+      recordFailure(index, entry.date, `body 长度必须在 1..${MAX_DEVOTIONAL_ENTRY_BODY_LENGTH} 字符之间`);
+      continue;
+    }
+
+    const blocks = [];
+    if (title) blocks.push(title);
+    if (scripture && !bodyText.startsWith(scripture)) blocks.push(scripture);
+    blocks.push(bodyText);
+
+    incomingMonthDays.add(parsedDate.monthDay);
+    normalizedItems.push({
+      id: parsedDate.recurringId,
+      date: parsedDate.isoDate,
+      year: parsedDate.year,
+      month: parsedDate.month,
+      day: parsedDate.day,
+      content: blocks.join('\n\n'),
+      ...(title ? { title } : {}),
+      ...(scripture ? { verse: scripture } : {}),
+      ...(sourceName ? { source: sourceName } : {}),
+      ...(author ? { author } : {}),
+      ...(honorific ? { honorific } : {}),
+    });
+  }
+
+  if (failedCount > 0) {
+    return {
+      ok: false,
+      error: '导入条目校验失败，未执行任何写入',
+      failedEntries,
+    };
+  }
+  return { ok: true, mode, reason, normalizedItems, incomingMonthDays };
+}
+
+async function assertNoUncoveredStaticEntries(existingBook, safeFile, incomingMonthDays) {
+  if (existingBook?.contentSource !== 'static' && existingBook?.contentSource !== 'merged') return;
+  const staticDir = process.env.STATIC_DATA_DIR || path.resolve('static-data');
+  const staticPath = resolveBookFileInDir(staticDir, safeFile);
+  if (!staticPath) return;
+  let staticRaw;
+  try {
+    staticRaw = JSON.parse(await fs.readFile(staticPath, 'utf8'));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  const staticItems = Array.isArray(staticRaw)
+    ? staticRaw
+    : (Array.isArray(staticRaw?.data) ? staticRaw.data : []);
+  const hasUncoveredStatic = staticItems.some(item => {
+    const monthDay = extractMonthDayFromStoredItem(item);
+    return !monthDay || !incomingMonthDays.has(monthDay);
+  });
+  if (hasUncoveredStatic) {
+    const conflict = new Error('static devotional source conflict');
+    conflict.code = 'DEVOTIONAL_STATIC_SOURCE_CONFLICT';
+    conflict.statusCode = 409;
+    throw conflict;
+  }
+}
+
+async function resetRuntimeBookForReplaceIfNeeded(bookKey, existingBook, incomingMonthDays) {
+  const safeFile = resolveSafeBookFileName(existingBook);
+  if (existingBook?.file !== undefined && !safeFile) {
+    const conflict = new Error('invalid devotional book file');
+    conflict.code = 'DEVOTIONAL_IMPORT_CONFLICT';
+    conflict.statusCode = 409;
+    throw conflict;
+  }
+  if (!safeFile) return { runtimePath: null, rollbackSnapshot: null, didResetRuntime: false };
+
+  await assertNoUncoveredStaticEntries(existingBook, safeFile, incomingMonthDays);
+
+  const dataDir = process.env.DATA_DIR || path.resolve('data');
+  const runtimePath = resolveBookFileInDir(dataDir, safeFile);
+  if (!runtimePath) return { runtimePath: null, rollbackSnapshot: null, didResetRuntime: false };
+
+  let rollbackSnapshot = null;
+  let didResetRuntime = false;
+  await updateJSON(runtimePath, (current) => {
+    if (current === null) return JSON_NO_CHANGE;
+    const existingItems = Array.isArray(current)
+      ? current
+      : (Array.isArray(current?.data) ? current.data : null);
+    if (existingItems === null) {
+      const invalid = new Error('invalid runtime devotional calendar');
+      invalid.code = 'DEVOTIONAL_CALENDAR_SOURCE_INVALID';
+      throw invalid;
+    }
+    const hasUncoveredRuntime = existingItems.some(item => {
+      const monthDay = extractMonthDayFromStoredItem(item);
+      return !monthDay || !incomingMonthDays.has(monthDay);
+    });
+    if (!hasUncoveredRuntime) return JSON_NO_CHANGE;
+
+    rollbackSnapshot = current;
+    const prevVersion = !Array.isArray(current)
+      && Number.isInteger(current?.meta?.version)
+      && current.meta.version >= 0
+      ? current.meta.version
+      : 0;
+    didResetRuntime = true;
+    return {
+      data: [],
+      total_count: 0,
+      meta: {
+        version: prevVersion,
+        updated_at: new Date().toISOString(),
+        source: 'muse-devotional-replace-reset',
+        bookKey,
+      },
+    };
+  }, { defaultValue: null, useCache: false });
+
+  return { runtimePath, rollbackSnapshot, didResetRuntime };
+}
+
+function mapDevotionalImportError(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (code === 'DEVOTIONAL_BOOK_NOT_FOUND') {
+    return { status: 404, code, error: '书目未登记，禁止通过导入接口新建书目' };
+  }
+  if (code === 'ACTIVE_DEVOTIONAL_BOOK_IMPORT_FORBIDDEN') {
+    return { status: 409, code, error: '禁止直接覆盖当前启用中的属灵书籍，请先导入非启用书目' };
+  }
+  if (code === 'DEVOTIONAL_STATIC_SOURCE_CONFLICT') {
+    return { status: 409, code, error: '该书籍包含内置静态数据源，replace 模式必须覆盖其全部日期（或改用 mode: merge）' };
+  }
+  if (error?.statusCode === 409 || code === 'DEVOTIONAL_FILE_CONFLICT'
+    || code === 'DEVOTIONAL_FILE_RESERVED' || code === 'DEVOTIONAL_BOOK_NOT_READY') {
+    return { status: 409, code: 'DEVOTIONAL_IMPORT_CONFLICT', error: '属灵书籍当前状态不允许此次导入' };
+  }
+  if (error?.statusCode === 400 || code === 'INVALID_BOOK_KEY' || code === 'EMPTY_CALENDAR_IMPORT') {
+    return { status: 400, code: 'INVALID_DEVOTIONAL_IMPORT_PAYLOAD', error: '属灵书籍导入参数无效', failedEntries: [] };
+  }
+  return { status: 503, code: 'DEVOTIONAL_IMPORT_UNAVAILABLE', error: '属灵书籍内容导入服务暂不可用' };
+}
+
+/**
+ * 仅为 Muse 受控灵修内容导入扩大 JSON 请求体额度。认证与策略校验必须在解析请求体之前运行，
+ * 从而让未认证或无权请求在读取大请求体前直接返回 401/403。
+ */
+export function installMuseDevotionalImportBodyParser(app) {
+  if (!app || typeof app.put !== 'function') {
+    throw new TypeError('installMuseDevotionalImportBodyParser 需要 Express app');
+  }
+
+  const jsonParser = express.json({
+    encoding: 'utf-8',
+    limit: DEVOTIONAL_IMPORT_BODY_LIMIT_BYTES,
+  });
+
+  app.put(
+    DEVOTIONAL_IMPORT_ROUTE_PATH,
+    requireKnownAuth,
+    jsonParser,
+    (error, _req, res, next) => {
+      if (error?.type === 'entity.too.large' || error?.status === 413 || error?.statusCode === 413) {
+        return res.status(413).json({
+          success: false,
+          code: 'DEVOTIONAL_IMPORT_BODY_TOO_LARGE',
+          error: '导入请求体超过 2MB 限制，请分批（mode: merge）导入',
+        });
+      }
+      return next(error);
+    },
+  );
+
+  return app;
+}
 
 function formatBeijingIso(value) {
   const timestamp = normalizeTimestamp(value);
@@ -499,7 +877,9 @@ export function buildMuseRouter({
     readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
     onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
-    devotionalWriteAllowed: hasMuseCapability(req.admin, 'allowDevotionalWrite'), userDeleteAllowed: false,
+    devotionalWriteAllowed: hasMuseCapability(req.admin, 'allowDevotionalWrite'),
+    devotionalImportAllowed: canImportDevotionalContent(req.admin),
+    userDeleteAllowed: false,
     dailyResendAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowDailyResend', true),
     logsReadAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowLogsRead'),
     whatsappReconnectAllowed: !getMuseAllowedGroupIds(req.admin) && hasMuseCapability(req.admin, 'allowWhatsAppReconnect'),
@@ -755,6 +1135,123 @@ export function buildMuseRouter({
     }
   });
 
+  router.put('/devotional-books/:key/content', requireKnownAuth, async (req, res) => {
+    if (!canImportDevotionalContent(req.admin)) {
+      return res.status(403).json({
+        success: false,
+        code: 'MUSE_DEVOTIONAL_IMPORT_FORBIDDEN',
+        error: '属灵书籍内容导入未授权',
+      });
+    }
+
+    const bookKey = String(req.params.key || '').trim().toLowerCase();
+    if (!DEVOTIONAL_BOOK_KEY_PATTERN.test(bookKey)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_DEVOTIONAL_IMPORT_PAYLOAD',
+        error: '书籍 key 无效',
+        failedEntries: [],
+      });
+    }
+
+    if (typeof db.getDevotionalBook !== 'function' || typeof db.saveDevotionalCalendar !== 'function') {
+      return res.status(503).json({
+        success: false,
+        code: 'DEVOTIONAL_IMPORT_UNAVAILABLE',
+        error: '属灵书籍内容导入服务暂不可用',
+      });
+    }
+
+    try {
+      const [existingBook, activeBookKey] = await Promise.all([
+        db.getDevotionalBook(bookKey),
+        typeof db.getActiveDevotionalBookKey === 'function' ? db.getActiveDevotionalBookKey() : Promise.resolve(null),
+      ]);
+      if (!existingBook) {
+        return res.status(404).json({
+          success: false,
+          code: 'DEVOTIONAL_BOOK_NOT_FOUND',
+          error: '书目未登记，禁止通过导入接口新建书目',
+        });
+      }
+      if (existingBook.active === true || (activeBookKey && bookKey === activeBookKey)) {
+        return res.status(409).json({
+          success: false,
+          code: 'ACTIVE_DEVOTIONAL_BOOK_IMPORT_FORBIDDEN',
+          error: '禁止直接覆盖当前启用中的属灵书籍，请先导入非启用书目',
+        });
+      }
+
+      const validated = validateAndNormalizeDevotionalImportPayload(req.body, existingBook, bookKey);
+      if (!validated.ok) {
+        return res.status(400).json({
+          success: false,
+          code: 'INVALID_DEVOTIONAL_IMPORT_PAYLOAD',
+          error: validated.error,
+          failedEntries: validated.failedEntries,
+        });
+      }
+
+      const { mode, reason, normalizedItems, incomingMonthDays } = validated;
+      let resetState = { runtimePath: null, rollbackSnapshot: null, didResetRuntime: false };
+      if (mode === 'replace') {
+        resetState = await resetRuntimeBookForReplaceIfNeeded(bookKey, existingBook, incomingMonthDays);
+      }
+
+      let saveResult;
+      try {
+        saveResult = await db.saveDevotionalCalendar(bookKey, normalizedItems, {
+          overwrite: true,
+          defaultYear: 2026,
+        });
+      } catch (saveError) {
+        if (resetState.didResetRuntime && resetState.runtimePath && resetState.rollbackSnapshot !== null) {
+          await writeJSON(resetState.runtimePath, resetState.rollbackSnapshot, { useCache: false }).catch(() => {});
+        }
+        throw saveError;
+      }
+
+      const updatedBook = await Promise.resolve()
+        .then(() => db.getDevotionalBook(bookKey))
+        .catch(() => null);
+      const sortedDates = normalizedItems.map(item => item.date).sort();
+      const fallbackCoveredDays = countCommonYearCoverage(normalizedItems);
+      const totalCount = Number(updatedBook?.contentCount ?? saveResult?.total ?? normalizedItems.length);
+      const coveredDayCount = Number(updatedBook?.coveredDayCount ?? fallbackCoveredDays);
+      const missingDayCount = Number(updatedBook?.missingDayCount ?? (COMMON_YEAR_MONTH_DAYS.size - coveredDayCount));
+
+      await notify({
+        title: 'Muse 导入属灵书籍内容',
+        message: `${bookKey} (${mode}, ${normalizedItems.length} 篇)${reason ? `：${reason}` : ''}`,
+        severity: 'info',
+      }).catch(() => {});
+
+      return res.status(200).json({
+        success: true,
+        key: bookKey,
+        name: String(updatedBook?.name || existingBook?.name || bookKey),
+        mode,
+        importedCount: normalizedItems.length,
+        added: Number(saveResult?.added ?? 0),
+        updated: Number(saveResult?.updated ?? 0),
+        totalCount,
+        coveredDayCount,
+        missingDayCount,
+        ready: Boolean(updatedBook?.ready ?? (missingDayCount === 0)),
+        active: Boolean(updatedBook?.active ?? false),
+        coverageStart: updatedBook?.coverageStart ?? sortedDates[0] ?? null,
+        coverageEnd: updatedBook?.coverageEnd ?? sortedDates[sortedDates.length - 1] ?? null,
+      });
+    } catch (error) {
+      const mapped = mapDevotionalImportError(error);
+      return res.status(mapped.status).json({
+        success: false,
+        code: mapped.code,
+        error: mapped.error,
+        ...(mapped.failedEntries ? { failedEntries: mapped.failedEntries } : {}),
+      });
+    }
+  });
   router.get('/daily-message/status', requireKnownAuth, async (req, res) => {
     if (getMuseAllowedGroupIds(req.admin) || !hasMuseCapability(req.admin, 'allowDailyResend', true)) return res.status(403).json({ success: false, code: 'MUSE_DAILY_RESEND_FORBIDDEN' });
     const clock = beijingClock(nowProvider());

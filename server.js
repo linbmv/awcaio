@@ -73,7 +73,7 @@ import { buildContactsRouter } from './backend/routes/contacts.js';
 import { buildContactProfilesRouter } from './backend/routes/contact-profiles.js';
 import { buildReadingStateRouter } from './backend/routes/reading-state.js';
 // [MUSE-ROLE] BEGIN: 挂载 Muse 受限 API 路由
-import { buildMuseRouter } from './backend/routes/muse.js';
+import { buildMuseRouter, installMuseDevotionalImportBodyParser } from './backend/routes/muse.js';
 // [MUSE-ROLE] END
 import {
     deleteApiToken,
@@ -131,6 +131,9 @@ app.use(prometheusHttpMetrics);
 app.get('/api/ready', readinessEndpoint(readinessState));
 app.use(readinessGate(readinessState));
 installContentImportBodyParser(app);
+// [MUSE-ROLE] BEGIN: 仅为受控灵修内容导入扩大 JSON 请求体至 2MB（先鉴权后解析）
+installMuseDevotionalImportBodyParser(app);
+// [MUSE-ROLE] END
 app.use(express.json({ encoding: 'utf-8' }));
 
 // --- 路由挂载 ---

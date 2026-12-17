@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +7,8 @@ import request from 'supertest';
 import { jest } from '@jest/globals';
 import { requireAdminAuth, requireKnownAuth } from '../../../backend/middleware/auth.js';
 import { generateApiToken } from '../../../backend/routes/api-token.js';
-import { buildMuseRouter } from '../../../backend/routes/muse.js';
+import { buildMuseRouter, installMuseDevotionalImportBodyParser } from '../../../backend/routes/muse.js';
+import { evaluateMuseRequest } from '../../../backend/middleware/muse-policy.js';
 import { buildMuseOnboardingAdminRouter } from '../../../backend/routes/muse-onboarding-admin.js';
 import { signAccessToken } from '../../../backend/auth/jwt.js';
 
@@ -26,6 +28,61 @@ beforeEach(async () => {
     { id: 'w1', name: 'West User', primaryGroupId: WEST, isRead: false, unreadDays: 2, frozen: false, maxUnreadDays: 7 },
     { id: 'e1', name: 'East User', primaryGroupId: EAST, isRead: false, unreadDays: 1, frozen: false, maxUnreadDays: 7 },
   ];
+  const devotionalBooks = {
+    kuangye: {
+      key: 'kuangye',
+      name: '旷野的筵席',
+      author: '倪柝声',
+      citationTitle: '旷野的筵席',
+      honorific: '弟兄',
+      file: 'kuangye-calendar.json',
+      active: true,
+      items: new Map([['2026-01-01', { id: '1-1', date: '2026-01-01', content: 'active book' }]]),
+    },
+    qcgl: {
+      key: 'qcgl',
+      name: '清晨甘露',
+      author: '司布真',
+      citationTitle: '清晨甘露',
+      honorific: '弟兄',
+      file: 'qcgl-calendar.json',
+      active: false,
+      items: new Map(),
+    },
+    mrlg: {
+      key: 'mrlg',
+      name: '每日灵粮',
+      author: '慕安德烈',
+      citationTitle: '每日灵粮',
+      honorific: '弟兄',
+      file: 'mrlg-calendar.json',
+      active: false,
+      items: new Map(),
+    },
+  };
+  const summarizeBook = book => {
+    const dates = Array.from(book.items.values(), item => item.date).sort();
+    const commonDays = new Set(
+      Array.from(book.items.values(), item => `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`)
+        .filter(md => md !== '02-29'),
+    );
+    return {
+      key: book.key,
+      name: book.name,
+      author: book.author,
+      citationTitle: book.citationTitle,
+      honorific: book.honorific,
+      file: book.file,
+      active: book.active,
+      contentSource: book.items.size > 0 ? 'runtime' : 'missing',
+      contentCount: book.items.size,
+      coveredDayCount: commonDays.size,
+      missingDayCount: 365 - commonDays.size,
+      ready: commonDays.size === 365,
+      coverageStart: dates[0] || null,
+      coverageEnd: dates[dates.length - 1] || null,
+    };
+  };
   db = {
     getUsers: jest.fn(async () => users),
     getUserById: jest.fn(async id => users.find(user => user.id === id) || null),
@@ -42,6 +99,33 @@ beforeEach(async () => {
     modifyUser: jest.fn(async (id, transform) => { const user = users.find(item => item.id === id); const next = transform(user, { resetHour: 4, resetMinute: 5 }); if (next) Object.assign(user, next); return user; }),
     appendReadingStateEvent: jest.fn(async event => ({ id: 'ev1', ...event })),
     appendReadingStateAuditEntry: jest.fn(async audit => ({ id: 'au1', ...audit })),
+    getActiveDevotionalBookKey: jest.fn(async () => 'kuangye'),
+    getDevotionalBook: jest.fn(async bookKey => (devotionalBooks[bookKey] ? summarizeBook(devotionalBooks[bookKey]) : null)),
+    saveDevotionalCalendar: jest.fn(async (bookKey, items = []) => {
+      const book = devotionalBooks[bookKey];
+      if (!book) throw Object.assign(new Error('not found'), { code: 'DEVOTIONAL_BOOK_NOT_FOUND', statusCode: 404 });
+      let added = 0;
+      let updated = 0;
+      for (const item of items) {
+        const key = `${String(item.month).padStart(2, '0')}-${String(item.day).padStart(2, '0')}`;
+        if (book.items.has(key)) updated += 1;
+        else added += 1;
+        book.items.set(key, { ...item });
+      }
+      return {
+        bookKey,
+        file: book.file,
+        added,
+        updated,
+        skipped: 0,
+        total: book.items.size,
+        parsed: items.length,
+        rejected: 0,
+        duplicates: 0,
+        authoritySynced: false,
+        authorityTotal: null,
+      };
+    }),
   };
   notify = jest.fn(async () => {});
   schedulerRegistry = { getTask: jest.fn(id => ({ id, enabled: true, running: false, lastRunAt: null, lastSuccessAt: null, lastResult: null })) };
@@ -211,6 +295,7 @@ test('Global Chief Muse exposes scoped capabilities, scrubs logs, and enforces d
     onboardingReviewAllowed: true,
     scheduleWriteAllowed: true,
     devotionalWriteAllowed: true,
+    devotionalImportAllowed: true,
     dailyResendAllowed: true,
     logsReadAllowed: true,
     whatsappReconnectAllowed: true,
@@ -621,4 +706,399 @@ test('report-events returns sanitized scoped events, enforces capabilities and s
     .set(auth(westToken));
   expect(unavailable.status).toBe(503);
   expect(unavailable.body.code).toBe('MUSE_REPORT_EVENTS_UNAVAILABLE');
+});
+
+test('devotional content import enforces capabilities, active book protection, atomic validation, merge/replace, and error sanitization', async () => {
+  expect((await request(app).get('/api/muse/capabilities').set(auth(chiefToken))).body.devotionalImportAllowed).toBe(true);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(globalToken))).body.devotionalImportAllowed).toBe(true);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(westToken))).body.devotionalImportAllowed).toBe(false);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(partialGlobalToken))).body.devotionalImportAllowed).toBe(false);
+
+  expect(evaluateMuseRequest({ method: 'PUT', originalUrl: '/api/muse/devotional-books/qcgl/content' }, { role: 'muse', scope: { allowDevotionalWrite: true } }).allowed).toBe(true);
+  expect(evaluateMuseRequest({ method: 'PUT', originalUrl: '/api/muse/devotional-books/qcgl/content' }, { role: 'muse', scope: { allowedGroupIds: [WEST], allowDevotionalWrite: true } }).code).toBe('MUSE_DEVOTIONAL_IMPORT_FORBIDDEN');
+
+  for (const deniedToken of [westToken, partialGlobalToken]) {
+    const denied = await request(app)
+      .put('/api/muse/devotional-books/qcgl/content')
+      .set(auth(deniedToken))
+      .send({ entries: [{ date: '01-01', body: 'test' }] });
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('MUSE_DEVOTIONAL_IMPORT_FORBIDDEN');
+  }
+
+  const assistantToken = signAccessToken({ role: 'assistant', name: 'helper' });
+  const assistantDenied = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set('Authorization', `Bearer ${assistantToken}`)
+    .send({ entries: [{ date: '01-01', body: 'test' }] });
+  expect(assistantDenied.status).toBe(403);
+  expect(assistantDenied.body.code).toBe('MUSE_DEVOTIONAL_IMPORT_FORBIDDEN');
+
+  const readOnly = await request(app)
+    .post('/api/auth/tokens')
+    .set('Authorization', admin())
+    .send({ name: 'muse-readonly', role: 'muse', permissions: ['read'], scope: { allowDevotionalWrite: true } });
+  expect(readOnly.status).toBe(200);
+  const readOnlyRes = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(readOnly.body.token))
+    .send({ entries: [{ date: '01-01', body: 'test' }] });
+  expect(readOnlyRes.status).toBe(403);
+  expect(readOnlyRes.body.code).toBe('INSUFFICIENT_SCOPE');
+
+  const notFound = await request(app)
+    .put('/api/muse/devotional-books/nonexistent_book/content')
+    .set(auth(chiefToken))
+    .send({ entries: [{ date: '01-01', body: 'test' }] });
+  expect(notFound.status).toBe(404);
+  expect(notFound.body.code).toBe('DEVOTIONAL_BOOK_NOT_FOUND');
+
+  const activeProtected = await request(app)
+    .put('/api/muse/devotional-books/kuangye/content')
+    .set(auth(chiefToken))
+    .send({ entries: [{ date: '01-01', body: 'overwrite active' }] });
+  expect(activeProtected.status).toBe(409);
+  expect(activeProtected.body.code).toBe('ACTIVE_DEVOTIONAL_BOOK_IMPORT_FORBIDDEN');
+
+  for (const [badKey, payload] of [
+    ['bad..key', { entries: [{ date: '01-01', body: 'ok' }] }],
+    ['qcgl', []],
+    ['qcgl', { entries: [] }],
+    ['qcgl', { entries: [{ date: '01-01', body: 'ok' }], active: true }],
+    ['qcgl', { mode: 'delete', entries: [{ date: '01-01', body: 'ok' }] }],
+    ['qcgl', { reason: 'x'.repeat(201), entries: [{ date: '01-01', body: 'ok' }] }],
+  ]) {
+    const bad = await request(app)
+      .put(`/api/muse/devotional-books/${badKey}/content`)
+      .set(auth(chiefToken))
+      .send(payload);
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe('INVALID_DEVOTIONAL_IMPORT_PAYLOAD');
+  }
+
+  const atomicFail = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .send({
+      mode: 'merge',
+      entries: [
+        { date: '01-01', body: 'valid first entry' },
+        { date: '02-30', body: 'invalid day' },
+        { date: '2026-02-29', body: 'non-leap feb 29' },
+        { date: '01-01', body: 'duplicate month-day' },
+        { date: '01-02', body: '   ' },
+        { date: '01-03', body: 'extra field', extra: 1 },
+      ],
+    });
+  expect(atomicFail.status).toBe(400);
+  expect(atomicFail.body.code).toBe('INVALID_DEVOTIONAL_IMPORT_PAYLOAD');
+  expect(atomicFail.body.failedEntries).toHaveLength(5);
+  expect(atomicFail.body.failedEntries.map(item => item.index)).toEqual([1, 2, 3, 4, 5]);
+  expect(db.saveDevotionalCalendar).not.toHaveBeenCalled();
+
+  const tooManyFails = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .send({
+      entries: Array.from({ length: 25 }, (_, i) => ({ date: '99-99', body: `bad-${i}` })),
+    });
+  expect(tooManyFails.status).toBe(400);
+  expect(tooManyFails.body.failedEntries).toHaveLength(20);
+  expect(db.saveDevotionalCalendar).not.toHaveBeenCalled();
+
+  const validMerge = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .send({
+      mode: 'merge',
+      reason: 'import sample entries',
+      entries: [
+        {
+          date: '01-01',
+          title: '新年吃迦南的出产',
+          scripture: '「那一年，他们却吃迦南地的出产。」（书5:12）',
+          body: '以色列人不再漂流了，他们已经得了所应许的安息。',
+        },
+        {
+          date: '2026-01-02',
+          scripture: '「恒切祷告」（西4:2）',
+          body: '「恒切祷告」（西4:2）\n\n这节经文里有一个很大的论到祷告的题目。',
+        },
+        {
+          date: '02-29',
+          body: '闰日灵修内容',
+        },
+      ],
+    });
+  expect(validMerge.status).toBe(200);
+  expect(validMerge.body).toEqual({
+    success: true,
+    key: 'qcgl',
+    name: '清晨甘露',
+    mode: 'merge',
+    importedCount: 3,
+    added: 3,
+    updated: 0,
+    totalCount: 3,
+    coveredDayCount: 2,
+    missingDayCount: 363,
+    ready: false,
+    active: false,
+    coverageStart: '2024-02-29',
+    coverageEnd: '2026-01-02',
+  });
+  expect(db.saveDevotionalCalendar).toHaveBeenCalledWith(
+    'qcgl',
+    [
+      expect.objectContaining({
+        id: '1-1',
+        date: '2026-01-01',
+        title: '新年吃迦南的出产',
+        verse: '「那一年，他们却吃迦南地的出产。」（书5:12）',
+        content: '新年吃迦南的出产\n\n「那一年，他们却吃迦南地的出产。」（书5:12）\n\n以色列人不再漂流了，他们已经得了所应许的安息。',
+        source: '清晨甘露',
+        author: '司布真',
+        honorific: '弟兄',
+      }),
+      expect.objectContaining({
+        id: '1-2',
+        date: '2026-01-02',
+        verse: '「恒切祷告」（西4:2）',
+        content: '「恒切祷告」（西4:2）\n\n这节经文里有一个很大的论到祷告的题目。',
+      }),
+      expect.objectContaining({
+        id: '2-29',
+        date: '2024-02-29',
+        year: 2024,
+        month: 2,
+        day: 29,
+        content: '闰日灵修内容',
+      }),
+    ],
+    { overwrite: true, defaultYear: 2026 },
+  );
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'Muse 导入属灵书籍内容',
+    severity: 'info',
+  }));
+
+  db.saveDevotionalCalendar.mockRejectedValueOnce(new Error('disk failed at /app/data/qcgl-calendar.json'));
+  const unavailableImport = await request(app)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .send({ entries: [{ date: '01-03', body: 'ok' }] });
+  expect(unavailableImport.status).toBe(503);
+  expect(unavailableImport.body.code).toBe('DEVOTIONAL_IMPORT_UNAVAILABLE');
+  expect(JSON.stringify(unavailableImport.body)).not.toMatch(/\/|\\|qcgl-calendar/);
+});
+
+test('installMuseDevotionalImportBodyParser gates auth before 2MB parsing, enforces 413, and matches server.js wiring', async () => {
+  const wiredApp = express();
+  installMuseDevotionalImportBodyParser(wiredApp);
+  wiredApp.use(express.json({ encoding: 'utf-8' }));
+  wiredApp.use('/api/muse', buildMuseRouter({ db, schedulerRegistry, notify }));
+  wiredApp.use((error, _req, res, _next) => res.status(error.statusCode || error.status || 500).json({
+    success: false,
+    code: error.code || error.type || 'REQUEST_FAILED',
+    error: error.message,
+  }));
+
+  const fullYearEntries = Array.from({ length: 365 }, (_, offset) => {
+    const date = new Date(Date.UTC(2026, 0, offset + 1)).toISOString().slice(0, 10);
+    return {
+      date: date.slice(5),
+      title: `第 ${offset + 1} 篇`,
+      scripture: `经文 ${offset + 1}`,
+      body: '属灵灵修正文内容。'.repeat(60),
+    };
+  });
+  const largeValid = await request(wiredApp)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .send({ mode: 'replace', entries: fullYearEntries });
+  expect(largeValid.status).toBe(200);
+  expect(largeValid.body.importedCount).toBe(365);
+  expect(largeValid.body.ready).toBe(true);
+  expect(largeValid.body.active).toBe(false);
+
+  const oversizedPayload = JSON.stringify({
+    mode: 'merge',
+    entries: [{ date: '01-01', body: 'x'.repeat(2 * 1024 * 1024 + 512) }],
+  });
+  const unauthOversized = await request(wiredApp)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set('Content-Type', 'application/json')
+    .send(oversizedPayload);
+  expect(unauthOversized.status).toBe(401);
+
+  const westOversized = await request(wiredApp)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(westToken))
+    .set('Content-Type', 'application/json')
+    .send(oversizedPayload);
+  expect(westOversized.status).toBe(403);
+  expect(westOversized.body.code).toBe('MUSE_DEVOTIONAL_IMPORT_FORBIDDEN');
+
+  const chiefOversized = await request(wiredApp)
+    .put('/api/muse/devotional-books/qcgl/content')
+    .set(auth(chiefToken))
+    .set('Content-Type', 'application/json')
+    .send(oversizedPayload);
+  expect(chiefOversized.status).toBe(413);
+  expect(chiefOversized.body.code).toBe('DEVOTIONAL_IMPORT_BODY_TOO_LARGE');
+
+  const ordinaryTooLarge = await request(wiredApp)
+    .post('/api/muse/reading-state')
+    .set(auth(chiefToken))
+    .send({ userId: 'e1', action: 'mark_read', reason: 'x'.repeat(150 * 1024) });
+  expect(ordinaryTooLarge.status).toBe(413);
+
+  const serverSource = await fs.readFile(path.join(process.cwd(), 'server.js'), 'utf8');
+  const orderedMarkers = [
+    'app.use(readinessGate(readinessState));',
+    'installContentImportBodyParser(app);',
+    'installMuseDevotionalImportBodyParser(app);',
+    "app.use(express.json({ encoding: 'utf-8' }));",
+    "app.use('/api/muse', buildMuseRouter(",
+  ];
+  let prev = -1;
+  for (const marker of orderedMarkers) {
+    const idx = serverSource.indexOf(marker);
+    expect(idx).toBeGreaterThan(prev);
+    prev = idx;
+  }
+});
+
+test('devotional content import integrates with real reading-plan-repository for replace, merge, static conflict, and rollback', async () => {
+  const repoDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-repo-data-'));
+  const repoStaticDir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-repo-static-'));
+  try {
+    await fs.writeFile(path.join(repoStaticDir, 'devotional-books.json'), JSON.stringify({
+      kuangye: { name: '旷野的筵席', author: '倪柝声', citationTitle: '旷野的筵席', honorific: '弟兄', file: 'kuangye-calendar.json' },
+      qcgl: { name: '清晨甘露', author: '司布真', citationTitle: '清晨甘露', honorific: '弟兄', file: 'qcgl-calendar.json' },
+      staticbook: { name: '内置静态书', author: '作者', file: 'staticbook-calendar.json' },
+    }, null, 2), 'utf8');
+    await fs.writeFile(path.join(repoStaticDir, 'kuangye-calendar.json'), JSON.stringify({
+      data: Array.from({ length: 365 }, (_, offset) => {
+        const d = new Date(Date.UTC(2026, 0, offset + 1)).toISOString().slice(0, 10);
+        return { id: `${Number(d.slice(5, 7))}-${Number(d.slice(8, 10))}`, date: d, content: `旷野 ${d}` };
+      }),
+      total_count: 365,
+    }), 'utf8');
+    await fs.writeFile(path.join(repoStaticDir, 'staticbook-calendar.json'), JSON.stringify({
+      data: [
+        { id: '1-1', date: '2026-01-01', content: 'static day 1' },
+        { id: '1-2', date: '2026-01-02', content: 'static day 2' },
+      ],
+      total_count: 2,
+    }), 'utf8');
+    await fs.copyFile(path.join(dir, 'muse-api-tokens.json'), path.join(repoDataDir, 'muse-api-tokens.json'));
+    await fs.copyFile(path.join(dir, 'muse-scoped-tokens.json'), path.join(repoDataDir, 'muse-scoped-tokens.json'));
+
+    const script = `
+      import assert from 'node:assert/strict';
+      import express from 'express';
+      import request from 'supertest';
+      import * as repo from './backend/repositories/reading-plan-repository.js';
+      import { buildMuseRouter, installMuseDevotionalImportBodyParser } from './backend/routes/muse.js';
+
+      const chiefToken = process.env.TEST_CHIEF_TOKEN;
+      const authHeader = { Authorization: 'Bearer ' + chiefToken };
+      const noop = async () => {};
+      const schedulerRegistry = { getTask: () => null };
+
+      const app = express();
+      installMuseDevotionalImportBodyParser(app);
+      app.use(express.json({ encoding: 'utf-8' }));
+      app.use('/api/muse', buildMuseRouter({ db: repo, schedulerRegistry, notify: noop }));
+      app.use((error, _req, res, _next) => res.status(error.statusCode || error.status || 500).json({ error: error.message, code: error.code }));
+
+      const activeBlocked = await request(app)
+        .put('/api/muse/devotional-books/kuangye/content')
+        .set(authHeader)
+        .send({ entries: [{ date: '01-01', body: 'must fail' }] });
+      assert.equal(activeBlocked.status, 409);
+      assert.equal(activeBlocked.body.code, 'ACTIVE_DEVOTIONAL_BOOK_IMPORT_FORBIDDEN');
+
+      const fullYear = Array.from({ length: 365 }, (_, offset) => {
+        const d = new Date(Date.UTC(2026, 0, offset + 1)).toISOString().slice(0, 10);
+        return { date: d.slice(5), title: '标题 ' + (offset + 1), scripture: '经文 ' + (offset + 1), body: '正文 ' + (offset + 1) };
+      });
+      const firstReplace = await request(app)
+        .put('/api/muse/devotional-books/qcgl/content')
+        .set(authHeader)
+        .send({ mode: 'replace', entries: fullYear });
+      assert.equal(firstReplace.status, 200);
+      assert.equal(firstReplace.body.success, true);
+      assert.equal(firstReplace.body.key, 'qcgl');
+      assert.equal(firstReplace.body.mode, 'replace');
+      assert.equal(firstReplace.body.importedCount, 365);
+      assert.equal(firstReplace.body.totalCount, 365);
+      assert.equal(firstReplace.body.coveredDayCount, 365);
+      assert.equal(firstReplace.body.missingDayCount, 0);
+      assert.equal(firstReplace.body.ready, true);
+      assert.equal(firstReplace.body.active, false);
+
+      const mergeFeb29 = await request(app)
+        .put('/api/muse/devotional-books/qcgl/content')
+        .set(authHeader)
+        .send({ mode: 'merge', entries: [{ date: '02-29', body: '补齐闰日' }] });
+      assert.equal(mergeFeb29.status, 200);
+      assert.equal(mergeFeb29.body.totalCount, 366);
+      assert.equal(mergeFeb29.body.added, 1);
+
+      const shrinkReplace = await request(app)
+        .put('/api/muse/devotional-books/qcgl/content')
+        .set(authHeader)
+        .send({ mode: 'replace', entries: [{ date: '01-01', body: '只保留元旦' }, { date: '01-02', body: '只保留初二' }] });
+      assert.equal(shrinkReplace.status, 200);
+      assert.equal(shrinkReplace.body.added, 2);
+      assert.equal(shrinkReplace.body.updated, 0);
+      assert.equal(shrinkReplace.body.totalCount, 2);
+      assert.equal(shrinkReplace.body.coveredDayCount, 2);
+      assert.equal(shrinkReplace.body.missingDayCount, 363);
+      assert.equal(shrinkReplace.body.ready, false);
+      assert.equal(shrinkReplace.body.active, false);
+      assert.equal(await repo.getDevotionalCalendarByBook('2026-01-03', 'qcgl'), null);
+      assert.equal(await repo.getActiveDevotionalBookKey(), 'kuangye');
+
+      const staticConflict = await request(app)
+        .put('/api/muse/devotional-books/staticbook/content')
+        .set(authHeader)
+        .send({ mode: 'replace', entries: [{ date: '01-01', body: 'missing 01-02' }] });
+      assert.equal(staticConflict.status, 409);
+      assert.equal(staticConflict.body.code, 'DEVOTIONAL_STATIC_SOURCE_CONFLICT');
+
+      const failingDb = {
+        ...repo,
+        saveDevotionalCalendar: async () => { throw new Error('simulated save failure'); },
+      };
+      const rollbackApp = express();
+      rollbackApp.use(express.json());
+      rollbackApp.use('/api/muse', buildMuseRouter({ db: failingDb, schedulerRegistry, notify: noop }));
+      const rollbackRes = await request(rollbackApp)
+        .put('/api/muse/devotional-books/qcgl/content')
+        .set(authHeader)
+        .send({ mode: 'replace', entries: [{ date: '03-01', body: 'trigger rollback' }] });
+      assert.equal(rollbackRes.status, 503);
+      assert.equal((await repo.getDevotionalBook('qcgl')).contentCount, 2);
+      assert.equal((await repo.getDevotionalCalendarByBook('2026-01-01', 'qcgl'))?.content, '只保留元旦');
+    `;
+
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        DATA_DIR: repoDataDir,
+        STATIC_DATA_DIR: repoStaticDir,
+        DEVOTIONAL_BOOK: 'kuangye',
+        MUSE_ROLE_ENABLED: 'true',
+        TEST_CHIEF_TOKEN: chiefToken,
+      },
+      stdio: 'pipe',
+    });
+  } finally {
+    await fs.rm(repoDataDir, { recursive: true, force: true });
+    await fs.rm(repoStaticDir, { recursive: true, force: true });
+  }
 });

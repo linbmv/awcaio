@@ -141,6 +141,11 @@ export function evaluateMuseRequest(req, actor = null) {
   if (method === 'GET' || method === 'HEAD') {
     return EXACT_GET_PATHS.has(pathname) || PARAMETERIZED_GET_PATHS.some(pattern => pattern.test(pathname)) ? allow() : deny('MUSE_FORBIDDEN', 'Muse 角色无权访问该接口');
   }
+  if (method === 'PUT' && /^\/api\/muse\/devotional-books\/[^/]+\/content$/u.test(pathname)) {
+    return !scoped && hasMuseCapability(actor, 'allowDevotionalWrite', true)
+      ? allow()
+      : deny('MUSE_DEVOTIONAL_IMPORT_FORBIDDEN', '属灵书籍内容导入未授权');
+  }
   if (method === 'PUT' && pathname === '/api/admin/devotional-books/active') {
     if (!hasMuseCapability(actor, 'allowDevotionalWrite', true)) return deny('MUSE_FORBIDDEN', '属灵书籍接口未授权');
     return isPlainObject(req.body) && allowFields(req.body, ['bookKey']) && typeof req.body.bookKey === 'string' && req.body.bookKey.trim().length > 0 && req.body.bookKey.trim().length <= 64 ? allow() : deny('MUSE_DEVOTIONAL_FIELD_FORBIDDEN', 'bookKey 无效');
