@@ -647,7 +647,7 @@ router.post('/send-media', async (req, res) => {
     record.updatedAt = new Date().toISOString();
     try {
       await finalize();
-    } catch (ledgerError) {
+    } catch {
       logger.error('媒体发送失败且台账写入失败', { code: failure.code });
       return res.status(502).json({
         success: false, status: 'failed', code: failure.code,
@@ -672,7 +672,7 @@ router.post('/send-media', async (req, res) => {
   record.updatedAt = new Date().toISOString();
   try {
     await finalize();
-  } catch (ledgerError) {
+  } catch {
     logger.error('媒体已发送但台账写入失败', { idempotencyKey: input.idempotencyKey });
     return res.status(200).json({
       success: true, status: 'success', duplicate: false,

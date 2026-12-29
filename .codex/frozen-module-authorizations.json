@@ -126,7 +126,7 @@
       "authorizedAt": "2026-12-29T01:08:00+08:00",
       "expiresAt": "2027-01-05T23:59:59+08:00",
       "reason": "林宏 2026-12-29 01:08 亲口批准「作好回滚后，改这两文件并运行测试」：新增 admin-only 受控媒体发送接口（sendMedia + POST /api/instant-message/send-media），供《属灵的实际与操练》每主日三件发送；回滚记录已先落盘；2026-12-29 双审整改（Opus P1 记账失败分类）后更新 diff 绑定",
-      "diffSha256": "5ac60244dea9ae0364b687c4fb61041890af1772e3d18ccdad8214f05e1542b4"
+      "diffSha256": "f676314c8f9648e3e75ad5465eb3d088381336d037f5ac2ccd28d2f37966a60f"
     }
   ]
 }
