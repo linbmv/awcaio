@@ -26,6 +26,7 @@ const mockEnhancedWhatsAppService = {
 
 jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
   sendText: mockSendText,
+  sendMedia: jest.fn(),
 }));
 
 jest.unstable_mockModule('../../../api/whatsapp-enhanced.js', () => ({

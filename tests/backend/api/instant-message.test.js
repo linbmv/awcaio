@@ -10,6 +10,7 @@ const loggerMock = {
 
 jest.unstable_mockModule('../../../api/_lib/message-sender.js', () => ({
   sendText: sendTextMock,
+  sendMedia: jest.fn(),
 }));
 
 jest.unstable_mockModule('../../../backend/observability/logger/enhanced.js', () => ({

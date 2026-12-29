@@ -432,4 +432,36 @@ describe('whatsapp-enhanced direct delivery reliability', () => {
       }
     }
   });
+
+  test('媒体走同一队列：document content 原样交给 sock', async () => {
+    const result = { key: { id: 'media-doc-1' } };
+    service.sock.sendMessage.mockResolvedValue(result);
+    const content = {
+      document: Buffer.from('%PDF-1.4'),
+      mimetype: 'application/pdf',
+      fileName: '赦免、谦卑、爱.pdf',
+    };
+    await expect(service.sendMediaMessage('120363000000000001@g.us', content, 3, 5000))
+      .resolves.toBe(result);
+    expect(service.sock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(service.sock.sendMessage.mock.calls[0][1]).toBe(content);
+  });
+
+  test('媒体 audio content 原样交给 sock，缺 key.id 判未确认不重试', async () => {
+    service.sock.sendMessage.mockResolvedValue({ status: 'no-key' });
+    const content = {
+      audio: Buffer.from('ID3'), mimetype: 'audio/mpeg', ptt: false, seconds: 285,
+    };
+    await expect(service.sendMediaMessage('120363000000000001@g.us', content, 3, 5000))
+      .rejects.toMatchObject({ code: 'DELIVERY_NOT_CONFIRMED', retryable: false });
+    expect(service.sock.sendMessage).toHaveBeenCalledTimes(1);
+    expect(service.sock.sendMessage.mock.calls[0][1]).toBe(content);
+  });
+
+  test('媒体 content 同时含 document 与 audio 时确认未发送拒绝', async () => {
+    await expect(service.sendMediaMessage('120363000000000001@g.us', {
+      document: Buffer.from('%PDF-'), audio: Buffer.from('ID3'),
+    }, 3, 5000)).rejects.toMatchObject({ code: 'INVALID_MEDIA_CONTENT' });
+    expect(service.sock.sendMessage).not.toHaveBeenCalled();
+  });
 });

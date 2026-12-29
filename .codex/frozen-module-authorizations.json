@@ -1,22 +1,6 @@
 {
   "authorizations": [
     {
-      "path": "api/_lib/message-sender.js",
-      "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
-      "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "d13da86bdffef2cb5701cc89901f889d56e89053dc904a1d7364c5e24ba1ecb7"
-    },
-    {
-      "path": "api/instant-message.js",
-      "authorizedBy": "user",
-      "authorizedAt": "2026-07-16T09:25:04+08:00",
-      "expiresAt": "2026-07-23T23:59:59+08:00",
-      "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
-      "diffSha256": "8ca55160e42c7dc3302f981d0aeefbf48da869c55867972010767cecd9053110"
-    },
-    {
       "path": "api/scheduled-messages-routes.js",
       "authorizedBy": "user",
       "authorizedAt": "2026-07-16T09:25:04+08:00",
@@ -127,6 +111,22 @@
       "expiresAt": "2026-07-23T23:59:59+08:00",
       "reason": "用户在获知当前唯一即时未完成项为 F8 全量验证与冻结授权后，明确要求继续未完成任务；本记录仅绑定 F1-F7 已稳定补丁的最终 diff，不新增冻结模块修改",
       "diffSha256": "d719d8fdc09a4c09bb9ffd738657746e4cf8101bac18e8c2a32d5a9e016f9a2b"
+    },
+    {
+      "path": "api/_lib/message-sender.js",
+      "authorizedBy": "林宏",
+      "authorizedAt": "2026-12-29T01:08:00+08:00",
+      "expiresAt": "2027-01-05T23:59:59+08:00",
+      "reason": "林宏 2026-12-29 01:08 亲口批准「作好回滚后，改这两文件并运行测试」：新增 admin-only 受控媒体发送接口（sendMedia + POST /api/instant-message/send-media），供《属灵的实际与操练》每主日三件发送；回滚记录已先落盘",
+      "diffSha256": "36a55e361212c1264218eb91655a62f73080dc03428cab81945ced3321367af7"
+    },
+    {
+      "path": "api/instant-message.js",
+      "authorizedBy": "林宏",
+      "authorizedAt": "2026-12-29T01:08:00+08:00",
+      "expiresAt": "2027-01-05T23:59:59+08:00",
+      "reason": "林宏 2026-12-29 01:08 亲口批准「作好回滚后，改这两文件并运行测试」：新增 admin-only 受控媒体发送接口（sendMedia + POST /api/instant-message/send-media），供《属灵的实际与操练》每主日三件发送；回滚记录已先落盘；2026-12-29 双审整改（Opus P1 记账失败分类）后更新 diff 绑定",
+      "diffSha256": "5ac60244dea9ae0364b687c4fb61041890af1772e3d18ccdad8214f05e1542b4"
     }
   ]
 }

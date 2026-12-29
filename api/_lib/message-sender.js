@@ -135,4 +135,31 @@ export async function sendText(to, message) {
   }
 }
 
-export default { sendText };
+export async function sendMedia(to, mediaContent) {
+  const lease = await connectionEnhanced.ensureConnectedWithLease(false, { reason: 'send-media' });
+  const { service } = lease;
+
+  try {
+    if (!service.isConnected()) {
+      const state = typeof service.getConnectionStatus === 'function'
+        ? service.getConnectionStatus()
+        : null;
+      const phase = state?.phase || 'disconnected';
+
+      const err = new Error(`WhatsApp not ready_for_send (phase=${phase})`);
+      err.code = 'WHATSAPP_NOT_READY_FOR_SEND';
+      err.phase = phase;
+      err.deliveryStatus = 'not_sent';
+      err.retryable = true;
+      throw err;
+    }
+
+    const result = await service.sendMediaMessage(to, mediaContent, 3, 180000);
+    connectionEnhanced.refreshConnectionActivity('send-media-success');
+    return result;
+  } finally {
+    lease.release();
+  }
+}
+
+export default { sendText, sendMedia };

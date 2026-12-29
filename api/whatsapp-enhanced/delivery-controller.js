@@ -62,13 +62,20 @@ async processQueue() {
         }
 
         try {
-          const result = await this._sendMessageDirect(
-            task.to,
-            task.message,
-            task.maxRetries,
-            remainingBudgetMs,
-            task.mentionedJids,
-          );
+          const result = task.mediaContent
+            ? await this._sendMediaDirect(
+              task.to,
+              task.mediaContent,
+              task.maxRetries,
+              remainingBudgetMs,
+            )
+            : await this._sendMessageDirect(
+              task.to,
+              task.message,
+              task.maxRetries,
+              remainingBudgetMs,
+              task.mentionedJids,
+            );
           this._settleQueueTask(task, 'resolve', result);
         } catch (error) {
           // 当前任务必须保持原始拒绝语义，不能因队列恢复而吞错。
@@ -129,7 +136,65 @@ async sendMessage(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids 
     });
   },
 
+async sendMediaMessage(to, mediaContent, maxRetries = 3, timeoutMs = 180000) {
+    assertValidSendOptions(maxRetries, timeoutMs);
+    if (!this.isConnected()) {
+      throw createConfirmedNotSentError(
+        'WHATSAPP_NOT_CONNECTED',
+        'WhatsApp未连接，请先调用ensureConnected()',
+      );
+    }
+    const hasDocument = Buffer.isBuffer(mediaContent?.document);
+    const hasAudio = Buffer.isBuffer(mediaContent?.audio);
+    if (hasDocument === hasAudio) {
+      throw createConfirmedNotSentError(
+        'INVALID_MEDIA_CONTENT',
+        '媒体内容必须且只能包含 document 或 audio Buffer',
+      );
+    }
+
+    return new Promise((resolve, reject) => {
+      if (this.sendQueue.length >= this.maxSendQueueSize) {
+        return reject(createConfirmedNotSentError(
+          'SEND_QUEUE_FULL',
+          `发送队列已满（上限 ${this.maxSendQueueSize}），请稍后重试`,
+        ));
+      }
+
+      const task = {
+        to,
+        mediaContent,
+        maxRetries,
+        timeoutMs,
+        mentionedJids: [],
+        resolve,
+        reject,
+        deadlineAt: Date.now() + timeoutMs,
+        cancelDeadline: null,
+        state: 'queued',
+        settled: false,
+      };
+      this.sendQueue.push(task);
+      task.cancelDeadline = scheduleDeadline(task.deadlineAt, () => {
+        this._expireQueuedTask(task);
+      });
+      this._runQueueSafely();
+    });
+  },
+
 async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mentionedJids = []) {
+    const messageOptions = { text: this.encodeMessage(message) };
+    if (mentionedJids && mentionedJids.length > 0) {
+      messageOptions.mentions = mentionedJids;
+    }
+    return this._sendDirect(to, messageOptions, maxRetries, timeoutMs);
+  },
+
+async _sendMediaDirect(to, mediaContent, maxRetries = 3, timeoutMs = 180000) {
+    return this._sendDirect(to, mediaContent, maxRetries, timeoutMs);
+  },
+
+async _sendDirect(to, messageOptions, maxRetries = 3, timeoutMs = 60000) {
     assertValidSendOptions(maxRetries, timeoutMs);
     if (!this.isConnected()) {
       throw createConfirmedNotSentError('WHATSAPP_NOT_CONNECTED', 'WhatsApp未连接');
@@ -140,7 +205,6 @@ async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mention
     // LID 与传统 JID 都是合法 WhatsApp 身份。这里只做同域规范化，
     // 禁止根据可能过期的映射跨域替换为另一身份，以免误投。
     const formattedNumber = this.formatPhoneNumber(to);
-    const cleanMessage = this.encodeMessage(message);
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       let sendCallFailedSynchronously = false;
@@ -148,16 +212,6 @@ async _sendMessageDirect(to, message, maxRetries = 3, timeoutMs = 60000, mention
         const remainingBudgetMs = deadlineAt - Date.now();
         if (remainingBudgetMs <= 0) {
           throw createQueueDeadlineError('消息在调用底层发送前已超过发送截止时间');
-        }
-
-        // 准备消息选项，支持提及用户
-        const messageOptions = {
-          text: cleanMessage
-        };
-
-        // 如果有提及的用户ID，添加到消息选项中
-        if (mentionedJids && mentionedJids.length > 0) {
-          messageOptions.mentions = mentionedJids;
         }
 
         let sendPromise;
