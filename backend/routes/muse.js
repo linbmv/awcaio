@@ -13,6 +13,7 @@ import {
   expandRecordCoverageDates,
   normalizeOperationalDateString,
   resolveOperationalDate,
+  resolveOperationalDayWindow,
 } from '../domain/checkin/recompute-service.js';
 import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
 import { JSON_NO_CHANGE, updateJSON, writeJSON } from '../data-store.js';
@@ -884,6 +885,7 @@ export function buildMuseRouter({
     scope: req.admin?.scope || null, allowedGroupIds: getMuseAllowedGroupIds(req.admin),
     diagnosticsAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     reportEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
+    messageEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
     onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
@@ -1008,6 +1010,295 @@ export function buildMuseRouter({
       });
     } catch {
       return res.status(503).json({ success: false, code: 'MUSE_REPORT_EVENTS_UNAVAILABLE', error: '汇报事件查询不可用' });
+    }
+  });
+  // 消息元数据对账：该群该业务日服务器实际收到的每条 WhatsApp 消息，
+  // 与审计/入账记录关联分类。只回元数据，绝不回原文、手机号、JID/LID、原始 messageId。
+  // 用途：发送统计前核对「实际汇报数 vs 后台入账数」，堵住解析丢弃静默漏记。
+  router.get('/message-events', requireKnownAuth, async (req, res) => {
+    if (!hasMuseCapability(req.admin, 'allowDiagnostics')) {
+      return res.status(403).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_FORBIDDEN', error: '消息对账接口未授权' });
+    }
+    const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
+    if (!GROUP_PATTERN.test(groupId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_MESSAGE_EVENTS_QUERY', error: '必须提供有效的 groupId' });
+    }
+    if (!isMuseGroupAllowed(req.admin, groupId)) {
+      return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
+    }
+    try {
+      const [configRaw, autoConfigRaw] = await Promise.all([
+        typeof db.getConfig === 'function' ? db.getConfig().catch(() => null) : null,
+        typeof db.getAutoCheckinConfig === 'function' ? db.getAutoCheckinConfig().catch(() => null) : null,
+      ]);
+      const config = { ...(configRaw || {}) };
+      for (const [key, value] of Object.entries(autoConfigRaw || {})) {
+        if (value !== undefined) config[key] = value;
+      }
+      const now = nowProvider();
+      let targetDate;
+      if (req.query.date !== undefined) {
+        const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+        targetDate = ISO_DATE_STRICT_PATTERN.test(rawDate) ? normalizeOperationalDateString(rawDate) : null;
+      } else {
+        targetDate = resolveOperationalDate(normalizeTimestamp(now), config);
+      }
+      if (!targetDate) {
+        return res.status(400).json({ success: false, code: 'INVALID_MESSAGE_EVENTS_QUERY', error: 'date 必须为有效 YYYY-MM-DD 日期' });
+      }
+      if (typeof db.getWhatsAppMessages !== 'function') {
+        return res.status(503).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_UNAVAILABLE', error: '消息流水查询不可用' });
+      }
+      const window = resolveOperationalDayWindow(targetDate, config);
+      const utcDayKeys = [...new Set([window.windowStart, window.windowEnd]
+        .filter(Number.isFinite)
+        .map(ms => new Date(ms).toISOString().slice(0, 10)))];
+      const MESSAGE_LIMIT = 2000;
+      // 数据源静默失败不得报 complete/balanced：任一路读失败都记 unavailable 进 gate
+      const sourceErrors = { records: false, inbox: false, audit: false };
+      const guardSource = (key, promise, fallback) => Promise.resolve(promise)
+        .catch(() => { sourceErrors[key] = true; return fallback; });
+      const [usersRaw, messagesRaw, rawRecords, inboxRaw, auditBatches, detector] = await Promise.all([
+        db.getUsers(),
+        db.getWhatsAppMessages({
+          chatId: groupId,
+          fromTimestamp: window.windowStart,
+          toTimestamp: window.windowEnd,
+          limit: MESSAGE_LIMIT + 1,
+        }),
+        typeof db.getCheckinRecords === 'function'
+          ? guardSource('records', db.getCheckinRecords({ chatId: groupId, throwOnError: true }), [])
+          : [],
+        typeof db.listNoKeywordInbox === 'function'
+          ? guardSource('inbox', db.listNoKeywordInbox({ groupId, date: targetDate, limit: 201, throwOnError: true }), [])
+          : [],
+        Promise.all(utcDayKeys.map(date => guardSource(
+          'audit',
+          Promise.resolve().then(() => listAuditLogs({ groupId, date, limit: 1000 })),
+          [],
+        ))),
+        import('../checkin-detector.js').catch(() => null),
+      ]);
+      const users = Array.isArray(usersRaw) ? usersRaw : [];
+      const messagesAll = (Array.isArray(messagesRaw) ? messagesRaw : [])
+        .filter(message => message && (!message.chatId || message.chatId === groupId));
+      const truncated = messagesAll.length > MESSAGE_LIMIT;
+      const messages = messagesAll.slice(0, MESSAGE_LIMIT);
+      const records = Array.isArray(rawRecords) ? rawRecords : (Array.isArray(rawRecords?.records) ? rawRecords.records : []);
+      const inboxItems = Array.isArray(inboxRaw) ? inboxRaw : [];
+      const auditLogs = auditBatches.flat().filter(entry => entry && (!entry.groupId || entry.groupId === groupId));
+
+      const localPart = value => String(value || '').split('@')[0].replace(/\D/gu, '');
+      // 姓名可能回退为号码数字，输出前必须脱敏（含带空格/连字符的号码格式）
+      const sanitizeSenderName = (value) => {
+        if (!value) return null;
+        const scrubbed = scrubLogText(value)
+          ?.replace(/[０-９]/gu, ch => String(ch.charCodeAt(0) - 0xff10))
+          .replace(/\+?\d[\d\s\-./]{6,}\d/gu, '[redacted-phone]')
+          .trim();
+        return scrubbed || null;
+      };
+      const userByContact = new Map();
+      for (const user of users.filter(item => item.primaryGroupId === groupId)) {
+        for (const field of [user.whatsapp_contact_id, user.whatsapp_lid, user.whatsapp_phone, user.phone]) {
+          const key = localPart(field);
+          if (key && !userByContact.has(key)) userByContact.set(key, user);
+        }
+      }
+      const recordsByMessageId = new Map();
+      for (const record of records) {
+        if (!record?.messageId) continue;
+        const key = String(record.messageId);
+        if (!recordsByMessageId.has(key)) recordsByMessageId.set(key, []);
+        recordsByMessageId.get(key).push(record);
+      }
+      const inboxByMessageId = new Map(
+        inboxItems
+          .filter(item => item?.messageId && (!item.status || item.status === 'pending'))
+          .map(item => [String(item.messageId), item]),
+      );
+      const auditByMessageId = new Map();
+      for (const entry of auditLogs) {
+        if (!entry?.messageId) continue;
+        const key = String(entry.messageId);
+        const previous = auditByMessageId.get(key);
+        if (!previous || String(entry.createdAt || '') >= String(previous.createdAt || '')) {
+          auditByMessageId.set(key, entry);
+        }
+      }
+      const editedMessageIds = new Set(
+        auditLogs.filter(entry => entry?.phase === 'edit' && entry.messageId).map(entry => String(entry.messageId)),
+      );
+      const revokedMessageIds = new Set(
+        auditLogs.filter(entry => entry?.messageId
+          && (entry.phase === 'revoke' || entry.reason === 'message_revoked'))
+          .map(entry => String(entry.messageId)),
+      );
+      // 撤回分类须有汇报证据（白名单）：revoke 审计本身、管理员/闲聊/统计触发
+      // 等非汇报审计都不算，闲聊撤回不挡 gate
+      const REPORT_AUDIT_REASONS = new Set([
+        'invalid_date', 'duplicate', 'parsed_no_event', 'exception',
+        'marked_read', 'edit_rebuilt', 'idempotency_check_failed',
+        'post_save_state_update_failed',
+      ]);
+      const hasReportEvidence = (entry) => {
+        const details = entry.details || {};
+        if ((details.revoked?.length || 0) > 0 || (details.protected?.length || 0) > 0) return true;
+        if (entry.phase === 'post_checkin') return true;
+        if (entry.phase === 'edit') {
+          return entry.reason === 'edit_rebuilt'
+            || (details.saved || 0) > 0 || (details.skipped?.length || 0) > 0;
+        }
+        if (entry.phase === 'event_driven') {
+          return (details.saved || 0) > 0
+            || (Array.isArray(details.results) && details.results.length > 0)
+            || REPORT_AUDIT_REASONS.has(entry.reason);
+        }
+        return false;
+      };
+      const revokeEvidenceIds = new Set(
+        auditLogs.filter(entry => entry?.messageId && hasReportEvidence(entry))
+          .map(entry => String(entry.messageId)),
+      );
+
+      const events = messages.map((message, messageIndex) => {
+        const messageKey = message.id ? String(message.id) : '';
+        const text = typeof message.message === 'string' ? message.message : '';
+        const keywordHit = detector?.hasKeyword ? Boolean(detector.hasKeyword(text, config)) : null;
+        const suspected = detector?.looksLikeCheckinReport
+          ? Boolean(detector.looksLikeCheckinReport(text)) : false;
+        const linkedRecords = messageKey ? (recordsByMessageId.get(messageKey) || []) : [];
+        const appliedRecords = linkedRecords.filter(record => !record.locked && !record.needsAdminReview);
+        const audit = messageKey ? auditByMessageId.get(messageKey) : null;
+        const auditResults = Array.isArray(audit?.details?.results) ? audit.details.results : [];
+        const reasons = [audit?.reason, ...auditResults.map(item => item?.reason)]
+          .filter(value => typeof value === 'string' && value);
+        const reason = reasons[0] || null;
+        const inboxItem = messageKey ? inboxByMessageId.get(messageKey) : null;
+
+        const lockedRecords = linkedRecords.filter(record => record.locked || record.needsAdminReview);
+        const revoked = messageKey ? revokedMessageIds.has(messageKey) : false;
+        const hasFailure = Boolean(inboxItem)
+          || reasons.some(value => /failed|exception|invalid_date|error/iu.test(value));
+        const isDuplicate = reasons.some(value => /duplicate|重复/iu.test(value));
+        // duplicate 豁免须有佐证：同用户在该群已有 applied 记录覆盖当日，
+        // 否则记录可能已被删/在别群，不能报 balanced
+        const duplicateCorroborated = isDuplicate && !hasFailure && Boolean(audit?.userId) && records.some(record =>
+          String(record.userId) === String(audit.userId)
+          && !record.locked && !record.needsAdminReview
+          && (record.date === targetDate
+            || (Number.isFinite(record.timestamp)
+              && record.timestamp >= window.windowStart && record.timestamp <= window.windowEnd)));
+        let classification;
+        if (appliedRecords.length > 0 && (lockedRecords.length > 0 || hasFailure || revoked)) classification = 'recorded_partial';
+        else if (appliedRecords.length > 0) classification = 'recorded';
+        else if (revoked && (keywordHit || suspected || revokeEvidenceIds.has(messageKey))) classification = 'revoked';
+        else if (linkedRecords.length > 0) classification = 'recorded_locked';
+        else if (inboxItem) classification = 'pending_no_keyword';
+        else if (reasons.includes('invalid_date')) classification = 'unrecorded_invalid_date';
+        else if (duplicateCorroborated) classification = 'duplicate';
+        else if (keywordHit || (keywordHit === null && audit)) classification = 'unrecorded_report_like';
+        else if (suspected) classification = 'unrecorded_suspected_report';
+        else classification = 'non_report';
+
+        const senderKey = localPart(message.from?.id);
+        const senderUser = senderKey ? userByContact.get(senderKey) : null;
+        const auditUser = audit?.userId
+          ? users.find(item => String(item.id) === String(audit.userId) && item.primaryGroupId === groupId)
+          : null;
+        const parsedDateRaw = auditResults.find(item => typeof item?.date === 'string')?.date || null;
+        const parsedDaysRaw = auditResults
+          .find(item => item?.days !== null && item?.days !== undefined && Number.isFinite(Number(item.days)))?.days;
+        const rawType = typeof message.raw?.messageType === 'string' ? message.raw.messageType : null;
+
+        return {
+          eventId: hashOpaqueId('msg', messageKey || `${groupId}|${message.timestamp ?? ''}|${messageIndex}`),
+          receivedAt: formatBeijingIso(message.timestamp),
+          senderName: sanitizeSenderName(senderUser?.name || message.from?.name),
+          userId: senderUser?.id ?? null,
+          reportedUserId: auditUser?.id ?? null,
+          messageType: rawType && /^[a-zA-Z0-9_]{1,40}$/u.test(rawType) ? rawType : (text ? 'text' : 'unknown'),
+          keywordHit,
+          classification,
+          reason: reason ? sanitizeSenderName(reason) : null,
+          parsedDate: parsedDateRaw && /^\d{4}-\d{2}-\d{2}$/u.test(parsedDateRaw)
+            && normalizeOperationalDateString(parsedDateRaw) === parsedDateRaw ? parsedDateRaw : null,
+          parsedDateInvalid: Boolean(parsedDateRaw
+            && normalizeOperationalDateString(parsedDateRaw) !== parsedDateRaw),
+          parsedDays: parsedDaysRaw === undefined ? null : Number(parsedDaysRaw),
+          applied: appliedRecords.length > 0,
+          recordCount: linkedRecords.length,
+          appliedRecordCount: appliedRecords.length,
+          lockedRecordCount: lockedRecords.length,
+          edited: messageKey ? editedMessageIds.has(messageKey) : false,
+          revoked,
+          textLength: text.length,
+        };
+      }).sort((left, right) => String(left.receivedAt || '').localeCompare(String(right.receivedAt || '')));
+
+      const byClassification = {};
+      for (const event of events) {
+        byClassification[event.classification] = (byClassification[event.classification] || 0) + 1;
+      }
+      const recorded = byClassification.recorded || 0;
+      const recordedPartial = byClassification.recorded_partial || 0;
+      const recordedLocked = byClassification.recorded_locked || 0;
+      // 门禁口径：unrecordedReportLike 含 locked/partial/pending，==0 才表示
+      // 每条汇报类消息都已完整入账（duplicate 除外，其本人已由首条入账）。
+      const unrecordedReportLike = recordedPartial + recordedLocked
+        + (byClassification.unrecorded_invalid_date || 0)
+        + (byClassification.unrecorded_report_like || 0)
+        + (byClassification.unrecorded_suspected_report || 0)
+        + (byClassification.pending_no_keyword || 0)
+        + (byClassification.revoked || 0);
+      const auditTruncated = auditBatches.some(batch => Array.isArray(batch) && batch.length >= 1000);
+      const currentBusinessDate = resolveOperationalDate(normalizeTimestamp(now), config);
+      const withinRetention = Boolean(currentBusinessDate)
+        && targetDate <= currentBusinessDate
+        && targetDate >= new Date(Date.parse(`${currentBusinessDate}T00:00:00Z`) - 24 * 60 * 60 * 1000)
+          .toISOString().slice(0, 10);
+      const inboxTruncated = inboxItems.length > 200;
+      const detectorAvailable = Boolean(detector?.hasKeyword);
+      const coverageComplete = !truncated && !auditTruncated && !inboxTruncated
+        && withinRetention && detectorAvailable
+        && !sourceErrors.records && !sourceErrors.inbox && !sourceErrors.audit;
+      return res.json({
+        success: true,
+        groupId,
+        date: targetDate,
+        summary: {
+          totalReceived: events.length,
+          reportLike: recorded + unrecordedReportLike + (byClassification.duplicate || 0),
+          recorded,
+          recordedPartial,
+          recordedLocked,
+          unrecordedReportLike,
+          appliedRecordCount: events.reduce((sum, event) => sum + event.appliedRecordCount, 0),
+          lockedRecordCount: events.reduce((sum, event) => sum + event.lockedRecordCount, 0),
+          byClassification,
+          gate: {
+            balanced: unrecordedReportLike === 0 && coverageComplete,
+            definition: 'balanced=true 要求 unrecordedReportLike=0（locked/partial/pending 均计入）、未截断、且在流水保留期内；计数为消息级，代打卡多人消息以 appliedRecordCount/lockedRecordCount 辅助核对人数。',
+          },
+        },
+        coverage: {
+          windowStart: formatBeijingIso(window.windowStart),
+          windowEnd: formatBeijingIso(window.windowEnd),
+          truncated,
+          auditTruncated,
+          detectorAvailable,
+          inboxTruncated,
+          recordsUnavailable: sourceErrors.records,
+          inboxUnavailable: sourceErrors.inbox,
+          auditUnavailable: sourceErrors.audit,
+          withinRetention,
+          complete: coverageComplete,
+          limitation: '消息流水只留近两个业务日、审计留 3 天，超出保留期的日期不完整；未收到服务器的消息不在此列；非文本消息可能未入流水。',
+        },
+        events,
+      });
+    } catch {
+      return res.status(503).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_UNAVAILABLE', error: '消息对账查询不可用' });
     }
   });
   router.post('/reading-state', requireKnownAuth, async (req, res) => {

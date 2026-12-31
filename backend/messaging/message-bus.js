@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events'
 export const BusEvents = {
   MESSAGE_RECEIVED: 'message:received',
   MESSAGE_EDITED: 'message:edited',
+  MESSAGE_REVOKED: 'message:revoked',
   CONNECTION_CHANGED: 'connection:changed',
   CHECKIN_DETECTED: 'checkin:detected',
   SEND_MESSAGE: 'send:message',

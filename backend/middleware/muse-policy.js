@@ -104,9 +104,12 @@ export function evaluateMuseRequest(req, actor = null) {
   }
   if (pathname === '/api/muse/groups' && method === 'GET') return allow();
   if (pathname === '/api/muse/diagnostics' && method === 'GET') return hasMuseCapability(actor, 'allowDiagnostics') && isMuseGroupAllowed(actor, query.groupId) ? allow() : deny('MUSE_FORBIDDEN', '排错接口未授权或群组超范围');
-  if (pathname === '/api/muse/report-events' && method === 'GET') {
+  if ((pathname === '/api/muse/report-events' || pathname === '/api/muse/message-events') && method === 'GET') {
     if (!hasMuseCapability(actor, 'allowDiagnostics')) {
-      return deny('MUSE_REPORT_EVENTS_FORBIDDEN', '汇报事件接口未授权');
+      return deny(
+        pathname === '/api/muse/message-events' ? 'MUSE_MESSAGE_EVENTS_FORBIDDEN' : 'MUSE_REPORT_EVENTS_FORBIDDEN',
+        '汇报事件接口未授权',
+      );
     }
     const groupId = typeof query.groupId === 'string' ? query.groupId.trim() : '';
     if (GROUP_RE.test(groupId) && !isMuseGroupAllowed(actor, groupId)) {

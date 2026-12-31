@@ -266,6 +266,132 @@ describe('checkin-detector parse rules', () => {
     expect(result.needsAdminReview).toBe(false);
   });
 
+  test.each([
+    ['12月27-31日补读完成', '2026-12-31', 5],
+    ['12月29-31日补读完成', '2026-12-31', 3],
+    ['12/27-31补读完成', '2026-12-31', 5],
+    ['12月27日至31日补读完成', '2026-12-31', 5],
+    ['12月27日-12月31日补读完成', '2026-12-31', 5],
+    ['27-31日补读完成', '2026-12-31', 5],
+  ])('parses date-range backfill "%s" as end date with span days', (message, date, days) => {
+    const parsed = parseMessage(message, {}, {
+      timestamp: Date.parse('2026-12-31T17:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: null,
+      date,
+      days,
+      isProxy: false,
+      needsAdminReview: false,
+    }));
+  });
+
+  test('parses previous-year December range reported in January', () => {
+    const parsed = parseMessage('12月27-31日补读完成', {}, {
+      timestamp: Date.parse('2027-01-02T10:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({ date: '2026-12-31', days: 5 }));
+  });
+
+  test('keeps proxy name before a date-range backfill', () => {
+    const parsed = parseMessage('张三12月27-31日补读完成', {}, {
+      timestamp: Date.parse('2026-12-31T17:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      userName: '张三', date: '2026-12-31', days: 5, isProxy: true,
+    }));
+  });
+
+  test('single December date reported in January rolls back a year', () => {
+    const parsed = parseMessage('12月31日补读完成', {}, {
+      timestamp: Date.parse('2027-01-02T10:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: '2026-12-31', days: 1, needsAdminReview: false,
+    }));
+  });
+
+  test('cross-year range reported after end date parses', () => {
+    const parsed = parseMessage('12月30日-1月2日补读完成', {}, {
+      timestamp: Date.parse('2027-01-02T10:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: '2027-01-02', days: 4, needsAdminReview: false,
+    }));
+  });
+
+  test('future date range routes to admin review', () => {
+    const parsed = parseMessage('12月27-31日补读完成', {}, {
+      timestamp: Date.parse('2026-07-01T10:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: null, needsAdminReview: true,
+    }));
+  });
+
+  test('explicit end year in Chinese range parses', () => {
+    const parsed = parseMessage('2026年12月27日至2027年1月2日补读完成', {}, {
+      timestamp: Date.parse('2027-01-02T10:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: '2027-01-02', days: 7, needsAdminReview: false,
+    }));
+  });
+
+  test.each([
+    '诗篇23-25读经完成',
+    '出埃及记12-14章读经完成',
+    '创1-3读经完成',
+    '出埃及记12-14读经完成',
+    '约3-16读经完成',
+  ])('chapter range "%s" is not treated as a date', (message) => {
+    const parsed = parseMessage(message, {}, {
+      timestamp: Date.parse('2026-12-31T17:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: null, days: 1, needsAdminReview: false,
+    }));
+  });
+
+  test.each([
+    '12月31-27日补读完成',
+    '13月1-5日补读完成',
+    '13月40日补读完成',
+  ])('routes invalid explicit date "%s" to admin review instead of dropping it', (message) => {
+    const parsed = parseMessage(message, {}, {
+      timestamp: Date.parse('2026-12-31T17:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: null,
+      needsAdminReview: true,
+    }));
+  });
+
+  test('January 1st reported on Dec 31 advances a year, not back', () => {
+    const parsed = parseMessage('1月1日读经完成', {}, {
+      timestamp: Date.parse('2026-12-31T22:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date: '2027-01-01', needsAdminReview: false,
+    }));
+  });
+
+  test.each([
+    ['12月27日至12月31日完成', '2026-12-31', 5],
+    ['2026年12月27日至2026年12月31日完成', '2026-12-31', 5],
+    ['2026-12-27至2026-12-31补读完成', '2026-12-31', 5],
+    ['27日至31日补读完成', '2026-12-31', 5],
+    ['１２月２７～３１日补读完成', '2026-12-31', 5],
+    ['3天12月27-31日补读完成', '2026-12-31', 5],
+  ])('range form "%s" parses to end date with span days', (message, date, days) => {
+    const parsed = parseMessage(message, {}, {
+      timestamp: Date.parse('2026-12-31T17:00:00+08:00'),
+    });
+    expect(parsed).toEqual(expect.objectContaining({
+      date, days, needsAdminReview: false,
+    }));
+  });
+
   test('treats "7天读经完成" as 7 days', () => {
     const result = parseMessage('7天读经完成', {});
     expect(result).not.toBeNull();

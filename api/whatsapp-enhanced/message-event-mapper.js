@@ -187,10 +187,30 @@ async handleMessageUpdate(updates) {
     for (const update of updates) {
       try {
         const protocolMsg = update.update?.message?.protocolMessage;
-        if (!protocolMsg?.editedMessage) continue;
+        if (!protocolMsg) continue;
 
-        // 检查消息类型：3 = MESSAGE_EDIT，其他类型（如 MESSAGE_REVOKE）应忽略
-        // 参考：Baileys WAProto.ProtocolMessage.Type
+        // Baileys WAProto.ProtocolMessage.Type：0 = REVOKE，3 = MESSAGE_EDIT
+        if (protocolMsg.type === 0) {
+          const revokedId = protocolMsg.key?.id;
+          const revokeKey = update.key || {};
+          if (revokedId && !revokeKey.fromMe && revokeKey.remoteJid) {
+            const isGroupChat = revokeKey.remoteJid.endsWith('@g.us');
+            const revokeInfo = {
+              id: revokedId,
+              from: { id: isGroupChat ? revokeKey.participant : revokeKey.remoteJid },
+              chatId: revokeKey.remoteJid,
+              isGroup: isGroupChat,
+              timestamp: Date.now(),
+            };
+            if (registry.get('checkinOrchestrator')) {
+              messageBus.emit(BusEvents.MESSAGE_REVOKED, revokeInfo);
+            } else {
+              await this.revokeEditedCheckinRecords(revokeInfo);
+            }
+          }
+          continue;
+        }
+        if (!protocolMsg.editedMessage) continue;
         if (protocolMsg.type !== undefined && protocolMsg.type !== 3) {
           console.log(`⏭️ 跳过非编辑类型的 protocolMessage (type=${protocolMsg.type})`);
           continue;

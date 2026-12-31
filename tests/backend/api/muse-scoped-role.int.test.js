@@ -90,6 +90,7 @@ beforeEach(async () => {
     getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [WEST, EAST, NORTH] })),
     listGroupMemberSnapshots: jest.fn(async () => [{ groupId: WEST, groupName: 'West' }, { groupId: EAST, groupName: 'East' }, { groupId: NORTH, groupName: 'North' }]),
     listNoKeywordInbox: jest.fn(async () => []),
+    getWhatsAppMessages: jest.fn(async () => []),
     addUser: jest.fn(async user => { const created = { id: 'new-1', ...user }; users.push(created); return created; }),
     getCheckinRecords: jest.fn(async () => []), listReadingStateEvents: jest.fn(async () => []), listReadingStateAuditEntries: jest.fn(async () => []),
     findContactByJid: jest.fn(async () => null), addContact: jest.fn(async contact => ({ id: 'c1', ...contact })),
@@ -706,6 +707,139 @@ test('report-events returns sanitized scoped events, enforces capabilities and s
     .set(auth(westToken));
   expect(unavailable.status).toBe(503);
   expect(unavailable.body.code).toBe('MUSE_REPORT_EVENTS_UNAVAILABLE');
+});
+
+test('message-events reconciles received reports against recorded ones without leaking text or ids', async () => {
+  expect((await request(app).get('/api/muse/capabilities').set(auth(chiefToken))).body.messageEventsReadAllowed).toBe(true);
+  expect((await request(app).get('/api/muse/capabilities').set(auth(globalToken))).body.messageEventsReadAllowed).toBe(false);
+
+  const at = time => Date.parse(`2026-12-31T${time}+08:00`);
+  db.getWhatsAppMessages.mockResolvedValue([
+    { id: 'msg-recorded-1', chatId: WEST, from: { id: '6581111111@s.whatsapp.net', name: 'West User' }, message: '读经完成 secret-a', timestamp: at('06:23:38') },
+    { id: 'msg-invalid-1', chatId: WEST, from: { id: '6582222222@s.whatsapp.net', name: 'Range User' }, message: '12月27-31日补读完成 secret-b', timestamp: at('17:00:00') },
+    { id: 'msg-invalid-2', chatId: WEST, from: { id: '6583333333@lid', name: 'Range Two' }, message: '12月29-31日补读完成 secret-c', timestamp: at('22:18:00') },
+    { id: 'msg-chat-1', chatId: WEST, from: { id: '6584444444@s.whatsapp.net', name: '+65 8444-4444' }, message: '大家晚上好 secret-d', timestamp: at('20:00:00') },
+  ]);
+  db.getCheckinRecords.mockResolvedValue([
+    { id: 'r1', userId: 'w1', userName: 'West User', chatId: WEST, date: '2026-12-31', days: 1, messageId: 'msg-recorded-1', timestamp: at('06:23:38') },
+  ]);
+  listAuditLogs.mockImplementation(async ({ date }) => (date === '2026-12-31' ? [
+    {
+      id: 'a1', createdAt: '2026-12-31T09:00:00.000Z', phase: 'event_driven', groupId: WEST,
+      messageId: 'msg-invalid-1', senderId: '6582222222@s.whatsapp.net', senderName: 'Range User',
+      rawText: 'secret-b', userId: null, userName: null, result: 'processed', reason: 'invalid_date',
+      details: { saved: 0, skipped: 0, userUpdated: false, results: [{ success: false, saved: false, reason: 'invalid_date', date: '2026-27-31' }] },
+    },
+    {
+      id: 'a2', createdAt: '2026-12-31T14:18:00.000Z', phase: 'event_driven', groupId: WEST,
+      messageId: 'msg-invalid-2', senderId: '6583333333@lid', senderName: 'Range Two',
+      rawText: 'secret-c', userId: null, userName: null, result: 'processed', reason: 'invalid_date',
+      details: { saved: 0, skipped: 0, userUpdated: false, results: [{ success: false, saved: false, reason: 'invalid_date', date: '2026-29-31' }] },
+    },
+  ] : []));
+
+  const res = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(res.status).toBe(200);
+  expect(res.body.summary).toMatchObject({
+    totalReceived: 4,
+    reportLike: 3,
+    recorded: 1,
+    recordedPartial: 0,
+    recordedLocked: 0,
+    unrecordedReportLike: 2,
+    appliedRecordCount: 1,
+    lockedRecordCount: 0,
+    byClassification: { recorded: 1, unrecorded_invalid_date: 2, non_report: 1 },
+    gate: { balanced: false },
+  });
+  const invalid = res.body.events.filter(event => event.classification === 'unrecorded_invalid_date');
+  expect(invalid.map(event => [event.senderName, event.receivedAt, event.parsedDate, event.parsedDateInvalid, event.applied])).toEqual([
+    ['Range User', '2026-12-31T17:00:00+08:00', null, true, false],
+    ['Range Two', '2026-12-31T22:18:00+08:00', null, true, false],
+  ]);
+  // 未来日期不得 balanced（覆盖不完整）
+  const future = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2027-01-05' })
+    .set(auth(westToken));
+  expect(future.body.summary.gate.balanced).toBe(false);
+  expect(future.body.coverage.withinRetention).toBe(false);
+  expect(JSON.stringify(res.body)).not.toMatch(
+    /secret-|msg-recorded|msg-invalid|msg-chat|6581111111|6582222222|6583333333|@s\.whatsapp\.net|@lid|"(rawText|senderId|messageId|message)"/,
+  );
+  // 业务日窗口：04:05 切分，跨两个 UTC 审计日
+  expect(db.getWhatsAppMessages).toHaveBeenCalledWith(expect.objectContaining({
+    chatId: WEST,
+    fromTimestamp: Date.parse('2026-12-31T04:05:00+08:00'),
+    toTimestamp: Date.parse('2027-01-01T04:04:59.999+08:00'),
+  }));
+
+  const crossGroup = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: EAST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(crossGroup.status).toBe(403);
+  expect(crossGroup.body.code).toBe('MUSE_GROUP_SCOPE_FORBIDDEN');
+
+  for (const deniedToken of [globalToken, partialGlobalToken]) {
+    const denied = await request(app)
+      .get('/api/muse/message-events')
+      .query({ groupId: WEST, date: '2026-12-31' })
+      .set(auth(deniedToken));
+    expect(denied.status).toBe(403);
+    expect(denied.body.code).toBe('MUSE_MESSAGE_EVENTS_FORBIDDEN');
+  }
+
+  for (const badQuery of [{}, { groupId: 'invalid-group' }, { groupId: WEST, date: '2026-02-30' }]) {
+    const bad = await request(app)
+      .get('/api/muse/message-events')
+      .query(badQuery)
+      .set(auth(westToken));
+    expect(bad.status).toBe(400);
+    expect(bad.body.code).toBe('INVALID_MESSAGE_EVENTS_QUERY');
+  }
+
+  // 撤回闲聊不挡 gate；撤回汇报挡 gate
+  db.getWhatsAppMessages.mockResolvedValue([
+    { id: 'msg-chat-revoked', chatId: WEST, from: { id: '6584444444@s.whatsapp.net', name: 'Chat User' }, message: '大家晚上好', timestamp: at('20:00:00') },
+    { id: 'msg-report-revoked', chatId: WEST, from: { id: '6581111111@s.whatsapp.net', name: 'West User' }, message: '读经完成', timestamp: at('21:00:00') },
+  ]);
+  db.getCheckinRecords.mockResolvedValue([]);
+  listAuditLogs.mockImplementation(async ({ date }) => (date === '2026-12-31' ? [
+    { id: 'ar1', createdAt: '2026-12-31T12:01:00.000Z', phase: 'revoke', groupId: WEST, messageId: 'msg-chat-revoked', result: 'processed', reason: 'message_revoked', details: { revoked: [], protected: [] } },
+    { id: 'ar2', createdAt: '2026-12-31T13:01:00.000Z', phase: 'revoke', groupId: WEST, messageId: 'msg-report-revoked', result: 'processed', reason: 'message_revoked', details: { revoked: ['r9'], protected: [] } },
+    // 管理员闲聊、编辑闲聊的审计不是汇报证据
+    { id: 'ar3', createdAt: '2026-12-31T11:00:00.000Z', phase: 'event_driven', groupId: WEST, messageId: 'msg-chat-revoked', result: 'ignored', reason: 'admin_ignored', details: { saved: 0, results: [] } },
+    { id: 'ar4', createdAt: '2026-12-31T11:30:00.000Z', phase: 'edit', groupId: WEST, messageId: 'msg-chat-revoked', result: 'processed', reason: 'edit_revoked', details: { revoked: [], rebuilt: false, saved: 0 } },
+  ] : []));
+  const revokeRes = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(revokeRes.body.summary.byClassification).toEqual({ non_report: 1, revoked: 1 });
+  expect(revokeRes.body.summary.unrecordedReportLike).toBe(1);
+  expect(revokeRes.body.summary.gate.balanced).toBe(false);
+
+  // 审计数据源失败不得报 complete/balanced
+  listAuditLogs.mockRejectedValue(new Error('audit read failed'));
+  const auditDown = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(auditDown.body.coverage.auditUnavailable).toBe(true);
+  expect(auditDown.body.coverage.complete).toBe(false);
+  expect(auditDown.body.summary.gate.balanced).toBe(false);
+
+  db.getWhatsAppMessages.mockRejectedValueOnce(new Error('db read failed'));
+  const unavailable = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.body.code).toBe('MUSE_MESSAGE_EVENTS_UNAVAILABLE');
 });
 
 test('devotional content import enforces capabilities, active book protection, atomic validation, merge/replace, and error sanitization', async () => {

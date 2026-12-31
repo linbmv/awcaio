@@ -117,7 +117,9 @@ function hasKeyword(text, config) {
 }
 
 function normalizeCheckinTypos(input, config = {}) {
-  const text = String(input || '');
+  const text = String(input || '')
+    .replace(/[０-９]/gu, ch => String(ch.charCodeAt(0) - 0xff10))
+    .replace(/～/gu, '~');
   const typoWhitelist = [
     [/读経/g, '读经'],
     [/讀經/g, '读经'],
@@ -143,8 +145,9 @@ function normalizeCheckinTypos(input, config = {}) {
     [/补上了?/g, '补读完成'],
     [/补完([0-9零一二三四五六七八九十两〇○]+)\s*天了?/g, '$1天补读完成'],
     [/补完了?/g, '补读完成'],
-    [/(\d{4})年(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1-$2-$3 读经完成'],
-    [/(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1/$2 读经完成'],
+    [/((?:\d{4}年)?\d{1,2}月\d{1,2}日?\s*(?:至|到|[-~—–])\s*(?:\d{4}年)?(?:\d{1,2}月)?\d{1,2}日)\s*(?:已)?完成/g, '$1补读完成'],
+    [/(?<!\d|至|到|[-~—–])(\d{4})年(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1-$2-$3 读经完成'],
+    [/(?<!\d|年|至|到|[-~—–])(\d{1,2})月(\d{1,2})日\s*(已)?完成/g, '$1/$2 读经完成'],
     [/我和(.+?)都完成/g, '我和$1都读经完成']
   ];
 
@@ -302,7 +305,7 @@ function extractDayCountPrefix(prefix, action, result) {
   if (!daysMatch) return prefix;
 
   const days = chineseToNumber(daysMatch[1]);
-  if (days && days > 0) {
+  if (days && days > 0 && !result.rangeDays) {
     result.days = daysMatch[2] === '日' && days >= 7 ? 1 : days;
   }
 
@@ -340,18 +343,200 @@ function createParseResult() {
   };
 }
 
-function applyDateMatch(result, text) {
+function isValidDateParts(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  return candidate.getUTCFullYear() === year
+    && candidate.getUTCMonth() === month - 1
+    && candidate.getUTCDate() === day;
+}
+
+function formatDateParts(year, month, day) {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function referenceDateParts(config = {}, options = {}) {
+  const timestamp = normalizeTimestamp(options?.timestamp);
+  const businessDate = resolveCheckinDate(timestamp ?? Date.now(), config);
+  const match = String(businessDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/u);
+  if (match) return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  const now = new Date();
+  return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+}
+
+// 日期范围补读（如「12月27-31日补读完成」）：结束日为记录日期，
+// 范围天数为补读天数。旧逻辑只匹配第一个「27-31」并当成月-日，
+// 生成 2026-27-31 这类无效日期后整条被丢弃且不进待处理。
+function applyDateRangeMatch(result, text, config, options) {
+  const ref = referenceDateParts(config, options);
+  const patterns = [
+    {
+      // 2026-12-27-31 / 2026/12/27~2027/1/2 / 2026-12-27~1-2
+      regex: /(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s*(?:[-~—–]|至|到)\s*(?:(\d{4})[-/])?(?:(\d{1,2})[-/])?(\d{1,2})(?!\d)/u,
+      extract: m => ({
+        startYear: Number(m[1]), startMonth: Number(m[2]), startDay: Number(m[3]),
+        endYear: m[4] ? Number(m[4]) : null,
+        endMonth: m[5] ? Number(m[5]) : Number(m[2]), endDay: Number(m[6]),
+        explicitYear: true,
+      }),
+    },
+    {
+      // 12月27-31日 / 12月27日至31日 / 2026年12月27日至2027年1月2日
+      regex: /(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?\s*(?:[-~—–]|至|到)\s*(?:(\d{4})年)?(?:(\d{1,2})月)?(\d{1,2})日?/u,
+      extract: m => ({
+        startYear: m[1] ? Number(m[1]) : ref.year,
+        startMonth: Number(m[2]), startDay: Number(m[3]),
+        endYear: m[4] ? Number(m[4]) : null,
+        endMonth: m[5] ? Number(m[5]) : Number(m[2]), endDay: Number(m[6]),
+        explicitYear: Boolean(m[1] || m[4]),
+      }),
+    },
+    {
+      // 12/27-31 / 12-27~31 / 12/27-1/2
+      regex: /(?<!\d)(\d{1,2})[-/](\d{1,2})\s*(?:[-~—–]|至|到)\s*(?:(\d{1,2})[-/])?(\d{1,2})(?!\d)/u,
+      extract: m => ({
+        startYear: ref.year, startMonth: Number(m[1]), startDay: Number(m[2]),
+        endYear: null,
+        endMonth: m[3] ? Number(m[3]) : Number(m[1]), endDay: Number(m[4]),
+        explicitYear: false,
+      }),
+    },
+    {
+      // 27日至31日（无月份，推断同下）
+      regex: /(?<!\d)(\d{1,2})日\s*(?:至|到)\s*(\d{1,2})日/u,
+      extract: m => {
+        let { year, month } = ref;
+        if (Number(m[2]) > ref.day) {
+          month -= 1;
+          if (month < 1) { month = 12; year -= 1; }
+        }
+        return {
+          startYear: year, startMonth: month, startDay: Number(m[1]),
+          endYear: null, endMonth: month, endDay: Number(m[2]),
+          explicitYear: false,
+        };
+      },
+    },
+    {
+      // 27-31日（无月份，按消息业务月推断；结束日在业务日之后则为上月）
+      regex: /(?<!\d)(\d{1,2})\s*[-~—–]\s*(\d{1,2})日/u,
+      extract: m => {
+        let { year, month } = ref;
+        if (Number(m[2]) > ref.day) {
+          month -= 1;
+          if (month < 1) { month = 12; year -= 1; }
+        }
+        return {
+          startYear: year, startMonth: month, startDay: Number(m[1]),
+          endYear: null, endMonth: month, endDay: Number(m[2]),
+          explicitYear: false,
+        };
+      },
+    },
+  ];
+
+  for (const { regex, extract } of patterns) {
+    const match = text.match(regex);
+    if (!match) continue;
+    const parts = extract(match);
+    let { startYear, endYear } = parts;
+    const { startMonth, startDay, endMonth, endDay } = parts;
+    if (endYear === null) endYear = startYear + (endMonth < startMonth ? 1 : 0);
+    // 年初汇报去年底范围（如 1 月报 12月27-31日）：结束日远在业务日之后则整体退一年
+    if (!parts.explicitYear && isValidDateParts(endYear, endMonth, endDay)) {
+      const endMs = Date.UTC(endYear, endMonth - 1, endDay);
+      const refMs = Date.UTC(ref.year, ref.month - 1, ref.day);
+      if (endMs - refMs > 183 * 24 * 60 * 60 * 1000) {
+        startYear -= 1;
+        endYear -= 1;
+      } else if (refMs - endMs > 350 * 24 * 60 * 60 * 1000) {
+        // 年底汇报明年初范围（如 12-31 报 1月1-2日）：整体进一年再走未来校验
+        startYear += 1;
+        endYear += 1;
+      }
+    }
+    const valid = isValidDateParts(startYear, startMonth, startDay)
+      && isValidDateParts(endYear, endMonth, endDay);
+    const spanDays = valid
+      ? Math.round((Date.UTC(endYear, endMonth - 1, endDay)
+        - Date.UTC(startYear, startMonth - 1, startDay)) / (24 * 60 * 60 * 1000)) + 1
+      : 0;
+    const endAfterRefDays = valid
+      ? Math.round((Date.UTC(endYear, endMonth - 1, endDay)
+        - Date.UTC(ref.year, ref.month - 1, ref.day)) / (24 * 60 * 60 * 1000))
+      : 0;
+    if (!valid || spanDays < 1 || spanDays > 62 || endAfterRefDays > 1) {
+      // 无效/倒置/未来日期范围：不入账，转人工审核，不再静默丢弃或记到未来
+      result.needsAdminReview = true;
+      return match;
+    }
+    result.date = formatDateParts(endYear, endMonth, endDay);
+    result.days = spanDays;
+    result.rangeDays = spanDays;
+    return match;
+  }
+  return null;
+}
+
+function applyDateMatch(result, text, config = {}, options = {}) {
+  const rangeMatch = applyDateRangeMatch(result, text, config, options);
+  if (rangeMatch) return rangeMatch;
+
+  const ref = referenceDateParts(config, options);
+  const refMs = Date.UTC(ref.year, ref.month - 1, ref.day);
+  // 无年份单日：与范围版一致的最近年份推断。1 月报 12月31日退到去年；
+  // 明显未来或一年前歧义日期转人工，不静默记错年。
+  const applySingleDate = (explicitYear, month, day) => {
+    let year = explicitYear ?? ref.year;
+    if (!isValidDateParts(year, month, day)) {
+      result.needsAdminReview = true;
+      return;
+    }
+    let diffDays = Math.round((Date.UTC(year, month - 1, day) - refMs) / (24 * 60 * 60 * 1000));
+    if (!explicitYear && diffDays > 183) {
+      year -= 1;
+      diffDays = Math.round((Date.UTC(year, month - 1, day) - refMs) / (24 * 60 * 60 * 1000));
+    } else if (!explicitYear && diffDays < -350) {
+      // 年底报明年 1月1日：进一年（+1 天在允许窗内），不再记到一年前
+      year += 1;
+      diffDays = Math.round((Date.UTC(year, month - 1, day) - refMs) / (24 * 60 * 60 * 1000));
+    }
+    if (diffDays > 1) {
+      result.needsAdminReview = true;
+      return;
+    }
+    result.date = formatDateParts(year, month, day);
+  };
+
+  // 单日中文日期：12月31日 / 2026年12月31日
+  const chineseMatch = text.match(/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日/u);
+  if (chineseMatch) {
+    applySingleDate(
+      chineseMatch[1] ? Number(chineseMatch[1]) : null,
+      Number(chineseMatch[2]),
+      Number(chineseMatch[3]),
+    );
+    return chineseMatch;
+  }
+
   const dateMatch = text.match(/(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2})/);
   if (!dateMatch) return null;
-  const raw = dateMatch[1];
-  const normalized = raw.replace(/\//g, '-').split('-');
-  if (normalized.length === 3) {
-    const [y, m, d] = normalized;
-    result.date = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-  } else {
-    const [m, d] = normalized;
-    result.date = `${new Date().getFullYear()}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  // 章节范围（如「出埃及记12-14章」「诗篇23-25」）不是日期，按当日处理
+  const afterMatch = text.slice(dateMatch.index + dateMatch[0].length);
+  if (/^\s*[章节篇]/u.test(afterMatch)) return null;
+  // 书名/简称紧贴数字范围是章节（如「创1-3」「出埃及记12-14」「约3-16」），不是日期
+  const beforeMatch = text.slice(0, dateMatch.index).trimEnd();
+  if (/(?:创世记|出埃及记|利未记|民数记|申命记|约书亚记|士师记|路得记|撒母耳记|列王纪|历代志|以斯拉记|尼希米记|以斯帖记|约伯记|诗篇|箴言|传道书|雅歌|以赛亚书|耶利米书|哀歌|以西结书|但以理书|何西阿书|约珥书|阿摩司书|俄巴底亚书|约拿书|弥迦书|那鸿书|哈巴谷书|西番雅书|哈该书|撒迦利亚书|玛拉基书|马太福音|马可福音|路加福音|约翰福音|使徒行传|罗马书|哥林多前书|哥林多后书|加拉太书|以弗所书|腓立比书|歌罗西书|帖撒罗尼迦前书|帖撒罗尼迦后书|提摩太前书|提摩太后书|提多书|腓利门书|希伯来书|雅各书|彼得前书|彼得后书|约翰一书|约翰二书|约翰三书|犹大书|启示录|[创出利民申书士得撒王代拉尼斯伯诗箴传歌赛耶哀结但何珥摩俄拿弥鸿哈番该亚玛太可路约徒罗林加弗腓西帖提多门来雅彼犹启])$/u.test(beforeMatch)) return null;
+  const normalized = dateMatch[1].replace(/\//g, '-').split('-').map(Number);
+  if (normalized.length === 2 && (normalized[0] > 12 || normalized[1] > 31)) {
+    // 无日/月标记且不像月-日：多半是章节等数字范围，不当日期也不转人工
+    return null;
   }
+  const [explicitYear, month, day] = normalized.length === 3
+    ? normalized
+    : [null, normalized[0], normalized[1]];
+  applySingleDate(explicitYear, month, day);
   return dateMatch;
 }
 
@@ -379,7 +564,7 @@ function applyCompletionPrefix({ result, match, dateMatch }) {
  * @param {Object} config - 配置对象
  * @returns {Object|null} 解析结果
  */
-function parseMessage(message, config = {}) {
+function parseMessage(message, config = {}, options = {}) {
   if (!message || typeof message !== 'string') return null;
 
   const text = normalizeCheckinTypos(message.trim(), config);
@@ -387,7 +572,7 @@ function parseMessage(message, config = {}) {
 
   const result = createParseResult();
   applyRemainingUnreadHint(result, text);
-  const dateMatch = applyDateMatch(result, text);
+  const dateMatch = applyDateMatch(result, text, config, options);
 
   // 提取”完成动作”前的内容
   const match = text.match(/^(.+?)(读经(?:已|以)?完成|补读(?:已|以)?完成)/);
@@ -639,11 +824,12 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
   const events = [];
 
   for (const line of lines) {
-    const parsed = parseMessage(line, config, options);
+    const parsed = parseMessage(line, config, { ...options, timestamp: messageObj.timestamp });
     if (!parsed) continue;
 
     const resolvedBaseDate = parsed.date || resolveCheckinDate(messageObj.timestamp || Date.now(), config);
-    const baseDate = Number.isInteger(parsed.relativeDateOffset) && resolvedBaseDate
+    // 显式日期已定日，相对词（昨天/今天）不再叠加偏移，避免双重错位
+    const baseDate = !parsed.date && Number.isInteger(parsed.relativeDateOffset) && resolvedBaseDate
       ? shiftOperationalDate(resolvedBaseDate, parsed.relativeDateOffset)
       : resolvedBaseDate;
     let days = Math.max(1, parsed.days || 1);

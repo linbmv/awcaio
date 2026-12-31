@@ -36,6 +36,11 @@ export class CheckinOrchestrator {
         .then(() => this.applyEditedCheckin(msgInfo))
         .catch(err => console.error('编辑打卡处理失败:', err))
     })
+    this.messageBus.on(BusEvents.MESSAGE_REVOKED, (msgInfo) => {
+      this._editQueue = this._editQueue
+        .then(() => this.applyRevokedCheckin(msgInfo))
+        .catch(err => console.error('撤回打卡处理失败:', err))
+    })
     console.log('✅ 打卡编排器已启动')
   }
 
@@ -221,6 +226,45 @@ export class CheckinOrchestrator {
     if (chatId) this.dedupCache.delete(`${chatId}:${messageId}`)
 
     return { success: true, revoked: deletableOld.length, rebuilt: shouldRebuild }
+  }
+
+  // 处理消息撤回（delete for everyone）：以原 messageId 撤销未锁定记录并
+  // 回滚用户状态，写 revoke 审计供 message-events 对账分类；锁定/窗口外
+  // 记录受保护不动，审计仍落，gate 会以 recorded_partial/revoked 挡发送。
+  async applyRevokedCheckin(messageInfo) {
+    const messageId = messageInfo?.id
+    const chatId = messageInfo?.chatId || null
+    if (!messageId) return { success: false, reason: 'missing_message_id' }
+    const config = await this.db.getAutoCheckinConfig()
+    const oldRecords = await this.db.getCheckinRecords({ messageId, chatId: chatId || undefined })
+    const todayWindow = resolveOperationalDayWindow(Date.now(), config || {})
+    const floorDate = todayWindow.businessDate
+      ? shiftOperationalDate(todayWindow.businessDate, -1)
+      : null
+    const deletableOld = oldRecords.filter(record =>
+      !record.locked && (!floorDate || !record.date || record.date >= floorDate))
+    await this._revokeOldCheckinRecords({
+      deletableOld, chatId, config: config || {}, reason: 'message_revoked',
+    })
+    appendAutoCheckinAuditLog({
+      type: 'auto_checkin_message',
+      phase: 'revoke',
+      groupId: chatId,
+      messageId,
+      senderId: messageInfo?.from?.id || null,
+      senderName: messageInfo?.from?.name || null,
+      rawText: null,
+      userId: oldRecords[0]?.userId || null,
+      userName: oldRecords[0]?.userName || null,
+      result: 'processed',
+      reason: 'message_revoked',
+      details: {
+        revoked: deletableOld.map(record => record.id),
+        protected: oldRecords.filter(record => !deletableOld.includes(record)).map(record => record.id),
+      },
+    }).catch(err => console.warn('写入撤回打卡诊断日志失败:', err.message))
+    if (chatId) this.dedupCache.delete(`${chatId}:${messageId}`)
+    return { success: true, revoked: deletableOld.length }
   }
 
   // 删除旧打卡记录并按用户回滚状态；userId=null 的待审核记录仅删除并刷新前端

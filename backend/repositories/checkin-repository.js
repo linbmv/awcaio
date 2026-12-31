@@ -277,6 +277,7 @@ async function getCheckinRecords(filters = {}) {
     return checkins;
   } catch (error) {
     console.error('获取打卡记录失败:', error);
+    if (filters?.throwOnError) throw error;
     return [];
   }
 }
@@ -548,6 +549,7 @@ async function listNoKeywordInbox(filters, getAutoCheckinConfigFn) {
     return items;
   } catch (error) {
     console.error('查询未命中语料失败:', error);
+    if (filters?.throwOnError) throw error;
     return [];
   }
 }
