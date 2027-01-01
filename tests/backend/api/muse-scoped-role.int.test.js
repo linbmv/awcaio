@@ -842,6 +842,35 @@ test('message-events reconciles received reports against recorded ones without l
   expect(unavailable.body.code).toBe('MUSE_MESSAGE_EVENTS_UNAVAILABLE');
 });
 
+test('message-events retention window covers seven business days', async () => {
+  // 当前业务日 2026-12-31：保留含今日 7 个业务日 => 最老 2026-12-25
+  const previousNow = currentNow;
+  currentNow = new Date('2026-12-31T12:00:00+08:00');
+  try {
+  const cases = [
+    ['2026-12-31', true],
+    ['2026-12-25', true],
+    ['2026-12-24', false],
+    ['2027-01-01', false],
+  ];
+  for (const [date, expected] of cases) {
+    const res = await request(app)
+      .get('/api/muse/message-events')
+      .query({ groupId: WEST, date })
+      .set(auth(westToken));
+    expect(res.status).toBe(200);
+    expect(res.body.coverage.withinRetention).toBe(expected);
+    expect(res.body.coverage.limitation).toContain('消息流水只留近 7 个业务日');
+    expect(res.body.coverage.limitation).toContain('审计留 7 天');
+    expect(res.body.coverage.limitation).toContain('UTC 日期文件保留 8 个');
+    expect(res.body.coverage.limitation).toContain('未收到服务器的消息不在此列');
+    expect(res.body.coverage.limitation).toContain('非文本消息可能未入流水');
+  }
+  } finally {
+    currentNow = previousNow;
+  }
+});
+
 test('devotional content import enforces capabilities, active book protection, atomic validation, merge/replace, and error sanitization', async () => {
   expect((await request(app).get('/api/muse/capabilities').set(auth(chiefToken))).body.devotionalImportAllowed).toBe(true);
   expect((await request(app).get('/api/muse/capabilities').set(auth(globalToken))).body.devotionalImportAllowed).toBe(true);

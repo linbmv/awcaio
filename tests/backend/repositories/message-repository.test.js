@@ -103,4 +103,114 @@ describe('message-repository runtime DB primary storage', () => {
     expect(history.total).toBe(2);
     expect(history.messages.map(message => message.id)).toEqual(['newer']);
   });
+
+  // 固定「现在」为 2026-12-31 12:00+08（业务日 2026-12-31，04:05 切分）：
+  // 保留 7 个业务日 => 起点 2026-12-25T04:05+08，6 天前业务日保留、7 天前删除。
+  const FIXED_NOW = Date.parse('2026-12-31T12:00:00+08:00');
+  const RETENTION_START = Date.parse('2026-12-25T04:05:00+08:00');
+
+  async function readJsonMessageIds() {
+    const raw = JSON.parse(await fs.readFile(path.join(dataDir, 'whatsapp-messages.json'), 'utf-8'));
+    return raw.map(message => message.id).sort();
+  }
+
+  it('cleanupOldMessages 保留 7 个业务日：6 天前业务日消息保留、7 天前删除（DB 与 JSON 一致）', async () => {
+    await repository.saveWhatsAppMessages([
+      testMessage('kept-boundary', RETENTION_START),
+      testMessage('kept-recent', FIXED_NOW - 1000),
+      testMessage('deleted-just-before', RETENTION_START - 1),
+      testMessage('deleted-seven-days-ago', Date.parse('2026-12-24T12:00:00+08:00')),
+    ]);
+
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(FIXED_NOW);
+    let result;
+    try {
+      result = await repository.cleanupOldMessages();
+    } finally {
+      nowSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+
+    expect(result).toEqual({ success: true, deletedCount: 2 });
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+    expect(messages.map(message => message.id)).toEqual(['kept-boundary', 'kept-recent']);
+    expect(await readJsonMessageIds()).toEqual(['kept-boundary', 'kept-recent']);
+  });
+
+  it('cleanupMessagesBeforeTimestamp 传近期阈值不删保留期内消息（DB 与 JSON 一致）', async () => {
+    await repository.saveWhatsAppMessages([
+      testMessage('kept-boundary', RETENTION_START),
+      testMessage('kept-recent', FIXED_NOW - 1000),
+      testMessage('deleted-before-retention', RETENTION_START - 1),
+      { ...testMessage('other-chat-old', RETENTION_START - 1000), chatId: 'other@g.us' },
+    ]);
+
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(FIXED_NOW);
+    let result;
+    try {
+      // 统计会话以「上次报告时间」类近期阈值调用，不得越过保留下限
+      result = await repository.cleanupMessagesBeforeTimestamp('group@g.us', FIXED_NOW);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(result).toEqual({ success: true, deletedCount: 1 });
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+    expect(messages.map(message => message.id)).toEqual(['kept-boundary', 'kept-recent']);
+    expect(await readJsonMessageIds()).toEqual(['kept-boundary', 'kept-recent', 'other-chat-old']);
+  });
+
+  it('cleanupMessagesBeforeTimestamp 无效/null 阈值不删任何消息（DB 与 JSON 一致）', async () => {
+    await repository.saveWhatsAppMessages([
+      testMessage('old-before-retention', RETENTION_START - 1000),
+      testMessage('kept-boundary', RETENTION_START),
+      testMessage('kept-recent', FIXED_NOW - 1000),
+      { ...testMessage('other-chat-old', RETENTION_START - 1000), chatId: 'other@g.us' },
+    ]);
+
+    // 非数字字符串若原样绑入 DELETE ... WHERE ts < ?，SQLite 类型序
+    // （INTEGER < TEXT）会删光该群；无效阈值必须直接不删。
+    for (const invalidThreshold of ['not-a-timestamp', null, undefined, Number.NaN, {}]) {
+      const result = await repository.cleanupMessagesBeforeTimestamp('group@g.us', invalidThreshold);
+      expect(result).toEqual({ success: true, deletedCount: 0 });
+    }
+
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+    expect(messages.map(message => message.id)).toEqual([
+      'old-before-retention', 'kept-boundary', 'kept-recent',
+    ]);
+    expect(await readJsonMessageIds()).toEqual([
+      'kept-boundary', 'kept-recent', 'old-before-retention', 'other-chat-old',
+    ]);
+  });
+
+  it('cleanupMessagesBeforeTimestamp 阈值早于保留起点时只删阈值前、不删到保留起点（DB 与 JSON 一致）', async () => {
+    const earlyThreshold = RETENTION_START - 500;
+    await repository.saveWhatsAppMessages([
+      testMessage('deleted-before-threshold', earlyThreshold - 1),
+      testMessage('kept-between-threshold-and-retention', RETENTION_START - 1),
+      testMessage('kept-boundary', RETENTION_START),
+      testMessage('kept-recent', FIXED_NOW - 1000),
+      { ...testMessage('other-chat-before-threshold', earlyThreshold - 1), chatId: 'other@g.us' },
+    ]);
+
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(FIXED_NOW);
+    let result;
+    try {
+      result = await repository.cleanupMessagesBeforeTimestamp('group@g.us', earlyThreshold);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(result).toEqual({ success: true, deletedCount: 1 });
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+    expect(messages.map(message => message.id)).toEqual([
+      'kept-between-threshold-and-retention', 'kept-boundary', 'kept-recent',
+    ]);
+    expect(await readJsonMessageIds()).toEqual([
+      'kept-between-threshold-and-retention', 'kept-boundary', 'kept-recent',
+      'other-chat-before-threshold',
+    ]);
+  });
 });
