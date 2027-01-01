@@ -18,6 +18,11 @@ import {
 import { normalizeTimestamp } from '../utils/normalize-timestamp.js';
 import { JSON_NO_CHANGE, updateJSON, writeJSON } from '../data-store.js';
 import { executeReadingStateCommand } from '../domain/checkin/reading-state-command-service.js';
+import {
+  AUDIT_RETENTION_DAYS,
+  AUDIT_RETENTION_UTC_FILE_DAYS,
+  MESSAGE_RETENTION_BUSINESS_DAYS,
+} from '../retention-policy.js';
 import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
 
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
@@ -1255,8 +1260,10 @@ export function buildMuseRouter({
       const currentBusinessDate = resolveOperationalDate(normalizeTimestamp(now), config);
       const withinRetention = Boolean(currentBusinessDate)
         && targetDate <= currentBusinessDate
-        && targetDate >= new Date(Date.parse(`${currentBusinessDate}T00:00:00Z`) - 24 * 60 * 60 * 1000)
-          .toISOString().slice(0, 10);
+        && targetDate >= new Date(
+          Date.parse(`${currentBusinessDate}T00:00:00Z`)
+            - (MESSAGE_RETENTION_BUSINESS_DAYS - 1) * 24 * 60 * 60 * 1000,
+        ).toISOString().slice(0, 10);
       const inboxTruncated = inboxItems.length > 200;
       const detectorAvailable = Boolean(detector?.hasKeyword);
       const coverageComplete = !truncated && !auditTruncated && !inboxTruncated
@@ -1293,7 +1300,7 @@ export function buildMuseRouter({
           auditUnavailable: sourceErrors.audit,
           withinRetention,
           complete: coverageComplete,
-          limitation: '消息流水只留近两个业务日、审计留 3 天，超出保留期的日期不完整；未收到服务器的消息不在此列；非文本消息可能未入流水。',
+          limitation: `消息流水只留近 ${MESSAGE_RETENTION_BUSINESS_DAYS} 个业务日、审计留 ${AUDIT_RETENTION_DAYS} 天（审计按 UTC 日期文件保留 ${AUDIT_RETENTION_UTC_FILE_DAYS} 个以覆盖业务日边界），超出保留期的日期不完整；未收到服务器的消息不在此列；非文本消息可能未入流水。`,
         },
         events,
       });
