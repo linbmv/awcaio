@@ -158,8 +158,20 @@ test('send is server-blocked on unrecorded, disposition flips gate, re-fetched p
   expect(event.classification).toBe('unrecorded_invalid_date');
   expect(event.handled).toBe(false);
   expect(event.disposition).toBeNull();
-  expect(event).not.toHaveProperty('snippet');
+  // 待审片段已启用：未处置未入账条目带约 80 字掩码片段。
+  expect(event.snippet).toBe('合成补读汇报');
   expect(JSON.stringify(before)).not.toContain('msg-syn-unrecorded-1');
+  // 访问审计落账：只记 eventId，不记片段原文。
+  const auditRaw = await fs.readFile(
+    path.join(dir, 'muse-pending-snippet-access.json'), 'utf8',
+  );
+  const audit = JSON.parse(auditRaw);
+  expect(audit.entries).toHaveLength(1);
+  expect(audit.entries[0]).toMatchObject({
+    accessedBy: 'synthetic-chief', groupId: G1, date: DATE,
+    eventIds: [event.eventId], count: 1,
+  });
+  expect(auditRaw).not.toContain('合成补读汇报');
 
   const dispositionBody = {
     groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
@@ -188,6 +200,8 @@ test('send is server-blocked on unrecorded, disposition flips gate, re-fetched p
   expect(after.summary.gate.balanced).toBe(true);
   expect(after.events[0].handled).toBe(true);
   expect(after.events[0].disposition.handledBy).toBe('synthetic-chief');
+  // 已处置条目不再输出片段。
+  expect(after.events[0]).not.toHaveProperty('snippet');
 
   // 处置后必须重取 readiness/previewHash 再发送，不沿用处置前 hash。
   const readinessAfter = await readinessHash(G1);
@@ -359,13 +373,94 @@ test('send fails closed when reconciliation is unavailable', async () => {
   expect(sendStats).not.toHaveBeenCalled();
 });
 
-test('capabilities expose disposition write and snippet design stays off', async () => {
+test('capabilities expose disposition write and pending snippet enabled', async () => {
   const cap = await request(app).get('/api/muse/capabilities').set(auth(chiefToken));
   expect(cap.body.messageDispositionWriteAllowed).toBe(true);
-  expect(cap.body.pendingSnippetEnabled).toBe(false);
-  expect(cap.body.pendingSnippetFieldAvailable).toBe(false);
+  expect(cap.body.pendingSnippetEnabled).toBe(true);
+  expect(cap.body.pendingSnippetFieldAvailable).toBe(true);
   const readOnlyCap = await request(app).get('/api/muse/capabilities').set(auth(noWriteToken));
   expect(readOnlyCap.body.messageDispositionWriteAllowed).toBe(false);
+});
+
+test('snippet only on unhandled pending entries, masked; recorded and chat never carry it', async () => {
+  // G1 未入账（带手机号样式数字串，须掩码）、G2 已入账、G1 闲聊。
+  messagesByGroup[G1] = [
+    {
+      id: 'msg-syn-snippet-1', chatId: G1,
+      from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+      message: '合成12月27-31日补读完成 电话+65 8123-4567', timestamp: at('17:00:00'),
+    },
+    {
+      id: 'msg-syn-chat-1', chatId: G1,
+      from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+      message: '大家晚上好', timestamp: at('20:00:00'),
+    },
+  ];
+  auditByGroup[G1] = [invalidDateAudit('a-syn-snippet', G1, 'msg-syn-snippet-1')];
+  messagesByGroup[G2] = [{
+    id: 'msg-syn-recorded', chatId: G2,
+    from: { id: '10000000002@s.whatsapp.net', name: 'Synthetic User B' },
+    message: '合成已读完成', timestamp: at('18:00:00'),
+  }];
+
+  const g1 = await messageEvents(G1);
+  const pending = g1.events.find(event => event.classification === 'unrecorded_invalid_date');
+  expect(pending.snippet).toContain('补读');
+  expect(pending.snippet).not.toContain('8123');
+  expect(pending.snippet).toContain('[redacted-phone]');
+  const chat = g1.events.find(event => event.classification === 'non_report');
+  expect(chat).not.toHaveProperty('snippet');
+  expect(JSON.stringify(g1)).not.toContain('msg-syn-snippet-1');
+
+  const g2 = await messageEvents(G2);
+  expect(g2.events[0].classification).toBe('recorded');
+  expect(g2.events[0]).not.toHaveProperty('snippet');
+  expect(JSON.stringify(g2)).not.toContain('合成已读完成');
+});
+
+test('snippet audit failure strips snippets fail-closed', async () => {
+  seedUnrecordedG1();
+  // 审计账本路径被目录占用 -> updateJSON 写失败。
+  await fs.mkdir(path.join(dir, 'muse-pending-snippet-access.json'));
+  const body = await messageEvents(G1);
+  expect(body.snippetAuditUnavailable).toBe(true);
+  expect(body.events[0]).not.toHaveProperty('snippet');
+  expect(JSON.stringify(body)).not.toContain('合成补读汇报');
+});
+
+test('pending_review carries snippet; out-of-retention date never does', async () => {
+  messagesByGroup[G1] = [{
+    id: 'msg-syn-pending-1', chatId: G1,
+    from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+    message: '合成含糊补读几天', timestamp: at('17:00:00'),
+  }];
+  inboxByGroup[G1] = [{
+    id: 'inbox-syn-1', groupId: G1, date: DATE, status: 'pending',
+    type: 'ambiguous_days', reason: 'ambiguous', messageId: 'msg-syn-pending-1',
+  }];
+  const body = await messageEvents(G1);
+  expect(body.events[0].classification).toBe('pending_review');
+  expect(body.events[0].snippet).toContain('补读');
+
+  const old = await request(app).get('/api/muse/message-events')
+    .query({ groupId: G1, date: '2026-12-01' }).set(auth(chiefToken));
+  expect(old.status).toBe(200);
+  expect(old.body.coverage.withinRetention).toBe(false);
+  for (const event of old.body.events) expect(event).not.toHaveProperty('snippet');
+});
+
+test('snippet kill switch suppresses field and capabilities', async () => {
+  seedUnrecordedG1();
+  process.env.MUSE_PENDING_SNIPPET_ENABLED = 'false';
+  try {
+    const cap = await request(app).get('/api/muse/capabilities').set(auth(chiefToken));
+    expect(cap.body.pendingSnippetEnabled).toBe(false);
+    expect(cap.body.pendingSnippetFieldAvailable).toBe(false);
+    const body = await messageEvents(G1);
+    expect(body.events[0]).not.toHaveProperty('snippet');
+  } finally {
+    delete process.env.MUSE_PENDING_SNIPPET_ENABLED;
+  }
 });
 
 

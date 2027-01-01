@@ -24,7 +24,10 @@ import {
   MESSAGE_RETENTION_BUSINESS_DAYS,
 } from '../retention-policy.js';
 import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
-import { isPendingSnippetEnabled } from '../domain/checkin/pending-snippet.js';
+import {
+  buildPendingSnippet,
+  isPendingSnippetEnabled,
+} from '../domain/checkin/pending-snippet.js';
 
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
 const GROUP_PATTERN = /^[^@\s|]+@g\.us$/u;
@@ -830,6 +833,39 @@ async function readDispositionLedger() {
 function isHandledDisposition(entry) {
   return entry?.status === 'handled' || entry?.status === 'registered';
 }
+// 待审片段访问审计：每次 message-events 实际输出 snippet 时落一笔，
+// 只记访问者（Token 身份）、群、业务日与不透明 eventId，绝不记片段
+// 原文。账本 600 权限，保留 7 天（随消息流水口径），写入时顺带清理
+// 超期记录。审计写失败时路由剥离全部 snippet（fail-closed），
+// 不让无审计的原文片段离开服务器。
+const SNIPPET_ACCESS_RETENTION_MS = MESSAGE_RETENTION_BUSINESS_DAYS * 24 * 60 * 60 * 1000;
+const SNIPPET_ACCESS_LEDGER_OPTIONS = {
+  defaultValue: { version: 1, entries: [] },
+  mode: 0o600,
+  useCache: false,
+};
+function snippetAccessPath() {
+  return path.resolve(process.env.DATA_DIR || 'data', 'muse-pending-snippet-access.json');
+}
+export async function appendSnippetAccessAudit({ accessedBy, groupId, date, eventIds, now }) {
+  const accessedAt = (now instanceof Date ? now : new Date()).toISOString();
+  const cutoff = Date.parse(accessedAt) - SNIPPET_ACCESS_RETENTION_MS;
+  await updateJSON(snippetAccessPath(), raw => {
+    const entries = Array.isArray(raw?.entries) ? raw.entries : [];
+    const kept = entries.filter(entry => entry
+      && Number.isFinite(Date.parse(entry.accessedAt || ''))
+      && Date.parse(entry.accessedAt) >= cutoff);
+    kept.push({
+      accessedAt,
+      accessedBy: accessedBy ? scrubLogText(accessedBy) : null,
+      groupId,
+      date,
+      eventIds: [...eventIds],
+      count: eventIds.length,
+    });
+    return { version: 1, entries: kept };
+  }, SNIPPET_ACCESS_LEDGER_OPTIONS);
+}
 function publicDisposition(entry, { includeHistory = true } = {}) {
   if (!entry) return null;
   return {
@@ -1104,9 +1140,11 @@ export function buildMuseRouter({
     reportEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     messageEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     messageDispositionWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
-    // 待审最小原文片段仅设计预留：开关默认关，且当前无任何接口输出该字段。
+    // 待审最小原文片段已启用（林宏 2027-01-01 批准）：仅未处置待审
+    // 条目在 message-events 输出约 80 字掩码片段，访问留审计；
+    // 环境变量 MUSE_PENDING_SNIPPET_ENABLED=false 紧急关闭时两字段同 false。
     pendingSnippetEnabled: isPendingSnippetEnabled(),
-    pendingSnippetFieldAvailable: false,
+    pendingSnippetFieldAvailable: isPendingSnippetEnabled(),
     readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
     onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
@@ -1234,12 +1272,14 @@ export function buildMuseRouter({
     }
   });
   // 消息元数据对账：该群该业务日服务器实际收到的每条 WhatsApp 消息，
-  // 与审计/入账记录关联分类。只回元数据，绝不回原文、手机号、JID/LID、原始 messageId。
+  // 与审计/入账记录关联分类。只回元数据，绝不回手机号、JID/LID、原始 messageId。
   // 用途：发送统计前核对「实际汇报数 vs 后台入账数」，堵住解析丢弃静默漏记。
   // GET 路由、处置接口校验、statistics/send 服务端发送门共用同一口径，
-  // 三组各自按 groupId 独立对账，不串组。待审最小原文片段仅设计预留
-  // （pending-snippet.js，默认关），此处永不输出 snippet 字段。
-  async function evaluateMessageEvents({ groupId, date }) {
+  // 三组各自按 groupId 独立对账，不串组。待审最小原文片段已启用
+  // （林宏 2027-01-01 批准）：仅 GET 路由传 includeSnippet 时，未处置
+  // 待审条目带约 80 字掩码 snippet；内部校验（处置/发送门）永不带，
+  // 已入账/已处置条目永不带，GET 输出前写访问审计。
+  async function evaluateMessageEvents({ groupId, date, includeSnippet = false }) {
       const [configRaw, autoConfigRaw] = await Promise.all([
         typeof db.getConfig === 'function' ? db.getConfig().catch(() => null) : null,
         typeof db.getAutoCheckinConfig === 'function' ? db.getAutoCheckinConfig().catch(() => null) : null,
@@ -1383,6 +1423,15 @@ export function buildMuseRouter({
           .map(entry => String(entry.messageId)),
       );
 
+      const currentBusinessDate = resolveOperationalDate(normalizeTimestamp(now), config);
+      const withinRetention = Boolean(currentBusinessDate)
+        && targetDate <= currentBusinessDate
+        && targetDate >= new Date(
+          Date.parse(`${currentBusinessDate}T00:00:00Z`)
+            - (MESSAGE_RETENTION_BUSINESS_DAYS - 1) * 24 * 60 * 60 * 1000,
+        ).toISOString().slice(0, 10);
+      const snippetAllowed = includeSnippet && withinRetention && isPendingSnippetEnabled();
+
       const events = messages.map((message, messageIndex) => {
         const messageKey = message.id ? String(message.id) : '';
         const text = typeof message.message === 'string' ? message.message : '';
@@ -1441,6 +1490,12 @@ export function buildMuseRouter({
 
         const eventId = hashOpaqueId('msg', messageKey || `${groupId}|${message.timestamp ?? ''}|${messageIndex}`);
         const disposition = dispositionsByEventId.get(eventId) || null;
+        const handled = isHandledDisposition(disposition);
+        // 片段只给未处置待审条目：已入账分类由 buildPendingSnippet
+        // 返回 null，已处置在此直接抑制，不留原文出口。
+        const snippet = snippetAllowed && !handled
+          ? buildPendingSnippet({ classification, text })
+          : null;
         return {
           eventId,
           receivedAt: formatBeijingIso(message.timestamp),
@@ -1467,8 +1522,9 @@ export function buildMuseRouter({
           edited: messageKey ? editedMessageIds.has(messageKey) : false,
           revoked,
           textLength: text.length,
-          handled: isHandledDisposition(disposition),
+          handled,
           disposition: publicDisposition(disposition),
+          ...(snippet ? { snippet } : {}),
         };
       }).sort((left, right) => String(left.receivedAt || '').localeCompare(String(right.receivedAt || '')));
 
@@ -1489,13 +1545,6 @@ export function buildMuseRouter({
         + (byClassification.pending_review || 0)
         + (byClassification.revoked || 0);
       const auditTruncated = auditBatches.some(batch => Array.isArray(batch) && batch.length >= 1000);
-      const currentBusinessDate = resolveOperationalDate(normalizeTimestamp(now), config);
-      const withinRetention = Boolean(currentBusinessDate)
-        && targetDate <= currentBusinessDate
-        && targetDate >= new Date(
-          Date.parse(`${currentBusinessDate}T00:00:00Z`)
-            - (MESSAGE_RETENTION_BUSINESS_DAYS - 1) * 24 * 60 * 60 * 1000,
-        ).toISOString().slice(0, 10);
       const inboxTruncated = inboxItems.length > 200;
       const detectorAvailable = Boolean(detector?.hasKeyword);
       const handledUnrecorded = events.filter(event =>
@@ -1558,7 +1607,27 @@ export function buildMuseRouter({
       return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
     }
     try {
-      const result = await evaluateMessageEvents({ groupId, date: req.query.date });
+      const result = await evaluateMessageEvents({
+        groupId, date: req.query.date, includeSnippet: true,
+      });
+      const snippetEventIds = (result.events || [])
+        .filter(event => typeof event.snippet === 'string')
+        .map(event => event.eventId);
+      if (snippetEventIds.length > 0) {
+        try {
+          await appendSnippetAccessAudit({
+            accessedBy: String(req.admin?.name || req.admin?.id || 'muse'),
+            groupId,
+            date: result.date,
+            eventIds: snippetEventIds,
+            now: nowProvider(),
+          });
+        } catch {
+          // 审计不可用时不输出任何片段，只回元数据。
+          for (const event of result.events || []) delete event.snippet;
+          result.snippetAuditUnavailable = true;
+        }
+      }
       return res.json({ success: true, ...result });
     } catch (error) {
       if (error?.code === 'INVALID_MESSAGE_EVENTS_QUERY') {

@@ -39,8 +39,9 @@
    不凭记忆假设权限；不绕过 403/409/503。
 2. `GET /api/muse/message-events?groupId=<群>&date=<业务日>`：
    该群该业务日服务器实际收到的每条消息与入账/审计关联分类。
-   只回元数据（不透明 `eventId`、分类、时间、姓名、处置状态），
-   绝不回原文、手机号、JID/LID、原始 messageId。
+   回元数据（不透明 `eventId`、分类、时间、姓名、处置状态），
+   绝不回手机号、JID/LID、原始 messageId；唯一原文出口是未处置
+   待审条目的最小片段 `snippet`（§5，已启用、掩码、留审计）。
 3. 看 `summary.gate.balanced`：`true` 要求
    `unhandledUnrecorded=0`（未入账条目须已入账或已处置落库）、
    覆盖完整（未截断、数据源无故障、在流水保留期 7 个业务日内）。
@@ -156,21 +157,36 @@
 - `registerOnly` 供部署后补登记部署前已人工修正的条目：只登记
   算式/原因/批准依据，不再改状态，登记后 gate 放行。
 
-### 待审最小原文片段（设计，未启用）
+### 待审最小原文片段（已启用，林宏 2027-01-01 批准）
 
 处置含糊条目需要一点原文上下文，但全量原文不得离开服务器。
-已设计、**待林宏确认、未启用**（代码开关
-`MUSE_PENDING_SNIPPET_ENABLED` 默认关，当前无任何接口输出该字段，
-capabilities 以 `pendingSnippetFieldAvailable:false` 明示）：
+已启用：capabilities `pendingSnippetEnabled=true`、
+`pendingSnippetFieldAvailable=true`。口径：
 
-- 仅 `unrecorded/ambiguous/locked` 家族条目；
-- 只截关键字/日期附近约 80 字，不回整条；
-- 掩码手机号样式数字串，不含 JID/LID；
-- 访问留审计，保留随消息流水 7 个业务日；
-- **绝不送外部审查模型**。
+- 仅 `unrecorded/ambiguous/locked/pending` 家族且**未处置**
+  （`handled=false`）条目在 `message-events` 输出 `snippet`
+  （`recorded_partial` 因带未处置待审部分在内）；
+  已入账（`recorded`/`duplicate`/`non_report`）、已处置与
+  **撤回（`revoked`，发送者已主动撤回）**条目绝不输出；
+  内部校验（处置分类、发送门）不带片段；
+- 只截关键字/日期锚点附近约 80 字，不回整条（无锚点的
+  无关键字待审取开头约 80 字）；真实日历日期（ISO/中文/短日期
+  范围）保留供判断天数，形似日期的号码串照常掩码；
+- 掩码手机号样式数字串（连续/分隔/全角/@提及号码）与邮箱，
+  不含 JID/LID；
+- **访问留审计**：每次实际输出片段落一笔
+  `DATA_DIR/muse-pending-snippet-access.json`（600 权限，只记
+  访问者、群、业务日与不透明 `eventId`，不记原文，保留 7 天
+  写入时清理）；审计写失败则剥离全部片段、只回元数据
+  （响应带 `snippetAuditUnavailable:true`）；
+- 片段本身不落盘，保留随消息流水 7 个业务日，超期不输出；
+- **绝不送外部审查模型**，不进派活/审查材料；
+- 紧急关闭：环境变量 `MUSE_PENDING_SNIPPET_ENABLED=false`
+  （kill switch），关闭时 capabilities 两字段同为 `false`；
 - 纯函数与合成测试在 `backend/domain/checkin/pending-snippet.js`
-  与 `tests/backend/domain/checkin/pending-snippet.test.js`；
-  启用须林宏确认后单独施工（接审计与保留期清理）。
+  与 `tests/backend/domain/checkin/pending-snippet.test.js`、
+  `tests/backend/api/muse-message-dispositions.int.test.js`，
+  全部合成文本，绝不用真实群聊原文做测试材料。
 
 ## 6. 断线处理
 
@@ -187,7 +203,9 @@ capabilities 以 `pendingSnippetFieldAvailable:false` 明示）：
 - 不物理删除用户或历史记录；
 - 不改管理员密码，不创建/修改/吊销管理员 Token，不碰管理员 Token；
 - 不访问或泄露 `.env` 与各类密钥；凭据不进聊天与文件；
-- 不输出手机号、完整 JID/LID、群聊原文、原始 messageId；
+- 不输出手机号、完整 JID/LID、群聊原文、原始 messageId
+  （唯一例外：§5 未处置待审条目约 80 字掩码片段，留审计、
+  不送外部模型）；
 - 东/北区统计发送须林宏明确授权，西区流程绝不连带东/北；
 - 后台页面只许看：**绝不点「统计」与成员卡片**（点击即执行、
   无确认弹窗）；
@@ -205,16 +223,23 @@ capabilities 以 `pendingSnippetFieldAvailable:false` 明示）：
 3. **专人处理口径**：系统无法正确处理的不规则汇报，由指定助理
    每晚亲自核对；天数明确直接修正入账并回读验证、事后简报算式，
    含糊请林宏确认。处置落库后以账本为准（§5）。
+4. **全员明确天数直接修正（林宏 2027-01-01 批准）**：全员（不限
+   专人处理对象）未入账条目只要完成天数明确，助理可直接修正
+   入账并 disposition 落库，`approvalBasis=standing_authorization`，
+   回读验证、事后简报算式，不必事前再问；**天数含糊一律上报
+   Tina/林宏确认**，不得猜测入账。22:30 预检与 23:35 发送流程
+   同此口径。
+5. **待审最小原文片段（林宏 2027-01-01 批准启用）**：按 §5 口径
+   读取未处置待审条目片段辅助处置；片段不送外部审查模型、
+   不进派活材料。
 
 其余写操作须先展示对象/范围/影响/预览并获明确授权：改读经状态
-（方案 B 与专人处理口径之外）、审批新人、改属灵书籍/脚注、
-改普通定时消息、发东/北区统计、改数据库或发 WhatsApp 的其他操作。
+（方案 B、专人处理与全员明确天数 standing 之外）、审批新人、
+改属灵书籍/脚注、改普通定时消息、发东/北区统计、改数据库或
+发 WhatsApp 的其他操作。
 
 **待定（未定前不执行、不假定）**：
 
-- 全员「明确天数直接修正」的 standing 授权范围——待林宏定；
-  定案前仅专人处理口径与逐项批准可用。
-- 待审最小原文片段启用——待林宏确认（§5）。
 - 一致性异常（如重复汇报）的处置接口——未上线前重复汇报仍会
   使 readiness 停发，不得绕过。
 
@@ -253,9 +278,11 @@ helper 位于仓外连接器（`custom.xq-040103-xyz/bin/xq.py`），
 | `xq.py daily-resend <id> --authorized` | 补发核心消息 | 否 |
 | `xq.py devotional-import <key> <file> --authorized` | 导入属灵书籍（不自动切换） | 否 |
 | `xq.py whatsapp-reconnect --confirm-ordinary-disconnect` | 普通断线重连 | 否 |
+| `xq.py disposition <group> <body.json> --authorized` | 未入账处置落库（§5） | 否 |
 
-注：处置接口（§5）暂无 helper 子命令，经受控 API 调用；
-helper 补齐前不得用未受控脚本绕过 Token 门禁。
+注：`message-events` 输出的待审片段（§5）只供处置判断，
+不得转发、不得送外部模型；helper 对输出再脱敏一层
+（手机号样式/JID/邮箱），不改变片段的处置用途。
 
 ## 11. Tina 接管清单
 
