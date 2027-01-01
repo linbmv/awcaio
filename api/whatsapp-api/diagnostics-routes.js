@@ -1,3 +1,5 @@
+import { AUDIT_RETENTION_DAYS } from '../../backend/retention-policy.js';
+
 export function registerDiagnosticsRoutes({
   router,
   db,
@@ -24,7 +26,7 @@ router.get('/auto-checkin/diagnostics/logs', requireAssistantAuth, async (req, r
       userName,
       limit: Math.min(parseInt(limit, 10) || 300, 1000),
     });
-    res.json({ success: true, items, total: items.length, retentionDays: 3 });
+    res.json({ success: true, items, total: items.length, retentionDays: AUDIT_RETENTION_DAYS });
   } catch (error) {
     logger.error('获取自动统计诊断日志失败:', { error: error.message });
     res.status(500).json({ success: false, error: error.message });

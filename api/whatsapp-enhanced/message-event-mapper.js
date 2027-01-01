@@ -1,3 +1,5 @@
+import { MESSAGE_RETENTION_BUSINESS_DAYS } from '../../backend/retention-policy.js';
+
 export function createMessageEventMapperMethods(dependencies) {
   const {
     refreshConnectionActivity,
@@ -143,9 +145,14 @@ async handleIncomingMessage(messageUpsert) {
 
         this.messageHistory.push(messageInfo);
 
-        // 保留最近2天的消息（用于验证打卡记录）
-        const twoDaysAgo = Date.now() - (2 * 24 * 60 * 60 * 1000);
-        this.messageHistory = this.messageHistory.filter(msg => msg.timestamp >= twoDaysAgo);
+        // 保留最近 MESSAGE_RETENTION_BUSINESS_DAYS × 24h 的消息（用于验证打卡记录）。
+        // 为何覆盖 7 个业务日保留窗：业务日以 04:05 切分，保留起点为
+        // (当前业务日 - 6) 的 04:05；now 落在当前业务日内时，
+        // now - 7×24h ∈ [当前业务日 - 7 的 04:05, 当前业务日 - 6 的 04:05]，
+        // 即不晚于保留起点，故内存历史是保留窗的超集、不会先于流水丢消息。
+        // 数量上限仍由 MAX_HISTORY_MESSAGES 兜底。
+        const retentionFloor = Date.now() - (MESSAGE_RETENTION_BUSINESS_DAYS * 24 * 60 * 60 * 1000);
+        this.messageHistory = this.messageHistory.filter(msg => msg.timestamp >= retentionFloor);
 
         // 强制限制消息历史数量，防止内存无界增长
         if (this.messageHistory.length > MAX_HISTORY_MESSAGES) {

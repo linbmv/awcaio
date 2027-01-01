@@ -4,8 +4,8 @@ import { DATA_DIR, fsSync, path, readJSONIfMissing } from '../../repositories/_s
 import { updateJSON } from '../../data-store.js';
 import { buildConsistencyIssues } from './checkin-diagnostics-issue-service.js';
 import { expandRecordCoverageDates } from './recompute-service.js';
+import { AUDIT_RETENTION_UTC_FILE_DAYS } from '../../retention-policy.js';
 
-const RETENTION_DAYS = 3;
 const MAX_ENTRIES_PER_FILE = 5000;
 const FILE_PREFIX = 'auto-checkin-audit-';
 
@@ -18,15 +18,18 @@ function auditFilePath(dayKey) {
   return path.join(DATA_DIR, `${FILE_PREFIX}${dayKey}.json`);
 }
 
-function listRetainedDayKeys(now = Date.now()) {
-  return Array.from({ length: RETENTION_DAYS }, (_, index) => {
+// 保留 AUDIT_RETENTION_UTC_FILE_DAYS 个 UTC 日期文件（今 + 前 7）：
+// 业务日 04:05+08 跨两个 UTC 日期，须多留一个 UTC 文件才能完整覆盖
+// 7 个业务日窗口，原因见 backend/retention-policy.js。
+export function listRetainedDayKeys(now = Date.now()) {
+  return Array.from({ length: AUDIT_RETENTION_UTC_FILE_DAYS }, (_, index) => {
     const date = new Date(now);
     date.setUTCDate(date.getUTCDate() - index);
     return dayKeyFromTime(date);
   });
 }
 
-async function cleanupOldAuditFiles(now = Date.now()) {
+export async function cleanupOldAuditFiles(now = Date.now()) {
   const retained = new Set(listRetainedDayKeys(now));
   if (!fsSync.existsSync(DATA_DIR)) return;
   const files = await fs.readdir(DATA_DIR);

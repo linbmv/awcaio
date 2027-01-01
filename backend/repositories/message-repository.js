@@ -7,14 +7,22 @@ import {
 } from './_shared.js';
 import { updateJSON } from '../data-store.js';
 import { getRuntimeDb } from '../runtime-db.js';
-import {
-  resolveOperationalDayWindow,
-  shiftOperationalDate,
-} from '../domain/checkin/recompute-service.js';
+import { resolveOperationalDayWindow } from '../domain/checkin/recompute-service.js';
+import { MESSAGE_RETENTION_BUSINESS_DAYS } from '../retention-policy.js';
 
+// 默认值保持旧口径 2，不随保留期延长而静默变宽；当前唯一调用者
+// resolveMessageRetentionStart 显式传入 MESSAGE_RETENTION_BUSINESS_DAYS，
+// 无无参调用者（grep resolveRecentBusinessDateRangeLocal 可证）。
 async function resolveRecentBusinessDateRangeLocal(days = 2) {
   const { resolveRecentBusinessDateRange } = await import('./checkin-repository.js');
   return resolveRecentBusinessDateRange(days);
+}
+
+// 保留起点：含当前业务日在内 MESSAGE_RETENTION_BUSINESS_DAYS 个业务日，
+// 即 (当前业务日 - (保留天数 - 1)) 的窗口起点。DB 与 JSON 兼容副本共用同一值。
+async function resolveMessageRetentionStart() {
+  const { config, startDate } = await resolveRecentBusinessDateRangeLocal(MESSAGE_RETENTION_BUSINESS_DAYS);
+  return resolveOperationalDayWindow(startDate, config).windowStart;
 }
 
 async function openRuntimeDb() {
@@ -162,11 +170,9 @@ async function readMessageHistoryFromRuntimeDb({ chatId, limit = 100 } = {}) {
   };
 }
 
-async function cleanupRuntimeMessages() {
+async function cleanupRuntimeMessages(retentionStart) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) throw new Error('runtime_db_unavailable');
-  const { config, businessDate } = await resolveRecentBusinessDateRangeLocal(2);
-  const retentionStart = resolveOperationalDayWindow(shiftOperationalDate(businessDate, -1), config).windowStart;
   const beforeRow = runtimeDb.prepare('SELECT COUNT(*) as count FROM whatsapp_messages').get();
   runtimeDb.prepare('DELETE FROM whatsapp_messages WHERE ts < ?').run(retentionStart);
   const afterRow = runtimeDb.prepare('SELECT COUNT(*) as count FROM whatsapp_messages').get();
@@ -209,7 +215,7 @@ async function saveMessagesJson(messages = []) {
   return { success: true, saved, total };
 }
 
-async function cleanupMessagesJson() {
+async function cleanupMessagesJson(retentionStart) {
   const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
 
   if (!fsSync.existsSync(messagesFile)) {
@@ -224,8 +230,6 @@ async function cleanupMessagesJson() {
     timestamp: normalizeTimestamp(m.timestamp) ?? Date.now()
   }));
 
-  const { config, businessDate } = await resolveRecentBusinessDateRangeLocal(2);
-  const retentionStart = resolveOperationalDayWindow(shiftOperationalDate(businessDate, -1), config).windowStart;
   const originalCount = messages.length;
 
   const recentMessages = messages.filter(m =>
@@ -313,10 +317,11 @@ async function getWhatsAppMessageHistory(filters = {}) {
 
 async function cleanupOldMessages() {
   try {
-    const runtimeResult = await cleanupRuntimeMessages();
-    await runJsonCompatibilityWrite(() => cleanupMessagesJson(), '清理');
+    const retentionStart = await resolveMessageRetentionStart();
+    const runtimeResult = await cleanupRuntimeMessages(retentionStart);
+    await runJsonCompatibilityWrite(() => cleanupMessagesJson(retentionStart), '清理');
     const deletedCount = Number(runtimeResult?.deletedCount) || 0;
-    console.log(`🗑️ 清理了 ${deletedCount} 条超出最近两个业务日的消息`);
+    console.log(`🗑️ 清理了 ${deletedCount} 条超出最近 ${MESSAGE_RETENTION_BUSINESS_DAYS} 个业务日的消息`);
     return { success: true, deletedCount };
   } catch (error) {
     console.error('清理旧消息失败:', error);
@@ -326,8 +331,18 @@ async function cleanupOldMessages() {
 
 async function cleanupMessagesBeforeTimestamp(chatId, beforeTimestamp) {
   try {
-    const runtimeResult = await cleanupRuntimeMessagesBeforeTimestamp(chatId, beforeTimestamp);
-    await runJsonCompatibilityWrite(() => cleanupMessagesJsonBeforeTimestamp(chatId, beforeTimestamp), '清理');
+    // 保留下限：实际删除阈值不得越过保留起点，统计会话传入的近期阈值
+    // （如上次报告时间）不能删掉保留期内的消息。DB 与 JSON 共用同一阈值。
+    const threshold = normalizeTimestamp(beforeTimestamp);
+    if (threshold == null) {
+      // 无效阈值绝不删除，更不能把原始未封顶值传给 DB/JSON 删除：
+      // 非数字字符串绑入 DELETE ... WHERE ts < ? 会因 SQLite 类型序
+      // （INTEGER < TEXT）匹配该群全部消息，违反保留下限。
+      return { success: true, deletedCount: 0 };
+    }
+    const effectiveThreshold = Math.min(threshold, await resolveMessageRetentionStart());
+    const runtimeResult = await cleanupRuntimeMessagesBeforeTimestamp(chatId, effectiveThreshold);
+    await runJsonCompatibilityWrite(() => cleanupMessagesJsonBeforeTimestamp(chatId, effectiveThreshold), '清理');
     return {
       success: true,
       deletedCount: Number(runtimeResult?.deletedCount) || 0
