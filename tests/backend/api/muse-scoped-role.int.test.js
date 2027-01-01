@@ -842,6 +842,124 @@ test('message-events reconciles received reports against recorded ones without l
   expect(unavailable.body.code).toBe('MUSE_MESSAGE_EVENTS_UNAVAILABLE');
 });
 
+test('message-events pending_review inbox items block the gate', async () => {
+  const at = time => Date.parse(`2026-12-31T${time}+08:00`);
+  db.getWhatsAppMessages.mockResolvedValue([
+    { id: 'msg-pending-1', chatId: WEST, from: { id: '6581111111@s.whatsapp.net', name: 'West User' }, message: '13月40日补读完成', timestamp: at('17:00:00') },
+    { id: 'msg-pending-2', chatId: WEST, from: { id: '6582222222@s.whatsapp.net', name: 'Suspected User' }, message: '经文看完啦', timestamp: at('18:00:00') },
+  ]);
+  db.getCheckinRecords.mockResolvedValue([]);
+  db.listNoKeywordInbox.mockResolvedValue([
+    {
+      id: 'pending-review-1', type: 'pending_review', reason: 'invalid_date', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-pending-1', rawText: '13月40日补读完成', status: 'pending',
+    },
+    {
+      id: 'nokeyword-1', type: 'no_keyword', reason: 'no_keyword', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-pending-2', rawText: '经文看完啦', status: 'pending',
+    },
+  ]);
+  listAuditLogs.mockResolvedValue([]);
+
+  const res = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(res.status).toBe(200);
+  expect(res.body.summary.byClassification).toEqual({ pending_review: 1, pending_no_keyword: 1 });
+  expect(res.body.summary.unrecordedReportLike).toBe(2);
+  expect(res.body.summary.gate.balanced).toBe(false);
+  const pendingReview = res.body.events.find(event => event.classification === 'pending_review');
+  expect(pendingReview).toEqual(expect.objectContaining({
+    pendingType: 'pending_review', pendingReason: 'invalid_date', applied: false,
+  }));
+  expect(JSON.stringify(res.body)).not.toMatch(/msg-pending|13月40日|经文看完啦/);
+});
+
+test('message-events partially recorded messages with pending inbox block the gate', async () => {
+  const at = time => Date.parse(`2026-12-31T${time}+08:00`);
+  db.getWhatsAppMessages.mockResolvedValue([
+    // 代打卡部分入账：一人已应用、一人未绑定待审
+    { id: 'msg-partial-proxy', chatId: WEST, from: { id: '6581111111@s.whatsapp.net', name: 'Proxy Sender' }, message: '张三、李四读经完成', timestamp: at('17:00:00') },
+    // 多行部分入账：一行已应用、一行无效日期待审
+    { id: 'msg-partial-line', chatId: WEST, from: { id: '6582222222@s.whatsapp.net', name: 'Line User' }, message: '读经完成；13月40日补读完成', timestamp: at('18:00:00') },
+    // 锁定记录 + 待审：pending 优先于 recorded_locked
+    { id: 'msg-locked-pending', chatId: WEST, from: { id: '6583333333@s.whatsapp.net', name: 'Locked User' }, message: '李四读经完成', timestamp: at('19:00:00') },
+  ]);
+  db.getCheckinRecords.mockResolvedValue([
+    { id: 'rp1', userId: 'w1', userName: 'West User', chatId: WEST, date: '2026-12-31', days: 1, messageId: 'msg-partial-proxy', timestamp: at('17:00:00') },
+    { id: 'rp2', userId: null, userName: '李四', chatId: WEST, date: '2026-12-31', days: 1, locked: true, messageId: 'msg-partial-proxy', timestamp: at('17:00:00') },
+    { id: 'rp3', userId: 'w1', userName: 'West User', chatId: WEST, date: '2026-12-31', days: 1, messageId: 'msg-partial-line', timestamp: at('18:00:00') },
+    { id: 'rp4', userId: null, userName: '李四', chatId: WEST, date: '2026-12-31', days: 1, locked: true, messageId: 'msg-locked-pending', timestamp: at('19:00:00') },
+  ]);
+  db.listNoKeywordInbox.mockResolvedValue([
+    {
+      id: 'pending-proxy', type: 'pending_review', reason: 'user_unbound', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-partial-proxy', rawText: '张三、李四读经完成', status: 'pending',
+    },
+    {
+      id: 'pending-line', type: 'pending_review', reason: 'invalid_date', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-partial-line', rawText: '13月40日补读完成', status: 'pending',
+    },
+    {
+      id: 'pending-locked', type: 'pending_review', reason: 'user_unbound', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-locked-pending', rawText: '李四读经完成', status: 'pending',
+    },
+    // superseded 旧条目不得挡 gate（同 messageId 已有 pending 时取 pending）
+    {
+      id: 'pending-old', type: 'pending_review', reason: 'invalid_date', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-partial-line', rawText: '旧文本', status: 'superseded',
+    },
+  ]);
+  listAuditLogs.mockResolvedValue([]);
+
+  const res = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(res.status).toBe(200);
+  expect(res.body.summary.byClassification).toEqual({ recorded_partial: 2, pending_review: 1 });
+  expect(res.body.summary.recorded).toBe(0);
+  expect(res.body.summary.unrecordedReportLike).toBe(3);
+  expect(res.body.summary.gate.balanced).toBe(false);
+  const partials = res.body.events.filter(event => event.classification === 'recorded_partial');
+  expect(partials.map(event => event.pendingReason).sort()).toEqual(['invalid_date', 'user_unbound']);
+  expect(partials.every(event => event.applied)).toBe(true);
+});
+
+test('message-events applied with only superseded/processed inbox classifies recorded', async () => {
+  const at = time => Date.parse(`2026-12-31T${time}+08:00`);
+  db.getWhatsAppMessages.mockResolvedValue([
+    { id: 'msg-superseded-only', chatId: WEST, from: { id: '6581111111@s.whatsapp.net', name: 'West User' }, message: '读经完成', timestamp: at('17:00:00') },
+    { id: 'msg-processed-only', chatId: WEST, from: { id: '6582222222@s.whatsapp.net', name: 'West User' }, message: '补读完成', timestamp: at('18:00:00') },
+  ]);
+  db.getCheckinRecords.mockResolvedValue([
+    { id: 'rs1', userId: 'w1', userName: 'West User', chatId: WEST, date: '2026-12-31', days: 1, messageId: 'msg-superseded-only', timestamp: at('17:00:00') },
+    { id: 'rs2', userId: 'w1', userName: 'West User', chatId: WEST, date: '2026-12-31', days: 1, messageId: 'msg-processed-only', timestamp: at('18:00:00') },
+  ]);
+  // N3：inbox 只选 status=pending，已关闭/已裁决条目不得挡 gate
+  db.listNoKeywordInbox.mockResolvedValue([
+    {
+      id: 'inbox-superseded', type: 'pending_review', reason: 'invalid_date', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-superseded-only', rawText: '旧文本', status: 'superseded',
+    },
+    {
+      id: 'inbox-processed', type: 'pending_review', reason: 'user_unbound', groupId: WEST,
+      date: '2026-12-31', messageId: 'msg-processed-only', rawText: '旧文本', status: 'processed',
+    },
+  ]);
+  listAuditLogs.mockResolvedValue([]);
+
+  const res = await request(app)
+    .get('/api/muse/message-events')
+    .query({ groupId: WEST, date: '2026-12-31' })
+    .set(auth(westToken));
+  expect(res.status).toBe(200);
+  expect(res.body.summary.byClassification).toEqual({ recorded: 2 });
+  expect(res.body.summary.unrecordedReportLike).toBe(0);
+  expect(res.body.events.every(event => event.pendingType === null && event.pendingReason === null)).toBe(true);
+});
+
 test('message-events retention window covers seven business days', async () => {
   // 当前业务日 2026-12-31：保留含今日 7 个业务日 => 最老 2026-12-25
   const previousNow = currentNow;

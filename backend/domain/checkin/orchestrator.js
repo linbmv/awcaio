@@ -8,7 +8,7 @@ import {
 } from './recompute-service.js'
 import { publishCheckinLiveSync } from './live-sync-service.js'
 
-const { detectAndSave, hasKeyword } = await import('../../checkin-detector.js')
+const { detectAndSave, hasKeyword, buildPendingReviewCandidate } = await import('../../checkin-detector.js')
 
 export class CheckinOrchestrator {
   constructor({ db, messageBus, linkReadingUser } = {}) {
@@ -110,12 +110,19 @@ export class CheckinOrchestrator {
       userId: result?.user?.id || result?.results?.[0]?.userId || null,
       userName: result?.userName || result?.results?.[0]?.userName || null,
       result: result?.success ? 'processed' : 'ignored',
-      reason: result?.reason || result?.results?.[0]?.reason || null,
+      reason: result?.pendingReview?.[0]?.reason || result?.reason || result?.results?.[0]?.reason || null,
       details: {
         saved: result?.saved || 0,
         skipped: result?.skipped || 0,
         userUpdated: Boolean(result?.userUpdated),
         results: result?.results || [],
+        // 未完整入账进待审：审计必须能关联到待审条目与卡点 reason
+        reason: result?.pendingReview?.[0]?.reason || result?.reason
+          || result?.results?.find(item => item?.reason)?.reason || null,
+        pendingReviewIds: result?.pendingReviewIds || [],
+        pendingReview: result?.pendingReview || [],
+        pendingReviewPersisted: result?.pendingReviewPersisted !== false,
+        ...(result?.pendingReviewError ? { pendingReviewError: result.pendingReviewError } : {}),
       },
     }).catch(err => console.warn('写入自动统计诊断日志失败:', err.message))
 
@@ -176,56 +183,142 @@ export class CheckinOrchestrator {
     }
 
     const hasKw = hasKeyword(messageInfo.message, config)
-
-    // 第一步：撤销可删的旧记录（删除 + 回滚用户状态）
-    await this._revokeOldCheckinRecords({
-      deletableOld,
-      chatId,
-      config,
-      reason: hasKw ? 'edit_rebuilt' : 'edit_revoked',
-    })
-
-    // 第二步：重建。存在锁定/窗口外旧记录时不重建——这些是受保护的人工裁决或
-    // 已结算历史，编辑不得绕过保护新增记录。失关键词同样不重建（即撤销）。
     const protectedOld = lockedOld.length > 0 || outOfWindowOld.length > 0
     const shouldRebuild = hasKw && !protectedOld
     let rebuildResult = null
-    if (shouldRebuild) {
-      // 以旧记录时间为锚避免业务日漂移；全新消息（无旧记录）用编辑事件时间
+    let closedPending = { closedIds: [] }
+
+    if (protectedOld) {
+      // 受保护旧记录（锁定/窗口外）编辑不重建，但绝不静默丢弃：
+      // 先按新文本重新入队待审（挡 gate），入队成功后才关旧待审；
+      // 入队失败则保留旧待审，gate 继续被挡。旧待审与新条目同键时
+      // append 返回既有 id，close 时排除该 id，不把刚保留的条目关掉。
       const anchorTimestamp = oldRecords[0]?.timestamp ?? messageInfo.timestamp ?? Date.now()
-      const messageObj = {
+      const protectedRecord = lockedOld[0] || outOfWindowOld[0]
+      const candidate = buildPendingReviewCandidate({
         id: messageId,
         chatId,
         from: { id: messageInfo.from?.id, name: messageInfo.from?.name },
         message: messageInfo.message,
         timestamp: anchorTimestamp,
-      }
-      const users = await this.db.getUsers()
-      const userMap = buildUserLookupMap(users)
-      rebuildResult = await detectAndSave(messageObj, config, this.db, userMap, {
-        onAutoPromote: async (user) => {
-          if (!user?.id || typeof this.linkReadingUser !== 'function') return
-          await this.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null)
+      }, {
+        line: messageInfo.message,
+        reason: 'edit_protected_record',
+        user: protectedRecord?.userId
+          ? { id: protectedRecord.userId, name: protectedRecord.userName || null }
+          : null,
+        parsedUserName: protectedRecord?.parsedUserName || null,
+        config,
+        details: {
+          protectedRecordIds: [...lockedOld, ...outOfWindowOld].map(record => record.id),
+          locked: lockedOld.length > 0,
+          outOfWindow: outOfWindowOld.length > 0,
         },
       })
+      let queuedIds = []
+      let queuePersisted = false
+      if (typeof this.db.appendNoKeywordInbox === 'function') {
+        const appendResult = await this.db.appendNoKeywordInbox([candidate])
+          .catch(() => null)
+        queuedIds = (appendResult?.results || [])
+          .filter(item => item?.persisted && item.id).map(item => item.id)
+        if (!queuedIds.length && appendResult?.success !== false && appendResult?.ids?.[0]) {
+          queuedIds = [appendResult.ids[0]]
+        }
+        queuePersisted = queuedIds.length > 0
+      }
+      if (queuePersisted && typeof this.db.closePendingReviewInbox === 'function') {
+        closedPending = await this.db.closePendingReviewInbox({
+          groupId: chatId, messageId, closedBy: 'edit', excludeIds: queuedIds,
+        }).catch(() => ({ closedIds: [] }))
+      }
+      rebuildResult = {
+        success: true,
+        saved: 0,
+        reason: 'edit_protected_record',
+        pendingReviewIds: queuedIds,
+        pendingReview: queuedIds.map(id => ({
+          id, type: 'pending_review', reason: 'edit_protected_record',
+          userId: candidate.userId, rawText: candidate.rawText, persisted: true,
+        })),
+        pendingReviewPersisted: queuePersisted,
+      }
+      // 可删旧记录仍按编辑撤销（与受保护记录并存的部分入账情形）
+      await this._revokeOldCheckinRecords({
+        deletableOld,
+        chatId,
+        config,
+        reason: 'edit_protected_record',
+      })
+    } else {
+      // 以最新文本为准：旧待审条目先关闭（superseded），重建失败再按新文本入队，
+      // 不得旧新两条待审并存、不得重复入账
+      closedPending = typeof this.db.closePendingReviewInbox === 'function'
+        ? await this.db.closePendingReviewInbox({ groupId: chatId, messageId, closedBy: 'edit' })
+          .catch(() => ({ closedIds: [] }))
+        : { closedIds: [] }
+
+      // 第一步：撤销可删的旧记录（删除 + 回滚用户状态）
+      await this._revokeOldCheckinRecords({
+        deletableOld,
+        chatId,
+        config,
+        reason: hasKw ? 'edit_rebuilt' : 'edit_revoked',
+      })
+
+      // 第二步：重建。失关键词不重建（即撤销），疑似汇报仍进待审。
+      if (!hasKw) {
+        const anchorTimestamp = oldRecords[0]?.timestamp ?? messageInfo.timestamp ?? Date.now()
+        rebuildResult = await detectAndSave({
+          id: messageId,
+          chatId,
+          from: { id: messageInfo.from?.id, name: messageInfo.from?.name },
+          message: messageInfo.message,
+          timestamp: anchorTimestamp,
+        }, config, this.db, new Map()).catch(() => null)
+      }
+      if (shouldRebuild) {
+        // 以旧记录时间为锚避免业务日漂移；全新消息（无旧记录）用编辑事件时间
+        const anchorTimestamp = oldRecords[0]?.timestamp ?? messageInfo.timestamp ?? Date.now()
+        const messageObj = {
+          id: messageId,
+          chatId,
+          from: { id: messageInfo.from?.id, name: messageInfo.from?.name },
+          message: messageInfo.message,
+          timestamp: anchorTimestamp,
+        }
+        const users = await this.db.getUsers()
+        const userMap = buildUserLookupMap(users)
+        rebuildResult = await detectAndSave(messageObj, config, this.db, userMap, {
+          onAutoPromote: async (user) => {
+            if (!user?.id || typeof this.linkReadingUser !== 'function') return
+            await this.linkReadingUser(user.id, user.whatsapp_contact_id, user.whatsapp_phone || user.phone || null)
+          },
+        })
+      }
     }
 
     this._appendEditAudit(messageInfo, {
       result: 'processed',
-      reason: shouldRebuild ? 'edit_rebuilt' : 'edit_revoked',
+      reason: protectedOld ? 'edit_protected_record' : (shouldRebuild ? 'edit_rebuilt' : 'edit_revoked'),
       userId: rebuildResult?.user?.id || rebuildResult?.results?.[0]?.userId || null,
       userName: rebuildResult?.userName || null,
       details: {
         revoked: deletableOld.map(record => record.id),
         rebuilt: shouldRebuild,
         saved: rebuildResult?.saved || 0,
+        reason: rebuildResult?.reason || rebuildResult?.pendingReview?.[0]?.reason || null,
+        closedPendingIds: closedPending.closedIds || [],
+        pendingReviewIds: rebuildResult?.pendingReviewIds || [],
+        pendingReview: rebuildResult?.pendingReview || [],
+        pendingReviewPersisted: rebuildResult?.pendingReviewPersisted !== false,
       },
     })
 
     // 清理原始消息处理时写入的去重键，保持缓存一致
     if (chatId) this.dedupCache.delete(`${chatId}:${messageId}`)
 
-    return { success: true, revoked: deletableOld.length, rebuilt: shouldRebuild }
+    return { success: true, revoked: deletableOld.length, rebuilt: shouldRebuild, closedPendingIds: closedPending.closedIds || [], pendingReviewIds: rebuildResult?.pendingReviewIds || [] }
   }
 
   // 处理消息撤回（delete for everyone）：以原 messageId 撤销未锁定记录并
@@ -246,6 +339,12 @@ export class CheckinOrchestrator {
     await this._revokeOldCheckinRecords({
       deletableOld, chatId, config: config || {}, reason: 'message_revoked',
     })
+    // 撤回以最新状态为准：旧待审条目关闭，不再挡 gate（撤回汇报本身由
+    // message-events revoked 分类挡发送，见审计 details.revoked/protected）
+    const closedPending = typeof this.db.closePendingReviewInbox === 'function'
+      ? await this.db.closePendingReviewInbox({ groupId: chatId, messageId, closedBy: 'revoke' })
+        .catch(() => ({ closedIds: [] }))
+      : { closedIds: [] }
     appendAutoCheckinAuditLog({
       type: 'auto_checkin_message',
       phase: 'revoke',
@@ -261,10 +360,11 @@ export class CheckinOrchestrator {
       details: {
         revoked: deletableOld.map(record => record.id),
         protected: oldRecords.filter(record => !deletableOld.includes(record)).map(record => record.id),
+        closedPendingIds: closedPending.closedIds || [],
       },
     }).catch(err => console.warn('写入撤回打卡诊断日志失败:', err.message))
     if (chatId) this.dedupCache.delete(`${chatId}:${messageId}`)
-    return { success: true, revoked: deletableOld.length }
+    return { success: true, revoked: deletableOld.length, closedPendingIds: closedPending.closedIds || [] }
   }
 
   // 删除旧打卡记录并按用户回滚状态；userId=null 的待审核记录仅删除并刷新前端

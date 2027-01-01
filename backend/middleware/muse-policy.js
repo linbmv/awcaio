@@ -128,6 +128,36 @@ export function evaluateMuseRequest(req, actor = null) {
       && (body.reason === undefined || (typeof body.reason === 'string' && body.reason.length <= 200));
     return valid ? allow() : deny('MUSE_READING_STATE_FORBIDDEN', '读经状态变更请求无效或未授权');
   }
+  if (pathname === '/api/muse/message-events/dispositions' && method === 'POST') {
+    const body = req.body || {};
+    const allowedKeys = [
+      'groupId', 'date', 'eventId', 'userId', 'action', 'payload',
+      'correctionDays', 'formulaText', 'reason', 'approvalBasis',
+      'approvalNote', 'registerOnly', 'dispositionType',
+    ];
+    const valid = hasMuseCapability(actor, 'allowReadingStateWrite') && isPlainObject(body)
+      && Object.keys(body).every(key => allowedKeys.includes(key))
+      && isMuseGroupAllowed(actor, body.groupId)
+      && typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(body.date)
+      && typeof body.eventId === 'string' && /^msg:[a-f0-9]{16}$/u.test(body.eventId)
+      && (body.userId === undefined || body.userId === null
+        || (typeof body.userId === 'string' && body.userId.trim().length > 0 && body.userId.length <= 128))
+      && (body.action === undefined || body.action === null
+        || ['mark_read', 'set_unread_days', 'freeze_user', 'unfreeze_user'].includes(body.action))
+      && (body.payload === undefined || isPlainObject(body.payload))
+      && (body.correctionDays === undefined || body.correctionDays === null
+        || (Number.isInteger(body.correctionDays) && body.correctionDays >= 0 && body.correctionDays <= 30))
+      && (body.formulaText === undefined || body.formulaText === null
+        || (typeof body.formulaText === 'string' && body.formulaText.length <= 100))
+      && typeof body.reason === 'string' && body.reason.trim().length > 0 && body.reason.length <= 200
+      && ['standing_authorization', 'admin_approved', 'designated_handler'].includes(body.approvalBasis)
+      && (body.approvalNote === undefined || body.approvalNote === null
+        || (typeof body.approvalNote === 'string' && body.approvalNote.length <= 200))
+      && (body.registerOnly === undefined || typeof body.registerOnly === 'boolean')
+      && (body.dispositionType === undefined || body.dispositionType === null
+        || ['corrected', 'dismissed', 'no_action', 'registered'].includes(body.dispositionType));
+    return valid ? allow() : deny('MUSE_DISPOSITION_FORBIDDEN', '未入账处置请求无效或未授权');
+  }
   if (pathname === '/api/muse/onboarding-requests' && method === 'GET') {
     return hasMuseCapability(actor, 'allowOnboardingProposal') || hasMuseCapability(actor, 'allowOnboardingReview')
       ? allow()

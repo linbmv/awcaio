@@ -124,6 +124,40 @@ async applyAutoCheckin(messageInfo, source = '实时', skipEnabledCheck = false)
         console.log(`ℹ️[自动打卡分析 - ${source}] [${logTime}] chat=${chatId} messageId=${messageId} sender=${senderId} reason=${result.reason || 'unknown'}`);
       }
 
+      // 未完整入账（进待审）或处理失败必须落审计并关联待审条目 id，
+      // 与主路径 orchestrator 同口径，message-events 才能对账挡 gate。
+      // 完整入账的常规消息不额外写审计，避免与主路径重复。
+      const pendingReview = Array.isArray(result?.pendingReview) ? result.pendingReview : [];
+      if (pendingReview.length > 0) {
+        appendAutoCheckinAuditLog({
+          type: 'auto_checkin_message',
+          phase: 'event_driven',
+          groupId: chatId || null,
+          messageId: messageId || null,
+          senderId: senderId || null,
+          senderName: from?.name || null,
+          rawText: message || null,
+          userId: result?.user?.id || result?.results?.[0]?.userId || null,
+          userName: result?.userName || result?.results?.[0]?.userName || null,
+          result: result?.success ? 'processed' : 'ignored',
+          reason: pendingReview[0]?.reason || result?.reason
+            || result?.results?.find(item => item?.reason)?.reason || null,
+          details: {
+            saved: result?.saved || 0,
+            skipped: result?.skipped || 0,
+            userUpdated: Boolean(result?.userUpdated),
+            results: result?.results || [],
+            reason: pendingReview[0]?.reason || result?.reason || null,
+            pendingReviewIds: result?.pendingReviewIds || [],
+            pendingReview,
+            pendingReviewPersisted: result?.pendingReviewPersisted !== false,
+            ...(result?.pendingReviewError ? { pendingReviewError: result.pendingReviewError } : {}),
+            source,
+          },
+        }).catch(err => console.warn('写入自动统计诊断日志失败:', err.message));
+      }
+      return result;
+
     } catch (error) {
       console.error(`❌[自动打卡分析 - ${source}] 处理失败:`, error);
     }

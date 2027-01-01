@@ -647,7 +647,9 @@ describe('checkin-detector parse rules', () => {
   });
 
   test('parses "3月11日 完成" date-style message', () => {
-    const result = parseMessage('3月11日 完成', {});
+    const result = parseMessage('3月11日 完成', {}, {
+      timestamp: Date.parse('2026-03-11T10:00:00+08:00'),
+    });
     expect(result).not.toBeNull();
     expect(result.date).toBe('2026-03-11');
   });

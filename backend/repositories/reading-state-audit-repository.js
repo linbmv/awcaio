@@ -57,6 +57,20 @@ export async function listReadingStateAuditEntries(filters = {}) {
     conditions.push("COALESCE(source, '') = ?");
     params.push(String(filters.source));
   }
+  // 按记录/业务日过滤（第七轮 P3）：累计判定的日初还原只需同日
+  // 已 applied 记录对应的审计行，避免全历史加载。空数组视为
+  // 未提供该过滤（调用方仍按 recordId 内存核对）。
+  if (Array.isArray(filters.recordIds) && filters.recordIds.length > 0) {
+    const recordIds = [...new Set(filters.recordIds.map(id => String(id)).filter(Boolean))];
+    if (recordIds.length > 0) {
+      conditions.push(`record_id IN (${recordIds.map(() => '?').join(', ')})`);
+      params.push(...recordIds);
+    }
+  }
+  if (filters.businessDate) {
+    conditions.push('business_date = ?');
+    params.push(String(filters.businessDate));
+  }
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
   const rows = db.prepare(`
     SELECT * FROM reading_state_audit ${where}

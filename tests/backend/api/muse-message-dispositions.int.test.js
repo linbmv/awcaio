@@ -1,0 +1,640 @@
+// 第三阶段合成演练：未入账处置落库、gate 由挡变通、statistics/send
+// 服务端拒绝与放行、三组独立校验。全部合成数据，不含真实姓名/群ID/原文。
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { jest } from '@jest/globals';
+import { requireAdminAuth } from '../../../backend/middleware/auth.js';
+import { generateApiToken } from '../../../backend/routes/api-token.js';
+import { acquireDispositionClaim, buildMuseRouter } from '../../../backend/routes/muse.js';
+import { signAccessToken } from '../../../backend/auth/jwt.js';
+
+const G1 = '100000000000000001@g.us';
+const G2 = '100000000000000002@g.us';
+const G3 = '100000000000000003@g.us';
+const DATE = '2027-01-01';
+let dir, app, db, chiefToken, g1Token, noWriteToken, sendStats;
+let messagesByGroup, inboxByGroup, auditByGroup, users;
+
+const admin = () => `Bearer ${signAccessToken({ role: 'admin', name: 'synthetic-admin' })}`;
+const auth = token => ({ Authorization: `Bearer ${token}` });
+const at = time => Date.parse(`${DATE}T${time}+08:00`);
+
+function unrecordedRangeMessage(id, groupId, name) {
+  return {
+    id, chatId: groupId,
+    from: { id: '10000000001@s.whatsapp.net', name },
+    message: '合成补读汇报', timestamp: at('17:00:00'),
+  };
+}
+function invalidDateAudit(id, groupId, messageId) {
+  return {
+    id, createdAt: `${DATE}T09:00:00.000Z`, phase: 'event_driven', groupId,
+    messageId, result: 'processed', reason: 'invalid_date',
+    details: { saved: 0, results: [{ success: false, saved: false, reason: 'invalid_date', date: '2027-27-31' }] },
+  };
+}
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'muse-dispositions-'));
+  process.env.DATA_DIR = dir;
+  process.env.MUSE_ROLE_ENABLED = 'true';
+  process.env.MUSE_STATS_SEND_MODE = 'gated';
+  users = [
+    { id: 'u1', name: 'Synthetic User A', primaryGroupId: G1, isRead: false, unreadDays: 6, frozen: false, maxUnreadDays: 7 },
+    { id: 'u2', name: 'Synthetic User B', primaryGroupId: G2, isRead: true, unreadDays: 0, frozen: false, maxUnreadDays: 7 },
+    { id: 'u3', name: 'Synthetic User C', primaryGroupId: G3, isRead: false, unreadDays: 2, frozen: false, maxUnreadDays: 7 },
+  ];
+  messagesByGroup = { [G1]: [], [G2]: [], [G3]: [] };
+  inboxByGroup = { [G1]: [], [G2]: [], [G3]: [] };
+  auditByGroup = { [G1]: [], [G2]: [], [G3]: [] };
+  const currentNow = new Date(`${DATE}T23:35:00+08:00`);
+  db = {
+    getUsers: jest.fn(async () => users),
+    getUserById: jest.fn(async id => users.find(user => user.id === id) || null),
+    getConfig: jest.fn(async () => ({ resetHour: 4, resetMinute: 5, lastReset: DATE })),
+    getAutoCheckinConfig: jest.fn(async () => ({ monitoredGroups: [G1, G2, G3] })),
+    listGroupMemberSnapshots: jest.fn(async () => [G1, G2, G3].map(groupId => ({ groupId, groupName: 'Synthetic' }))),
+    listNoKeywordInbox: jest.fn(async ({ groupId }) => inboxByGroup[groupId] || []),
+    getWhatsAppMessages: jest.fn(async ({ chatId }) => messagesByGroup[chatId] || []),
+    getCheckinRecords: jest.fn(async ({ chatId }) => (chatId === G2
+      ? [{ id: 'r-syn-1', userId: 'u2', chatId: G2, date: DATE, days: 3, messageId: 'msg-syn-recorded', timestamp: at('18:00:00') }]
+      : [])),
+    listReadingStateEvents: jest.fn(async () => []),
+    listReadingStateAuditEntries: jest.fn(async () => []),
+    modifyUser: jest.fn(async (id, transform) => {
+      const user = users.find(item => item.id === id);
+      const next = transform(user, { resetHour: 4, resetMinute: 5 });
+      if (next) Object.assign(user, next);
+      return user;
+    }),
+    updateUser: jest.fn(async (id, updates) => ({ ...(users.find(user => user.id === id) || {}), ...updates })),
+    appendReadingStateEvent: jest.fn(async event => ({ id: 'ev-syn', ...event })),
+    appendReadingStateAuditEntry: jest.fn(async audit => ({ id: 'au-syn', ...audit })),
+  };
+  sendStats = jest.fn(async () => ({ success: true }));
+  app = express();
+  app.use(express.json());
+  app.post('/api/auth/tokens', requireAdminAuth, generateApiToken);
+  app.use('/api/muse', buildMuseRouter({
+    db,
+    schedulerRegistry: { getTask: jest.fn(id => ({ id, enabled: true, running: false, lastRunAt: null, lastSuccessAt: null, lastResult: null })) },
+    notify: jest.fn(async () => {}),
+    getConnectionStatus: async () => ({ connected: true, phase: 'ready_for_send', lastError: null, reconnectAttempts: 0 }),
+    getDiagnostics: async () => ({ dayHealth: { totalRecords: 0, consistencyIssues: [] } }),
+    fetchPreview: async ({ groupId }) => ({
+      text: `synthetic stats ${groupId}`,
+      snapshot: { groupId, memberCount: 1, syncedAt: currentNow.toISOString() },
+      mentionableUsers: [],
+      summary: {},
+    }),
+    sendStats,
+    nowProvider: () => currentNow,
+    listAuditLogs: jest.fn(async ({ groupId, date }) => (date === DATE ? (auditByGroup[groupId] || []) : [])),
+  }));
+  app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ error: error.message, code: error.code }));
+
+  const makeToken = async (name, scope) => {
+    const res = await request(app).post('/api/auth/tokens').set('Authorization', admin())
+      .send({ name, role: 'muse', permissions: ['read', 'write'], scope });
+    expect(res.status).toBe(200);
+    return res.body.token;
+  };
+  chiefToken = await makeToken('synthetic-chief', {
+    allowDiagnostics: true, allowReadingStateWrite: true,
+  });
+  g1Token = await makeToken('synthetic-g1', {
+    allowedGroupIds: [G1], allowDiagnostics: true, allowReadingStateWrite: true,
+  });
+  noWriteToken = await makeToken('synthetic-readonly', {
+    allowedGroupIds: [G1], allowDiagnostics: true,
+  });
+});
+afterEach(async () => {
+  delete process.env.DATA_DIR;
+  delete process.env.MUSE_ROLE_ENABLED;
+  delete process.env.MUSE_STATS_SEND_MODE;
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+async function readinessHash(groupId, token = chiefToken) {
+  const res = await request(app).get('/api/muse/statistics/readiness')
+    .query({ groupId }).set(auth(token));
+  expect(res.status).toBe(200);
+  return res.body;
+}
+async function messageEvents(groupId, token = chiefToken) {
+  const res = await request(app).get('/api/muse/message-events')
+    .query({ groupId, date: DATE }).set(auth(token));
+  expect(res.status).toBe(200);
+  return res.body;
+}
+function seedUnrecordedG1() {
+  messagesByGroup[G1] = [unrecordedRangeMessage('msg-syn-unrecorded-1', G1, 'Synthetic User A')];
+  auditByGroup[G1] = [invalidDateAudit('a-syn-1', G1, 'msg-syn-unrecorded-1')];
+}
+
+test('send is server-blocked on unrecorded, disposition flips gate, re-fetched previewHash then sends', async () => {
+  seedUnrecordedG1();
+  const readiness = await readinessHash(G1);
+  expect(readiness.ready).toBe(true);
+
+  const blocked = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G1, previewHash: readiness.previewHash });
+  expect(blocked.status).toBe(409);
+  expect(blocked.body.code).toBe('MUSE_SEND_BLOCKED_UNRECORDED');
+  expect(blocked.body.unhandledUnrecorded).toBe(1);
+  expect(sendStats).not.toHaveBeenCalled();
+
+  const before = await messageEvents(G1);
+  expect(before.summary).toMatchObject({
+    unrecordedReportLike: 1, handledUnrecorded: 0, unhandledUnrecorded: 1,
+    gate: { balanced: false },
+  });
+  const event = before.events[0];
+  expect(event.classification).toBe('unrecorded_invalid_date');
+  expect(event.handled).toBe(false);
+  expect(event.disposition).toBeNull();
+  expect(event).not.toHaveProperty('snippet');
+  expect(JSON.stringify(before)).not.toContain('msg-syn-unrecorded-1');
+
+  const dispositionBody = {
+    groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
+    action: 'set_unread_days', payload: { unreadDays: 1 },
+    correctionDays: 5, formulaText: '未读6−5=1',
+    reason: '合成不规则补读人工核对', approvalBasis: 'designated_handler',
+  };
+  const created = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(dispositionBody);
+  expect(created.status).toBe(201);
+  expect(created.body.disposition).toMatchObject({
+    eventId: event.eventId, userId: 'u1', dispositionType: 'corrected',
+    status: 'handled', handled: true, registerOnly: false,
+    correctionDays: 5, formulaText: '未读6−5=1',
+    approvalBasis: 'designated_handler', handledBy: 'synthetic-chief',
+  });
+  expect(created.body.reconciliation).toMatchObject({
+    unhandledUnrecorded: 0, handledUnrecorded: 1, gate: { balanced: true },
+  });
+  expect(users[0].unreadDays).toBe(1);
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({ userId: 'u1', eventId: event.eventId }),
+  );
+
+  const after = await messageEvents(G1);
+  expect(after.summary.gate.balanced).toBe(true);
+  expect(after.events[0].handled).toBe(true);
+  expect(after.events[0].disposition.handledBy).toBe('synthetic-chief');
+
+  // 处置后必须重取 readiness/previewHash 再发送，不沿用处置前 hash。
+  const readinessAfter = await readinessHash(G1);
+  const sent = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G1, previewHash: readinessAfter.previewHash });
+  expect(sent.status).toBe(200);
+  expect(sendStats).toHaveBeenCalledTimes(1);
+
+  const eventWrites = db.appendReadingStateEvent.mock.calls.length;
+  const repeat = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(dispositionBody);
+  expect(repeat.status).toBe(200);
+  expect(repeat.body.idempotent).toBe(true);
+  expect(db.appendReadingStateEvent).toHaveBeenCalledTimes(eventWrites);
+  expect(users[0].unreadDays).toBe(1);
+
+  const conflict = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken))
+    .send({ ...dispositionBody, correctionDays: 4, formulaText: '未读6−4=2', payload: { unreadDays: 2 } });
+  expect(conflict.status).toBe(409);
+  expect(conflict.body.code).toBe('MUSE_DISPOSITION_CONFLICT');
+  expect(users[0].unreadDays).toBe(1);
+});
+
+test('three groups reconcile independently: clean group sends while others blocked', async () => {
+  seedUnrecordedG1();
+  messagesByGroup[G2] = [{
+    id: 'msg-syn-recorded', chatId: G2,
+    from: { id: '10000000002@s.whatsapp.net', name: 'Synthetic User B' },
+    message: '合成补读三天完成', timestamp: at('18:00:00'),
+  }];
+  messagesByGroup[G3] = [{
+    id: 'msg-syn-ambiguous', chatId: G3,
+    from: { id: '10000000003@s.whatsapp.net', name: 'Synthetic User C' },
+    message: '合成含糊汇报', timestamp: at('19:00:00'),
+  }];
+  inboxByGroup[G3] = [{
+    id: 'inbox-syn-1', type: 'pending_review', reason: 'ambiguous',
+    groupId: G3, date: DATE, messageId: 'msg-syn-ambiguous', status: 'pending',
+  }];
+
+  const g2Events = await messageEvents(G2);
+  expect(g2Events.summary.byClassification).toEqual({ recorded: 1 });
+  expect(g2Events.summary.gate.balanced).toBe(true);
+  const g3Events = await messageEvents(G3);
+  expect(g3Events.summary.byClassification).toEqual({ pending_review: 1 });
+  expect(g3Events.summary.gate.balanced).toBe(false);
+
+  const g2Readiness = await readinessHash(G2);
+  const g2Sent = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G2, previewHash: g2Readiness.previewHash });
+  expect(g2Sent.status).toBe(200);
+
+  const g3Readiness = await readinessHash(G3);
+  const g3Blocked = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G3, previewHash: g3Readiness.previewHash });
+  expect(g3Blocked.status).toBe(409);
+  expect(g3Blocked.body.code).toBe('MUSE_SEND_BLOCKED_UNRECORDED');
+  expect(sendStats).toHaveBeenCalledTimes(1);
+
+  const dismissed = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({
+      groupId: G3, date: DATE, eventId: g3Events.events[0].eventId, userId: 'u3',
+      dispositionType: 'dismissed', reason: '合成含糊条目人工确认非汇报',
+      approvalBasis: 'standing_authorization',
+    });
+  expect(dismissed.status).toBe(201);
+  expect((await messageEvents(G3)).summary.gate.balanced).toBe(true);
+  // 处置不绕过既有 readiness 检查：pending inbox 未清时仍不得发送。
+  // 处置后重取 readiness/previewHash 再尝试发送。
+  const g3ReadinessDismissed = await readinessHash(G3);
+  const stillNotReady = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G3, previewHash: g3ReadinessDismissed.previewHash });
+  expect(stillNotReady.status).toBe(409);
+  expect(stillNotReady.body.code).toBe('MUSE_STATS_NOT_READY');
+  inboxByGroup[G3] = [];
+  const g3ReadinessAfter = await readinessHash(G3);
+  const g3Sent = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G3, previewHash: g3ReadinessAfter.previewHash });
+  expect(g3Sent.status).toBe(200);
+});
+
+test('registerOnly records audit without changing state and unblocks gate', async () => {
+  seedUnrecordedG1();
+  users[0].unreadDays = 1;
+  const event = (await messageEvents(G1)).events[0];
+  const created = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token)).send({
+      groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
+      registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
+      reason: '合成补登记部署前已人工修正', approvalBasis: 'admin_approved',
+      approvalNote: '合成批准记录',
+    });
+  expect(created.status).toBe(201);
+  expect(created.body.disposition).toMatchObject({
+    status: 'registered', handled: true, registerOnly: true,
+    dispositionType: 'registered', handledBy: 'synthetic-g1',
+  });
+  expect(users[0].unreadDays).toBe(1);
+  expect(db.modifyUser).not.toHaveBeenCalled();
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'message_disposition_registered', eventId: event.eventId }),
+  );
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+  const readiness = await readinessHash(G1, g1Token);
+  const sent = await request(app).post('/api/muse/statistics/send')
+    .set(auth(g1Token)).send({ groupId: G1, previewHash: readiness.previewHash });
+  expect(sent.status).toBe(200);
+});
+
+test('disposition auth, scope, and payload validation fail closed', async () => {
+  seedUnrecordedG1();
+  messagesByGroup[G2] = [unrecordedRangeMessage('msg-syn-unrecorded-2', G2, 'Synthetic User B')];
+  auditByGroup[G2] = [invalidDateAudit('a-syn-2', G2, 'msg-syn-unrecorded-2')];
+  const event = (await messageEvents(G1)).events[0];
+  const base = {
+    groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
+    registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
+    reason: '合成校验', approvalBasis: 'admin_approved', approvalNote: '合成批准记录',
+  };
+  const noWrite = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(noWriteToken)).send(base);
+  expect(noWrite.status).toBe(403);
+
+  const g2Event = (await messageEvents(G2)).events[0];
+  const crossGroup = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token)).send({ ...base, groupId: G2, eventId: g2Event.eventId, userId: 'u2' });
+  expect(crossGroup.status).toBe(403);
+
+  const badBasis = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({ ...base, approvalBasis: 'self_approved' });
+  expect(badBasis.status).toBe(403);
+
+  const registerWithAction = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({ ...base, action: 'mark_read' });
+  expect(registerWithAction.status).toBe(400);
+  expect(registerWithAction.body.code).toBe('INVALID_DISPOSITION_PAYLOAD');
+
+  const formulaMismatch = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({ ...base, formulaText: '未读6−4=2' });
+  expect(formulaMismatch.status).toBe(400);
+
+  const unknownEvent = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({ ...base, eventId: 'msg:0000000000000000' });
+  expect(unknownEvent.status).toBe(404);
+  expect(unknownEvent.body.code).toBe('MUSE_DISPOSITION_EVENT_NOT_FOUND');
+
+  messagesByGroup[G1] = [{
+    id: 'msg-syn-chat', chatId: G1,
+    from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+    message: '大家晚上好', timestamp: at('20:00:00'),
+  }];
+  auditByGroup[G1] = [];
+  const chatEvent = (await messageEvents(G1)).events[0];
+  expect(chatEvent.classification).toBe('non_report');
+  const notRequired = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({ ...base, eventId: chatEvent.eventId });
+  expect(notRequired.status).toBe(409);
+  expect(notRequired.body.code).toBe('MUSE_DISPOSITION_NOT_REQUIRED');
+});
+
+test('send fails closed when reconciliation is unavailable', async () => {
+  const readiness = await readinessHash(G1);
+  db.getWhatsAppMessages.mockRejectedValue(new Error('synthetic outage'));
+  const res = await request(app).post('/api/muse/statistics/send')
+    .set(auth(chiefToken)).send({ groupId: G1, previewHash: readiness.previewHash });
+  expect(res.status).toBe(503);
+  expect(res.body.code).toBe('MUSE_SEND_BLOCKED_RECONCILIATION_UNAVAILABLE');
+  expect(sendStats).not.toHaveBeenCalled();
+});
+
+test('capabilities expose disposition write and snippet design stays off', async () => {
+  const cap = await request(app).get('/api/muse/capabilities').set(auth(chiefToken));
+  expect(cap.body.messageDispositionWriteAllowed).toBe(true);
+  expect(cap.body.pendingSnippetEnabled).toBe(false);
+  expect(cap.body.pendingSnippetFieldAvailable).toBe(false);
+  const readOnlyCap = await request(app).get('/api/muse/capabilities').set(auth(noWriteToken));
+  expect(readOnlyCap.body.messageDispositionWriteAllowed).toBe(false);
+});
+
+
+function correctionBody(eventId, overrides = {}) {
+  return {
+    groupId: G1, date: DATE, eventId, userId: 'u1',
+    action: 'set_unread_days', payload: { unreadDays: 1 },
+    correctionDays: 5, formulaText: '未读6−5=1',
+    reason: '合成不规则补读人工核对', approvalBasis: 'designated_handler',
+    ...overrides,
+  };
+}
+function fingerprintFor(body) {
+  return createHash('sha256').update(JSON.stringify({
+    groupId: body.groupId, date: body.date, eventId: body.eventId,
+    userId: body.userId ?? null, action: body.action ?? null,
+    payload: body.payload ?? {}, correctionDays: body.correctionDays ?? null,
+    formulaText: body.formulaText ?? null, reason: body.reason.trim(),
+    approvalBasis: body.approvalBasis, approvalNote: body.approvalNote ?? null,
+    registerOnly: body.registerOnly ?? false,
+    dispositionType: body.dispositionType ?? 'corrected',
+  })).digest('hex');
+}
+async function seedDispositionLedger(entry) {
+  const key = `${entry.date}|${entry.groupId}|${entry.eventId}`;
+  await fs.writeFile(
+    path.join(dir, 'muse-message-dispositions.json'),
+    JSON.stringify({ version: 1, entries: { [key]: entry } }),
+  );
+}
+function seededEntry(body, overrides = {}) {
+  return {
+    dispositionId: 'seed-disposition', eventId: body.eventId, groupId: G1, date: DATE,
+    userId: 'u1', classification: 'unrecorded_invalid_date',
+    dispositionType: 'corrected', status: 'applying', registerOnly: false,
+    action: body.action, payload: body.payload, correctionDays: body.correctionDays,
+    formulaText: body.formulaText, reason: body.reason,
+    approvalBasis: body.approvalBasis, approvalNote: null,
+    handledBy: 'synthetic-chief', handledAt: null,
+    claimedAt: new Date(at('23:35:00')).toISOString(),
+    claimNonce: 'seed-nonce', claimReleased: false,
+    stateApplied: false, previousState: null, nextState: null, changed: null,
+    auditEntryId: null, fingerprint: fingerprintFor(body), history: [],
+    ...overrides,
+  };
+}
+
+test('concurrent identical dispositions execute state change exactly once', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const originalModify = db.modifyUser.getMockImplementation();
+  db.modifyUser.mockImplementation(async (...args) => {
+    await new Promise(resolve => { setTimeout(resolve, 80); });
+    return originalModify(...args);
+  });
+  const body = correctionBody(event.eventId);
+  const post = () => request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(body);
+  const results = await Promise.all([post(), post()]);
+  expect(results.map(res => res.status).sort()).toEqual([201, 409]);
+  const loser = results.find(res => res.status === 409);
+  expect(loser.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  expect(db.appendReadingStateEvent).toHaveBeenCalledTimes(1);
+  expect(users[0].unreadDays).toBe(1);
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+});
+
+test('fresh applying claim blocks same and different params with in-progress', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const body = correctionBody(event.eventId);
+  await seedDispositionLedger(seededEntry(body));
+  const same = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token)).send(body);
+  expect(same.status).toBe(409);
+  expect(same.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  const different = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token))
+    .send(correctionBody(event.eventId, {
+      payload: { unreadDays: 2 }, correctionDays: 4, formulaText: '未读6−4=2',
+    }));
+  expect(different.status).toBe(409);
+  expect(different.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  expect(db.modifyUser).not.toHaveBeenCalled();
+  expect(db.appendReadingStateEvent).not.toHaveBeenCalled();
+});
+
+test('failed disposition retries same params and handledBy follows executor', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const body = correctionBody(event.eventId);
+  db.modifyUser.mockRejectedValueOnce(new Error('synthetic state failure'));
+  const failed = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(body);
+  expect(failed.status).toBe(400);
+  expect(failed.body.code).toBe('MUSE_DISPOSITION_STATE_FAILED');
+  const blocked = await messageEvents(G1);
+  expect(blocked.summary.gate.balanced).toBe(false);
+  expect(blocked.events[0].disposition.status).toBe('failed');
+
+  const retried = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token)).send(body);
+  expect(retried.status).toBe(200);
+  expect(retried.body.disposition).toMatchObject({ status: 'handled', handledBy: 'synthetic-g1' });
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({ operatorId: 'synthetic-g1', eventId: event.eventId }),
+  );
+  expect(users[0].unreadDays).toBe(1);
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+});
+
+test('failed disposition can be superseded by changed params, old record in history', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  db.modifyUser.mockRejectedValueOnce(new Error('synthetic state failure'));
+  const failed = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(correctionBody(event.eventId));
+  expect(failed.status).toBe(400);
+
+  const superseded = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken))
+    .send(correctionBody(event.eventId, {
+      payload: { unreadDays: 2 }, correctionDays: 4, formulaText: '未读6−4=2',
+    }));
+  expect(superseded.status).toBe(201);
+  expect(superseded.body.disposition).toMatchObject({ status: 'handled', correctionDays: 4 });
+  expect(superseded.body.disposition.history).toHaveLength(1);
+  expect(superseded.body.disposition.history[0]).toMatchObject({
+    status: 'failed', correctionDays: 5, formulaText: '未读6−5=1',
+  });
+  expect(superseded.body.disposition.history[0].supersededAt).toBeTruthy();
+  expect(users[0].unreadDays).toBe(2);
+  const after = await messageEvents(G1);
+  expect(after.summary.gate.balanced).toBe(true);
+  expect(after.events[0].disposition.history).toHaveLength(1);
+});
+
+test('stale unapplied applying can be superseded by changed params', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const body = correctionBody(event.eventId);
+  await seedDispositionLedger(seededEntry(body, {
+    claimedAt: new Date(at('23:35:00') - 10 * 60 * 1000).toISOString(),
+  }));
+  const superseded = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token))
+    .send(correctionBody(event.eventId, {
+      payload: { unreadDays: 2 }, correctionDays: 4, formulaText: '未读6−4=2',
+    }));
+  expect(superseded.status).toBe(201);
+  expect(superseded.body.disposition.history).toHaveLength(1);
+  expect(superseded.body.disposition.history[0]).toMatchObject({
+    status: 'applying', correctionDays: 5, handledBy: 'synthetic-chief',
+  });
+  expect(users[0].unreadDays).toBe(2);
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+});
+
+test('stateApplied retry only finalizes: no re-execution, handledBy and audit stay original', async () => {
+  seedUnrecordedG1();
+  users[0].unreadDays = 1;
+  const event = (await messageEvents(G1)).events[0];
+  const body = correctionBody(event.eventId);
+  const previousState = { isRead: false, unreadDays: 6, frozen: false };
+  const nextState = { isRead: false, unreadDays: 1, frozen: false };
+  await seedDispositionLedger(seededEntry(body, {
+    claimedAt: new Date(at('23:35:00') - 10 * 60 * 1000).toISOString(),
+    claimReleased: true, stateApplied: true, previousState, nextState, changed: true,
+  }));
+
+  const different = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token))
+    .send(correctionBody(event.eventId, {
+      payload: { unreadDays: 2 }, correctionDays: 4, formulaText: '未读6−4=2',
+    }));
+  expect(different.status).toBe(409);
+  expect(different.body.code).toBe('MUSE_DISPOSITION_CONFLICT');
+
+  const finalized = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(g1Token)).send(body);
+  expect(finalized.status).toBe(200);
+  expect(finalized.body.disposition).toMatchObject({
+    status: 'handled', handledBy: 'synthetic-chief', stateApplied: true,
+  });
+  expect(finalized.body.previousState).toEqual(previousState);
+  expect(finalized.body.nextState).toEqual(nextState);
+  expect(db.modifyUser).not.toHaveBeenCalled();
+  expect(db.appendReadingStateEvent).not.toHaveBeenCalled();
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledTimes(1);
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({ operatorId: 'synthetic-chief', previousState, nextState }),
+  );
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+});
+
+test('concurrent finalize takeover of stale stateApplied: one 200, one in-progress, audit once', async () => {
+  seedUnrecordedG1();
+  users[0].unreadDays = 1;
+  const event = (await messageEvents(G1)).events[0];
+  const body = correctionBody(event.eventId);
+  const previousState = { isRead: false, unreadDays: 6, frozen: false };
+  const nextState = { isRead: false, unreadDays: 1, frozen: false };
+  await seedDispositionLedger(seededEntry(body, {
+    claimedAt: new Date(at('23:35:00') - 10 * 60 * 1000).toISOString(),
+    claimReleased: false, stateApplied: true, previousState, nextState, changed: true,
+  }));
+  // 延迟审计写入，拉长 finalize 窗口：接管者须刷新 claimedAt，
+  // 否则并发同参重试会再次拿到 finalize 并重复写审计。
+  db.appendReadingStateAuditEntry.mockImplementation(async audit => {
+    await new Promise(resolve => { setTimeout(resolve, 80); });
+    return { id: 'au-syn', ...audit };
+  });
+  const post = () => request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send(body);
+  const results = await Promise.all([post(), post()]);
+  expect(results.map(res => res.status).sort()).toEqual([200, 409]);
+  const loser = results.find(res => res.status === 409);
+  expect(loser.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  expect(db.appendReadingStateAuditEntry).toHaveBeenCalledTimes(1);
+  expect(db.modifyUser).not.toHaveBeenCalled();
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
+});
+
+test('acquireDispositionClaim supersede without record returns retry and leaves ledger unchanged', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const bodyFp1 = correctionBody(event.eventId);
+  const bodyFp2 = correctionBody(event.eventId, {
+    payload: { unreadDays: 2 }, correctionDays: 4, formulaText: '未读6−4=2',
+  });
+  // 账本并发变化后的形态：failed 且 fingerprint=fp2；本次预读时同参
+  // 故 record=null、fingerprint=fp1，走到 supersede 分支。
+  const seeded = seededEntry(bodyFp2, { status: 'failed' });
+  await seedDispositionLedger(seeded);
+  const ledgerPath = path.join(dir, 'muse-message-dispositions.json');
+  const before = await fs.readFile(ledgerPath, 'utf8');
+  const claim = await acquireDispositionClaim(
+    `${DATE}|${G1}|${event.eventId}`,
+    {
+      record: null, fingerprint: fingerprintFor(bodyFp1),
+      handledBy: 'synthetic-g1', now: new Date(at('23:35:00')),
+    },
+  );
+  expect(claim.outcome).toBe('retry');
+  expect(claim.outcome).not.toBe('claimed');
+  expect(claim.claimNonce).toBeNull();
+  expect(claim.entry.fingerprint).toBe(fingerprintFor(bodyFp2));
+  expect(await fs.readFile(ledgerPath, 'utf8')).toBe(before);
+});
+
+test('admin_approved requires approvalNote and registerOnly requires userId', async () => {
+  seedUnrecordedG1();
+  const event = (await messageEvents(G1)).events[0];
+  const noNote = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({
+      groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
+      registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
+      reason: '合成校验', approvalBasis: 'admin_approved',
+    });
+  expect(noNote.status).toBe(400);
+  expect(noNote.body.code).toBe('INVALID_DISPOSITION_PAYLOAD');
+
+  const noUser = await request(app).post('/api/muse/message-events/dispositions')
+    .set(auth(chiefToken)).send({
+      groupId: G1, date: DATE, eventId: event.eventId,
+      registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
+      reason: '合成校验', approvalBasis: 'standing_authorization',
+    });
+  expect(noUser.status).toBe(400);
+  expect(noUser.body.code).toBe('INVALID_DISPOSITION_PAYLOAD');
+  expect((await messageEvents(G1)).summary.gate.balanced).toBe(false);
+});

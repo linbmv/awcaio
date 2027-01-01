@@ -72,6 +72,9 @@ const db = {
   appendNoKeywordInbox(items = []) {
     return checkinRepo.appendNoKeywordInbox(items);
   },
+  closePendingReviewInbox(options = {}) {
+    return checkinRepo.closePendingReviewInbox(options);
+  },
   listNoKeywordInbox(filters = {}) {
     return checkinRepo.listNoKeywordInbox(filters, checkinRepo.getAutoCheckinConfig);
   },

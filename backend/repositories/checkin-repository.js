@@ -30,6 +30,29 @@ function buildDefaultAutoCheckinConfig() {
   };
 }
 
+// 待审队列（历史名 noKeywordInbox）：第二阶段起不只收无关键字疑似汇报，
+// 凡汇报类消息未完整入账（锁定/部分/异常/无效日期/未绑定/歧义/解析无事件）
+// 都进同一队列，type 区分来源、reason 说明卡点。旧条目无 type/reason/userId/
+// details 时按 no_keyword 补默认值，向后兼容。
+const INBOX_STATUSES = new Set(['pending', 'processed', 'dismissed', 'superseded']);
+
+function normalizeInboxDetails(details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return {};
+  // 只保留可 JSON 化的浅层标量/短数组，避免把整包上下文塞进配置文件
+  const normalized = {};
+  for (const [key, value] of Object.entries(details).slice(0, 24)) {
+    if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) {
+      normalized[key] = typeof value === 'string' ? value.slice(0, 500) : value;
+    } else if (Array.isArray(value)) {
+      normalized[key] = value
+        .filter(entry => entry === null || ['string', 'number', 'boolean'].includes(typeof entry))
+        .slice(0, 24)
+        .map(entry => (typeof entry === 'string' ? entry.slice(0, 200) : entry));
+    }
+  }
+  return normalized;
+}
+
 function normalizeNoKeywordInbox(items = []) {
   if (!Array.isArray(items)) {
     return [];
@@ -46,24 +69,49 @@ function normalizeNoKeywordInbox(items = []) {
       if (!rawText || !messageId || !groupId || !date) {
         return null;
       }
+      const type = /^[a-z][a-z0-9_]{0,63}$/u.test(String(item.type || '')) ? String(item.type) : 'no_keyword';
+      const reason = /^[a-z][a-z0-9_]{0,63}$/u.test(String(item.reason || ''))
+        ? String(item.reason)
+        : (type === 'no_keyword' ? 'no_keyword' : null);
       return {
         id: String(item.id || `nokeyword-${groupId}-${messageId}`),
-        type: 'no_keyword',
+        type,
+        reason,
         groupId,
         date,
         senderId: senderId || null,
         senderName: item.senderName ? String(item.senderName) : null,
+        userId: item.userId ? String(item.userId) : null,
+        userName: item.userName ? String(item.userName) : null,
         messageId,
-        summary: item.summary ? String(item.summary) : `未命中关键词：${rawText}`,
+        summary: item.summary
+          ? String(item.summary)
+          : (type === 'no_keyword' ? `未命中关键词：${rawText}` : `待审汇报（${reason || type}）：${rawText}`),
         rawText,
         normalizedText: item.normalizedText ? String(item.normalizedText) : rawText,
         timestamp: normalizeTimestamp(item.timestamp) ?? Date.now(),
         addedAt: item.addedAt || new Date().toISOString(),
-        status: item.status === 'processed' ? 'processed' : item.status === 'dismissed' ? 'dismissed' : 'pending'
+        updatedAt: item.updatedAt || null,
+        status: INBOX_STATUSES.has(item.status) ? item.status : 'pending',
+        details: normalizeInboxDetails(item.details),
+        ...(item.quality && typeof item.quality === 'object' && !Array.isArray(item.quality)
+          ? { quality: item.quality } : {}),
+        ...(item.ruleSuggestion && typeof item.ruleSuggestion === 'object' && !Array.isArray(item.ruleSuggestion)
+          ? { ruleSuggestion: item.ruleSuggestion } : {}),
       };
     })
     .filter(Boolean)
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+}
+
+// 待审去重键：同一群同一消息同一原文同一目标用户只留一条待审。
+// type/reason 不进键——同一条汇报先无关键字、后解析失败（或反之）是同一件事，
+// 更新既有条目的 reason/details 而不是再开一条，避免待审队列重复计数。
+function inboxDedupeKey(item) {
+  // 未绑定多目标（李四、王五都未绑定）不得合并成一条：userId 为空时
+  // 目标姓名进键，各自一条待审，管理员能逐个裁决。
+  const target = item.userId || (item.userName ? `name:${item.userName}` : '');
+  return `${item.groupId}|${item.messageId}|${target}|${item.rawText}`;
 }
 
 function normalizeAutoCheckinConfig(config = {}) {
@@ -217,6 +265,8 @@ async function saveCheckinRecord(record) {
       date: record.date,
       dateSource: record.dateSource || null,
       messageId: record.messageId,
+      targetKey: record.targetKey || null,
+      parsedUserName: record.parsedUserName || null,
       content: record.content,
       days: record.days ?? null,
       chatId: record.chatId || null,
@@ -225,7 +275,11 @@ async function saveCheckinRecord(record) {
       processedAt: record.processedAt || nowIso,
       autoDetected: record.autoDetected || false,
       source: record.source || (record.autoDetected ? 'whatsapp-auto' : 'manual'),
-      locked: record.locked || false
+      locked: record.locked || false,
+      // 天数兜底入账标记：日期解析失败/无日期时只按完成天数入账，记录上可查
+      fallback: record.fallback === true,
+      fallbackDays: Number.isFinite(Number(record.fallbackDays)) && record.fallbackDays != null
+        ? Number(record.fallbackDays) : null
     };
 
     await updateCheckinRecords((checkins) => [...checkins, entry]);
@@ -467,56 +521,145 @@ async function updateAutoCheckinConfig(mutator) {
 
 async function appendNoKeywordInbox(items) {
   try {
-    const incoming = normalizeNoKeywordInbox(items).map(item => ({ ...item, status: 'pending' }));
+    const input = Array.isArray(items) ? items : [];
+    // 逐项规范化：缺 messageId/groupId/date/rawText 的候选被过滤时，
+    // results 逐项标 persisted=false，ids 与入参逐项对齐，不静默冒充已存。
+    const normalized = input.map(item => normalizeNoKeywordInbox([item])[0] || null);
+    const incoming = normalized.filter(Boolean).map(item => ({ ...item, status: 'pending' }));
     if (!incoming.length) {
       const config = await getAutoCheckinConfig();
-      return { success: true, added: 0, total: (config.noKeywordInbox || []).length };
+      return {
+        success: true, added: 0, updated: 0,
+        ids: input.map(() => null),
+        results: input.map(() => ({ id: null, persisted: false })),
+        total: (config.noKeywordInbox || []).length,
+      };
     }
 
     let added = 0;
+    let updated = 0;
     let total = 0;
+    const idsByIncoming = [];
     await updateAutoCheckinConfig((config) => {
       const existing = Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : [];
-      const dedupe = new Set(existing.map(item => `${item.groupId}|${item.messageId}|${item.rawText}`));
+      // superseded 是编辑/撤回关闭的旧条目，不挡同一原文的新待审（编辑后重建失败要能再入队）
+      const byKey = new Map();
+      const existingIds = new Set();
+      for (const item of existing) {
+        existingIds.add(item.id);
+        if (item.status === 'superseded') continue;
+        const key = inboxDedupeKey(item);
+        if (!byKey.has(key)) byKey.set(key, item);
+      }
       const merged = [...existing];
       added = 0;
+      updated = 0;
+      idsByIncoming.length = 0;
 
       for (const item of incoming) {
-        const key = `${item.groupId}|${item.messageId}|${item.rawText}`;
-        if (dedupe.has(key)) continue;
-        dedupe.add(key);
-        merged.push(item);
+        const key = inboxDedupeKey(item);
+        const prior = byKey.get(key);
+        if (prior) {
+          idsByIncoming.push(prior.id);
+          if (prior.status === 'pending') {
+            // 同一汇报的卡点变化（无关键字 -> 解析失败等）：原地更新，不重复入队。
+            // reason 不降级：duplicate/edit_protected 这类次生原因不得覆盖
+            // 原始卡点（user_unbound/invalid_date 等），否则管理员看不到真因。
+            const downgrade = /^(duplicate|edit_protected)/u.test(String(item.reason || ''))
+              && !/^(duplicate|edit_protected)/u.test(String(prior.reason || ''));
+            const index = merged.indexOf(prior);
+            const refreshed = {
+              ...prior,
+              type: item.type,
+              reason: downgrade ? prior.reason : item.reason,
+              summary: downgrade ? prior.summary : item.summary,
+              userName: item.userName || prior.userName,
+              details: { ...prior.details, ...item.details },
+              updatedAt: new Date().toISOString(),
+            };
+            if (index >= 0) merged[index] = refreshed;
+            byKey.set(key, refreshed);
+            updated++;
+          }
+          // processed/dismissed 是管理员已裁决，不因重处理自动重开
+          continue;
+        }
+        // id 不复用：编辑后同文重入队时确定性 id 会与 superseded 旧条目撞号，
+        // by-id 操作可能命中错条目。撞号时加 revision 后缀保证全局唯一。
+        let uniqueId = item.id;
+        if (existingIds.has(uniqueId)) {
+          let revision = 2;
+          while (existingIds.has(`${item.id}-r${revision}`)) revision += 1;
+          uniqueId = `${item.id}-r${revision}`;
+        }
+        const stored = { ...item, id: uniqueId };
+        existingIds.add(uniqueId);
+        byKey.set(key, stored);
+        merged.push(stored);
+        idsByIncoming.push(uniqueId);
         added++;
       }
 
-      const pendingByDay = new Map();
-      for (const item of merged) {
-        if (item.status !== 'pending') continue;
-        const key = `${item.groupId}|${item.date}`;
-        const list = pendingByDay.get(key) || [];
-        list.push(item);
-        pendingByDay.set(key, list);
-      }
-
-      const trimmedPending = [];
-      for (const list of pendingByDay.values()) {
-        list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        trimmedPending.push(...list.slice(0, 300));
-      }
-
+      // pending 不设条数上限：截断 pending 等于静默丢弃未入账汇报，gate 会误放行。
+      // 只裁剪已裁决/已关闭的历史条目。
+      const pending = merged.filter(item => item.status === 'pending');
       const processed = merged.filter(item => item.status === 'processed').slice(-200);
       const dismissed = merged.filter(item => item.status === 'dismissed').slice(-500);
-      const nextInbox = [...trimmedPending, ...processed, ...dismissed]
+      const superseded = merged.filter(item => item.status === 'superseded').slice(-500);
+      const nextInbox = [...pending, ...processed, ...dismissed, ...superseded]
         .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
       total = nextInbox.length;
       return { ...config, noKeywordInbox: nextInbox };
     });
 
-    return { success: true, added, total };
+    let incomingIndex = 0;
+    const results = normalized.map(item => {
+      if (!item) return { id: null, persisted: false };
+      const id = idsByIncoming[incomingIndex] || null;
+      incomingIndex += 1;
+      return { id, persisted: Boolean(id) };
+    });
+    return {
+      success: true, added, updated,
+      ids: results.map(result => result.id),
+      results, total,
+    };
   } catch (error) {
-    console.error('追加未命中语料失败:', error);
-    return { success: false, error: error.message };
+    console.error('追加待审队列失败:', error);
+    return { success: false, error: error.message, ids: [], results: [] };
+  }
+}
+
+// 编辑/撤回关闭旧待审条目：以最新文本为准，旧条目标 superseded（不挡新入队、
+// 不再计入 pending gate）。返回被关闭的条目 id 供审计关联。
+async function closePendingReviewInbox({ groupId = null, messageId = null, closedBy = 'superseded', excludeIds = [] } = {}) {
+  try {
+    if (!messageId) return { success: false, error: 'message_id_required', closedIds: [] };
+    const closedIds = [];
+    await updateAutoCheckinConfig((config) => {
+      const inbox = Array.isArray(config.noKeywordInbox) ? config.noKeywordInbox : [];
+      closedIds.length = 0;
+      const exclude = new Set((Array.isArray(excludeIds) ? excludeIds : []).map(String));
+      const next = inbox.map(item => {
+        if (item.status !== 'pending') return item;
+        if (exclude.has(String(item.id))) return item;
+        if (String(item.messageId) !== String(messageId)) return item;
+        if (groupId && String(item.groupId) !== String(groupId)) return item;
+        closedIds.push(item.id);
+        return {
+          ...item,
+          status: 'superseded',
+          updatedAt: new Date().toISOString(),
+          details: { ...item.details, closedBy: String(closedBy || 'superseded') },
+        };
+      });
+      return { ...config, noKeywordInbox: next };
+    });
+    return { success: true, closed: closedIds.length, closedIds };
+  } catch (error) {
+    console.error('关闭待审条目失败:', error);
+    return { success: false, error: error.message, closedIds: [] };
   }
 }
 
@@ -696,6 +839,8 @@ export {
   updateCheckinRecordLockById,
   updateCheckinRecordLock,
   appendNoKeywordInbox,
+  closePendingReviewInbox,
+  normalizeNoKeywordInbox,
   listNoKeywordInbox,
   markNoKeywordInboxProcessed,
   dismissNoKeywordInbox,

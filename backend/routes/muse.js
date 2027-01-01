@@ -24,6 +24,7 @@ import {
   MESSAGE_RETENTION_BUSINESS_DAYS,
 } from '../retention-policy.js';
 import { approveOnboardingRequest, rejectOnboardingRequest } from './muse-onboarding-admin.js';
+import { isPendingSnippetEnabled } from '../domain/checkin/pending-snippet.js';
 
 const LEDGER_OPTIONS = { defaultValue: {}, mode: 0o600, useCache: false };
 const GROUP_PATTERN = /^[^@\s|]+@g\.us$/u;
@@ -769,6 +770,217 @@ async function finishSend(file, key, fields) {
     return { ...current, [key]: { ...current[key], ...fields } };
   }, LEDGER_OPTIONS);
 }
+// 未入账处置账本（第三阶段）：人工修正与原 message-events 条目关联落库。
+// 关联键为业务日|群|eventId（eventId 是原始 messageId 的不透明哈希，
+// 原始 messageId 永不落账本、永不回接口）。账本文件 600 权限，保留 365 天
+// 供 Tina 接管时导出核对；gate 只认 status=handled/registered 的处置。
+const BLOCKING_CLASSIFICATIONS = new Set([
+  'recorded_partial', 'recorded_locked', 'unrecorded_invalid_date',
+  'unrecorded_report_like', 'unrecorded_suspected_report',
+  'pending_no_keyword', 'pending_review', 'revoked',
+]);
+const DISPOSITION_APPROVAL_BASES = new Set([
+  'standing_authorization', 'admin_approved', 'designated_handler',
+]);
+const DISPOSITION_ACTIONS = new Set([
+  'mark_read', 'set_unread_days', 'freeze_user', 'unfreeze_user',
+]);
+const DISPOSITION_TYPES = new Set(['corrected', 'dismissed', 'no_action', 'registered']);
+const DISPOSITION_EVENT_ID_PATTERN = /^msg:[a-f0-9]{16}$/u;
+const DISPOSITION_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+// applying claim 超过此窗口且未释放视为执行方已崩溃/挂死，可被接管或
+// supersede；窗口内一律 MUSE_DISPOSITION_IN_PROGRESS，绝不并发二次执行。
+// finalize 失败会主动 claimReleased 释放，不必等窗口；状态执行失败记
+// failed，可立即同参重试或改参 supersede。
+const DISPOSITION_CLAIM_STALE_MS = 5 * 60 * 1000;
+const DISPOSITION_LEDGER_OPTIONS = {
+  defaultValue: { version: 1, entries: {} },
+  mode: 0o600,
+  useCache: false,
+};
+
+function dispositionsPath() {
+  return path.resolve(process.env.DATA_DIR || 'data', 'muse-message-dispositions.json');
+}
+function dispositionKey({ date, groupId, eventId }) {
+  return `${date}|${groupId}|${eventId}`;
+}
+function requireDispositionLedger(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+    || !raw.entries || typeof raw.entries !== 'object' || Array.isArray(raw.entries)) {
+    throw new Error('未入账处置账本损坏');
+  }
+  for (const entry of Object.values(raw.entries)) {
+    if (!entry || typeof entry !== 'object'
+      || !['applying', 'handled', 'registered', 'failed'].includes(entry.status)) {
+      throw new Error('未入账处置账本记录无效');
+    }
+  }
+  return raw;
+}
+async function readDispositionLedger() {
+  try {
+    const raw = JSON.parse(await fs.readFile(dispositionsPath(), 'utf8'));
+    return requireDispositionLedger(raw);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { version: 1, entries: {} };
+    throw error;
+  }
+}
+function isHandledDisposition(entry) {
+  return entry?.status === 'handled' || entry?.status === 'registered';
+}
+function publicDisposition(entry, { includeHistory = true } = {}) {
+  if (!entry) return null;
+  return {
+    dispositionId: entry.dispositionId,
+    eventId: entry.eventId,
+    groupId: entry.groupId,
+    date: entry.date,
+    userId: entry.userId ?? null,
+    classification: entry.classification,
+    dispositionType: entry.dispositionType,
+    status: entry.status,
+    handled: isHandledDisposition(entry),
+    stateApplied: entry.stateApplied === true,
+    registerOnly: entry.registerOnly === true,
+    action: entry.action ?? null,
+    correctionDays: entry.correctionDays ?? null,
+    formulaText: entry.formulaText ? scrubLogText(entry.formulaText) : null,
+    reason: entry.reason ? scrubLogText(entry.reason) : null,
+    approvalBasis: entry.approvalBasis,
+    approvalNote: entry.approvalNote ? scrubLogText(entry.approvalNote) : null,
+    handledBy: entry.handledBy ? scrubLogText(entry.handledBy) : null,
+    handledAt: entry.handledAt ?? null,
+    auditEntryId: entry.auditEntryId ?? null,
+    ...(entry.supersededAt ? { supersededAt: entry.supersededAt } : {}),
+    ...(includeHistory
+      ? {
+          history: (Array.isArray(entry.history) ? entry.history : [])
+            .map(item => publicDisposition(item, { includeHistory: false })),
+        }
+      : {}),
+  };
+}
+function isStaleApplying(entry, now) {
+  if (entry?.status !== 'applying') return false;
+  if (entry.claimReleased === true) return true;
+  const claimedAt = Date.parse(entry.claimedAt || '');
+  // claimedAt 缺失/不可解析的旧记录无法证明仍在执行，按 stale 处理，
+  // 避免 gate 永久死锁；stateApplied 的仍只许同参 finalize。
+  return !Number.isFinite(claimedAt) || now.getTime() - claimedAt >= DISPOSITION_CLAIM_STALE_MS;
+}
+// 原子 claim（updateJSON 同文件串行）：只有拿到 claimNonce 所有权者可
+// 执行状态变更/finalize。并发同参的另一方、fresh applying 的任何请求
+// 一律 in_progress，不二次执行。failed 可同参翻回 applying 重试、或被
+// 新 fingerprint supersede（旧记录进 history）；stale 且未 stateApplied
+// 的 applying 同理。stale/released 且已 stateApplied 只许同参 finalize，
+// 改参 conflict（状态已按旧参变更，不得再叠加一次修正）。
+// handled/registered 为终态：同参 idempotent、改参 conflict。
+// outcome: claimed（执行）| finalize（只补审计/落 handled）|
+// idempotent | in_progress | conflict | retry（账本并发变化且本次
+// 无完整 record 可写，调用方重读后重试）| missing。record 为新插入/
+// supersede 时的完整记录（含预生成 claimNonce），同参接管时可为 null。
+// 导出仅供单元测试直接验证 claim 分支。
+export async function acquireDispositionClaim(key, { record, fingerprint, handledBy, now }) {
+  const claimNonce = record?.claimNonce || randomUUID();
+  let outcome = null;
+  await updateJSON(dispositionsPath(), raw => {
+    const current = requireDispositionLedger(raw);
+    const existing = Object.hasOwn(current.entries, key) ? current.entries[key] : null;
+    const put = (entry, result) => {
+      outcome = { ...result, entry, claimNonce: entry.claimNonce };
+      return { version: 1, entries: { ...current.entries, [key]: entry } };
+    };
+    const keep = result => {
+      outcome = { ...result, entry: existing, claimNonce: null };
+      return JSON_NO_CHANGE;
+    };
+    if (!existing) {
+      if (!record) {
+        // 同参接管时记录被并发清理：无分类信息不得凭空插入，请重试。
+        outcome = { outcome: 'missing', entry: null, claimNonce: null };
+        return JSON_NO_CHANGE;
+      }
+      const cutoff = now.getTime() - DISPOSITION_RETENTION_MS;
+      const entries = Object.fromEntries(Object.entries(current.entries).filter(([, entry]) => {
+        const at = Date.parse(entry.handledAt || entry.claimedAt || '');
+        return !Number.isFinite(at) || at >= cutoff;
+      }));
+      const inserted = { ...record, claimNonce, history: [] };
+      outcome = { outcome: 'claimed', created: true, entry: inserted, claimNonce };
+      entries[key] = inserted;
+      return { version: 1, entries };
+    }
+    if (isHandledDisposition(existing)) {
+      return keep({ outcome: existing.fingerprint === fingerprint ? 'idempotent' : 'conflict' });
+    }
+    if (existing.status === 'applying' && !isStaleApplying(existing, now)) {
+      return keep({ outcome: 'in_progress' });
+    }
+    if (existing.fingerprint === fingerprint) {
+      if (existing.stateApplied === true) {
+        // 只 finalize：保留原 handledBy（状态由其变更），审计与账本一致，
+        // 异 Token 重试不得改写 handledBy。必须刷新 claimedAt：否则
+        // stale/released 条目接管后仍显 stale，并发同参重试会再次拿到
+        // finalize，审计重复写。
+        return put(
+          {
+            ...existing, claimNonce, claimReleased: false,
+            claimedAt: now.toISOString(), updatedAt: now.toISOString(),
+          },
+          { outcome: 'finalize', created: false },
+        );
+      }
+      // failed 重试 / stale 未 applied 接管：将由本次请求真正执行，
+      // handledBy 更新为本次执行者，与后续审计 operator 一致。
+      return put(
+        {
+          ...existing, status: 'applying', claimNonce, claimReleased: false,
+          handledBy, claimedAt: now.toISOString(), updatedAt: now.toISOString(),
+        },
+        { outcome: 'claimed', created: false },
+      );
+    }
+    // 新 fingerprint：failed 或 stale 未 applied 可 supersede，旧进 history。
+    if (existing.status === 'failed' || existing.stateApplied !== true) {
+      if (!record) {
+        // 预读时同 fingerprint 故未备 record，账本并发变化后才走到
+        // supersede：无完整新记录不得写 {...null} 腐蚀条目，账本保持
+        // 不变，请调用方重读后重试（届时备齐 record 再 supersede）。
+        return keep({ outcome: 'retry' });
+      }
+      const { history: oldHistory, ...oldSnapshot } = existing;
+      const superseding = {
+        ...record,
+        claimNonce,
+        history: [
+          ...(Array.isArray(oldHistory) ? oldHistory : []),
+          { ...oldSnapshot, supersededAt: now.toISOString() },
+        ],
+      };
+      return put(superseding, { outcome: 'claimed', created: true });
+    }
+    return keep({ outcome: 'conflict' });
+  }, DISPOSITION_LEDGER_OPTIONS);
+  return outcome;
+}
+// 仅 claim 所有者可推进记录；已失去所有权（stale 被接管）返回 null，
+// 不得覆盖接管者的记录。
+async function updateDispositionIfClaim(key, claimNonce, fields) {
+  let updated = null;
+  await updateJSON(dispositionsPath(), raw => {
+    const current = requireDispositionLedger(raw);
+    const existing = Object.hasOwn(current.entries, key) ? current.entries[key] : null;
+    if (!existing || existing.claimNonce !== claimNonce || existing.status !== 'applying') {
+      return JSON_NO_CHANGE;
+    }
+    updated = { ...existing, ...fields };
+    return { version: 1, entries: { ...current.entries, [key]: updated } };
+  }, DISPOSITION_LEDGER_OPTIONS);
+  return updated;
+}
+
 function validResetAt(value, now, config, businessDate) {
   const timestamp = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) && timestamp <= now.getTime()
@@ -891,6 +1103,10 @@ export function buildMuseRouter({
     diagnosticsAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     reportEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
     messageEventsReadAllowed: hasMuseCapability(req.admin, 'allowDiagnostics'),
+    messageDispositionWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
+    // 待审最小原文片段仅设计预留：开关默认关，且当前无任何接口输出该字段。
+    pendingSnippetEnabled: isPendingSnippetEnabled(),
+    pendingSnippetFieldAvailable: false,
     readingStateWriteAllowed: hasMuseCapability(req.admin, 'allowReadingStateWrite'),
     onboardingProposalAllowed: hasMuseCapability(req.admin, 'allowOnboardingProposal'),
     scheduleWriteAllowed: hasMuseCapability(req.admin, 'allowScheduleWrite'),
@@ -1020,18 +1236,10 @@ export function buildMuseRouter({
   // 消息元数据对账：该群该业务日服务器实际收到的每条 WhatsApp 消息，
   // 与审计/入账记录关联分类。只回元数据，绝不回原文、手机号、JID/LID、原始 messageId。
   // 用途：发送统计前核对「实际汇报数 vs 后台入账数」，堵住解析丢弃静默漏记。
-  router.get('/message-events', requireKnownAuth, async (req, res) => {
-    if (!hasMuseCapability(req.admin, 'allowDiagnostics')) {
-      return res.status(403).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_FORBIDDEN', error: '消息对账接口未授权' });
-    }
-    const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
-    if (!GROUP_PATTERN.test(groupId)) {
-      return res.status(400).json({ success: false, code: 'INVALID_MESSAGE_EVENTS_QUERY', error: '必须提供有效的 groupId' });
-    }
-    if (!isMuseGroupAllowed(req.admin, groupId)) {
-      return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
-    }
-    try {
+  // GET 路由、处置接口校验、statistics/send 服务端发送门共用同一口径，
+  // 三组各自按 groupId 独立对账，不串组。待审最小原文片段仅设计预留
+  // （pending-snippet.js，默认关），此处永不输出 snippet 字段。
+  async function evaluateMessageEvents({ groupId, date }) {
       const [configRaw, autoConfigRaw] = await Promise.all([
         typeof db.getConfig === 'function' ? db.getConfig().catch(() => null) : null,
         typeof db.getAutoCheckinConfig === 'function' ? db.getAutoCheckinConfig().catch(() => null) : null,
@@ -1042,17 +1250,17 @@ export function buildMuseRouter({
       }
       const now = nowProvider();
       let targetDate;
-      if (req.query.date !== undefined) {
-        const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+      if (date !== undefined) {
+        const rawDate = typeof date === 'string' ? date.trim() : '';
         targetDate = ISO_DATE_STRICT_PATTERN.test(rawDate) ? normalizeOperationalDateString(rawDate) : null;
       } else {
         targetDate = resolveOperationalDate(normalizeTimestamp(now), config);
       }
       if (!targetDate) {
-        return res.status(400).json({ success: false, code: 'INVALID_MESSAGE_EVENTS_QUERY', error: 'date 必须为有效 YYYY-MM-DD 日期' });
+        throw Object.assign(new Error('date 必须为有效 YYYY-MM-DD 日期'), { code: 'INVALID_MESSAGE_EVENTS_QUERY' });
       }
       if (typeof db.getWhatsAppMessages !== 'function') {
-        return res.status(503).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_UNAVAILABLE', error: '消息流水查询不可用' });
+        throw Object.assign(new Error('消息流水查询不可用'), { code: 'MUSE_MESSAGE_EVENTS_UNAVAILABLE' });
       }
       const window = resolveOperationalDayWindow(targetDate, config);
       const utcDayKeys = [...new Set([window.windowStart, window.windowEnd]
@@ -1060,10 +1268,10 @@ export function buildMuseRouter({
         .map(ms => new Date(ms).toISOString().slice(0, 10)))];
       const MESSAGE_LIMIT = 2000;
       // 数据源静默失败不得报 complete/balanced：任一路读失败都记 unavailable 进 gate
-      const sourceErrors = { records: false, inbox: false, audit: false };
+      const sourceErrors = { records: false, inbox: false, audit: false, dispositions: false };
       const guardSource = (key, promise, fallback) => Promise.resolve(promise)
         .catch(() => { sourceErrors[key] = true; return fallback; });
-      const [usersRaw, messagesRaw, rawRecords, inboxRaw, auditBatches, detector] = await Promise.all([
+      const [usersRaw, messagesRaw, rawRecords, inboxRaw, auditBatches, detector, dispositionLedger] = await Promise.all([
         db.getUsers(),
         db.getWhatsAppMessages({
           chatId: groupId,
@@ -1083,7 +1291,13 @@ export function buildMuseRouter({
           [],
         ))),
         import('../checkin-detector.js').catch(() => null),
+        guardSource('dispositions', readDispositionLedger(), { version: 1, entries: {} }),
       ]);
+      const dispositionsByEventId = new Map(
+        Object.values(dispositionLedger?.entries || {})
+          .filter(entry => entry && entry.groupId === groupId && entry.date === targetDate && entry.eventId)
+          .map(entry => [String(entry.eventId), entry]),
+      );
       const users = Array.isArray(usersRaw) ? usersRaw : [];
       const messagesAll = (Array.isArray(messagesRaw) ? messagesRaw : [])
         .filter(message => message && (!message.chatId || message.chatId === groupId));
@@ -1117,9 +1331,12 @@ export function buildMuseRouter({
         if (!recordsByMessageId.has(key)) recordsByMessageId.set(key, []);
         recordsByMessageId.get(key).push(record);
       }
+      // 只选 status=pending（N3）：superseded/processed/dismissed 是已关闭/
+      // 已裁决条目，不得把已入账消息判 recorded_partial 永久挡 gate。
+      // 旧条目无 status 时 repository normalize 已补 pending，不靠此处兜底。
       const inboxByMessageId = new Map(
         inboxItems
-          .filter(item => item?.messageId && (!item.status || item.status === 'pending'))
+          .filter(item => item?.messageId && item.status === 'pending')
           .map(item => [String(item.messageId), item]),
       );
       const auditByMessageId = new Map();
@@ -1195,11 +1412,17 @@ export function buildMuseRouter({
             || (Number.isFinite(record.timestamp)
               && record.timestamp >= window.windowStart && record.timestamp <= window.windowEnd)));
         let classification;
-        if (appliedRecords.length > 0 && (lockedRecords.length > 0 || hasFailure || revoked)) classification = 'recorded_partial';
+        // pending inbox 优先于 recorded/recorded_locked：部分入账（代打卡
+        // 一人入账一人未绑定、多行一行入账一行无效）带待审条目时绝不能
+        // 报 recorded 放行 gate。有已应用记录记 recorded_partial，
+        // 无已应用记录记 pending_*，两者都计入 unrecordedReportLike。
+        if (inboxItem && appliedRecords.length > 0) classification = 'recorded_partial';
+        else if (inboxItem) classification = inboxItem.type && inboxItem.type !== 'no_keyword'
+          ? 'pending_review' : 'pending_no_keyword';
+        else if (appliedRecords.length > 0 && (lockedRecords.length > 0 || hasFailure || revoked)) classification = 'recorded_partial';
         else if (appliedRecords.length > 0) classification = 'recorded';
         else if (revoked && (keywordHit || suspected || revokeEvidenceIds.has(messageKey))) classification = 'revoked';
         else if (linkedRecords.length > 0) classification = 'recorded_locked';
-        else if (inboxItem) classification = 'pending_no_keyword';
         else if (reasons.includes('invalid_date')) classification = 'unrecorded_invalid_date';
         else if (duplicateCorroborated) classification = 'duplicate';
         else if (keywordHit || (keywordHit === null && audit)) classification = 'unrecorded_report_like';
@@ -1216,8 +1439,10 @@ export function buildMuseRouter({
           .find(item => item?.days !== null && item?.days !== undefined && Number.isFinite(Number(item.days)))?.days;
         const rawType = typeof message.raw?.messageType === 'string' ? message.raw.messageType : null;
 
+        const eventId = hashOpaqueId('msg', messageKey || `${groupId}|${message.timestamp ?? ''}|${messageIndex}`);
+        const disposition = dispositionsByEventId.get(eventId) || null;
         return {
-          eventId: hashOpaqueId('msg', messageKey || `${groupId}|${message.timestamp ?? ''}|${messageIndex}`),
+          eventId,
           receivedAt: formatBeijingIso(message.timestamp),
           senderName: sanitizeSenderName(senderUser?.name || message.from?.name),
           userId: senderUser?.id ?? null,
@@ -1225,6 +1450,10 @@ export function buildMuseRouter({
           messageType: rawType && /^[a-zA-Z0-9_]{1,40}$/u.test(rawType) ? rawType : (text ? 'text' : 'unknown'),
           keywordHit,
           classification,
+          pendingType: inboxItem && /^[a-z][a-z0-9_]{0,63}$/u.test(String(inboxItem.type || ''))
+            ? String(inboxItem.type) : null,
+          pendingReason: inboxItem && /^[a-z][a-z0-9_]{0,63}$/u.test(String(inboxItem.reason || ''))
+            ? String(inboxItem.reason) : null,
           reason: reason ? sanitizeSenderName(reason) : null,
           parsedDate: parsedDateRaw && /^\d{4}-\d{2}-\d{2}$/u.test(parsedDateRaw)
             && normalizeOperationalDateString(parsedDateRaw) === parsedDateRaw ? parsedDateRaw : null,
@@ -1238,6 +1467,8 @@ export function buildMuseRouter({
           edited: messageKey ? editedMessageIds.has(messageKey) : false,
           revoked,
           textLength: text.length,
+          handled: isHandledDisposition(disposition),
+          disposition: publicDisposition(disposition),
         };
       }).sort((left, right) => String(left.receivedAt || '').localeCompare(String(right.receivedAt || '')));
 
@@ -1255,6 +1486,7 @@ export function buildMuseRouter({
         + (byClassification.unrecorded_report_like || 0)
         + (byClassification.unrecorded_suspected_report || 0)
         + (byClassification.pending_no_keyword || 0)
+        + (byClassification.pending_review || 0)
         + (byClassification.revoked || 0);
       const auditTruncated = auditBatches.some(batch => Array.isArray(batch) && batch.length >= 1000);
       const currentBusinessDate = resolveOperationalDate(normalizeTimestamp(now), config);
@@ -1266,11 +1498,17 @@ export function buildMuseRouter({
         ).toISOString().slice(0, 10);
       const inboxTruncated = inboxItems.length > 200;
       const detectorAvailable = Boolean(detector?.hasKeyword);
+      const handledUnrecorded = events.filter(event =>
+        BLOCKING_CLASSIFICATIONS.has(event.classification) && event.handled).length;
+      // 直接计数 blocking 且未 handled，不做减法推导，避免分类口径
+      // 漂移时减出负数或漏计。
+      const unhandledUnrecorded = events.filter(event =>
+        BLOCKING_CLASSIFICATIONS.has(event.classification) && !event.handled).length;
       const coverageComplete = !truncated && !auditTruncated && !inboxTruncated
         && withinRetention && detectorAvailable
-        && !sourceErrors.records && !sourceErrors.inbox && !sourceErrors.audit;
-      return res.json({
-        success: true,
+        && !sourceErrors.records && !sourceErrors.inbox && !sourceErrors.audit
+        && !sourceErrors.dispositions;
+      return {
         groupId,
         date: targetDate,
         summary: {
@@ -1280,12 +1518,14 @@ export function buildMuseRouter({
           recordedPartial,
           recordedLocked,
           unrecordedReportLike,
+          handledUnrecorded,
+          unhandledUnrecorded,
           appliedRecordCount: events.reduce((sum, event) => sum + event.appliedRecordCount, 0),
           lockedRecordCount: events.reduce((sum, event) => sum + event.lockedRecordCount, 0),
           byClassification,
           gate: {
-            balanced: unrecordedReportLike === 0 && coverageComplete,
-            definition: 'balanced=true 要求 unrecordedReportLike=0（locked/partial/pending 均计入）、未截断、且在流水保留期内；计数为消息级，代打卡多人消息以 appliedRecordCount/lockedRecordCount 辅助核对人数。',
+            balanced: unhandledUnrecorded === 0 && coverageComplete,
+            definition: 'balanced=true 要求 unhandledUnrecorded=0（locked/partial/pending 等未入账条目须已入账或已处置落库）、未截断、且在流水保留期内；计数为消息级，代打卡多人消息以 appliedRecordCount/lockedRecordCount 辅助核对人数。',
           },
         },
         coverage: {
@@ -1298,15 +1538,367 @@ export function buildMuseRouter({
           recordsUnavailable: sourceErrors.records,
           inboxUnavailable: sourceErrors.inbox,
           auditUnavailable: sourceErrors.audit,
+          dispositionsUnavailable: sourceErrors.dispositions,
           withinRetention,
           complete: coverageComplete,
           limitation: `消息流水只留近 ${MESSAGE_RETENTION_BUSINESS_DAYS} 个业务日、审计留 ${AUDIT_RETENTION_DAYS} 天（审计按 UTC 日期文件保留 ${AUDIT_RETENTION_UTC_FILE_DAYS} 个以覆盖业务日边界），超出保留期的日期不完整；未收到服务器的消息不在此列；非文本消息可能未入流水。`,
         },
         events,
-      });
-    } catch {
+      };
+  }
+  router.get('/message-events', requireKnownAuth, async (req, res) => {
+    if (!hasMuseCapability(req.admin, 'allowDiagnostics')) {
+      return res.status(403).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_FORBIDDEN', error: '消息对账接口未授权' });
+    }
+    const groupId = typeof req.query.groupId === 'string' ? req.query.groupId.trim() : '';
+    if (!GROUP_PATTERN.test(groupId)) {
+      return res.status(400).json({ success: false, code: 'INVALID_MESSAGE_EVENTS_QUERY', error: '必须提供有效的 groupId' });
+    }
+    if (!isMuseGroupAllowed(req.admin, groupId)) {
+      return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
+    }
+    try {
+      const result = await evaluateMessageEvents({ groupId, date: req.query.date });
+      return res.json({ success: true, ...result });
+    } catch (error) {
+      if (error?.code === 'INVALID_MESSAGE_EVENTS_QUERY') {
+        return res.status(400).json({ success: false, code: error.code, error: 'date 必须为有效 YYYY-MM-DD 日期' });
+      }
       return res.status(503).json({ success: false, code: 'MUSE_MESSAGE_EVENTS_UNAVAILABLE', error: '消息对账查询不可用' });
     }
+  });
+  // 未入账处置落库：人工修正与原 message-events 条目关联。
+  // handledBy 由服务端按 Token 身份派生，客户端不得自报；批准依据必填，
+  // 使账本能回答「谁处置、按什么授权、算式是什么」。registerOnly 只登记
+  // 审计不改状态，供补登记部署前已人工修正的条目（须 userId；
+  // admin_approved 须 approvalNote）。幂等与并发：claim nonce 所有者
+  // 唯一执行，他人 applying 得 409 MUSE_DISPOSITION_IN_PROGRESS；
+  // stateApplied 先持久化再写审计，重试只 finalize；failed / stale
+  // 未 applied 可改参 supersede（旧记录进 history），不死锁 gate；
+  // handled 改参仍 409 MUSE_DISPOSITION_CONFLICT。
+  router.post('/message-events/dispositions', requireKnownAuth, async (req, res) => {
+    if (!hasMuseCapability(req.admin, 'allowReadingStateWrite')) {
+      return res.status(403).json({ success: false, code: 'MUSE_DISPOSITION_FORBIDDEN', error: '未入账处置未授权' });
+    }
+    const body = req.body || {};
+    const allowedKeys = [
+      'groupId', 'date', 'eventId', 'userId', 'action', 'payload',
+      'correctionDays', 'formulaText', 'reason', 'approvalBasis',
+      'approvalNote', 'registerOnly', 'dispositionType',
+    ];
+    const {
+      groupId, date, eventId, userId = null, action = null, payload = {},
+      correctionDays = null, formulaText = null, reason, approvalBasis,
+      approvalNote = null, registerOnly = false, dispositionType = null,
+    } = body;
+    const invalid = error => res.status(400).json({ success: false, code: 'INVALID_DISPOSITION_PAYLOAD', error });
+    if (!isPlainObject(body) || Object.keys(body).some(key => !allowedKeys.includes(key))) {
+      return invalid('请求字段不合法');
+    }
+    if (typeof groupId !== 'string' || !GROUP_PATTERN.test(groupId)) return invalid('必须提供有效的 groupId');
+    if (!isMuseGroupAllowed(req.admin, groupId)) {
+      return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '群组超出 Token 范围' });
+    }
+    if (typeof date !== 'string' || !ISO_DATE_STRICT_PATTERN.test(date)
+      || normalizeOperationalDateString(date) !== date) return invalid('date 必须为有效 YYYY-MM-DD 日期');
+    if (typeof eventId !== 'string' || !DISPOSITION_EVENT_ID_PATTERN.test(eventId)) {
+      return invalid('eventId 必须为 message-events 返回的不透明标识');
+    }
+    if (userId !== null && (typeof userId !== 'string' || !userId.trim() || userId.length > 128)) return invalid('userId 无效');
+    if (action !== null && !DISPOSITION_ACTIONS.has(action)) return invalid('action 无效');
+    if (!isPlainObject(payload)) return invalid('payload 必须是对象');
+    if (action === 'set_unread_days') {
+      if (!Number.isInteger(payload.unreadDays) || payload.unreadDays < 0 || payload.unreadDays > 30
+        || Object.keys(payload).some(key => key !== 'unreadDays')) return invalid('set_unread_days 需要 payload.unreadDays 0..30');
+    } else if (Object.keys(payload).length > 0) return invalid('该 action 不接受 payload');
+    if (typeof registerOnly !== 'boolean') return invalid('registerOnly 必须是布尔值');
+    if (dispositionType !== null && !DISPOSITION_TYPES.has(dispositionType)) return invalid('dispositionType 无效');
+    let resolvedType;
+    if (registerOnly) {
+      if (!userId) return invalid('registerOnly/registered 必须提供 userId');
+      if (action !== null) return invalid('registerOnly 不得携带 action');
+      if (dispositionType !== null && dispositionType !== 'registered') return invalid('registerOnly 的 dispositionType 只能为 registered');
+      resolvedType = 'registered';
+    } else if (action !== null) {
+      if (!userId) return invalid('修正处置必须提供 userId');
+      if (dispositionType !== null && dispositionType !== 'corrected') return invalid('带 action 的 dispositionType 只能为 corrected');
+      resolvedType = 'corrected';
+    } else {
+      if (dispositionType !== 'dismissed' && dispositionType !== 'no_action') {
+        return invalid('无 action 时 dispositionType 必须为 dismissed 或 no_action');
+      }
+      resolvedType = dispositionType;
+    }
+    const needsFormula = resolvedType === 'corrected' || resolvedType === 'registered';
+    if (needsFormula && (!Number.isInteger(correctionDays) || correctionDays < 0 || correctionDays > 30)) {
+      return invalid('correctionDays 必须是 0..30 整数');
+    }
+    if (correctionDays !== null && (!Number.isInteger(correctionDays) || correctionDays < 0 || correctionDays > 30)) {
+      return invalid('correctionDays 必须是 0..30 整数');
+    }
+    if (needsFormula && (typeof formulaText !== 'string' || !formulaText.trim() || formulaText.length > 100)) {
+      return invalid('formulaText 必填且不超过 100 字');
+    }
+    if (formulaText !== null && (typeof formulaText !== 'string' || formulaText.length > 100)) return invalid('formulaText 无效');
+    if (needsFormula && !formulaText.includes(String(correctionDays))) {
+      return invalid('formulaText 须包含 correctionDays 的阿拉伯数字，如 未读6−5=1');
+    }
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 200) return invalid('reason 必填且不超过 200 字');
+    if (!DISPOSITION_APPROVAL_BASES.has(approvalBasis)) {
+      return invalid('approvalBasis 必须为 standing_authorization、admin_approved 或 designated_handler');
+    }
+    if (approvalNote !== null && (typeof approvalNote !== 'string' || approvalNote.length > 200)) return invalid('approvalNote 无效');
+    if (approvalBasis === 'admin_approved'
+      && (typeof approvalNote !== 'string' || !approvalNote.trim())) {
+      return invalid('approvalBasis=admin_approved 时 approvalNote 必填（注明批准出处）');
+    }
+
+    const handledBy = String(req.admin?.name || req.admin?.id || 'muse');
+    const fingerprint = createHash('sha256').update(JSON.stringify({
+      groupId, date, eventId, userId, action, payload, correctionDays,
+      formulaText, reason: reason.trim(), approvalBasis, approvalNote,
+      registerOnly, dispositionType: resolvedType,
+    })).digest('hex');
+    const key = dispositionKey({ date, groupId, eventId });
+    const now = nowProvider();
+
+    const conflict = entry => res.status(409).json({
+      success: false, code: 'MUSE_DISPOSITION_CONFLICT',
+      error: '该条目已有不同参数的处置记录，不静默覆盖',
+      disposition: publicDisposition(entry),
+    });
+    const inProgress = entry => res.status(409).json({
+      success: false, code: 'MUSE_DISPOSITION_IN_PROGRESS',
+      error: '该条目处置正在执行中，不得并发二次执行；稍后同参数重试或查 message-events',
+      disposition: publicDisposition(entry),
+    });
+    const unavailable = error => res.status(503).json({
+      success: false, code: 'MUSE_DISPOSITION_UNAVAILABLE', error,
+    });
+
+    let ledger;
+    try {
+      ledger = await readDispositionLedger();
+    } catch {
+      return unavailable('处置账本不可用');
+    }
+    const existing = ledger.entries[key] || null;
+    if (existing && isHandledDisposition(existing)) {
+      return existing.fingerprint === fingerprint
+        ? res.json({ success: true, idempotent: true, disposition: publicDisposition(existing) })
+        : conflict(existing);
+    }
+    if (existing?.status === 'applying' && !isStaleApplying(existing, now)) {
+      return inProgress(existing);
+    }
+    if (existing?.status === 'applying' && existing.stateApplied === true
+      && existing.fingerprint !== fingerprint) {
+      return conflict(existing);
+    }
+
+    let user = null;
+    if (userId) {
+      user = await db.getUserById(userId).catch(() => null);
+      if (!user) return res.status(404).json({ success: false, code: 'USER_NOT_FOUND' });
+      if (user.primaryGroupId !== groupId) {
+        return res.status(403).json({ success: false, code: 'MUSE_GROUP_SCOPE_FORBIDDEN', error: '用户不属于该群组' });
+      }
+    }
+
+    // 无既有记录、或改参 supersede（failed / stale 未 applied）时，
+    // 插入前须复核对账分类；同参重试/接管/finalize 沿用已存分类。
+    const needsClassification = !existing || existing.fingerprint !== fingerprint;
+    let classification = existing?.classification || null;
+    let record = null;
+    if (needsClassification) {
+      let reconciliation;
+      try {
+        reconciliation = await evaluateMessageEvents({ groupId, date });
+      } catch (error) {
+        if (error?.code === 'INVALID_MESSAGE_EVENTS_QUERY') return invalid('date 必须为有效 YYYY-MM-DD 日期');
+        return unavailable('消息对账不可用，处置未登记');
+      }
+      if (!reconciliation.coverage.complete) {
+        return unavailable('对账覆盖不完整，处置未登记');
+      }
+      const event = reconciliation.events.find(item => item.eventId === eventId);
+      if (!event) {
+        return res.status(404).json({ success: false, code: 'MUSE_DISPOSITION_EVENT_NOT_FOUND', error: '该业务日该群无此 message-events 条目' });
+      }
+      classification = event.classification;
+      const registerable = BLOCKING_CLASSIFICATIONS.has(classification) || classification === 'recorded';
+      if (registerOnly ? !registerable : !BLOCKING_CLASSIFICATIONS.has(classification)) {
+        return res.status(409).json({
+          success: false, code: 'MUSE_DISPOSITION_NOT_REQUIRED',
+          error: `条目分类 ${classification} 无需处置`,
+        });
+      }
+      record = {
+        dispositionId: randomUUID(),
+        eventId, groupId, date, userId, classification,
+        dispositionType: resolvedType, status: 'applying',
+        registerOnly, action, payload, correctionDays,
+        formulaText: formulaText?.trim() || null,
+        reason: reason.trim(), approvalBasis,
+        approvalNote: approvalNote?.trim() || null,
+        handledBy, handledAt: null, claimedAt: now.toISOString(),
+        claimNonce: randomUUID(), claimReleased: false,
+        stateApplied: false, previousState: null, nextState: null, changed: null,
+        auditEntryId: null, fingerprint, history: [],
+      };
+    }
+
+    let claim;
+    try {
+      claim = await acquireDispositionClaim(key, { record, fingerprint, handledBy, now });
+    } catch {
+      // claim 抛错后重读复核：不得凭「条目存在」就继续执行。仅当账本
+      // 记录 fingerprint 相同且 claimNonce 正是本次预生成值，才证明
+      // 本次插入已落盘且所有权在手，可继续；其余按既有状态返回。
+      const reread = await readDispositionLedger().catch(() => null);
+      const entry = reread?.entries?.[key] || null;
+      if (!entry) return unavailable('处置账本不可用，处置未登记');
+      if (entry.status === 'failed') {
+        // failed 非执行中：claim 出错后重读见 failed，按可重试语义返
+        // 503，请调用方重读后同参重试或改参 supersede，不报 in_progress。
+        return unavailable('处置账本状态已变化（failed），请重读后重试');
+      }
+      if (entry.fingerprint !== fingerprint) {
+        return entry.status === 'applying' && !isStaleApplying(entry, now)
+          ? inProgress(entry) : conflict(entry);
+      }
+      if (isHandledDisposition(entry)) {
+        return res.json({ success: true, idempotent: true, disposition: publicDisposition(entry) });
+      }
+      if (!record || entry.claimNonce !== record.claimNonce || entry.status !== 'applying') {
+        return inProgress(entry);
+      }
+      claim = {
+        outcome: entry.stateApplied === true ? 'finalize' : 'claimed',
+        created: true, entry, claimNonce: entry.claimNonce,
+      };
+    }
+    if (claim.outcome === 'idempotent') {
+      return res.json({ success: true, idempotent: true, disposition: publicDisposition(claim.entry) });
+    }
+    if (claim.outcome === 'in_progress') return inProgress(claim.entry);
+    if (claim.outcome === 'conflict') return conflict(claim.entry);
+    if (claim.outcome === 'retry' || claim.outcome === 'missing') {
+      return unavailable('处置账本状态已变化，请重读后重试');
+    }
+    if (claim.outcome !== 'claimed' && claim.outcome !== 'finalize') {
+      return unavailable('处置账本状态已变化，请重试');
+    }
+
+    // 至此本请求是唯一 claim 所有者。entry.handledBy 是状态变更执行者：
+    // finalize 接管保留原值，审计 operator 与账本 handledBy 恒一致。
+    const entry = claim.entry;
+    const { claimNonce } = claim;
+    classification = entry.classification;
+    let stateResult = entry.stateApplied === true
+      ? {
+          previousState: entry.previousState ?? null,
+          nextState: entry.nextState ?? null,
+          changed: entry.changed ?? null,
+        }
+      : null;
+
+    if (claim.outcome === 'claimed') {
+      if (!registerOnly && action !== null) {
+        stateResult = await executeReadingStateCommand({
+          db, userId, action, payload,
+          source: 'muse_message_disposition',
+          businessDate: date,
+          operator: { operatorId: entry.handledBy, operatorRole: 'muse' },
+        }).catch(() => null);
+        if (!stateResult?.success) {
+          await updateDispositionIfClaim(key, claimNonce, {
+            status: 'failed', failedAt: nowProvider().toISOString(), claimReleased: false,
+          }).catch(() => {});
+          return res.status(400).json({
+            success: false, code: 'MUSE_DISPOSITION_STATE_FAILED',
+            error: '读经状态修正未成功，处置未计入 gate；可同参数重试，或改参 supersede（旧记录进 history）',
+          });
+        }
+      }
+      // 状态变更后先持久化 stateApplied+previous/nextState，再写审计：
+      // 此后任何失败/重试都只 finalize，绝不二次执行状态变更。
+      let persisted = null;
+      try {
+        persisted = await updateDispositionIfClaim(key, claimNonce, {
+          stateApplied: true,
+          previousState: stateResult?.previousState ?? null,
+          nextState: stateResult?.nextState ?? null,
+          changed: stateResult?.changed ?? null,
+          stateAppliedAt: nowProvider().toISOString(),
+          updatedAt: nowProvider().toISOString(),
+        });
+      } catch { /* 下方统一按未持久化处理 */ }
+      if (!persisted) {
+        return unavailable('处置状态可能已变更但 stateApplied 未能持久化（残余风险：账本未记录已执行，重试可能重复改状态）；不得直接重试，先人工核对账本与当前读经状态，确认后再同参重试');
+      }
+    }
+
+    let auditEntryId = entry.auditEntryId || null;
+    if (userId && !auditEntryId && typeof db.appendReadingStateAuditEntry === 'function') {
+      const audit = await db.appendReadingStateAuditEntry({
+        userId,
+        action: `message_disposition_${resolvedType}`,
+        source: 'muse_message_disposition',
+        businessDate: date,
+        eventId,
+        reason: `${formulaText?.trim() || ''} ${reason.trim()} approvalBasis=${approvalBasis}`.trim().slice(0, 300),
+        operatorId: entry.handledBy,
+        operatorRole: 'muse',
+        previousState: stateResult?.previousState ?? null,
+        nextState: stateResult?.nextState ?? null,
+      }).catch(() => null);
+      auditEntryId = audit?.id || null;
+      if (auditEntryId) {
+        // 先落 auditEntryId 再 finalize，finalize 失败重试不重复写审计。
+        await updateDispositionIfClaim(key, claimNonce, {
+          auditEntryId, updatedAt: nowProvider().toISOString(),
+        }).catch(() => {});
+      }
+    }
+
+    let finalized = null;
+    try {
+      finalized = await updateDispositionIfClaim(key, claimNonce, {
+        status: registerOnly ? 'registered' : 'handled',
+        handledAt: nowProvider().toISOString(),
+        auditEntryId,
+        claimReleased: false,
+      });
+    } catch { /* 下方统一释放 claim 供同参 finalize 重试 */ }
+    if (!finalized) {
+      await updateDispositionIfClaim(key, claimNonce, {
+        claimReleased: true, finalizeFailedAt: nowProvider().toISOString(),
+      }).catch(() => {});
+      return unavailable('处置 finalize 落库失败，状态已修正且已持久化；同参数重试只补登记，不重复改状态');
+    }
+    await notify({
+      title: 'Muse 未入账处置落库',
+      message: `${date} ${classification} ${resolvedType} ${formulaText?.trim() || ''} 批准依据 ${approvalBasis}`.trim().slice(0, 200),
+      severity: 'warning',
+    }).catch(() => {});
+    const reconciliation = await evaluateMessageEvents({ groupId, date }).catch(() => null);
+    return res.status(claim.created ? 201 : 200).json({
+      success: true,
+      idempotent: false,
+      disposition: publicDisposition(finalized),
+      auditRecorded: Boolean(auditEntryId),
+      ...(stateResult && action !== null ? {
+        previousState: stateResult.previousState,
+        nextState: stateResult.nextState,
+        changed: stateResult.changed,
+      } : {}),
+      reconciliation: reconciliation ? {
+        unhandledUnrecorded: reconciliation.summary.unhandledUnrecorded,
+        handledUnrecorded: reconciliation.summary.handledUnrecorded,
+        gate: reconciliation.summary.gate,
+      } : null,
+    });
   });
   router.post('/reading-state', requireKnownAuth, async (req, res) => {
     const { userId, action, payload = {}, reason } = req.body || {};
@@ -1620,6 +2212,32 @@ export function buildMuseRouter({
     }
     try {
       const readiness = await evaluate(req, groupId);
+      // 服务端发送门（第三阶段）：当日 message-events 对账存在未入账
+      // 未处置条目即拒绝，不依赖调用方自觉先查 gate。已处置不挡；
+      // 对账覆盖不完整同样 fail-closed。previewHash 口径不变。
+      let reconciliation = null;
+      try {
+        reconciliation = await evaluateMessageEvents({ groupId, date: readiness.businessDate });
+      } catch { /* 对账不可用不得放行 */ }
+      if (!reconciliation || !reconciliation.coverage.complete) {
+        await notify({ title: 'Muse 统计发送已拦截', message: 'MUSE_SEND_BLOCKED_RECONCILIATION_UNAVAILABLE', severity: 'error' }).catch(() => {});
+        return res.status(503).json({
+          success: false, code: 'MUSE_SEND_BLOCKED_RECONCILIATION_UNAVAILABLE',
+          error: '当日消息对账不可用或覆盖不完整，不得发送',
+          groupId, businessDate: readiness.businessDate,
+        });
+      }
+      if (reconciliation.summary.unhandledUnrecorded > 0) {
+        await notify({ title: 'Muse 统计发送已拦截', message: 'MUSE_SEND_BLOCKED_UNRECORDED', severity: 'error' }).catch(() => {});
+        return res.status(409).json({
+          success: false, code: 'MUSE_SEND_BLOCKED_UNRECORDED',
+          error: '存在未入账未处置汇报条目，处置落库后方可发送',
+          groupId, businessDate: readiness.businessDate,
+          unhandledUnrecorded: reconciliation.summary.unhandledUnrecorded,
+          handledUnrecorded: reconciliation.summary.handledUnrecorded,
+          gate: reconciliation.summary.gate,
+        });
+      }
       if (!readiness.ready || readiness.previewHash !== previewHash) {
         const code = readiness.ready ? 'MUSE_STATS_HASH_MISMATCH' : 'MUSE_STATS_NOT_READY';
         await notify({ title: 'Muse 统计发送已拦截', message: code, severity: 'error' }).catch(() => {});

@@ -162,6 +162,8 @@ router.post('/auto-checkin/update-records', requireAdminAuth, async (req, res) =
             days: Number.isFinite(Number(record.days)) ? Number(record.days) : 1,
             parsedUserName: record.userName || null,
             needsAdminReview: true,
+            reviewReason: 'manual_review',
+            reviewReasons: ['manual_review'],
             senderJid: normalizedWhatsappId,
             senderName: record.userName || null,
             messageId: record.messageId || record.id || null,

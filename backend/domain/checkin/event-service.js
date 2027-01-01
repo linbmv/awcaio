@@ -124,8 +124,18 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
         if (r.content !== content) return false;
         if (event.chatId && r.chatId && r.chatId !== event.chatId) return false;
         const existingUserId = r.userId ?? null;
-        // 已存在不同的具体 userId：放行（支持一条消息归一为多个用户）
-        if (existingUserId !== null && existingUserId !== expectedUserId) return false;
+        // message/target 幂等：同一消息同一目标（代打卡姓名/自报发送者）
+        // 只入账一次。重处理时解析到不同用户，targetKey 相同仍判重复，
+        // 不得给第二人双记/错记；不同 target（多人代打卡）各自入账。
+        if (r.targetKey && event.targetKey) {
+          return r.targetKey === event.targetKey;
+        }
+        // 旧记录无 targetKey：同用户或待审核（userId=null）判重复；
+        // 自报（无 parsedUserName）已有他人记录说明解析已变化，判重复挡错记；
+        // 代打卡不同用户是多人归一，放行。
+        if (existingUserId !== null && existingUserId !== expectedUserId) {
+          return !event.parsedUserName;
+        }
         return true;
       });
 
@@ -136,6 +146,13 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
           userUpdated: false,
           compensated: false,
           reason: 'duplicate_message_event',
+          // 处理前已存在的去重命中记录，供调用方佐证（不得用刚保存的记录自证）
+          duplicateRecord: {
+            id: duplicateRecord.id || null,
+            userId: duplicateRecord.userId ?? null,
+            locked: Boolean(duplicateRecord.locked),
+            targetKey: duplicateRecord.targetKey || null,
+          },
         };
       }
     }
@@ -151,6 +168,8 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     date: event.date,
     dateSource: event.dateSource || null,
     messageId: event.messageId,
+    targetKey: event.targetKey || null,
+    parsedUserName: event.parsedUserName || null,
     content: event.line,
     days: event.days,
     remainingUnreadDays: event.remainingUnreadDays ?? null,
@@ -158,6 +177,8 @@ export async function ingestWhatsAppCheckinEvent({ db, event, config = {} }) {
     timestamp: event.timestamp,
     autoDetected: true,
     locked: Boolean(event.needsAdminReview),
+    fallback: Boolean(event.fallback),
+    fallbackDays: event.fallbackDays ?? null,
     source: resolveCheckinSource(event)
   };
 
