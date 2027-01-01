@@ -10,6 +10,7 @@ import { DEFAULT_CHECKIN_KEYWORDS } from './domain/checkin/default-keywords.js';
 import { buildRuleSuggestion, evaluateCheckinQuality } from './domain/checkin/checkin-quality-service.js';
 import { normalizeJid } from '../api/_lib/user-mapping.js';
 import { normalizeTimestamp } from './utils/normalize-timestamp.js';
+import { createHash } from 'node:crypto';
 
 // 中文数字映射
 const CN_NUM_MAP = {
@@ -339,6 +340,26 @@ function isRemainingUnreadHintOnly(input) {
   return extractRemainingUnreadDays(text) !== null;
 }
 
+// 备选天数疑问分句（Astra 第二阶段 P1-1）：「还是3天？」一类分句
+// 与前句构成天数备选，实际完成量未定。逗号切行时不得把备选分句
+// 切成独立行静默抑制、让前句天数直接入账；保留与前句同行，交
+// parseMessage 的尾随问句分句解析判 ambiguous 进待审。
+// 选择词后可重复动词（还是补了3天？/还是补读3天），无问号结尾
+// 的备选分句（补了2天，还是3天）同样是备选关系（B-P1-1）。
+const ALTERNATIVE_DAYS_PATTERN = /(?:还是|或者|或是|或)\s*(?:补了|补读了|补读|补完|完成了|完成|读了|已读|补)?\s*(\d+|[一二两三四五六七八九十]+)\s*[天日]/gu;
+function extractAlternativeDayCounts(text) {
+  const days = [];
+  for (const match of String(text || '').matchAll(ALTERNATIVE_DAYS_PATTERN)) {
+    const value = chineseToNumber(match[1]);
+    if (Number.isFinite(value) && value > 0) days.push(value);
+  }
+  return days;
+}
+function isAlternativeDaysClause(part) {
+  // 不要求问号结尾：选择词本身已表达备选关系。
+  return extractAlternativeDayCounts(part).length > 0;
+}
+
 function splitCommaSeparatedSegment(segment) {
   const parts = String(segment || '').split(/[，,]+/).map(part => part.trim()).filter(Boolean);
   const clauses = [];
@@ -346,7 +367,7 @@ function splitCommaSeparatedSegment(segment) {
   for (const part of parts) {
     if (!current) {
       current = part;
-    } else if (isRemainingUnreadHintOnly(part)) {
+    } else if (isRemainingUnreadHintOnly(part) || isAlternativeDaysClause(part)) {
       current = `${current}，${part}`;
     } else {
       clauses.push(current);
@@ -1028,25 +1049,6 @@ function appliedRecordDays(record) {
   return Number.isFinite(days) && days > 0 ? days : 1;
 }
 
-// 已应用记录判定：锁定/待审记录未入账，不是历史证据。
-function isAppliedCheckinRecord(record) {
-  return !record?.locked && !record?.needsAdminReview;
-}
-
-// allCatchUp 历史证据（第十轮 P1）：只计已应用记录
-// （!locked && !needsAdminReview）与最终状态事件
-// （final !== false，与状态事件模型默认 final 一致）。
-// 无历史待审的锁定记录不得算历史证据：新用户余额 0 第 1 天
-// 「全部补完」进 all_catchup_no_history 待审（锁定 1 天），
-// 管理员未处置前第 2 天再发，锁定记录若算证据将走历史
-// 推导回退 maxUnreadDays 入账，绕过第九轮修复。管理员释放
-// （解锁）后记录转为已应用，才成为历史证据。
-function hasAppliedHistoryEvidence(records, stateEvents) {
-  return (Array.isArray(records) && records.some(isAppliedCheckinRecord))
-    || (Array.isArray(stateEvents)
-      && stateEvents.some(event => event?.final !== false));
-}
-
 // 日初余额推算（第六轮 P1 累计判定）：累计上限 = 日初余额 + 1
 // （+1 是今日完成/snapshot 未同步重置的 allowance，同日任何类型
 // 记录共同消耗，只给一次）。当前新鲜余额已扣掉今日已入账部分，
@@ -1059,48 +1061,101 @@ function hasAppliedHistoryEvidence(records, stateEvents) {
 // 放行）。无审计可用时：新鲜余额 >0 时相加精确；触底 0 时无
 // 证据证明日初 >= 已入账，按 allowance 已消耗保守推算
 // 日初 = 已入账 - 1（fail-closed 进待审，管理员可处置放行）。
+//
+// 审计 previousState 口径（Astra 第二阶段 P1-3）：区分三日——
+// 记录日（record.date）、快照业务日（audit.businessDate）、
+// 写入日（audit.timestamp 的业务日）。previousState 是写入
+// 时刻的余额快照，只有快照业务日与写入日都等于记录日时，才
+// 能证明它对应原记录日的日初余额。管理员异日释放锁定记录的
+// record_recomputed 审计：businessDate 是释放回算窗口日、
+// timestamp 是释放时刻，previousState 是释放前（已经历跨日
+// 重置累加的）余额，不得拿来还原原记录日日初——否则累计上限
+// 被重置天数放宽、原日超额汇报误放。无法证明对应原业务日的
+// 审计一律不用，走保守推算进待审，管理员可处置放行。
+// 新鲜余额同理：消息业务日（referenceDate）晚于记录日，或
+// 最近重置日（config.lastReset）晚于记录日时，新鲜余额已含
+// 记录日之后的重置累加，不对应记录日，不得相加还原日初。
 async function resolveDayStartBalance({
   db, userId, appliedRecords, appliedDays, freshBalance,
+  eventDate = null, referenceDate = null, config = {},
 }) {
+  const recordDateById = new Map(appliedRecords
+    .filter(record => record?.id)
+    .map(record => [String(record.id), record.date || eventDate]));
+  const recordIds = [...recordDateById.keys()];
+  let lastReset = null;
+  let configReadFailed = false;
+  try {
+    if (typeof db?.getConfig !== 'function') {
+      configReadFailed = true;
+    } else {
+      const dbConfig = await db.getConfig();
+      if (!dbConfig || typeof dbConfig !== 'object' || Array.isArray(dbConfig)) {
+        configReadFailed = true;
+      } else if (typeof dbConfig.lastReset !== 'string'
+        || !dbConfig.lastReset.trim()) {
+        // lastReset 缺失/null/空串（双模第三轮 B-P1-3）：无法证明
+        // 新鲜余额未含记录日之后重置，不用新鲜余额，走审计还原
+        // 或保守推算。配置契约未证明「空=从未重置」，不假设。
+        configReadFailed = true;
+      } else {
+        lastReset = dbConfig.lastReset.slice(0, 10);
+        const parsed = /^\d{4}-\d{2}-\d{2}$/u.test(lastReset)
+          ? new Date(`${lastReset}T00:00:00Z`) : null;
+        if (!parsed || Number.isNaN(parsed.getTime())
+          || parsed.toISOString().slice(0, 10) !== lastReset) {
+          configReadFailed = true;
+          lastReset = null;
+        }
+      }
+    }
+  } catch {
+    configReadFailed = true;
+    lastReset = null;
+  }
+  // 重置证据缺失不回退误用新鲜余额（B-P1-3）：getConfig 失败/
+  // 结构无效/lastReset 缺失时无法证明新鲜余额未含记录日之后
+  // 重置，不对应原日，走审计还原或保守推算。
+  const freshCorrespondsToEventDate = !configReadFailed && (!eventDate
+    || ((!referenceDate || referenceDate <= eventDate)
+      && (!lastReset || lastReset <= eventDate)));
   // 按 recordIds 过滤审计（第七轮 P3）：只取同日已 applied
   // 记录对应的审计行，不再全历史加载后内存过滤；仓储不支持
-  // 该过滤时返回超集，下面的 appliedIds 过滤仍保证正确。
-  // recordIds 为空时短路不查（第八轮 P3）：仓储把空数组视为
-  // 未提供过滤、会全历史加载，且无 recordId 本就无审计可
-  // 关联，直接走保守推算。
-  // 不再传 businessDate 过滤（第九轮 P3，推翻第八轮收窄）：
-  // 审计行 businessDate 是写入日不是记录日——管理员异日释放
-  // 待审锁定记录走 toggle-lock→recompute（referenceTime=释放
-  // 时刻），handleRecordChange 以回算窗口 endDate 写审计
-  // businessDate，异于记录 date；按 event.date 过滤会误丢该
-  // 审计行、日初还原失效（保守推算 fail-closed 不误放，但
-  // 合法后续汇报被误进待审）。recordIds 本就精确关联记录，
-  // businessDate 收窄冗余且有害，去除后异日释放审计照常命中。
-  // 状态不变的释放不写审计行（envelope changed=false 短路），
-  // 此时无审计可还原、走下方保守推算 fail-closed，不误放。
-  const recordIds = appliedRecords
-    .map(record => String(record?.id || '')).filter(Boolean);
+  // 该过滤时返回超集，下面的 recordId 与三日口径过滤仍保证
+  // 正确。recordIds 为空时短路不查（第八轮 P3）：仓储把空
+  // 数组视为未提供过滤、会全历史加载，且无 recordId 本就无
+  // 审计可关联，直接走保守推算。
   if (recordIds.length > 0
     && typeof db?.listReadingStateAuditEntries === 'function') {
     try {
       const audits = await db.listReadingStateAuditEntries({
         userId, recordIds,
       });
-      const appliedIds = new Set(recordIds);
       const previousBalances = (Array.isArray(audits) ? audits : [])
-        .filter(entry => entry?.recordId && appliedIds.has(String(entry.recordId)))
+        .filter(entry => {
+          const recordDate = entry?.recordId
+            ? recordDateById.get(String(entry.recordId)) : null;
+          if (!recordDate) return false;
+          // 快照业务日与写入日都须等于记录日（见上 P1-3 口径）。
+          if (String(entry.businessDate || '').slice(0, 10) !== recordDate) return false;
+          return resolveCheckinDate(entry.timestamp, config) === recordDate;
+        })
         .map(entry => Number(entry?.previousState?.unreadDays))
         .filter(value => Number.isFinite(value) && value >= 0);
       if (previousBalances.length > 0) {
-        return Math.min(Math.max(...previousBalances), freshBalance + appliedDays);
+        const restored = Math.max(...previousBalances);
+        return freshCorrespondsToEventDate
+          ? Math.min(restored, freshBalance + appliedDays)
+          : restored;
       }
     } catch {
       // 审计读失败走保守推算，不放行也不整条异常
     }
   }
-  return freshBalance > 0
-    ? freshBalance + appliedDays
-    : Math.max(0, appliedDays - 1);
+  if (freshCorrespondsToEventDate && freshBalance > 0) {
+    return freshBalance + appliedDays;
+  }
+  return Math.max(0, appliedDays - 1);
 }
 
 function hashPendingReviewKey(value) {
@@ -1122,7 +1177,7 @@ function buildPendingReviewCandidate(messageObj = {}, {
   const timestamp = normalizeTimestamp(messageObj.timestamp) ?? Date.now();
   const userId = user?.id ? String(user.id) : null;
   return {
-    id: `pending-review-${messageObj.chatId || 'unknown'}-${messageObj.id || 'na'}-${hashPendingReviewKey(`${userId || parsedUserName || ''}|${rawText}`)}`,
+    id: `pending-review-${messageObj.chatId || 'unknown'}-${messageObj.id || 'na'}-${hashPendingReviewKey(`${userId || parsedUserName || ''}|${canonicalDuplicateContentKey(rawText)}`)}`,
     type,
     reason,
     groupId: messageObj.chatId || null,
@@ -1153,11 +1208,14 @@ function buildPendingReviewCandidate(messageObj = {}, {
 // allCatchUp，或天数兜底提取出天数，即视为尾巴带汇报命中，
 // 与陈述并存归属含糊 → mixed 进 question_form 待审（锁定
 // 记录天数/归属仍取 head，管理员看原文处置）。尾巴解析不
-// 出汇报（你们呢/对吗/张三呢/补3天吗/还是3天一类裸问句）
-// 不否定 head 陈述，按 head 入账——三例钉死：「读经完成了、
-// 补3天吗？」入账 1、「补了2天、还是3天？」入账 2、「我读经
-// 完成了、张三呢？」入账自报 1，尾巴的裸天数/裸人名不进
-// 入账值。head 本身含问句分句（？/吗）同样 mixed。无陈述
+// 出汇报（你们呢/对吗/张三呢/补3天吗一类裸问句）
+// 不否定 head 陈述，按 head 入账——两例钉死：「读经完成了、
+// 补3天吗？」入账 1、「我读经完成了、张三呢？」入账自报 1，
+// 尾巴的裸天数/裸人名不进入账值。例外（Astra 第二阶段
+// P1-1）：尾巴是备选天数疑问（还是/或者/或是+N天）且与 head
+// 天数不同时，实际完成量未定，不得按 head 入账，进
+// ambiguous_fallback_days 待审；备选与 head 同天数或普通社交
+// 尾问仍按 head 入账。head 本身含问句分句（？/吗）同样 mixed。无陈述
 // 分句（纯问句「读经完成？」「张三读经完成了吗？」）维持
 // 整行抑制；head 是统计/讨论纯非汇报不复活。
 // head 无关键字但疑似汇报（「补2天对吗？」「今天已读、你们
@@ -1170,6 +1228,8 @@ function buildPendingReviewCandidate(messageObj = {}, {
 // 抑制、无待审；parseMessage 整行口径则判 mixed 待审。生产
 // 以切行为准，parse 的 mixed 只在 、分隔/无分隔时于生产
 // 生效；直调 parseMessage 的调用方须知此差异（测试钉死）。
+// 备选天数分句例外：splitCheckinLines 不切开备选分句（见
+// isAlternativeDaysClause），逗号版备选疑问同样进待审。
 const TRAILING_QUESTION_MAX_DEPTH = 3;
 
 function splitTrailingQuestion(text) {
@@ -1179,7 +1239,8 @@ function splitTrailingQuestion(text) {
     .filter(Boolean);
   if (clauses.length >= 2) {
     const tail = clauses[clauses.length - 1];
-    if (!/[？?]\s*$/u.test(tail) && !/[吗呢]\s*[？?]?\s*$/u.test(tail)) return null;
+    if (!/[？?]\s*$/u.test(tail) && !/[吗呢]\s*[？?]?\s*$/u.test(tail)
+      && extractAlternativeDayCounts(tail).length === 0) return null;
     // 纯确认分句（对吗/是吗）不算旁置问句分句
     const headClauses = clauses.slice(0, -1)
       .filter(clause => !/^(?:对吗|是吗)[？?]?$/u.test(clause));
@@ -1192,27 +1253,40 @@ function splitTrailingQuestion(text) {
   const tailMatch = String(text || '').match(
     /^(.*?)(?:你们|大家|各位|他们|她们|你|他|她)呢\s*[？?]*\s*$|^(.*?)(?:对吗|是吗)\s*[？?]*\s*$/u,
   );
-  if (!tailMatch) return null;
-  const headText = String(tailMatch[1] ?? tailMatch[2] ?? '').trim();
+  if (tailMatch) {
+    const headText = String(tailMatch[1] ?? tailMatch[2] ?? '').trim();
+    if (!headText) return null;
+    return { headClauses: [headText], headText, tailText: text.slice(headText.length) };
+  }
+  // 无分隔备选天数疑问（补了2天还是3天？）：head 须自带天数
+  // 陈述，备选尾巴单独切出交备选判定，不整行抑制静默丢。
+  const alternativeMatch = String(text || '').match(
+    /^(.+?)((?:还是|或者|或是)\s*(?:补了|补读了|补读|补完|完成了|完成|读了|已读|补)?\s*(?:\d+|[一二两三四五六七八九十]+)\s*[天日]\s*[？?吗呢]*\s*)$/u,
+  );
+  if (!alternativeMatch) return null;
+  const headText = alternativeMatch[1].trim().replace(/[，,、；;]+$/u, '').trim();
   if (!headText) return null;
-  return { headClauses: [headText], headText, tailText: text.slice(headText.length) };
+  return { headClauses: [headText], headText, tailText: alternativeMatch[2].trim() };
 }
 
 // 尾巴分析（第九轮汇报命中 + 第十轮 P2-2 整行门禁）：只问
 // 解析器与天数兜底，不再维护平行词表。尾巴先去问句尾词再
-// 解析（补了3天吗→补了3天解析出 3 天即命中；补3天/还是3天/
-// 张三解析不出，不命中）。门禁标记只在尾巴时（统计/讨论等
+// 解析（补了3天吗→补了3天解析出 3 天即命中；补3天/张三解析
+// 不出，不命中）。备选天数（还是/或者/或是+N天）单独提取到
+// alternativeDays，由 resolveTrailingQuestion 与 head 天数
+// 比较后判定，不并入 hasReportHit（同天数备选不进待审）。门禁标记只在尾巴时（统计/讨论等
 // 非汇报标记、无效日期、否定、被拒前缀）head 重解析不得把
 // 整行门禁丢弃后按 head 直接入账：「读经完成了、昨天没读
 // 吗？」整行解析本身不置否定原因（完成形锚定 head）、
 // 「读经完成了、未读统计吗？」整行亦不置抑制，故除整行
 // 结果门禁合并（见 parseMessageInternal）外，尾巴自身的
 // 门禁在此检出并随 mixed 合并进 head 进待审，不静默丢、
-// 不入账。裸问句尾巴（你们呢/补3天吗/还是3天/张三呢）无
-// 门禁无命中，statement 入账不变（第九轮三例钉死）。
+// 不入账。裸问句尾巴（你们呢/补3天吗/张三呢）无
+// 门禁无命中，statement 入账不变。
 function trailingTailAnalysis(tailText, config, options, depth) {
   const analysis = {
     hasReportHit: false, gateReasons: [], dateInvalid: false, suppressedNonReport: false,
+    alternativeDays: extractAlternativeDayCounts(tailText),
   };
   const stripped = String(tailText || '').trim().replace(/[？?吗呢]+\s*$/u, '').trim();
   if (!stripped) return analysis;
@@ -1225,6 +1299,16 @@ function trailingTailAnalysis(tailText, config, options, depth) {
   if (!analysis.suppressedNonReport
     && /(?:还没|尚未|没有|还未|未|没)(?:读|完成|补读|读经)/u.test(stripped)) {
     addGateReason('negated_completion');
+  }
+  // 尾巴无效日期单独检出（Astra P2-3）：尾巴无关键字时
+  // parseMessageInternal 直接返回 null、dateInvalid 无从检出
+  // （补2天、13月40日吗？），用同一日期解析器探针判定，
+  // 原因随 pending/mixed 合并，不丢失。
+  const dateProbe = createParseResult();
+  applyDateMatch(dateProbe, stripped, config, options);
+  if (dateProbe.dateInvalid) {
+    analysis.dateInvalid = true;
+    addGateReason('invalid_date');
   }
   const tailParsed = parseMessageInternal(stripped, config, options, depth + 1);
   if (tailParsed) {
@@ -1270,7 +1354,15 @@ function resolveTrailingQuestion(text, config, options, depth) {
     // 待审不入账（调用方以整行结果锁定）；无关键字普通闲聊
     // （你好吗、吃了吗、睡了吗、走了吗、好吗？）返回 null，
     // 不绕过 looksLikeCheckinReport 造 question_form 待审。
-    if (!hasKeyword(text, config)) return null;
+    // 全部分句都是纯问句时同样返回 null（Astra P2-1）：连续
+    // 询问多人是否完成（张三读经完成了吗、李四读经完成了吗…）
+    // 没有陈述性汇报证据，不得因含关键字合成 mixed 灌入待审；
+    // 备选天数分句不是纯问句（带天数备选），不适用此抑制。
+    const clauses = String(text || '')
+      .split(/[，,、；;。!！]+/u).map(clause => clause.trim()).filter(Boolean);
+    const allPureQuestions = clauses.length > 0 && clauses.every(clause =>
+      /[吗呢？?]\s*$/u.test(clause) && extractAlternativeDayCounts(clause).length === 0);
+    if (allPureQuestions || !hasKeyword(text, config)) return null;
     return { kind: 'mixed', headResult: null, gateReasons: [], dateInvalid: false };
   }
   const tail = trailingTailAnalysis(split.tailText, config, options, depth);
@@ -1281,13 +1373,30 @@ function resolveTrailingQuestion(text, config, options, depth) {
     }
     const pendingResult = createParseResult();
     markNeedsAdminReview(pendingResult, 'question_form');
+    // head 天数未知时备选天数无从比对，原因集保留 ambiguous
+    // 供管理员处置（Astra 第二阶段 P1-1）。
+    const gateReasons = tail.alternativeDays.length > 0
+      ? [...tail.gateReasons, 'ambiguous_fallback_days'] : tail.gateReasons;
     return {
       kind: 'pending', headResult: pendingResult,
-      gateReasons: tail.gateReasons, dateInvalid: tail.dateInvalid,
+      gateReasons, dateInvalid: tail.dateInvalid,
     };
   }
   if (headResult.suppressedNonReport) return null;
   const headHasQuestionClause = split.headClauses.some(clause => /[？?吗]/u.test(clause));
+  // 备选天数与 head 天数不同（或 head 无天数）：完成量未定，
+  // 进 ambiguous_fallback_days 待审不入账（Astra P1-1）；
+  // 备选与 head 同天数时入账值不变，仍按 statement。
+  const headDays = Number(headResult.days);
+  const alternativeAmbiguous = tail.alternativeDays
+    .some(days => !(headDays > 0) || days !== headDays);
+  if (alternativeAmbiguous) {
+    return {
+      kind: 'mixed', headResult,
+      gateReasons: [...tail.gateReasons, 'ambiguous_fallback_days'],
+      dateInvalid: tail.dateInvalid,
+    };
+  }
   if (headHasQuestionClause || tail.hasReportHit || tail.hasGate) {
     return {
       kind: 'mixed', headResult,
@@ -1329,7 +1438,9 @@ function parseMessageInternal(message, config = {}, options = {}, depth = 0) {
     // 廉价预过滤（第十轮 P3）：行尾非 ？/吗/呢 或切不出尾随
     // 问句分句时直接返回，不进递归解析；与 splitTrailingQuestion
     // 的尾巴形态等价，不改变判定结果。
-    if (!/[？?吗呢]\s*$/u.test(text) || !splitTrailingQuestion(text)) return null;
+    if (!splitTrailingQuestion(text)
+      || (!/[？?吗呢]\s*$/u.test(text)
+        && extractAlternativeDayCounts(text).length === 0)) return null;
     const trailing = resolveTrailingQuestion(text, config, options, depth);
     if (!trailing) return null;
     if (trailing.kind === 'mixed' || trailing.kind === 'pending') {
@@ -1370,7 +1481,12 @@ function parseMessageInternal(message, config = {}, options = {}, depth = 0) {
   // 原结果进待审）。
   const strongQuestionForm = /[？?]\s*$/u.test(text) || /吗\s*[？?]?\s*$/u.test(text);
   const questionForm = strongQuestionForm || /呢\s*[？?]?\s*$/u.test(text);
-  if (strongQuestionForm || (questionForm && result.rejectedProxyName)) {
+  // 无问号备选天数（补了2天，还是3天/补了2天还是补了3天）：
+  // 备选尾巴存在即进分句解析判 ambiguous，不按 head 入账。
+  const alternativeTail = extractAlternativeDayCounts(text).length > 0
+    && Boolean(splitTrailingQuestion(text));
+  if (strongQuestionForm || alternativeTail
+    || (questionForm && result.rejectedProxyName)) {
     const trailing = resolveTrailingQuestion(text, config, options, depth);
     // 整行门禁合并（第十轮 P2-2）：整行 suppressedNonReport/
     // dateInvalid/非 user_unbound 原因（invalid_date、negated
@@ -1384,7 +1500,13 @@ function parseMessageInternal(message, config = {}, options = {}, depth = 0) {
     const wholeGate = Boolean(result.suppressedNonReport)
       || Boolean(result.dateInvalid) || wholeGateReasons.length > 0;
     if (trailing?.kind === 'statement' || trailing?.kind === 'pending') {
-      if (!wholeGate) return trailing.headResult;
+      // pending 始终合并尾巴门禁（Astra P2-3）：head 无关键字
+      // 疑似汇报时尾巴的具体原因（invalid_date/negated 等）
+      // 不得因整行无门禁被丢弃；只有 statement 且整行、尾巴
+      // 均无门禁时才直接返回 head 结果入账。
+      const tailGate = trailing.kind === 'pending'
+        || (trailing.gateReasons || []).length > 0 || trailing.dateInvalid;
+      if (!wholeGate && !tailGate) return trailing.headResult;
       return mergeTrailingGate(
         trailing.headResult,
         [...wholeGateReasons, ...(trailing.gateReasons || [])],
@@ -1399,7 +1521,8 @@ function parseMessageInternal(message, config = {}, options = {}, depth = 0) {
         Boolean(result.dateInvalid || trailing.dateInvalid),
       );
     }
-    if (!result.suppressedNonReport
+    if ((strongQuestionForm || (questionForm && result.rejectedProxyName))
+      && !result.suppressedNonReport
       && !result.dateInvalid
       && (result.reviewReasons || []).every(reason => reason === 'user_unbound')) {
       result.suppressedNonReport = true;
@@ -1654,8 +1777,29 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
   const pendingCandidates = [];
   // 多行累计消耗（R2）：余额快照是消息前状态，逐行各查会让多行合计超上限。
   // 每条接受行都记消耗（正常路径也记，不只兜底行）；本消息内同用户后续行
-  // 与已接受天数合计超过余额+1 时，超限行进待审不入账。单行显式天数/
-  // 日期范围是既有口径，不因余额快照被挡（首行不设此上限）。
+  // 与已接受天数合计超过余额时，超限行进待审不入账（定案 A：
+  // 明确天数 n>余额整条待审不截断，累计天花板保留）。
+  // 零余额幂等忽略计数（双模定案 A）：全部补完/明确今日在余额
+  // ≤0 时入账 0 忽略、不进待审；detectAndSave 据此不把零事件
+  // 误判 parsed_no_event 待审。
+  let idempotentIgnoredCount = 0;
+  // 零余额忽略决定（B-P1-2）：逐行记录成员+当时余额+业务日，
+  // detectAndSave 返回、orchestrator 落审计，gate 消费决定。
+  const idempotentIgnoredDecisions = [];
+  // 忽略行审计行（第六轮 B-P1-2）：与决定同 rowKey 落审计
+  // results，gate 按 userId+rowKey 与决定逐行精确对应。
+  const idempotentIgnoredRows = [];
+  // 决定逐行标识（第五轮 B-P1-2）：行内容摘要+同成员同行
+  // 出现序号，gate 按 rowKey 逐行对应、重复决定不冒充多行。
+  const ignoredRowOccurrences = new Map();
+  const ignoredRowKey = (userId, lineText) => {
+    const hash = createHash('sha256').update(String(lineText || ''))
+      .digest('hex').slice(0, 16);
+    const base = `${userId}|${hash}`;
+    const occurrence = (ignoredRowOccurrences.get(base) || 0) + 1;
+    ignoredRowOccurrences.set(base, occurrence);
+    return `${hash}#${occurrence}`;
+  };
   const acceptedDaysByUser = new Map();
   const balanceByUser = new Map();
   // 已知用户名/别名（P2-a）：拉丁名与书名缩写同形（Dan/Peter）时按人名
@@ -1700,23 +1844,6 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
     }
     return balanceByUser.get(key);
   };
-  // allCatchUp 历史加载缓存（第十轮 P3）：主路径与兜底路径
-  // 共用同一份 userRecords/stateEvents，同消息同用户不重复
-  // 全历史加载。extract 期间记录不落库，缓存不含本消息
-  // 未入账行，历史证据口径与逐行重查一致。
-  const historyByUser = new Map();
-  const loadUserHistory = async (user) => {
-    const key = String(user.id);
-    if (!historyByUser.has(key)) {
-      const records = typeof db?.getCheckinRecords === 'function'
-        ? await db.getCheckinRecords({ userId: user.id }) : [];
-      const stateEvents = typeof db?.listReadingStateEvents === 'function'
-        ? await db.listReadingStateEvents({ userId: user.id, final: true }) : [];
-      historyByUser.set(key, { records, stateEvents });
-    }
-    return historyByUser.get(key);
-  };
-
   for (const line of lines) {
     const parsed = parseMessage(line, config, {
       ...options, timestamp: messageObj.timestamp, knownUserNames,
@@ -1786,44 +1913,17 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
         let fallbackApplied = false;
 
         if (parsed.allCatchUp && user) {
-          const { records: userRecords, stateEvents } = await loadUserHistory(user);
-          // allCatchUp 天数用新鲜用户推导（第七轮 F2）：快照余额
-          // 不扣同日已入账，plain 后全部补完会按日初余额再清
-          // 一遍（余额 3：plain 1 + 快照推导 3 = 4，重复清零
-          // 1 天）；新鲜余额推导为剩余 2，合计恰为日初余额。
-          // 无历史新用户（第九轮 P1、第十轮 P1 收紧证据口径）：
-          // 余额 0/缺失、无已应用记录无最终状态事件时推导落到
-          // 默认上限（maxUnreadDays，如 7 天）直接入账，破
-          // credit≤balance+1 不变式。产品口径取安全侧：无历史
-          // 证据支撑（只计已应用记录/最终状态事件，待审锁定
-          // 记录不算证据，且新鲜余额不大于 0）进
-          // all_catchup_no_history 待审，锁定天数取下限 1 不把
-          // 推导上限写进锁定记录供误批，管理员处置；有已应用
-          // 历史或余额>0 的既有推导入账不变（余额 0 有已应用
-          // 历史重复全量入下限 1 天、余额 3 无历史入 3 天，
-          // 第八轮口径保留）。连续两天全部补完在管理员释放前
-          // 都进待审，释放后锁定记录转已应用才成历史证据。
-          const freshUser = await resolveFreshUser(user);
-          const hasHistoryEvidence = hasAppliedHistoryEvidence(userRecords, stateEvents)
-            || Number(freshUser?.unreadDays) > 0;
-          if (!hasHistoryEvidence) {
-            reviewReasons.add('all_catchup_no_history');
-            needsAdminReview = true;
-            eventDays = 1;
-          } else {
-            eventDays = deriveOutstandingUnreadDaysFromHistory({
-              currentUser: freshUser,
-              userId: user.id,
-              records: userRecords,
-              stateEvents,
-              config,
-              referenceTime: normalizeTimestamp(messageObj.timestamp) ?? Date.now(),
-            });
-          }
+          // 全部补完入账 = max(0, 当前余额)（双模定案 A，推翻
+          // 第九/十轮无历史待审与下限 1 天）：04:05 重置 +1 后
+          // 余额含今日，归零即今日已完成；余额 ≤0 时入账 0
+          // 幂等忽略、不进待审，不论有无历史。实际天数在下方
+          // 正常/兜底共用判定里按有效余额落定；此处先占位，
+          // 带其他审核原因时锁定记录天数取下限 1 不写 0。
+          eventDays = 1;
         }
 
         if (fallbackRequired || (fallbackOptional && fallback)) {
-          // 兜底判定：天数明确、>=1、不超过未读余额+1 才入账并标记 fallback；
+          // 兜底判定：天数明确、>=1、不超过未读余额才入账并标记 fallback；
           // 超限/含糊/无天数可兜底 -> 不生成事件，进待审（不入账、不静默丢）。
           const reject = (reason, details = {}) => {
             pendingCandidates.push(buildPendingReviewCandidate(messageObj, {
@@ -1856,46 +1956,22 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
             continue;
           }
           const balance = user ? await resolveBalanceCached(user) : null;
-          // 兜底全量补完的无历史新用户（第九轮 P1 同口径、第十轮
-          // P1/P3）：正常解析未标 allCatchUp、仅兜底识别全量时，
-          // 无已应用历史证据且新鲜余额不大于 0 同样进待审，不按
-          // 下限 1 天直接入账；证据只计已应用记录/最终状态
-          // 事件，待审锁定记录不算（连续两天都进待审）。证据
-          // 判定不以推导余额为门：快照缺失时推导余额可能来自
-          // 锁定记录回退上限，不得据此绕过。历史复用主路径
-          // loadUserHistory 缓存，不重复全历史加载。处置形态与
-          // 主路径统一（第十轮 P3）：生成锁定事件（锁定记录
-          // 1 天 + 待审），不再只 reject 待审候选无锁定记录。
-          // parsed.allCatchUp 已在上面锁定进待审，不在此重复。
-          let allCatchUpNoHistoryLocked = false;
-          if (user && fallback?.allCatchUp && !parsed.allCatchUp) {
-            const { records: historyRecords, stateEvents: historyEvents }
-              = await loadUserHistory(user);
-            const freshUser = await resolveFreshUser(user);
-            if (!hasAppliedHistoryEvidence(historyRecords, historyEvents)
-              && !(Number(freshUser?.unreadDays) > 0)) {
-              reviewReasons.add('all_catchup_no_history');
-              needsAdminReview = true;
-              eventDays = 1;
-              allCatchUpNoHistoryLocked = true;
-            }
-          }
+          // 兜底全量与正常全量共用定案 A：入账 = max(0, 余额)，
+          // 余额 ≤0 入账 0 幂等忽略（下方共用判定落定），
+          // 不再按下限 1 天入账、不因无历史进待审。
           const fallbackDays = fallback?.allCatchUp
-            ? (Number.isFinite(balance) ? Math.max(1, balance) : null)
+            ? (Number.isFinite(balance) ? Math.max(0, balance) : null)
             : fallback?.days;
           if (!user) {
             // 已按锁定事件处理（见上），不做余额判定
-          } else if (allCatchUpNoHistoryLocked) {
-            // 已按锁定事件处理（与主路径统一），不做余额判定、
-            // 不删 invalid_date 等其他原因，原因集完整保留
           } else if (!fallbackDays) {
             if (fallbackRequired) {
               reject('invalid_date', { unreadBalance: balance });
               continue;
             }
             // 无日期、无显式天数：今日完成=1，正常路径不变
-          } else if (!Number.isFinite(balance)
-            || (acceptedDaysByUser.get(String(user.id)) || 0) + fallbackDays > balance + 1) {
+          } else if (!options?.skipKeywordCheck && (!Number.isFinite(balance)
+            || (acceptedDaysByUser.get(String(user.id)) || 0) + fallbackDays > balance)) {
             reject('fallback_days_over_limit', {
               fallbackDays,
               unreadBalance: balance,
@@ -1935,23 +2011,106 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
           'all_catchup_no_history', 'manual_review',
         ].find(reason => reviewReasons.has(reason)) || null;
 
-        // 多行累计上限（R2）：本消息已接受行（正常+兜底都记消耗）与本行
-        // 合计超过余额+1 时本行进待审。锁定行不入账、不记消耗。
+        // 正常/兜底共用余额判定（双模定案 A，前提：04:05 重置
+        // +1 后余额含今日，归零即今日已完成）：
+        // - 全部补完入账 = max(0, 有效余额)；余额 ≤0 入账 0
+        //   幂等忽略、不进待审，不论有无历史；
+        // - 明确今日完成（plain 1 天、无显式天数/日期增量）在
+        //   余额 ≤0 时同样入账 0 幂等忽略；
+        // - 明确天数 n（显式天数/日期范围/过去日期/提前读
+        //   表述）n > 有效余额时无法确认是重复，整条进待审
+        //   不截断、不自动入账（零余额明确增量同此）；
+        // - 累计上限保留天花板：本消息已接受 + 本行不得超过
+        //   余额 + 1（多行累计 R2，detectAndSave 跨消息累计
+        //   日初 + 1 天花板亦保留）。
+        // 带其他审核原因的锁定事件不走此判定（待审优先）。
+        // 管理员 force-checkin（skipKeywordCheck）是人工确认，
+        // 不受零余额幂等忽略/超余额待审判定拦截，但全部补完
+        // 天数仍按 max(0, 有效余额) 赋值。
+        const adminForced = Boolean(options?.skipKeywordCheck);
         if (user && !needsAdminReview) {
+          const balance = await resolveBalanceCached(user);
           const acceptedDays = acceptedDaysByUser.get(String(user.id)) || 0;
-          if (acceptedDays > 0) {
-            const balance = await resolveBalanceCached(user);
-            if (!Number.isFinite(balance) || acceptedDays + eventDays > balance + 1) {
-              pendingCandidates.push(buildPendingReviewCandidate(messageObj, {
-                line, reason: 'multi_line_days_over_limit', user,
-                parsedUserName: targetName, config,
-                details: {
-                  days: eventDays, unreadBalance: balance, acceptedDays,
-                  reviewReasons: ['multi_line_days_over_limit'],
-                },
-              }));
+          const effectiveBalance = Number.isFinite(balance)
+            ? balance - acceptedDays : Number.NaN;
+          const isAllCatchUp = Boolean(parsed.allCatchUp || fallback?.allCatchUp);
+          const explicitDays = hasExplicitDayCount(line, parsed, eventDays)
+            || Number(eventDays) > 1
+            || Boolean(fallbackApplied && fallback?.days);
+          const messageBusinessDate = resolveCheckinDate(
+            messageObj.timestamp || Date.now(), config,
+          );
+          const futureClaim = /(?:提前|明天|明日|后天)/u.test(line)
+            || Boolean(eventDate && messageBusinessDate && eventDate > messageBusinessDate);
+          const dateIncrement = Boolean(eventDate && messageBusinessDate
+            && eventDate !== messageBusinessDate);
+          const rejectOverBalance = () => {
+            pendingCandidates.push(buildPendingReviewCandidate(messageObj, {
+              line, reason: 'days_over_balance', user,
+              parsedUserName: targetName, config,
+              details: {
+                days: eventDays,
+                unreadBalance: Number.isFinite(balance) ? balance : null,
+                acceptedDays,
+                futureClaim,
+                reviewReasons: ['days_over_balance'],
+              },
+            }));
+          };
+          if (!Number.isFinite(effectiveBalance) && !adminForced) {
+            rejectOverBalance();
+            continue;
+          }
+          if (isAllCatchUp) {
+            if (Number.isFinite(effectiveBalance)) {
+              eventDays = Math.max(0, effectiveBalance);
+            }
+            if (eventDays === 0 && !adminForced) {
+              idempotentIgnoredCount += 1;
+              const rowKey = ignoredRowKey(user.id, line);
+              idempotentIgnoredDecisions.push({
+                userId: String(user.id), balance: effectiveBalance,
+                businessDate: eventDate, kind: 'all_catch_up', rowKey,
+              });
+              idempotentIgnoredRows.push({
+                date: eventDate, line, userId: String(user.id),
+                userName: user.name || targetName || null, days: 0,
+                locked: false, saved: false, skipped: true,
+                reason: 'idempotent_zero_balance', rowKey,
+              });
               continue;
             }
+          } else if (!adminForced && (explicitDays || futureClaim || dateIncrement)) {
+            if (eventDays > effectiveBalance) {
+              rejectOverBalance();
+              continue;
+            }
+          } else if (!adminForced && effectiveBalance <= 0) {
+            // 明确今日完成且余额已归零：今日已完成，幂等忽略。
+            idempotentIgnoredCount += 1;
+            const rowKey = ignoredRowKey(user.id, line);
+            idempotentIgnoredDecisions.push({
+              userId: String(user.id), balance: effectiveBalance,
+              businessDate: eventDate, kind: 'plain_today', rowKey,
+            });
+            idempotentIgnoredRows.push({
+              date: eventDate, line, userId: String(user.id),
+              userName: user.name || targetName || null, days: 0,
+              locked: false, saved: false, skipped: true,
+              reason: 'idempotent_zero_balance', rowKey,
+            });
+            continue;
+          }
+          if (!adminForced && acceptedDays > 0 && acceptedDays + eventDays > balance + 1) {
+            pendingCandidates.push(buildPendingReviewCandidate(messageObj, {
+              line, reason: 'multi_line_days_over_limit', user,
+              parsedUserName: targetName, config,
+              details: {
+                days: eventDays, unreadBalance: balance, acceptedDays,
+                reviewReasons: ['multi_line_days_over_limit'],
+              },
+            }));
+            continue;
           }
           acceptedDaysByUser.set(
             String(user.id), acceptedDays + Math.max(0, eventDays || 0),
@@ -1996,6 +2155,9 @@ async function extractCheckinEvents(messageObj, config = {}, db, userMap, option
   }
 
   events.pendingCandidates = pendingCandidates;
+  events.idempotentIgnoredCount = idempotentIgnoredCount;
+  events.idempotentIgnoredDecisions = idempotentIgnoredDecisions;
+  events.idempotentIgnoredRows = idempotentIgnoredRows;
   return events;
 }
 
@@ -2341,11 +2503,63 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
     const observedSender = await recordObservedSenderJid(db, messageObj);
     const events = await extractCheckinEvents(messageObj, config, db, userMap, options);
     parsedEventCount = events.length;
-    pendingCandidates.push(...(events.pendingCandidates || []));
+    // 已入账重扫防新增待审（双模第二轮 P1-10）：extract 的余额
+    // 判定在自身已入账记录认领之前，已成功入账的行重扫时余额
+    // 已扣减会再生成超余额待审候选。按行身份（用户+典范内容+
+    // 天数出现序）过滤掉已有 applied 记录对应的候选；第二行
+    // 等无自身记录的候选保留。
+    let extractCandidates = events.pendingCandidates || [];
+    if (extractCandidates.length > 0 && messageObj.id
+      && typeof db?.getCheckinRecords === 'function') {
+      try {
+        const ownRecords = await db.getCheckinRecords({
+          messageId: messageObj.id,
+          chatId: messageObj.chatId || undefined,
+        });
+        if (Array.isArray(ownRecords)) {
+          const appliedCounts = new Map();
+          for (const record of ownRecords) {
+            if (!record || record.locked || record.needsAdminReview) continue;
+            const key = [
+              String(record.userId || ''),
+              canonicalDuplicateContentKey(record.content),
+              Number(record.days),
+            ].join('|');
+            appliedCounts.set(key, (appliedCounts.get(key) || 0) + 1);
+          }
+          // 出现序含已成事件的行：同文两行第一行成事件、
+          // 第二行候选时，候选是第二次出现，不得被自身记录过滤。
+          const seenCounts = new Map();
+          for (const event of events) {
+            if (!event?.user?.id || !Number.isFinite(Number(event.days))) continue;
+            const key = [
+              String(event.user.id),
+              canonicalDuplicateContentKey(event.line),
+              Number(event.days),
+            ].join('|');
+            seenCounts.set(key, (seenCounts.get(key) || 0) + 1);
+          }
+          extractCandidates = extractCandidates.filter(candidate => {
+            const days = Number(candidate?.details?.fallbackDays
+              ?? candidate?.details?.days);
+            if (!candidate?.userId || !Number.isFinite(days)) return true;
+            const key = [
+              String(candidate.userId),
+              canonicalDuplicateContentKey(candidate.rawText),
+              days,
+            ].join('|');
+            const seen = (seenCounts.get(key) || 0) + 1;
+            seenCounts.set(key, seen);
+            return seen > (appliedCounts.get(key) || 0);
+          });
+        }
+      } catch { /* 记录查询失败保留候选，fail-closed 进待审 */ }
+    }
+    pendingCandidates.push(...extractCandidates);
     let totalSaved = 0;
     let totalSkipped = 0;
     let pendingActivationContact = null;
-    const allResults = [];
+    const allResults = [...(events.idempotentIgnoredRows || [])];
     // 本轮同消息已 applied 天数（第七轮 F1，key=userId|date）：
     // 累计判定须含本消息先行入账的行，见下方累计注释。
     const appliedThisRunDays = new Map();
@@ -2500,6 +2714,24 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
           isSameDuplicateContent(event.line, record.content)
           && (Number(record.days) === Number(event.days) || event.allCatchUp));
       }
+      // 本行已有 applied 记录（重扫）：直接跳过不新增待审，
+      // 不走累计判定把自身入账误判 duplicate 待审（P1-10）。
+      if (preExistingApplied && !event.needsAdminReview) {
+        totalSkipped++;
+        allResults.push({
+          date: event.date, line: event.line,
+          userId: event.user?.id || null,
+          userName: event.user?.name || event.parsedUserName || event.senderName || null,
+          days: event.days, locked: false, saved: false, skipped: true,
+          reason: 'already_applied',
+          fallback: Boolean(event.fallback),
+          fallbackDays: event.fallbackDays ?? null,
+          userUpdated: false, compensated: false, autoPromoted: false,
+          pendingActivation: false, pendingActivationContactId: null,
+          primaryGroupAssigned: groupAssigned,
+        });
+        continue;
+      }
       const cumulativeBaseDays = appliedOtherDays + appliedSameMessageDays;
       if ((crossMessageDuplicate || appliedSameMessageDays > 0 || duplicateCheckFailed)
         && !event.needsAdminReview) {
@@ -2537,6 +2769,9 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
               appliedDays: appliedRecords
                 .reduce((sum, record) => sum + appliedRecordDays(record), 0),
               freshBalance: duplicateBalance,
+              eventDate: event.date,
+              referenceDate: resolveCheckinDate(messageObj?.timestamp, config),
+              config,
             });
             duplicateNeedsReview = cumulativeBaseDays + Number(event.days)
               > dayStartBalance + 1;
@@ -2671,6 +2906,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
     // 统计/讨论/问句消息零事件不灌队列挡 gate（P1-b）。已有 per-line
     // 失败候选时不重复整条入队，且那些候选不受此过滤（N2 本意）。
     if (events.length === 0 && pendingCandidates.length === 0
+      && !(events.idempotentIgnoredCount > 0)
       && isReportLikeMessage(messageObj, config)) {
       pendingCandidates.push(buildPendingReviewCandidate(messageObj, {
         reason: 'parsed_no_event',
@@ -2685,7 +2921,10 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       saved: totalSaved,
       skipped: totalSkipped,
       results: allResults,
-      reason: events.length > 0 ? null : 'parsed_no_event',
+      reason: events.length > 0
+        ? null
+        : (events.idempotentIgnoredCount > 0 && pendingCandidates.length === 0
+          ? 'idempotent_zero_balance' : 'parsed_no_event'),
       userUpdated: allResults.some(result => result.userUpdated),
       user: events[0]?.user || null,
       userName: events[0]?.user?.name || events[0]?.senderName || events[0]?.parsedUserName || '未知用户',
@@ -2695,6 +2934,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
       autoPromotedUser: null,
       pendingActivation: allResults.some(result => result.pendingActivation),
       pendingActivationContact,
+      idempotentIgnoredDecisions: events.idempotentIgnoredDecisions || [],
       ...queued,
     };
   } catch (error) {
@@ -2724,6 +2964,7 @@ async function detectAndSave(messageObj, config, db, userMap, options = {}) {
 }
 
 export {
+  splitCheckinLines,
   parseMessage,
   resolveUser,
   detectAndSave,
@@ -2737,11 +2978,13 @@ export {
   hasKeyword,
   extractFallbackDayCount,
   buildPendingReviewCandidate,
+  resolveDayStartBalance,
   isReportLikeMessage,
   enqueuePendingReview
 };
 
 export default {
+  splitCheckinLines,
   parseMessage,
   resolveUser,
   detectAndSave,

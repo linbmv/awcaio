@@ -358,6 +358,9 @@ async function runWriteEnvelope(ctx, deriveNextState, options = {}) {
     const eventPayload = resolveValue(options.eventPayload, { ...data, businessDate, recordId })
       || { state: nextState };
     return {
+      // 处置执行标识确定化事件 id：同 dispositionId 重放撞主键，
+      // 事务回滚，状态层去重（Astra P0-2）。
+      ...(ctx.executionId ? { id: `disp-state:${ctx.executionId}` } : {}),
       userId: ctx.userId,
       action: options.action,
       state: nextState,
@@ -375,6 +378,10 @@ async function runWriteEnvelope(ctx, deriveNextState, options = {}) {
     if (!mutationContext) return null;
     const { visiblePreviousState, businessDate, recordId, reason } = mutationContext;
     return {
+      // 处置执行确定化审计 id（双模第三轮 P0-2）：与状态+事件同
+      // 事务落盘，uncertain 窗口内审计凭证按设计存在可查；与路由
+      // finalize 的 disp-audit: 分开，两笔审计各表其事。
+      ...(ctx.executionId ? { id: `disp-state-audit:${ctx.executionId}` } : {}),
       userId: ctx.userId,
       action: options.action,
       source: ctx.source,
@@ -401,6 +408,13 @@ async function runWriteEnvelope(ctx, deriveNextState, options = {}) {
       buildEvent,
       buildAudit,
       config: ctx.config,
+      // 凭证必达断言（双模第四轮 C-P0-2）：带 executionId 的
+      // 处置执行，确定化事件/审计必须同事务落盘，协调器在
+      // COMMIT 前校验 id，不符整事务回滚，杜绝已执行无凭证。
+      expectedCredentialIds: ctx.executionId ? {
+        eventId: `disp-state:${ctx.executionId}`,
+        auditId: `disp-state-audit:${ctx.executionId}`,
+      } : null,
     });
     changed = outcome.changed;
     resultUser = outcome.user || existingUser;
@@ -421,8 +435,18 @@ async function runWriteEnvelope(ctx, deriveNextState, options = {}) {
         reason: null,
       };
     }
+  } else if (ctx.guard || ctx.executionId) {
+    // 原子边界（双模第三轮 P0-3）：带 guard/executionId 的处置
+    // 执行禁止分步回退——modifyUser 先提交、事件审计后写会留下
+    // 已执行无凭证窗口，凭证核实无法证明。无事务协调器直接抛错，
+    // 调用方按未执行/不可用处理，不静默降级。
+    throw Object.assign(
+      new Error('reading state atomic mutation coordinator unavailable'),
+      { code: 'READING_STATE_ATOMIC_UNAVAILABLE' },
+    );
   } else {
-    // 回退路径：modifyUser 独立事务 + 分步事件/审计
+    // 回退路径：modifyUser 独立事务 + 分步事件/审计（仅无 guard/
+    // executionId 的普通命令兼容测试桩）
     const updatedUser = await ctx.db.modifyUser(ctx.userId, transformFn);
     changed = !statesEqual(previousState, nextState) && Boolean(updatedUser);
     resultUser = updatedUser || existingUser;
@@ -547,7 +571,12 @@ async function handleAdminCommand(ctx) {
 
   return runWriteEnvelope(
     ctx,
-    (freshUser, config) => buildReadingStateSnapshot({ action, payload: commandPayload, config }),
+    (freshUser, config) => {
+      // guard 在事务内对新鲜用户状态同步校验（当前值/所有权），
+      // 抛错回滚，过期执行者与过期算式都不得提交。
+      if (typeof ctx.guard === 'function') ctx.guard(freshUser);
+      return buildReadingStateSnapshot({ action, payload: commandPayload, config });
+    },
     {
       action,
       businessDate,
@@ -555,6 +584,7 @@ async function handleAdminCommand(ctx) {
       auditReason: action,
       eventPayload: ({ nextState }) => ({
         ...commandPayload,
+        ...(ctx.executionId ? { dispositionId: ctx.executionId } : {}),
         state: nextState,
         readingStatusProjectionVersion: 1,
         readingStatuses: buildBusinessDateStatusProjections({
@@ -759,6 +789,8 @@ export async function applyMutation({
   auditContext = {},
   referenceTime = Date.now(),
   config = null,
+  guard = null,
+  executionId = null,
 } = {}) {
   if (!db || !type || typeof db.modifyUser !== 'function') {
     return buildFailure(type, 'invalid_input');
@@ -791,6 +823,8 @@ export async function applyMutation({
     referenceTime,
     config: resolvedConfig,
     currentUser: payload?.currentUser || null,
+    guard,
+    executionId,
   });
 }
 

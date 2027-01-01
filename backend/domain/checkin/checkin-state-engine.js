@@ -19,7 +19,12 @@ export function normalizeOutstandingDays(user = {}, config = {}) {
 
 function normalizeRecordDays(record = {}) {
   const value = Number(record?.days);
-  if (Number.isFinite(value) && value > 0) return Math.floor(value);
+  // 0<days<1 不得退化为零天区间（第十四轮 records
+  // 相关性）：正数至少覆盖终点当日，与 gate 相关性
+  // 判定同口径。
+  if (Number.isFinite(value) && value > 0) {
+    return Math.max(1, Math.floor(value));
+  }
   return 1;
 }
 

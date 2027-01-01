@@ -1,6 +1,7 @@
-// 待审最小原文片段（2027-01-01 批准启用）：默认开、仅
-// unrecorded/ambiguous/locked/pending、截断约 80 字、掩码手机号样式
-// 数字串/邮箱、不含 JID/LID、ISO 日期保留。全部合成文本。
+// 待审最小原文片段（2027-01-01 批准启用，Astra 补审整改）：默认开、
+// 仅 unrecorded/ambiguous/locked/pending、只提取日期/天数/关键词
+// 必要片段绝不回完整原文、掩码手机号样式数字串/邮箱、不含
+// JID/LID、真实日历日期保留。全部合成文本。
 import {
   buildPendingSnippet,
   isPendingSnippetEnabled,
@@ -24,7 +25,8 @@ test('only unrecorded/ambiguous/locked/pending classifications get a snippet', (
     'unrecorded_invalid_date', 'unrecorded_report_like', 'unrecorded_suspected_report',
     'pending_no_keyword', 'pending_review', 'recorded_partial', 'recorded_locked',
   ]) {
-    expect(buildPendingSnippet({ classification, text })).toBe(text);
+    // 只提取必要片段，绝不回完整原文（Astra P0）。
+    expect(buildPendingSnippet({ classification, text })).toBe('补读…完成');
   }
   // revoked 不在批准范围：撤回内容绝不经片段再出口。
   for (const classification of ['recorded', 'non_report', 'duplicate', 'revoked', undefined]) {
@@ -34,12 +36,15 @@ test('only unrecorded/ambiguous/locked/pending classifications get a snippet', (
   expect(buildPendingSnippet({ classification: 'pending_review', text: '   ' })).toBeNull();
 });
 
-test('snippet truncates around keyword/date anchor and masks identifiers', () => {
+test('snippet extracts only date/days/keywords from long text and masks identifiers', () => {
   const filler = '合成闲聊'.repeat(40);
   const text = `${filler} 12月27-31日补读完成 电话 +65 8123-4567 合成尾巴`.repeat(2);
   const snippet = buildPendingSnippet({ classification: 'pending_review', text });
-  expect(snippet.length).toBeLessThanOrEqual(PENDING_SNIPPET_MAX_LENGTH + 2);
+  expect(Array.from(snippet).length).toBeLessThanOrEqual(PENDING_SNIPPET_MAX_LENGTH);
+  expect(snippet).toContain('12月27-31日');
   expect(snippet).toContain('补读');
+  expect(snippet).not.toContain('合成闲聊');
+  expect(snippet).not.toContain('合成尾巴');
   expect(snippet).not.toContain('8123');
   expect(snippet).toContain('[redacted-phone]');
 
@@ -80,9 +85,49 @@ test('masking keeps disposition-relevant dates, hides phone-like and email', () 
   expect(maskSnippetText('补读3天共5天')).toBe('补读3天共5天');
 });
 
-test('snippet without anchor falls back to leading ~80 chars', () => {
-  const text = '合成闲聊'.repeat(40);
-  const snippet = buildPendingSnippet({ classification: 'pending_no_keyword', text });
-  expect(snippet.length).toBeLessThanOrEqual(PENDING_SNIPPET_MAX_LENGTH + 2);
-  expect(snippet.startsWith('合成闲聊')).toBe(true);
+test('short date ranges require real calendar dates with unified ordering', () => {
+  // 各月实际天数：2月30日、4月31日任何年份不存在，不豁免。
+  expect(maskSnippetText('02/30-03/01补读')).toContain('[redacted-phone]');
+  expect(maskSnippetText('04/31-05/01补读')).toContain('[redacted-phone]');
+  expect(maskSnippetText('06/31-07/01补读')).toContain('[redacted-phone]');
+  // 无年份闰日规则：2月29日可能存在（闰年），豁免保留。
+  expect(maskSnippetText('02/29-03/01补读')).toBe('02/29-03/01补读');
+  // 两端点排列统一：同为月/日或同为日/月都保留，混合排列不豁免。
+  expect(maskSnippetText('12/27-12/31补读')).toBe('12/27-12/31补读');
+  expect(maskSnippetText('27/12-31/12补读')).toBe('27/12-31/12补读');
+  expect(maskSnippetText('12/27-31/12补读')).toContain('[redacted-phone]');
+  // 月份上限：13月不存在，13/13 两端点任何排列都不成立。
+  expect(maskSnippetText('13/13-13/14补读')).toContain('[redacted-phone]');
+});
+
+test('short messages never return the full original text', () => {
+  // ≤80 字短消息同样只提取必要片段（Astra P0 最小披露）。
+  expect(buildPendingSnippet({
+    classification: 'unrecorded_invalid_date', text: '合成补读汇报',
+  })).toBe('补读');
+  expect(buildPendingSnippet({
+    classification: 'pending_review', text: '补了2天、还是3天？',
+  })).toBe('2天…还是…3天…？');
+  // 整条只有必要片段、无严格子集可提取时返回 null，不回原文。
+  expect(buildPendingSnippet({ classification: 'pending_review', text: '补读' })).toBeNull();
+  expect(buildPendingSnippet({ classification: 'pending_review', text: '补读完成' })).toBeNull();
+  expect(buildPendingSnippet({ classification: 'pending_review', text: '全部补完' })).toBeNull();
+  // 无任何必要片段返回 null，不回闲聊原文。
+  expect(buildPendingSnippet({
+    classification: 'pending_no_keyword', text: '合成闲聊'.repeat(40),
+  })).toBeNull();
+  expect(buildPendingSnippet({
+    classification: 'pending_no_keyword', text: '大家晚上好',
+  })).toBeNull();
+});
+
+test('snippet extraction is code-point safe around emoji boundaries', () => {
+  const snippet = buildPendingSnippet({
+    classification: 'pending_review',
+    text: '😀😀合成补读3天完成😀𐀀合成尾巴',
+  });
+  expect(snippet).toBe('补读…3天…完成');
+  // 无孤代理：往返编码不变。
+  expect(Buffer.from(snippet, 'utf8').toString('utf8')).toBe(snippet);
+  expect(snippet).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
 });

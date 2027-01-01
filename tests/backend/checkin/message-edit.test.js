@@ -110,7 +110,7 @@ describe('消息编辑打卡处理', () => {
   test('重复编辑3次：最终只反映最后一次文本，不叠加不残留', async () => {
     const jid = '8613800000011@s.whatsapp.net';
     const user = await db.addUser({
-      name: '重复编辑用户', isRead: false, unreadDays: 3, frozen: false,
+      name: '重复编辑用户', isRead: false, unreadDays: 6, frozen: false,
       whatsapp_contact_id: jid, isDevotionalUser: true, primaryGroupId: GROUP,
     });
 
@@ -173,7 +173,7 @@ describe('消息编辑打卡处理', () => {
   test('编辑事件先到/原始未入库：getCheckinRecords 为空时直接重建', async () => {
     const jid = '8613800000014@s.whatsapp.net';
     const user = await db.addUser({
-      name: '先到用户', isRead: false, unreadDays: 1, frozen: false,
+      name: '先到用户', isRead: false, unreadDays: 2, frozen: false,
       whatsapp_contact_id: jid, isDevotionalUser: true, primaryGroupId: GROUP,
     });
 

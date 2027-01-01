@@ -5,6 +5,7 @@ import {
   normalizeTimestamp,
   DATA_DIR,
 } from './_shared.js';
+import { randomUUID } from 'node:crypto';
 import { updateJSON } from '../data-store.js';
 import { getRuntimeDb } from '../runtime-db.js';
 import { resolveOperationalDayWindow } from '../domain/checkin/recompute-service.js';
@@ -31,7 +32,10 @@ async function openRuntimeDb() {
 
 function normalizeStoredMessage(message = {}) {
   return {
-    id: message.id || Date.now().toString(),
+    // 首次持久化生成稳定唯一内部标识（Astra P1-4）：无原消息 id
+    // 时用 internal:<uuid>，不再用时间戳（同毫秒碰撞、非唯一）；
+    // 调用方须只 normalize 一次并共用结果，DB 与 JSON 副本同 id。
+    id: message.id || `internal:${randomUUID()}`, 
     chatId: message.chatId,
     from: message.from,
     message: message.message,
@@ -53,20 +57,101 @@ function mapRuntimeMessage(row = {}) {
   };
 }
 
+// 编辑顺序判定（第九轮 R8-P1-1、第十轮 R10-P1-2）：新编辑
+// 摘要已见（当前或历史）或上游编辑时间早于已存编辑时间，
+// 判旧编辑重放拒绝覆盖；摘要绑定编辑版本（上游编辑时间）
+// +内容，A→B→A 版本不同不误判。无摘要/无时间的存量行
+// 按旧口径接受（无法证明乱序）。拒绝判定必须返回调用方
+// （rejectedEdits），mapper 据此跳过编排器，流水与记录
+// 不分叉。
+function editSupersedes(existingRaw, nextRaw) {
+  // fetch marker 原日由未知转已知（第十四轮 C-P0-7）：
+  // 同 editHash 重存不是旧编辑重放，须接受以移回原日。
+  if (existingRaw?.originalDayUnknown === true
+    && Number.isFinite(nextRaw?.originalTimestamp)) return true;
+  if (!existingRaw?.edited || !nextRaw?.editHash) return true;
+  const seen = [existingRaw.editHash,
+    ...(Array.isArray(existingRaw.editSeenHashes)
+      ? existingRaw.editSeenHashes : [])];
+  if (seen.includes(nextRaw.editHash)) return false;
+  if (Number.isFinite(existingRaw.editTimestamp)
+    && Number.isFinite(nextRaw.editTimestamp)
+    && nextRaw.editTimestamp < existingRaw.editTimestamp) return false;
+  return true;
+}
+// 拒绝条目形态（第十一轮 R10-P1-2）：除 id/原因外带
+// 内容是否与当前流水不同、双方编辑时间，mapper 据此
+// 判断无版本/同版本拒绝是否须落 gate 可见证据；不带
+// 正文原文。
+function rejectedEditEntry(message, existingMessage, existingRaw) {
+  return {
+    id: message.id,
+    reason: 'stale_or_replayed_edit',
+    contentDiffers: String(existingMessage ?? '')
+      !== String(message.message ?? ''),
+    editTimestamp: Number.isFinite(message.raw?.editTimestamp)
+      ? message.raw.editTimestamp : null,
+    existingEditTimestamp: Number.isFinite(existingRaw?.editTimestamp)
+      ? existingRaw.editTimestamp : null,
+  };
+}
+function mergedEditRaw(existingRaw, nextRaw) {
+  const seen = [existingRaw?.editHash,
+    ...(Array.isArray(existingRaw?.editSeenHashes)
+      ? existingRaw.editSeenHashes : [])]
+    .filter(hash => hash && hash !== nextRaw?.editHash);
+  return { ...nextRaw, editSeenHashes: [...new Set(seen)].slice(-20) };
+}
+
 async function saveMessagesToRuntimeDb(messages = []) {
   const runtimeDb = await openRuntimeDb();
   if (!runtimeDb) throw new Error('runtime_db_unavailable');
 
+  // 编辑更新（第八轮 R8-P1-1）：raw.edited=true 的行按 id
+  // 更新正文与 raw（已知无正文编辑落空正文+已知类型），
+  // 保留原 ts/chat/from 不漂移业务日；普通重放（无 edited
+  // 标记）仍 INSERT OR IGNORE，不以旧文本覆盖编辑后形态。
+  // 例外（第十四轮 C-P0-7）：fetch 编辑 marker 带
+  // raw.originalTimestamp 时 ts 以原行时间为准——marker
+  // 先以编辑日落库（原行查不到）、后来查到原行重存时
+  // 须移回原业务日，不得停在编辑日。
   const insert = runtimeDb.prepare(`
-    INSERT OR IGNORE INTO whatsapp_messages(id, chat_id, from_json, message, ts, mentioned_users_json, raw_json)
+    INSERT INTO whatsapp_messages(id, chat_id, from_json, message, ts, mentioned_users_json, raw_json)
     VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      message = excluded.message,
+      raw_json = excluded.raw_json,
+      ts = CASE
+        WHEN json_extract(excluded.raw_json, '$.originalTimestamp')
+          IS NOT NULL
+        THEN CAST(json_extract(
+          excluded.raw_json, '$.originalTimestamp') AS INTEGER)
+        ELSE whatsapp_messages.ts
+      END
+    WHERE json_extract(excluded.raw_json, '$.edited') = 1
   `);
+  const selectRaw = runtimeDb.prepare(
+    'SELECT message, raw_json FROM whatsapp_messages WHERE id = ?',
+  );
 
   let saved = 0;
+  const rejectedEdits = [];
   runtimeDb.exec('BEGIN IMMEDIATE');
   try {
     for (const rawMessage of messages) {
       const message = normalizeStoredMessage(rawMessage);
+      if (message.raw?.edited === true) {
+        const existingRow = selectRaw.get(String(message.id));
+        const existingRaw = existingRow?.raw_json
+          ? JSON.parse(existingRow.raw_json) : null;
+        if (existingRow && !editSupersedes(existingRaw, message.raw)) {
+          rejectedEdits.push(rejectedEditEntry(
+            message, existingRow.message, existingRaw,
+          ));
+          continue;
+        }
+        if (existingRow) message.raw = mergedEditRaw(existingRaw, message.raw);
+      }
       const result = insert.run(
         String(message.id),
         String(message.chatId || ''),
@@ -87,7 +172,10 @@ async function saveMessagesToRuntimeDb(messages = []) {
   }
 
   const totalRow = runtimeDb.prepare('SELECT COUNT(*) as count FROM whatsapp_messages').get();
-  return { success: true, saved, total: Number(totalRow?.count) || 0 };
+  return {
+    success: true, saved, total: Number(totalRow?.count) || 0,
+    rejectedEdits,
+  };
 }
 
 async function readMessagesFromRuntimeDb(filters = {}) {
@@ -198,21 +286,43 @@ async function saveMessagesJson(messages = []) {
   const messagesFile = path.join(DATA_DIR, 'whatsapp-messages.json');
   let saved = 0;
   let total = 0;
+  const rejectedEdits = [];
 
   // 使用 updateJSON 将读取与写入合并进串行队列，避免并发追加互相覆盖
   await updateJSON(messagesFile, (raw) => {
     const existingMessages = Array.isArray(raw) ? raw : [];
-    const existingIds = new Set(existingMessages.map(m => m.id));
-    const newMessages = messages.filter(m => !existingIds.has(m.id));
-    saved = newMessages.length;
-    if (newMessages.length > 0) {
-      existingMessages.push(...newMessages.map(normalizeStoredMessage));
+    const byId = new Map(existingMessages.map(m => [m.id, m]));
+    saved = 0;
+    for (const rawMessage of messages) {
+      const message = normalizeStoredMessage(rawMessage);
+      const existing = byId.get(message.id);
+      if (!existing) {
+        existingMessages.push(message);
+        byId.set(message.id, message);
+        saved += 1;
+      } else if (message.raw?.edited === true
+        && editSupersedes(existing.raw, message.raw)) {
+        // JSON 兼容副本同口径：编辑更新正文/raw，保留原时间；
+        // fetch marker 带 originalTimestamp 时移回原业务日
+        // （第十四轮，与 sqlite 同口径）；旧编辑重放不覆盖
+        // （第九轮 R8-P1-1）。
+        existing.message = message.message;
+        existing.raw = mergedEditRaw(existing.raw, message.raw);
+        if (Number.isFinite(message.raw.originalTimestamp)) {
+          existing.timestamp = message.raw.originalTimestamp;
+        }
+        saved += 1;
+      } else if (message.raw?.edited === true) {
+        rejectedEdits.push(rejectedEditEntry(
+          message, existing.message, existing.raw,
+        ));
+      }
     }
     total = existingMessages.length;
     return existingMessages;
   }, { defaultValue: [] });
 
-  return { success: true, saved, total };
+  return { success: true, saved, total, rejectedEdits };
 }
 
 async function cleanupMessagesJson(retentionStart) {
@@ -277,9 +387,10 @@ async function runJsonCompatibilityWrite(task, action) {
 
 async function saveWhatsAppMessage(message) {
   try {
-    const saveResult = await saveMessagesToRuntimeDb([message]);
-    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson([message]), '写入');
-    return { success: true, messageId: message.id, saved: saveResult.saved, jsonSaved: jsonResult?.saved || 0 };
+    const normalized = normalizeStoredMessage(message);
+    const saveResult = await saveMessagesToRuntimeDb([normalized]);
+    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson([normalized]), '写入');
+    return { success: true, messageId: normalized.id, saved: saveResult.saved, jsonSaved: jsonResult?.saved || 0, rejectedEdits: saveResult.rejectedEdits || [] };
   } catch (error) {
     console.error('保存WhatsApp消息失败:', error);
     throw error;
@@ -288,9 +399,13 @@ async function saveWhatsAppMessage(message) {
 
 async function saveWhatsAppMessages(messages) {
   try {
-    const runtimeResult = await saveMessagesToRuntimeDb(messages);
-    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson(messages), '写入');
-    return { ...runtimeResult, jsonSaved: jsonResult?.saved || 0 };
+    const normalized = (Array.isArray(messages) ? messages : []).map(normalizeStoredMessage);
+    const runtimeResult = await saveMessagesToRuntimeDb(normalized);
+    const jsonResult = await runJsonCompatibilityWrite(() => saveMessagesJson(normalized), '写入');
+    return {
+      ...runtimeResult, jsonSaved: jsonResult?.saved || 0,
+      jsonRejectedEdits: jsonResult?.rejectedEdits || [],
+    };
   } catch (error) {
     console.error('批量保存WhatsApp消息失败:', error);
     throw error;

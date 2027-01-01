@@ -23,6 +23,11 @@ export async function executeReadingStateCommand({
   businessDate = null,
   referenceTime = Date.now(),
   operator = {},
+  // 处置执行守卫（Astra P0-2/P0-3/P0-5）：guard(freshUser) 在状态
+  // 提交事务内、写入前同步执行，抛错即整事务回滚；executionId 使
+  // 状态事件 id 确定化，同一处置重放撞主键去重、不二次改状态。
+  guard = null,
+  executionId = null,
 }) {
   if (!db || !action) {
     return { success: false, reason: 'invalid_input' };
@@ -50,6 +55,8 @@ export async function executeReadingStateCommand({
     source,
     auditContext: buildOperatorInfo(operator),
     referenceTime,
+    guard,
+    executionId,
   });
   if (!result.success) return result;
 

@@ -118,6 +118,7 @@ function normalizeMuseScope(scope) {
     'allowedGroupIds',
     'allowDiagnostics',
     'allowReadingStateWrite',
+    'allowAdminApprovalProxy',
     'allowOnboardingProposal',
     'allowOnboardingReview',
     'allowScheduleWrite',

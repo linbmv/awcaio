@@ -1408,8 +1408,8 @@ describe('checkin routes integrations', () => {
       db.users.push({
         id: 'u2',
         name: '文文',
-        isRead: true,
-        unreadDays: 0,
+        isRead: false,
+        unreadDays: 1,
         frozen: false,
         whatsapp_contact_id: '8613900000000@s.whatsapp.net',
       });

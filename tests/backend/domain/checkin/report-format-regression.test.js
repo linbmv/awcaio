@@ -24,6 +24,7 @@ const {
 } = await import('../../../../backend/checkin-detector.js');
 const { CheckinOrchestrator } = await import('../../../../backend/domain/checkin/orchestrator.js');
 const { recomputeUserStateFromRecordChange } = await import('../../../../backend/domain/checkin/recompute-service.js');
+const { getRuntimeDb } = await import('../../../../backend/runtime-db.js');
 const { createCheckinEventPublisherMethods } = await import('../../../../api/whatsapp-enhanced/checkin-event-publisher.js');
 const { buildUserLookupMap } = await import('../../../../api/_lib/user-mapping.js');
 
@@ -197,8 +198,10 @@ describe('格式回归：正常解析表', () => {
     ['读经完成了、补3天吗？', TS, {
       suppressedNonReport: false, needsAdminReview: false, days: 1, userName: null,
     }],
+    // 备选天数疑问（Astra P1-1）：完成量未定，进待审不入账
     ['补了2天、还是3天？', TS, {
-      suppressedNonReport: false, needsAdminReview: false, days: 2, userName: null,
+      suppressedNonReport: false, needsAdminReview: true, days: 2, userName: null,
+      reviewReasons: ['question_form', 'ambiguous_fallback_days'],
     }],
     ['我读经完成了、张三呢？', TS, {
       suppressedNonReport: false, needsAdminReview: false, days: 1, userName: '我',
@@ -372,7 +375,7 @@ describe('不静默漏记：入账与待审', () => {
     expect(result.results[0]).toEqual(expect.objectContaining({ fallback: true, fallbackDays: 5, days: 5 }));
   });
 
-  test('兜底天数超未读余额+1：不入账、进待审', async () => {
+  test('兜底天数超未读余额：不入账、进待审（定案 A 不截断）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 2 });
     const result = await send({ id: 'fb-over', message: '读经完成9天', jid, name: user.name });
     expect(result.saved).toBe(0);
@@ -382,11 +385,14 @@ describe('不静默漏记：入账与待审', () => {
     expect(await db.getCheckinRecords({ messageId: 'fb-over' })).toHaveLength(0);
   });
 
-  test('兜底天数恰为余额+1 允许入账（今日重置未同步容差）', async () => {
+  test('兜底天数恰为余额+1 亦进待审（定案 A：余额含今日，无 +1 容差）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 2 });
     const result = await send({ id: 'fb-edge', message: '读经完成3天', jid, name: user.name });
-    expect(result.saved).toBe(1);
-    expect(result.results[0].fallbackDays).toBe(3);
+    expect(result.saved).toBe(0);
+    expect(result.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
+    ]);
+    expect(await db.getCheckinRecords({ messageId: 'fb-edge' })).toHaveLength(0);
   });
 
   test('多个冲突数字含糊：不入账、进待审', async () => {
@@ -953,7 +959,7 @@ describe('复审整改回归', () => {
     expect(result.results).toHaveLength(1);
     expect(result.results[0].days).toBe(2);
     expect(result.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'multi_line_days_over_limit', userId: user.id }),
+      expect.objectContaining({ reason: 'days_over_balance', userId: user.id }),
     ]);
     const records = await db.getCheckinRecords({ messageId: 'r2-opus' });
     expect(records.reduce((sum, r) => sum + r.days, 0)).toBeLessThanOrEqual(4);
@@ -974,7 +980,7 @@ describe('复审整改回归', () => {
     });
     expect(fallbackFirst.saved).toBe(1);
     expect(fallbackFirst.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'multi_line_days_over_limit' }),
+      expect.objectContaining({ reason: 'days_over_balance' }),
     ]);
   });
 
@@ -1050,17 +1056,16 @@ describe('复审整改回归', () => {
 // 第三轮复审整改（P1-a/P1-b/P2-a/P3）
 // ---------------------------------------------------------------------------
 describe('第三轮复审整改回归', () => {
-  test('P1-a 余额 0 同日两次读经完成：只入账 1 天，第二次进待审', async () => {
+  test('P1-a 余额 0 读经完成：入账 0 幂等忽略，不进待审（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
-    const first = await send({ id: 'p1a-zero-1', message: '读经完成', jid, name: user.name });
-    expect(first.saved).toBe(1);
-    const repeat = await send({ id: 'p1a-zero-2', message: '读经完成', jid, name: user.name });
-    expect(repeat.saved).toBe(0);
-    expect(repeat.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
-    ]);
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
+    for (const id of ['p1a-zero-1', 'p1a-zero-2']) {
+      const result = await send({ id, message: '读经完成', jid, name: user.name });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([]);
+      expect(result.reason).toBe('idempotent_zero_balance');
+    }
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(0);
   });
 
   test('P1-a 显式补读同日两次超余额：第二次进待审；不超余额都入账', async () => {
@@ -1071,7 +1076,7 @@ describe('第三轮复审整改回归', () => {
     const repeat = await send({ id: 'p1a-over-2', message: '补了2天', jid, name: user.name });
     expect(repeat.saved).toBe(0);
     expect(repeat.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      expect.objectContaining({ reason: 'days_over_balance', userId: user.id }),
     ]);
     const records = await db.getCheckinRecords({ userId: user.id });
     expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(2);
@@ -1084,16 +1089,15 @@ describe('第三轮复审整改回归', () => {
     expect(one2.pendingReview).toEqual([]);
   });
 
-  test('P1-a 全部补完同日重复：第二次进待审不额外入账', async () => {
+  test('P1-a 全部补完同日重复：第二次余额 0 入账 0 幂等忽略（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 3 });
     const first = await send({ id: 'p1a-all-1', message: '全部补完', jid, name: user.name });
     expect(first.saved).toBe(1);
     expect(first.results[0].days).toBe(3);
     const repeat = await send({ id: 'p1a-all-2', message: '全部补完', jid, name: user.name });
     expect(repeat.saved).toBe(0);
-    expect(repeat.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
-    ]);
+    expect(repeat.pendingReview).toEqual([]);
+    expect(repeat.reason).toBe('idempotent_zero_balance');
     const records = await db.getCheckinRecords({ userId: user.id });
     expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(3);
   });
@@ -1141,12 +1145,14 @@ describe('第三轮复审整改回归', () => {
   test('P3 异常只靠 keywordHit 入队（非汇报形态、零已解析事件）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 6 });
     const original = db.getCheckinRecords;
+    const originalFresh = db.getUserById;
     db.getCheckinRecords = async () => { throw new Error('synthetic records failure'); };
+    db.getUserById = async () => ({ ...user, unreadDays: undefined });
     try {
-      // 非汇报标记使 isReportLikeMessage=false；allCatchUp 推导
-      // 查记录时异常，parsedEventCount=0/无候选/未入账，只剩
-      // keywordHit 触发入队（第七轮问句整行抑制后，原问句形态
-      // 零事件不再触发异常，改用统计标记尾巴保持本意）
+      // 非汇报标记使 isReportLikeMessage=false；余额推导查记录
+      // 时异常，parsedEventCount=0/无候选/未入账，只剩
+      // keywordHit 触发入队（定案 A 后 allCatchUp 不再查历史
+      // 推导，改以余额缺失推导触发同一异常路径）
       const result = await detectAndSave(
         {
           id: 'p3-exc-kw', chatId: GROUP,
@@ -1163,6 +1169,7 @@ describe('第三轮复审整改回归', () => {
       ]);
     } finally {
       db.getCheckinRecords = original;
+      db.getUserById = originalFresh;
     }
     expect(await pendingInbox()).toHaveLength(1);
   });
@@ -1200,21 +1207,17 @@ describe('第三轮复审整改回归', () => {
 // 第四轮复审整改（P1-1/P1-c/P2/P3）
 // ---------------------------------------------------------------------------
 describe('第四轮复审整改回归', () => {
-  test('P1-1 余额 0「补了1天」发三次只入账一次，其余进待审（重复不加 +1）', async () => {
+  test('P1-1 余额 0「补了1天」明确增量整条进待审不入账（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
-    const first = await send({ id: 'p11-one-1', message: '补了1天', jid, name: user.name });
-    expect(first.saved).toBe(1);
-    for (const id of ['p11-one-2', 'p11-one-3']) {
-      const repeat = await send({ id, message: '补了1天', jid, name: user.name });
-      expect(repeat.saved).toBe(0);
-      expect(repeat.pendingReview).toEqual([
-        expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+    for (const id of ['p11-one-1', 'p11-one-2', 'p11-one-3']) {
+      const result = await send({ id, message: '补了1天', jid, name: user.name });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
       ]);
     }
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records).toHaveLength(1);
-    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
-    expect(await pendingInbox()).toHaveLength(2);
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(3);
   });
 
   test('P1-1 余额 3「补了2天」发两次：第二次进待审（2 > 余额 1）', async () => {
@@ -1224,7 +1227,7 @@ describe('第四轮复审整改回归', () => {
     const repeat = await send({ id: 'p11-two-2', message: '补了2天', jid, name: user.name });
     expect(repeat.saved).toBe(0);
     expect(repeat.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      expect.objectContaining({ reason: 'days_over_balance', userId: user.id }),
     ]);
     const records = await db.getCheckinRecords({ userId: user.id });
     expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(2);
@@ -1375,7 +1378,7 @@ describe('第四轮复审整改回归', () => {
     const explicitEmoji = await send({ id: 'p2-exp-2', message: '补了2天✅', jid: jid3, name: user3.name });
     expect(explicitEmoji.saved).toBe(0);
     expect(explicitEmoji.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user3.id }),
+      expect.objectContaining({ reason: 'days_over_balance', userId: user3.id }),
     ]);
 
     // plain 今日完成之后显式补 1 天是真实补读，不被 plain 不变式误拦
@@ -1401,27 +1404,23 @@ describe('第四轮复审整改回归', () => {
 // 第五轮复审整改（P1 显式类型匹配 / P2 suppression 与窗口外日期 / P3）
 // ---------------------------------------------------------------------------
 describe('第五轮复审整改回归', () => {
-  test('P1 余额 0 显式换措辞四条只入账一次，其余进待审（类型匹配无 +1）', async () => {
+  test('P1 余额 0 显式换措辞四条全部整条进待审不入账（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
-    const first = await send({ id: 'p5-exp-1', message: '补了1天', jid, name: user.name });
-    expect(first.saved).toBe(1);
-    expect(first.pendingReview).toEqual([]);
     for (const [id, message] of [
+      ['p5-exp-1', '补了1天'],
       ['p5-exp-2', '补读1天'],
       ['p5-exp-3', '1天补读完成'],
       ['p5-exp-4', '补完1天'],
     ]) {
-      const repeat = await send({ id, message, jid, name: user.name });
-      expect(repeat.saved).toBe(0);
-      expect(repeat.pendingReview).toEqual([
-        expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      const result = await send({ id, message, jid, name: user.name });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
       ]);
       expect(await db.getCheckinRecords({ messageId: id })).toHaveLength(0);
     }
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records).toHaveLength(1);
-    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
-    expect(await pendingInbox()).toHaveLength(3);
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(4);
   });
 
   test('P1 余额充足早晚两次显式补读（换措辞）都入账保留', async () => {
@@ -1561,39 +1560,34 @@ describe('第五轮复审整改回归', () => {
 // 第六轮复审整改（P1 plain/explicit 混合累计判定 / P3 问句与抑制核实）
 // ---------------------------------------------------------------------------
 describe('第六轮复审整改回归', () => {
-  test('P1 余额 0 plain/explicit 混合两序都只入账 1 天，第二条进待审', async () => {
+  test('P1 余额 0 plain/explicit 混合两序：plain 幂等忽略、explicit 进待审（定案 A）', async () => {
     for (const [tag, firstMessage, secondMessage] of [
       ['plain-first', '读经完成', '补了1天'],
       ['explicit-first', '补了1天', '读经完成'],
     ]) {
       const { user, jid } = await seedUser({ unreadDays: 0 });
-      const first = await send({
-        id: `p6-zero-${tag}-1`, message: firstMessage, jid, name: user.name,
-      });
-      expect(first.saved).toBe(1);
-      expect(first.pendingReview).toEqual([]);
-      const second = await send({
-        id: `p6-zero-${tag}-2`, message: secondMessage, jid, name: user.name,
-      });
-      expect(second.saved).toBe(0);
-      expect(second.pendingReview).toEqual([
-        expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      const results = [];
+      for (const [suffix, message] of [['1', firstMessage], ['2', secondMessage]]) {
+        results.push(await send({
+          id: `p6-zero-${tag}-${suffix}`, message, jid, name: user.name,
+        }));
+      }
+      const plain = tag === 'plain-first' ? results[0] : results[1];
+      const explicit = tag === 'plain-first' ? results[1] : results[0];
+      expect(plain.saved).toBe(0);
+      expect(plain.pendingReview).toEqual([]);
+      expect(explicit.saved).toBe(0);
+      expect(explicit.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
       ]);
-      // 累计口径落待审 details：已入账 1 + 本条 1 = 2 > 日初 0 + 1
-      const queued = (await pendingInbox())
-        .find(item => item.messageId === `p6-zero-${tag}-2`);
-      expect(queued.details).toEqual(expect.objectContaining({
-        appliedOtherDays: 1, dayStartBalance: 0, cumulativeDays: 2,
-      }));
-      expect(await db.getCheckinRecords({ messageId: `p6-zero-${tag}-2` })).toHaveLength(0);
-      const records = await db.getCheckinRecords({ userId: user.id });
-      expect(records).toHaveLength(1);
-      expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
+      expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
     }
     expect(await pendingInbox()).toHaveLength(2);
   });
 
-  test('P1 余额 1 plain+补了1天 两序都入账（累计 = 日初+1 合法）', async () => {
+  test('P1 余额 1 plain+补了1天 两序只入账 1 天（定案 A：余额含今日）', async () => {
+    // plain 先：入账 1 后余额 0，显式增量整条进待审；
+    // explicit 先：入账 1 后余额 0，plain 明确今日幂等忽略。
     for (const [tag, firstMessage, secondMessage] of [
       ['plain-first', '读经完成', '补了1天'],
       ['explicit-first', '补了1天', '读经完成'],
@@ -1607,13 +1601,20 @@ describe('第六轮复审整改回归', () => {
       const second = await send({
         id: `p6-one-${tag}-2`, message: secondMessage, jid, name: user.name,
       });
-      expect(second.saved).toBe(1);
-      expect(second.pendingReview).toEqual([]);
+      expect(second.saved).toBe(0);
+      if (tag === 'plain-first') {
+        expect(second.pendingReview).toEqual([
+          expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
+        ]);
+      } else {
+        expect(second.pendingReview).toEqual([]);
+        expect(second.reason).toBe('idempotent_zero_balance');
+      }
       const records = await db.getCheckinRecords({ userId: user.id });
-      expect(records).toHaveLength(2);
-      expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(2);
+      expect(records).toHaveLength(1);
+      expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
     }
-    expect(await pendingInbox()).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(1);
   });
 
   test('P1 余额 3 显式早晚两次仍都入账（既有保证不破）', async () => {
@@ -1630,35 +1631,32 @@ describe('第六轮复审整改回归', () => {
     expect(await pendingInbox()).toHaveLength(0);
   });
 
-  test('P1 同日三条混合累计超限第三条进待审；累计内三条都入账', async () => {
-    // 余额 1：plain 1 + 显式 1 = 日初+1 已满，第三条显式累计 3 超限
+  test('P1 同日三条混合：入账不超日初余额，超余额显式进待审（定案 A）', async () => {
+    // 余额 1：plain 入账 1 后余额 0，之后显式增量都进待审
     const { user, jid } = await seedUser({ unreadDays: 1 });
     expect((await send({ id: 'p6-tri-1', message: '读经完成', jid, name: user.name })).saved).toBe(1);
-    expect((await send({ id: 'p6-tri-2', message: '补了1天', jid, name: user.name })).saved).toBe(1);
-    const third = await send({ id: 'p6-tri-3', message: '补读1天', jid, name: user.name });
-    expect(third.saved).toBe(0);
-    expect(third.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
-    ]);
-    const queuedThird = (await pendingInbox())
-      .find(item => item.messageId === 'p6-tri-3');
-    expect(queuedThird.details).toEqual(expect.objectContaining({
-      appliedOtherDays: 2, dayStartBalance: 1, cumulativeDays: 3,
-    }));
+    for (const [id, message] of [['p6-tri-2', '补了1天'], ['p6-tri-3', '补读1天']]) {
+      const result = await send({ id, message, jid, name: user.name });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
+      ]);
+    }
     const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(2);
+    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
 
-    // 余额 2：同三条累计 3 = 日初+1，未超限都入账（累计判定不误伤）
+    // 余额 2：plain+显式入账 2 后余额 0，第三条显式进待审
     const { user: user2, jid: jid2 } = await seedUser({ unreadDays: 2 });
     expect((await send({ id: 'p6-tri2-1', message: '读经完成', jid: jid2, name: user2.name })).saved).toBe(1);
     expect((await send({ id: 'p6-tri2-2', message: '补了1天', jid: jid2, name: user2.name })).saved).toBe(1);
     const third2 = await send({ id: 'p6-tri2-3', message: '补读1天', jid: jid2, name: user2.name });
-    expect(third2.saved).toBe(1);
-    expect(third2.pendingReview).toEqual([]);
+    expect(third2.saved).toBe(0);
+    expect(third2.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user2.id }),
+    ]);
     const records2 = await db.getCheckinRecords({ userId: user2.id });
-    expect(records2.reduce((sum, r) => sum + r.days, 0)).toBe(3);
+    expect(records2.reduce((sum, r) => sum + r.days, 0)).toBe(2);
   });
-
   test('P3 问句形态不进待审不挡 gate；无问号「谁读经完成了」保留待审', async () => {
     const { user, jid } = await seedUser({ unreadDays: 3 });
     for (const [id, message] of [
@@ -1709,18 +1707,19 @@ describe('第六轮复审整改回归', () => {
     expect(await pendingInbox()).toHaveLength(0);
   });
 
-  test('P3 同消息两行显式「补了1天」余额 0 不双入账（消息内累计覆盖）', async () => {
+  test('P3 同消息两行显式「补了1天」余额 0 全部进待审不入账（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
     const result = await send({
       id: 'p6-two-line', message: '补了1天\n补了1天', jid, name: user.name,
     });
-    expect(result.saved).toBe(1);
-    expect(result.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
-    ]);
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records).toHaveLength(1);
-    expect(records.reduce((sum, r) => sum + r.days, 0)).toBe(1);
+    expect(result.saved).toBe(0);
+    expect(result.pendingReview).toHaveLength(2);
+    expect(result.pendingReview.every(
+      item => item.reason === 'fallback_days_over_limit',
+    )).toBe(true);
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    // 同文两行候选同键去重，队列只一条
+    expect(await pendingInbox()).toHaveLength(1);
   });
 
   test('P3 John 窗口规则按实：最近出现过去超 62 天进待审，未来按章节', () => {
@@ -1757,9 +1756,9 @@ describe('第七轮复审整改回归', () => {
     return records.reduce((sum, r) => sum + r.days, 0);
   }
 
-  test('F1 余额 1 plain 后多行显式（stale userMap）：总入账 2、一行进待审', async () => {
-    // extract 余额取新鲜用户（0）后消息内累计上限挡第二行；
-    // 修复前快照余额 1 放行两行、总入 3 > 日初+1=2。
+  test('F1 余额 1 plain 后多行显式（stale userMap）：显式增量超余额进待审', async () => {
+    // extract 余额取新鲜用户（0）：plain 入账后余额归零，
+    // 多行显式增量整条进待审，不按 stale 快照余额 1 入账。
     const { user, jid } = await seedUser({ unreadDays: 1 });
     const staleMap = buildUserLookupMap(await db.getUsers());
     expect((await send({
@@ -1768,17 +1767,16 @@ describe('第七轮复审整改回归', () => {
     const second = await sendWithMap({
       id: 'p7-f1-b', message: '补了1天\n补读1天', jid, name: user.name, userMap: staleMap,
     });
-    expect(second.saved).toBe(1);
-    expect(second.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
-    ]);
-    expect(await totalDays(user.id)).toBe(2);
-    expect(await pendingInbox()).toHaveLength(1);
+    expect(second.saved).toBe(0);
+    expect(second.pendingReview).toHaveLength(2);
+    expect(second.pendingReview.every(item => item.reason === 'fallback_days_over_limit')).toBe(true);
+    expect(await totalDays(user.id)).toBe(1);
+    expect(await pendingInbox()).toHaveLength(2);
   });
 
   test('F1 累计层独立兜底：新鲜余额亦 stale 时同消息已入账计入累计', async () => {
-    // 模拟新鲜读数同样滞后（getUserById 返回日初余额 1）：
-    // extract 快照上限放行两行，跨消息累计须含本轮同消息
+    // 模拟新鲜读数滞后高估（getUserById 返回余额 2）：
+    // extract 放行两行，跨消息累计天花板须含本轮同消息
     // 先行行，第二行进 duplicate_same_day_review。换措辞与
     // 同文两行都验（同文行不得借重处理匹配排除本轮入账）。
     for (const [tag, message] of [
@@ -1791,7 +1789,7 @@ describe('第七轮复审整改回归', () => {
         id: `p7-f1c-${tag}-a`, message: '读经完成', jid, name: user.name,
       })).saved).toBe(1);
       const original = db.getUserById;
-      db.getUserById = async () => ({ ...user, unreadDays: 1 });
+      db.getUserById = async () => ({ ...user, unreadDays: 2 });
       let second;
       try {
         second = await sendWithMap({
@@ -1814,10 +1812,9 @@ describe('第七轮复审整改回归', () => {
     }
   });
 
-  test('F2 换措辞全量补完「全部补完→全部已读」余额 3：不重复清零、不超日初+1', async () => {
-    // 钉死结果：第二次 allCatchUp 天数按新鲜余额推导为下限
-    // 1 天（不是快照推导的 3 天重复清零），累计 3+1=4 恰为
-    // 日初+1 allowance 内入账；fresh/stale userMap 结果一致。
+  test('F2 换措辞全量补完「全部补完→全部已读」余额 3：第二次入账 0 幂等忽略', async () => {
+    // 定案 A：全部补完 = max(0, 余额)；清零后换措辞重复
+    // 入账 0 忽略、不进待审，fresh/stale userMap 结果一致。
     for (const stale of [false, true]) {
       const { user, jid } = await seedUser({ unreadDays: 3 });
       const staleMap = buildUserLookupMap(await db.getUsers());
@@ -1833,10 +1830,10 @@ describe('第七轮复审整改回归', () => {
         : await send({
           id: `p7-f2a-${stale}-2`, message: '全部已读', jid, name: user.name,
         });
-      expect(second.saved).toBe(1);
-      expect(second.results[0].days).toBe(1);
+      expect(second.saved).toBe(0);
       expect(second.pendingReview).toEqual([]);
-      expect(await totalDays(user.id)).toBe(4);
+      expect(second.reason).toBe('idempotent_zero_balance');
+      expect(await totalDays(user.id)).toBe(3);
     }
     expect(await pendingInbox()).toHaveLength(0);
   });
@@ -2020,9 +2017,10 @@ describe('第八轮复审整改回归', () => {
     expect(await pendingInbox()).toHaveLength(1);
   });
 
-  test('P2 同文两行重扫：第二行按行身份计入第一行已入账，stale 新鲜读数也不漏计', async () => {
-    // 余额 0「补了1天\n补了1天」：第一行入账、第二行超限待审。
-    const { user, jid } = await seedUser({ unreadDays: 0 });
+  test('P2 同文两行重扫：第二行超余额待审，重扫不双入账不叠加', async () => {
+    // 余额 1「补了1天\n补了1天」：第一行入账、第二行显式
+    // 增量超余额（有效余额 0）进待审（定案 A）。
+    const { user, jid } = await seedUser({ unreadDays: 1 });
     const first = await send({
       id: 'p8-p2', message: '补了1天\n补了1天', jid, name: user.name,
     });
@@ -2033,8 +2031,8 @@ describe('第八轮复审整改回归', () => {
     expect(await totalDays(user.id)).toBe(1);
     expect(await pendingInbox()).toHaveLength(1);
 
-    // 新鲜读数正确时重扫：第二行仍超限待审，不双入账、
-    // 待审不叠加第二条（第九轮 P2 补长度断言）
+    // 新鲜读数正确时重扫：两行都超余额待审（候选同键去重），
+    // 不双入账、待审不叠加第二条。
     const rescanFresh = await send({
       id: 'p8-p2', message: '补了1天\n补了1天', jid, name: user.name,
     });
@@ -2042,10 +2040,9 @@ describe('第八轮复审整改回归', () => {
     expect(await totalDays(user.id)).toBe(1);
     expect(await pendingInbox()).toHaveLength(1);
 
-    // 快照与新鲜读数都 stale（余额 1）时重扫：extract 放行两行，
-    // 累计判定须按行身份把第一行已入账记录计入第二行基数
-    // （修复前内容匹配把该记录当第二行自身排除、thisRunDays=0，
-    // 基数漏计后靠 ingest 幂等静默跳过、不进待审）。
+    // 快照与新鲜读数都 stale（余额 1）时重扫：第一行按同文
+    // 出现序认领已入账记录为自身不双记，第二行超有效余额
+    // 进待审，队列仍只有一条。
     const staleMap = buildUserLookupMap((await db.getUsers())
       .map(u => (u.id === user.id ? { ...u, unreadDays: 1 } : u)));
     const original = db.getUserById;
@@ -2060,25 +2057,22 @@ describe('第八轮复审整改回归', () => {
     }
     expect(rescanStale.saved).toBe(0);
     expect(rescanStale.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      expect.objectContaining({ reason: 'fallback_days_over_limit', userId: user.id }),
     ]);
     expect(await totalDays(user.id)).toBe(1);
     expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(1);
-    // stale 重扫换 reason（duplicate_same_day_review）也不叠加
-    // 第二条待审：候选 id 同键去重，队列仍只有首扫那一条
     expect(await pendingInbox()).toHaveLength(1);
   });
 
-  test('P3 审计查询只传 recordIds 不传 businessDate（第九轮异日释放修正）；recordIds 为空时短路不查全历史', async () => {
-    const { user, jid } = await seedUser({ unreadDays: 1 });
+  test('P3 审计查询只传 recordIds 不传 businessDate；recordIds 为空时短路不查全历史', async () => {
+    const { user, jid } = await seedUser({ unreadDays: 2 });
     expect((await send({
       id: 'p8-audit-1', message: '读经完成', jid, name: user.name,
     })).saved).toBe(1);
 
-    // 累计判定触发日初还原：审计过滤只带 recordIds。第八轮曾
-    // 传 businessDate=event.date 收窄，第九轮去除——审计行
-    // businessDate 是写入日，管理员异日释放待审时异于记录日，
-    // 过滤会误丢（见第九轮异日释放用例）；recordIds 已精确关联。
+    // 累计判定触发日初还原：审计过滤只带 recordIds，不带
+    // businessDate 收窄（快照业务日/写入日/记录日三日口径在
+    // resolveDayStartBalance 内逐行核对，见 Astra P1-3 用例）。
     const originalAudit = db.listReadingStateAuditEntries;
     const auditFilters = [];
     db.listReadingStateAuditEntries = async (filters) => {
@@ -2099,17 +2093,20 @@ describe('第八轮复审整改回归', () => {
       && Array.isArray(f.recordIds) && f.recordIds.length > 0)).toBe(true);
 
     // 已 applied 记录无 id（recordIds 为空）：短路不查审计
-    // （仓储空数组=不过滤，会全历史加载），走保守推算进待审。
-    const { user: user2, jid: jid2 } = await seedUser({ unreadDays: 0 });
+    // （仓储空数组=不过滤，会全历史加载），走保守推算。
+    // 新鲜余额 stale 为 1 使显式行过 extract 判定、进累计层。
+    const { user: user2, jid: jid2 } = await seedUser({ unreadDays: 1 });
     expect((await send({
       id: 'p8-audit-3', message: '读经完成', jid: jid2, name: user2.name,
     })).saved).toBe(1);
     const originalRecords = db.getCheckinRecords;
+    const originalFresh = db.getUserById;
     let auditCalls = 0;
     db.getCheckinRecords = async (filters) => {
       const rows = await originalRecords(filters);
       return rows.map(({ id: _id, ...rest }) => rest);
     };
+    db.getUserById = async () => ({ ...user2, unreadDays: 1 });
     db.listReadingStateAuditEntries = async () => { auditCalls += 1; return []; };
     let overLimit;
     try {
@@ -2118,18 +2115,17 @@ describe('第八轮复审整改回归', () => {
       });
     } finally {
       db.getCheckinRecords = originalRecords;
+      db.getUserById = originalFresh;
       db.listReadingStateAuditEntries = originalAudit;
     }
     expect(auditCalls).toBe(0);
+    // 双模第三轮 B-P1-3：lastReset 缺失（重置日志为空）时不用
+    // 新鲜余额还原日初，走保守推算进待审，不再直接入账。
     expect(overLimit.saved).toBe(0);
-    expect(overLimit.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user2.id }),
-    ]);
     expect(await totalDays(user2.id)).toBe(1);
   });
 
-  test('P3 allCatchUp 新鲜余额 0 入下限 1 天，余额钳制 0 不为负', async () => {
-    // 先全量清零使新鲜余额为 0（无历史新用户的推导口径不在此列）
+  test('P3 allCatchUp 新鲜余额 0 入账 0 幂等忽略（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 3 });
     const first = await send({
       id: 'p8-all-1', message: '全部补完', jid, name: user.name,
@@ -2138,17 +2134,15 @@ describe('第八轮复审整改回归', () => {
     expect(first.results[0].days).toBe(3);
     expect((await db.getUserById(user.id)).unreadDays).toBe(0);
 
-    // 换措辞重复全量：新鲜余额 0 推导下限 1 天入账
-    // （累计 3+1=日初+1 allowance 内），入账后余额钳制
-    // 0 不为负
     const repeat = await send({
       id: 'p8-all-2', message: '全部已读', jid, name: user.name,
     });
-    expect(repeat.saved).toBe(1);
-    expect(repeat.results[0].days).toBe(1);
+    expect(repeat.saved).toBe(0);
     expect(repeat.pendingReview).toEqual([]);
+    expect(repeat.reason).toBe('idempotent_zero_balance');
     expect((await db.getUserById(user.id)).unreadDays).toBe(0);
-    expect(await totalDays(user.id)).toBe(4);
+    expect(await totalDays(user.id)).toBe(3);
+    expect(await pendingInbox()).toHaveLength(0);
   });
 });
 
@@ -2163,10 +2157,9 @@ describe('第九轮复审整改回归', () => {
     return records.reduce((sum, r) => sum + r.days, 0);
   }
 
-  test('F3 三例按 head 入账，尾巴裸天数/裸人名不进进入账值', async () => {
+  test('F3 两例按 head 入账；备选天数疑问进待审不入账（Astra P1-1）', async () => {
     for (const [id, message, days] of [
       ['p9-f3-1', '读经完成了、补3天吗？', 1],
-      ['p9-f3-2', '补了2天、还是3天？', 2],
       ['p9-f3-3', '我读经完成了、张三呢？', 1],
     ]) {
       const { user, jid } = await seedUser({ unreadDays: 3 });
@@ -2176,7 +2169,21 @@ describe('第九轮复审整改回归', () => {
       expect(result.pendingReview).toEqual([]);
       expect(await totalDays(user.id)).toBe(days);
     }
-    expect(await pendingInbox()).toHaveLength(0);
+    // p9-f3-2 备选天数：余额不变、锁定记录、待审可见
+    const { user, jid } = await seedUser({ unreadDays: 3 });
+    const alternative = await send({
+      id: 'p9-f3-2', message: '补了2天、还是3天？', jid, name: user.name,
+    });
+    expect(alternative.saved).toBe(1); // 锁定记录已保存，未应用
+    expect(alternative.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'ambiguous_fallback_days', userId: user.id }),
+    ]);
+    const records = await db.getCheckinRecords({ messageId: 'p9-f3-2' });
+    expect(records).toHaveLength(1);
+    expect(records[0].locked).toBe(true);
+    expect(await totalDays(user.id)).toBe(2);
+    expect((await db.getUserById(user.id)).unreadDays).toBe(3);
+    expect(await pendingInbox()).toHaveLength(1);
   });
 
   test('F3 head 无关键字疑似汇报不静默丢：进 question_form 待审不入账', async () => {
@@ -2226,25 +2233,20 @@ describe('第九轮复审整改回归', () => {
     expect(await pendingInbox()).toHaveLength(1);
   });
 
-  test('allCatchUp 新用户余额 0 无历史首条全部补完进待审不入账', async () => {
-    // 推导默认上限 maxUnreadDays=7 不得直接入账破
-    // credit≤balance+1；锁定下限 1 天、余额不变、管理员处置。
+  test('allCatchUp 新用户余额 0 无历史全部补完入账 0 幂等忽略（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
     const result = await send({
       id: 'p9-all-new', message: '全部补完', jid, name: user.name,
     });
-    expect(result.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    const records = await db.getCheckinRecords({ messageId: 'p9-all-new' });
-    expect(records).toHaveLength(1);
-    expect(records[0].locked).toBe(true);
-    expect(records[0].days).toBe(1);
+    expect(result.saved).toBe(0);
+    expect(result.pendingReview).toEqual([]);
+    expect(result.reason).toBe('idempotent_zero_balance');
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
     expect((await db.getUserById(user.id)).unreadDays).toBe(0);
-    expect(await pendingInbox()).toHaveLength(1);
+    expect(await pendingInbox()).toHaveLength(0);
   });
 
-  test('allCatchUp 有余额/有历史既有行为不变', async () => {
+  test('allCatchUp 有余额按余额入账；余额 0 有历史入账 0 忽略（p9-all-hist-1/2）', async () => {
     // 余额>0 无历史：按余额入账
     const withBalance = await seedUser({ unreadDays: 3 });
     const balanceResult = await send({
@@ -2256,7 +2258,8 @@ describe('第九轮复审整改回归', () => {
     expect(balanceResult.pendingReview).toEqual([]);
     expect((await db.getUserById(withBalance.user.id)).unreadDays).toBe(0);
 
-    // 余额 0 有历史：下限 1 天入账（allowance 内）
+    // p9-all-hist-1 读经完成清零；p9-all-hist-2 余额 0
+    // 有历史全部补完入账 0 幂等忽略，不再下限 1 天（定案 A）
     const withHistory = await seedUser({ unreadDays: 1 });
     expect((await send({
       id: 'p9-all-hist-1', message: '读经完成',
@@ -2267,9 +2270,10 @@ describe('第九轮复审整改回归', () => {
       id: 'p9-all-hist-2', message: '全部补完',
       jid: withHistory.jid, name: withHistory.user.name,
     });
-    expect(historyResult.saved).toBe(1);
-    expect(historyResult.results[0].days).toBe(1);
+    expect(historyResult.saved).toBe(0);
     expect(historyResult.pendingReview).toEqual([]);
+    expect(historyResult.reason).toBe('idempotent_zero_balance');
+    expect(await totalDays(withHistory.user.id)).toBe(1);
     expect(await pendingInbox()).toHaveLength(0);
   });
 
@@ -2277,7 +2281,7 @@ describe('第九轮复审整改回归', () => {
     // canonicalDuplicateContentKey 与 isSameDuplicateContent
     // 等价：补了1天✅ 与 补了1天！ 归一同文，第二行出现序=1
     // 不得认领第一行记录为自身。
-    const { user, jid } = await seedUser({ unreadDays: 0 });
+    const { user, jid } = await seedUser({ unreadDays: 1 });
     const message = '补了1天✅\n补了1天！';
     const first = await send({ id: 'p9-p2', message, jid, name: user.name });
     expect(first.saved).toBe(1);
@@ -2291,20 +2295,22 @@ describe('第九轮复审整改回归', () => {
     expect(rescan.saved).toBe(0);
     expect(await totalDays(user.id)).toBe(1);
     expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(1);
+    // 已入账行重扫不新增待审（P1-10）：第一行认领自身记录，
+    // 只剩第二行待审，队列仍一条。
+    expect(rescan.pendingReview).toHaveLength(1);
     expect(await pendingInbox()).toHaveLength(1);
   });
 
-  test('P3 admin 异日释放待审：审计 businessDate 为释放日，日初还原不误丢', async () => {
-    // 余额 1：mixed 待审锁定 1 天（记录日 2026-12-31），两日后
-    // 管理员释放（toggle-lock 同路径：解锁+recompute，
-    // referenceTime=释放时刻；跨两日重置使状态变化、审计落行，
-    // 状态不变的释放不写审计、日初走保守推算 fail-closed）。
-    // 审计行 businessDate 写释放日 2027-01-02 而非记录日；
-    // 累计判定的审计查询只按
-    // recordIds 关联、不按 businessDate 过滤，故 previousState
-    // （释放前余额 1）照常还原日初=1，后续同日补了1天累计
-    // 1+1≤日初+1 入账。若按 event.date 过滤误丢审计，触底
-    // 保守推算日初=0 将误进待审（fail-closed 但误伤）。
+  test('P1-3 两次跨日重置+异日释放：释放审计 previousState 不得还原原日日初', async () => {
+    // 原记录日 2026-12-31 余额 1，mixed 待审锁定 1 天。
+    // 真实两次 04:05 跨日重置（modifyUserOnceDaily 幂等日志
+    // 路径）使余额 1→2→3，管理员 2027-01-02 异日释放，
+    // record_recomputed 审计 previousState=3 是释放前余额
+    // （快照业务日/写入日均为释放日），不是原记录日日初 1。
+    // 之后补处理原业务日「补了2天」：累计已入账 1+2=3，
+    // 若误用释放审计还原日初 3（上限 4）会误放；正确口径
+    // 无法证明对应原业务日则不用该审计、新鲜余额含重置亦
+    // 不对应原日，保守日初 0 进待审，超限不入账。
     const { user, jid } = await seedUser({ unreadDays: 1 });
     const lockedResult = await send({
       id: 'p9-audit-1', message: '读经完成了、张三读经完成了吗？',
@@ -2316,6 +2322,11 @@ describe('第九轮复审整改回归', () => {
     const [lockedRecord] = await db.getCheckinRecords({ messageId: 'p9-audit-1' });
     expect(lockedRecord.locked).toBe(true);
     expect(lockedRecord.date).toBe('2026-12-31');
+
+    const incrementUnread = current => ({ unreadDays: (current.unreadDays || 0) + 1 });
+    await db.modifyUserOnceDaily(user.id, '2027-01-01', incrementUnread);
+    await db.modifyUserOnceDaily(user.id, '2027-01-02', incrementUnread);
+    expect((await db.getUserById(user.id)).unreadDays).toBe(3);
 
     const unlock = await db.updateCheckinRecordLockById(lockedRecord.id, false);
     expect(unlock.success).toBe(true);
@@ -2338,23 +2349,27 @@ describe('第九轮复审整改回归', () => {
     const releaseAudit = audits.find(entry => entry.reason === 'record_recomputed');
     expect(releaseAudit).toBeTruthy();
     expect(releaseAudit.businessDate).toBe('2027-01-02');
-    expect(releaseAudit.previousState.unreadDays).toBe(1);
+    expect(releaseAudit.previousState.unreadDays).toBe(3);
 
-    // 新鲜余额触底 0 时同日再报补了1天：靠异日释放审计还原
-    // 日初 1 入账，不误进待审。
-    const original = db.getUserById;
-    db.getUserById = async () => ({ ...user, unreadDays: 0 });
-    let second;
     try {
-      second = await send({
-        id: 'p9-audit-2', message: '补了1天', jid, name: user.name,
+      const overLimit = await send({
+        id: 'p9-audit-2', message: '补了2天', jid, name: user.name,
       });
+      expect(overLimit.saved).toBe(0);
+      expect(overLimit.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'duplicate_same_day_review', userId: user.id }),
+      ]);
+      const queued = (await pendingInbox())
+        .find(item => item.messageId === 'p9-audit-2');
+      expect(queued.details).toEqual(expect.objectContaining({
+        appliedOtherDays: 1, dayStartBalance: 0, cumulativeDays: 3,
+      }));
+      expect(await totalDays(user.id)).toBe(1);
     } finally {
-      db.getUserById = original;
+      // 清理本用例重置日志，避免 lastReset 污染后续用例口径
+      const runtimeDb = await getRuntimeDb();
+      runtimeDb?.prepare?.('DELETE FROM daily_reset_log WHERE user_id = ?').run(String(user.id));
     }
-    expect(second.saved).toBe(1);
-    expect(second.pendingReview).toEqual([]);
-    expect(await totalDays(user.id)).toBe(2);
   });
 });
 
@@ -2372,96 +2387,63 @@ describe('第十轮复审整改回归', () => {
   }
   const DAY2 = Date.parse('2027-01-01T17:00:00+08:00');
 
-  test('P1 新用户余额 0 连续两天全部补完都进待审，锁定记录不算历史证据', async () => {
+  test('P1 新用户余额 0 连续两天全部补完都入账 0 幂等忽略（定案 A）', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
-    const day1 = await send({
-      id: 'p10-all-1', message: '全部补完', jid, name: user.name,
-    });
-    expect(day1.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    // 管理员未处置：第 2 天再发不得借第 1 天锁定记录走历史
-    // 推导回退 maxUnreadDays=7 入账，仍进待审锁定下限 1 天。
-    const day2 = await send({
-      id: 'p10-all-2', message: '全部补完', jid, name: user.name, timestamp: DAY2,
-    });
-    expect(day2.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records).toHaveLength(2);
-    expect(records.every(r => r.locked && r.days === 1)).toBe(true);
+    for (const [id, timestamp] of [['p10-all-1', TS], ['p10-all-2', DAY2]]) {
+      const result = await send({
+        id, message: '全部补完', jid, name: user.name, timestamp,
+      });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([]);
+      expect(result.reason).toBe('idempotent_zero_balance');
+    }
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
     expect(await appliedDays(user.id)).toBe(0);
     expect((await db.getUserById(user.id)).unreadDays).toBe(0);
-    expect(await pendingInbox()).toHaveLength(2);
+    expect(await pendingInbox()).toHaveLength(0);
   });
 
-  test('P1 管理员释放后锁定记录转已应用历史，后续全部补完按历史入账下限 1 天', async () => {
+  test('P1 余额 0 全部补完忽略后，跨日重置余额 1 再全部补完按余额入账', async () => {
     const { user, jid } = await seedUser({ unreadDays: 0 });
     const day1 = await send({
       id: 'p10-rel-1', message: '全部补完', jid, name: user.name,
     });
-    expect(day1.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    const [lockedRecord] = await db.getCheckinRecords({ messageId: 'p10-rel-1' });
-    expect(lockedRecord.locked).toBe(true);
-    // 管理员释放：解锁 + recompute（toggle-lock 同路径）
-    const unlock = await db.updateCheckinRecordLockById(lockedRecord.id, false);
-    expect(unlock.success).toBe(true);
-    const related = await db.getCheckinRecords({ userId: user.id });
-    const recompute = await recomputeUserStateFromRecordChange({
-      db,
-      userId: user.id,
-      beforeRecords: related.map(r => (r.id === lockedRecord.id ? { ...r, locked: true } : r)),
-      afterRecords: related.map(r => (r.id === lockedRecord.id ? { ...r, locked: false } : r)),
-      affectedRecords: [unlock.record || lockedRecord],
-      config: CONFIG,
-      referenceTime: DAY2,
-    });
-    expect(recompute.success).toBe(true);
-    expect(await appliedDays(user.id)).toBe(1);
-
-    // 释放后行为明确：已有已应用历史，第 2 天全部补完不再进
-    // all_catchup_no_history 待审，按历史推导入下限 1 天，
-    // 不回退 maxUnreadDays。
-    const day2 = await send({
-      id: 'p10-rel-2', message: '全部补完', jid, name: user.name, timestamp: DAY2,
-    });
-    expect(day2.pendingReview).toEqual([]);
-    expect(day2.saved).toBe(1);
-    expect(day2.results[0].days).toBe(1);
-    expect(await appliedDays(user.id)).toBe(2);
+    expect(day1.saved).toBe(0);
+    expect(day1.pendingReview).toEqual([]);
+    // 真实跨日重置 +1（余额含今日），第 2 天全部补完入账 1
+    await db.modifyUserOnceDaily(user.id, '2027-01-01',
+      current => ({ unreadDays: (current.unreadDays || 0) + 1 }));
+    try {
+      const day2 = await send({
+        id: 'p10-rel-2', message: '全部补完', jid, name: user.name, timestamp: DAY2,
+      });
+      expect(day2.pendingReview).toEqual([]);
+      expect(day2.saved).toBe(1);
+      expect(day2.results[0].days).toBe(1);
+      expect(await appliedDays(user.id)).toBe(1);
+      expect((await db.getUserById(user.id)).unreadDays).toBe(0);
+    } finally {
+      const runtimeDb = await getRuntimeDb();
+      runtimeDb?.prepare?.('DELETE FROM daily_reset_log WHERE user_id = ?').run(String(user.id));
+    }
   });
 
-  test('P1/P3 兜底全量无历史统一锁定形态，连续两天都进待审', async () => {
+  test('P1/P3 兜底全量余额 0 与正常路径一致入账 0 忽略，连续两天不进待审', async () => {
     // 「我全部补读完成」正常解析未标 allCatchUp、仅兜底识别
-    // 全量：处置与主路径统一为锁定记录 1 天 + 待审，不再只
-    // reject 待审候选无锁定记录；锁定记录不算历史证据。
+    // 全量：与主路径共用定案 A 判定，余额 0 入账 0 忽略。
     const { user, jid } = await seedUser({ unreadDays: 0 });
-    const day1 = await send({
-      id: 'p10-fb-1', message: '我全部补读完成', jid, name: user.name,
-    });
-    expect(day1.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    const day1Records = await db.getCheckinRecords({ messageId: 'p10-fb-1' });
-    expect(day1Records).toHaveLength(1);
-    expect(day1Records[0].locked).toBe(true);
-    expect(day1Records[0].days).toBe(1);
-
-    const day2 = await send({
-      id: 'p10-fb-2', message: '我全部补读完成', jid, name: user.name, timestamp: DAY2,
-    });
-    expect(day2.pendingReview).toEqual([
-      expect.objectContaining({ reason: 'all_catchup_no_history', userId: user.id }),
-    ]);
-    const records = await db.getCheckinRecords({ userId: user.id });
-    expect(records).toHaveLength(2);
-    expect(records.every(r => r.locked && r.days === 1)).toBe(true);
+    for (const [id, timestamp] of [['p10-fb-1', TS], ['p10-fb-2', DAY2]]) {
+      const result = await send({
+        id, message: '我全部补读完成', jid, name: user.name, timestamp,
+      });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([]);
+      expect(result.reason).toBe('idempotent_zero_balance');
+    }
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
     expect(await appliedDays(user.id)).toBe(0);
     expect((await db.getUserById(user.id)).unreadDays).toBe(0);
-    expect(await pendingInbox()).toHaveLength(2);
+    expect(await pendingInbox()).toHaveLength(0);
   });
 
   test('P2-1 普通闲聊连环问句零待审零记录', async () => {
@@ -2532,5 +2514,124 @@ describe('第十轮复审整改回归', () => {
     });
     expect(chatter.pendingReview).toEqual([]);
     expect(await pendingInbox()).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Astra 补审 A 路整改（备选天数疑问 / 递归纯问句 / 尾句门禁保留 /
+// 定案 A 明确天数超余额整条待审与提前读保守待审）
+// ---------------------------------------------------------------------------
+describe('Astra 补审 A 路整改回归', () => {
+  async function totalDays(userId) {
+    const records = await db.getCheckinRecords({ userId });
+    return records
+      .filter(r => !r.locked && !r.needsAdminReview)
+      .reduce((sum, r) => sum + r.days, 0);
+  }
+
+  test('备选天数疑问逗号/无分隔版同样进待审；同天数备选与社交尾问按 head 入账', async () => {
+    for (const [id, message] of [
+      ['astra-alt-comma', '补了2天，还是3天？'],
+      ['astra-alt-nosep', '补了2天还是3天？'],
+      ['astra-alt-or', '补了2天、或者3天？'],
+    ]) {
+      const { user, jid } = await seedUser({ unreadDays: 3 });
+      const result = await send({ id, message, jid, name: user.name });
+      expect(result.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'ambiguous_fallback_days', userId: user.id }),
+      ]);
+      expect(await totalDays(user.id)).toBe(0);
+      expect((await db.getUserById(user.id)).unreadDays).toBe(3);
+    }
+    expect(await pendingInbox()).toHaveLength(3);
+
+    const same = await seedUser({ unreadDays: 3 });
+    const sameResult = await send({
+      id: 'astra-alt-same', message: '补了2天、还是两天？',
+      jid: same.jid, name: same.user.name,
+    });
+    expect(sameResult.saved).toBe(1);
+    expect(sameResult.results[0].days).toBe(2);
+    expect(sameResult.pendingReview).toEqual([]);
+
+    const social = await seedUser({ unreadDays: 3 });
+    const socialResult = await send({
+      id: 'astra-alt-social', message: '读经完成了、你们呢？',
+      jid: social.jid, name: social.user.name,
+    });
+    expect(socialResult.saved).toBe(1);
+    expect(socialResult.pendingReview).toEqual([]);
+  });
+
+  test('递归上限含关键字连续纯问句零待审零记录', async () => {
+    const message = '张三读经完成了吗、李四读经完成了吗、王五读经完成了吗、赵六读经完成了吗、合成甲读经完成了吗？';
+    const parsed = parseMessage(message, CONFIG, { timestamp: TS });
+    expect(parsed.suppressedNonReport).toBe(true);
+    expect(parsed.needsAdminReview).toBe(false);
+    const { user, jid } = await seedUser({ unreadDays: 3 });
+    const result = await send({
+      id: 'astra-pure-q', message, jid, name: user.name,
+    });
+    expect(result.saved).toBe(0);
+    expect(result.pendingReview).toEqual([]);
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(0);
+  });
+
+  test('无关键字疑似 head + 尾句无效日期：原因集保留 invalid_date', async () => {
+    const parsed = parseMessage('补2天、13月40日吗？', CONFIG, { timestamp: TS });
+    expect(parsed.needsAdminReview).toBe(true);
+    expect(parsed.dateInvalid).toBe(true);
+    expect(parsed.reviewReasons).toEqual(
+      expect.arrayContaining(['question_form', 'invalid_date']),
+    );
+    const { user, jid } = await seedUser({ unreadDays: 3 });
+    const result = await send({
+      id: 'astra-tail-inv', message: '补2天、13月40日吗？', jid, name: user.name,
+    });
+    expect(result.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'invalid_date', userId: user.id }),
+    ]);
+    expect(await totalDays(user.id)).toBe(0);
+  });
+
+  test('明确天数 n>余额整条进待审不截断；日期范围同口径', async () => {
+    const { user, jid } = await seedUser({ unreadDays: 2 });
+    const over = await send({
+      id: 'astra-over-1', message: '补了3天', jid, name: user.name,
+    });
+    expect(over.saved).toBe(0);
+    expect(over.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'days_over_balance', userId: user.id }),
+    ]);
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect((await db.getUserById(user.id)).unreadDays).toBe(2);
+
+    const range = await seedUser({ unreadDays: 3 });
+    const rangeResult = await send({
+      id: 'astra-over-2', message: '12月27-31日补读完成',
+      jid: range.jid, name: range.user.name,
+    });
+    expect(rangeResult.saved).toBe(0);
+    expect(rangeResult.pendingReview).toEqual([
+      expect.objectContaining({ reason: 'days_over_balance', userId: range.user.id }),
+    ]);
+    expect(await totalDays(range.user.id)).toBe(0);
+  });
+
+  test('零余额提前读表述进待审不自动入账（保守落地）', async () => {
+    const { user, jid } = await seedUser({ unreadDays: 0 });
+    for (const [id, message] of [
+      ['astra-future-1', '提前读经完成'],
+      ['astra-future-2', '明天读经完成'],
+    ]) {
+      const result = await send({ id, message, jid, name: user.name });
+      expect(result.saved).toBe(0);
+      expect(result.pendingReview).toEqual([
+        expect.objectContaining({ reason: 'days_over_balance', userId: user.id }),
+      ]);
+    }
+    expect(await db.getCheckinRecords({ userId: user.id })).toHaveLength(0);
+    expect(await pendingInbox()).toHaveLength(2);
   });
 });

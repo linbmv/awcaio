@@ -1,0 +1,152 @@
+{
+  "description": "messageVersion 跨时代 golden 向量：由 scripts/generate-message-version-golden.mjs 分别检出 era1/era2/era3 历史提交，在其实际 buildMuseRouter 上以同一合成 fixture 调 GET /api/muse/message-events 生成，非当前实现手算。重跑脚本应逐字复现。",
+  "secret": "synthetic-golden-secret-0123456789abcdef",
+  "groupId": "100000000000000001@g.us",
+  "date": "2027-01-01",
+  "fixtures": {
+    "base": {
+      "message": {
+        "id": "msg-syn-1",
+        "fromId": "10000000001@s.whatsapp.net",
+        "fromName": "Synthetic Sender",
+        "text": "合成补读汇报",
+        "timestamp": "2027-01-01T17:00:00+08:00"
+      },
+      "audit": {
+        "reason": "invalid_date",
+        "userId": "u1",
+        "resultDate": "2027-27-31",
+        "resultUserId": "u1"
+      },
+      "users": [
+        "u1",
+        "u1b"
+      ],
+      "vectors": {
+        "era1_127bd49": "343938d0bde9973371768b6732640877",
+        "era2_b91a548": "89543d527cc9770bd5bd7a9aa07f1985",
+        "era3_d90088f": "89543d527cc9770bd5bd7a9aa07f1985"
+      }
+    },
+    "self": {
+      "message": {
+        "id": "msg-syn-1",
+        "fromId": "10000000099@s.whatsapp.net",
+        "fromName": "Synthetic Sender",
+        "text": "我补读5天",
+        "timestamp": "2027-01-01T17:00:00+08:00"
+      },
+      "audit": {
+        "reason": "invalid_date",
+        "userId": null,
+        "resultDate": "2027-27-31",
+        "resultUserId": null
+      },
+      "users": [
+        "u1",
+        "u1b"
+      ],
+      "vectors": {
+        "era1_127bd49": "018cda64e3ecbf28c608585376babbe1",
+        "era2_b91a548": "267d5fcfbc887588d1b8088695d236e9",
+        "era3_d90088f": "f9c69a9c7cd62761ffbdb4290c38e63a"
+      }
+    },
+    "rawedit": {
+      "message": {
+        "id": "msg-syn-1",
+        "fromId": "10000000001@s.whatsapp.net",
+        "fromName": "Synthetic Sender",
+        "text": "合成补读汇报",
+        "timestamp": "2027-01-01T17:00:00+08:00",
+        "rawEdited": true
+      },
+      "audit": {
+        "reason": "invalid_date",
+        "userId": "u1",
+        "resultDate": "2027-27-31",
+        "resultUserId": "u1"
+      },
+      "users": [
+        "u1",
+        "u1b"
+      ],
+      "vectors": {
+        "era1_127bd49": "343938d0bde9973371768b6732640877",
+        "era2_b91a548": "89543d527cc9770bd5bd7a9aa07f1985",
+        "era3_d90088f": "0f3556fcfb5813e6cdfe223b9a5bb5ff"
+      }
+    },
+    "records": {
+      "message": {
+        "id": "msg-syn-1",
+        "fromId": "10000000001@s.whatsapp.net",
+        "fromName": "Synthetic Sender",
+        "text": "合成补读汇报",
+        "timestamp": "2027-01-01T17:00:00+08:00"
+      },
+      "audit": {
+        "reason": "invalid_date",
+        "userId": "u1",
+        "resultDate": "2027-27-31",
+        "resultUserId": "u1"
+      },
+      "records": [
+        {
+          "id": "rec-syn-1",
+          "messageId": "msg-syn-1",
+          "chatId": "100000000000000001@g.us",
+          "userId": "u1",
+          "days": 5,
+          "date": "2027-01-01",
+          "locked": false,
+          "needsAdminReview": false
+        },
+        {
+          "id": "rec-syn-2",
+          "messageId": "msg-syn-1",
+          "chatId": "100000000000000001@g.us",
+          "userId": "u1b",
+          "days": 3,
+          "date": "2027-01-01",
+          "locked": true,
+          "needsAdminReview": true
+        }
+      ],
+      "users": [
+        "u1",
+        "u1b"
+      ],
+      "vectors": {
+        "era1_127bd49": "7222d03a88ec1896aac8676edf711a2d",
+        "era2_b91a548": "c07e369be4b9efb408c78f4efa7ed088",
+        "era3_d90088f": "c07e369be4b9efb408c78f4efa7ed088"
+      }
+    },
+    "members": {
+      "message": {
+        "id": "msg-syn-1",
+        "fromId": "10000000001@s.whatsapp.net",
+        "fromName": "Synthetic Sender",
+        "text": "合成补读汇报",
+        "timestamp": "2027-01-01T17:00:00+08:00"
+      },
+      "audit": {
+        "reason": "invalid_date",
+        "userId": "u1",
+        "resultDate": "2027-27-31",
+        "resultUserId": "u1",
+        "extraResultUserId": "u1b"
+      },
+      "users": [
+        "u1",
+        "u1b"
+      ],
+      "vectors": {
+        "era1_127bd49": "74b7aec4989565b48909985c659ecfef",
+        "era2_b91a548": "8c7fe68ed848761a7ce2d850b9c9adb1",
+        "era3_d90088f": "8c7fe68ed848761a7ce2d850b9c9adb1"
+      }
+    }
+  }
+}

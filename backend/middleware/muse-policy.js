@@ -132,8 +132,9 @@ export function evaluateMuseRequest(req, actor = null) {
     const body = req.body || {};
     const allowedKeys = [
       'groupId', 'date', 'eventId', 'userId', 'action', 'payload',
-      'correctionDays', 'formulaText', 'reason', 'approvalBasis',
-      'approvalNote', 'registerOnly', 'dispositionType',
+      'correctionDays', 'formulaText', 'formula', 'reason', 'approvalBasis',
+      'approvalNote', 'registerOnly', 'dispositionType', 'memberConfirmation',
+      'linkedDispositionId', 'unresolvedMemberRef',
     ];
     const valid = hasMuseCapability(actor, 'allowReadingStateWrite') && isPlainObject(body)
       && Object.keys(body).every(key => allowedKeys.includes(key))
@@ -153,6 +154,15 @@ export function evaluateMuseRequest(req, actor = null) {
       && ['standing_authorization', 'admin_approved', 'designated_handler'].includes(body.approvalBasis)
       && (body.approvalNote === undefined || body.approvalNote === null
         || (typeof body.approvalNote === 'string' && body.approvalNote.length <= 200))
+      && (body.formula === undefined || body.formula === null || isPlainObject(body.formula))
+      && (body.memberConfirmation === undefined || typeof body.memberConfirmation === 'boolean')
+      && (body.linkedDispositionId === undefined || body.linkedDispositionId === null
+        || (typeof body.linkedDispositionId === 'string'
+          && body.linkedDispositionId.trim().length > 0
+          && body.linkedDispositionId.length <= 128))
+      && (body.unresolvedMemberRef === undefined || body.unresolvedMemberRef === null
+        || (typeof body.unresolvedMemberRef === 'string'
+          && /^[a-f0-9]{16}$/u.test(body.unresolvedMemberRef)))
       && (body.registerOnly === undefined || typeof body.registerOnly === 'boolean')
       && (body.dispositionType === undefined || body.dispositionType === null
         || ['corrected', 'dismissed', 'no_action', 'registered'].includes(body.dispositionType));

@@ -423,7 +423,7 @@ async function modifyUserOnceDaily(userId, businessDate, transformFn, { force = 
 // buildEvent(nextUser) / buildAudit(nextUser) 在事务内、确认 changed 后调用，
 // 返回要写入的事件/审计负载（返回 falsy 表示跳过对应写入）。
 // 派生视图（reading-status JSON）、live-sync 等外部副作用必须由调用方在事务提交后处理。
-async function applyReadingStateMutation(userId, transformFn, { buildEvent = null, buildAudit = null, config = null } = {}) {
+async function applyReadingStateMutation(userId, transformFn, { buildEvent = null, buildAudit = null, config = null, expectedCredentialIds = null } = {}) {
   const db = await getRuntimeDb();
   return new Promise((resolve, reject) => {
     db.exec('BEGIN IMMEDIATE');
@@ -451,6 +451,22 @@ async function applyReadingStateMutation(userId, transformFn, { buildEvent = nul
         const payload = buildAudit(result.user, event);
         if (payload) {
           audit = insertReadingStateAuditEntryInTx(db, payload);
+        }
+      }
+
+      // 凭证必达（双模第四轮 C-P0-2）：guard 已在 transformFn
+      // 内、BEGIN IMMEDIATE 事务中同步执行（见
+      // reading-state-write-service handleAdminCommand），此处
+      // COMMIT 前断言确定化事件/审计 id 已落盘，不符抛错整
+      // 事务回滚。事件表无删除路径、disp- 审计豁免 5000 裁剪，
+      // 凭证保留期覆盖处置账本核实窗口。
+      if (expectedCredentialIds) {
+        if (event?.id !== expectedCredentialIds.eventId
+          || audit?.id !== expectedCredentialIds.auditId) {
+          throw Object.assign(
+            new Error('disposition credential missing in transaction'),
+            { code: 'READING_STATE_CREDENTIAL_MISSING' },
+          );
         }
       }
 

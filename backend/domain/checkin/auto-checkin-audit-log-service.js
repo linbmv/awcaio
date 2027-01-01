@@ -14,8 +14,12 @@ function dayKeyFromTime(input = Date.now()) {
   return date.toISOString().slice(0, 10);
 }
 
+// DATA_DIR 动态解析：测试隔离与部署覆盖以运行时 env 为准。
+function dataDir() {
+  return process.env.DATA_DIR || DATA_DIR;
+}
 function auditFilePath(dayKey) {
-  return path.join(DATA_DIR, `${FILE_PREFIX}${dayKey}.json`);
+  return path.join(dataDir(), `${FILE_PREFIX}${dayKey}.json`);
 }
 
 // 保留 AUDIT_RETENTION_UTC_FILE_DAYS 个 UTC 日期文件（今 + 前 7）：
@@ -31,8 +35,8 @@ export function listRetainedDayKeys(now = Date.now()) {
 
 export async function cleanupOldAuditFiles(now = Date.now()) {
   const retained = new Set(listRetainedDayKeys(now));
-  if (!fsSync.existsSync(DATA_DIR)) return;
-  const files = await fs.readdir(DATA_DIR);
+  if (!fsSync.existsSync(dataDir())) return;
+  const files = await fs.readdir(dataDir());
   await Promise.all(files
     .filter(file => file.startsWith(FILE_PREFIX) && file.endsWith('.json'))
     .filter(file => !retained.has(file.slice(FILE_PREFIX.length, -'.json'.length)))
@@ -119,7 +123,7 @@ function findMatchingUsers(users = [], query = '') {
 async function readReadingStatusFile(userId, date) {
   if (!userId || !date) return null;
   const safeDate = String(date).replace(/[^0-9-]/g, '');
-  const filePath = path.join(DATA_DIR, `reading-status_${userId}_${safeDate}.json`);
+  const filePath = path.join(dataDir(), `reading-status_${userId}_${safeDate}.json`);
   try {
     return JSON.parse(await fs.readFile(filePath, 'utf8'));
   } catch {

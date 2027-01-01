@@ -85,11 +85,24 @@
    WhatsApp `ready_for_send`、当日重置完成、无关键字待处理为 0、
    一致性异常为空、预览非空且快照新鲜；
 3. 用当次最新 `previewHash` 调
-   `POST /api/muse/statistics/send {groupId, previewHash}`，仅发西区。
-   服务端会再次校验当日对账：存在未入账未处置条目返回
+   `POST /api/muse/statistics/send {groupId, previewHash, dataRevision}`，
+   仅发西区（`dataRevision` 取 readiness 返回值，建议必带；
+   `previewHash` 本身已绑定该修订版本）。服务端会再次校验当日
+   对账：存在未入账未处置、stale 已改状态处置
+   （`staleStateAppliedBlocking`，逐成员逐条判定、他人已处置
+   不掩盖）、未终态已执行处置（`pendingExecutedBlocking`，
+   如 `audit_pending` 后编辑成闲聊）或成员身份未解析阻塞
+   （`identityUncertainBlocking`）条目返回
    `409 MUSE_SEND_BLOCKED_UNRECORDED`；对账不可用/覆盖不完整返回
    `503 MUSE_SEND_BLOCKED_RECONCILIATION_UNAVAILABLE`（fail-closed）。
-   已处置条目不挡，`previewHash` 口径不变。
+   已处置条目不挡。预览/对账/发送须同一数据修订版本
+   （`dataRevision`，覆盖消息/编辑撤回/入账/处置/重置/成员
+   状态）：处置或数据变化后必须重取 readiness，沿用旧
+   `previewHash`/`dataRevision` 返回
+   `409 MUSE_STATS_REVISION_CHANGED`。发送 claim 后、实际发送前
+   服务端再复核一轮；该复核失败会把当日发送 claim 锁为
+   `failed_manual_review`，确认未发出后须人工清理发送账本
+   再重发，不得自动重试。
 4. 发送结果不确定（409/503/超时）不自动重试、不换 hash 重试，
    人工核对后简报。说停发必须真停用定时任务并回读确认，
    口头说停不算停。
@@ -117,45 +130,266 @@
 | `userId` | 修正对象（带 action 或 registerOnly/registered 必填，且须属该群） |
 | `action` / `payload` | `mark_read`、`set_unread_days`（payload `{unreadDays:0..30}`）、`freeze_user`、`unfreeze_user` |
 | `correctionDays` | 修正天数 0..30（corrected/registered 必填） |
-| `formulaText` | 算式文本，如 `未读6−5=1`，须含 correctionDays 数字 |
+| `formula` / `formulaText` | 结构化算式 `{previousUnreadDays, completedDays, nextUnreadDays, kind}`（kind：`backfill` 补读冲减 / `today_read` 当日已读完成 1 / `adjustment` 旧修正冲销回升），或等价文本 `未读6−5=1`；服务端计算生成 canonical 算式并校验 payload 一致，执行时复核当前未读等于修正前，过期 `409 MUSE_DISPOSITION_STATE_CHANGED`。冻结/解冻独立语义不带算式 |
 | `reason` | 处置原因（必填，≤200 字） |
 | `approvalBasis` | `standing_authorization`（standing 授权）/ `admin_approved`（林宏批准）/ `designated_handler`（专人处理口径） |
-| `approvalNote` | 批准依据补充说明（`admin_approved` 时必填，注明批准出处） |
+| `approvalNote` | 批准依据补充说明。`admin_approved` 新写入须至少 4 字且结构化注明「批准人：X；出处：Y」，批准人与经办人（Token 身份）分离，操作员 Token 须具 `allowAdminApprovalProxy` 代录授权（仅 role=admin 管理员本人默认放行，muse Token 无 scope 不默认放行），解析结果落 `approvalProxy` 绑定本处置（含 scope 成员/事件/来源/净额）；说明可结构化写明「成员：X；来源：Y；净额：N」，写明须与实际处置逐项一致（不一致 `409 MUSE_ADMIN_APPROVAL_SCOPE_MISMATCH`），同一批准出处不得跨成员复用（`409 MUSE_ADMIN_APPROVAL_SCOPE_REUSED`）；历史严格同参终态重交/finalize 按旧契约受理（短说明不死锁，异 ref 历史条目不产生豁免），新建/改参/supersede 新执行适用新校验。字段不全的存量 `admin_approved` 不产生解除效力 |
 | `registerOnly` | `true` 只登记审计不改状态（补登记已人工修正条目），不得带 action |
 | `dispositionType` | `corrected` / `dismissed` / `no_action` / `registered`（可由 action/registerOnly 推导时省略） |
+| `memberConfirmation` | 原事件成员未识别时必填 `true` 且须 `admin_approved`；成员已识别时修正目标必须在事件 `memberUserIds` 内，多人汇报逐人处置齐全才解除阻塞 |
+| `unresolvedMemberRef` | 未解析成员逐个确认：事件 `unresolvedMemberRefs` 中的不透明 ref，多个未解析成员时必填指明确认哪一个，一条确认只解除一个；只有一个时可省略自动绑定 |
+| `linkedDispositionId` | adjustment 冲销/管理员 `no_action` 核对关联的旧处置 id；冲销来源须为已执行天数扣减修正，冲销量不得超过来源剩余可冲销量 |
 
 语义与错误码：
 
 - 处置前服务端复核对账：条目不存在 `404 MUSE_DISPOSITION_EVENT_NOT_FOUND`；
   分类无需处置（如闲聊）`409 MUSE_DISPOSITION_NOT_REQUIRED`；
   对账覆盖不完整 `503 MUSE_DISPOSITION_UNAVAILABLE`（不登记）。
-- **幂等与并发**：claim 以 nonce 认所有权，只有所有者执行状态变更。
-  同条目同参数重复提交返回既有处置（`idempotent:true`），不重复改
-  状态；他人处置执行中（`applying` 未过期）一律
-  `409 MUSE_DISPOSITION_IN_PROGRESS`，稍后同参数重试或查
-  message-events，不得并发二次执行。
+- **幂等与并发**：claim 以 nonce+执行版本认所有权，只有所有者
+  执行状态变更，状态提交事务内复核所有权与当前值，过期执行者
+  提交被拒。同条目同参数重复提交返回既有处置
+  （`idempotent:true`），不重复改状态；他人处置执行中一律
+  `409 MUSE_DISPOSITION_IN_PROGRESS`。
+- **版本绑定**：处置绑定 HMAC 消息版本（密钥在
+  `DATA_DIR/muse-message-version-secret`，600 权限；丢失/轮换会
+  使已绑定处置 stale、gate fail-closed，须重新处置；也可经
+  `MUSE_MESSAGE_VERSION_SECRET` 环境变量注入）。编辑/撤回/入账
+  结果变化后旧处置 `stale=true` 失效；其中已改状态的处置
+  （`staleStateAppliedBlocking`）独立阻塞 gate，即使事件已编辑
+  成闲聊 `non_report` 也不放行，直至 adjustment 冲销或管理员
+  `no_action` 核对（须引用该 stale 条目）解除；stale 同参重交
+  只返回幂等零执行、不再扣减，普通 backfill 不得借 stale 豁免
+  已入账/分类复核。部分冲销不解除整笔 stale：累计冲销达到来源
+  扣减量才解除，剩余量可续冲（引用原修正 id）或管理员
+  `no_action` 核对保留；普通非管理员 corrected supersede 不解除，
+  管理员批准的 corrected 才算净额核对。原事件完全消失的已执行
+  处置仍挡 gate（`orphanExecutedBlocking`），以管理员 `no_action`
+  或 adjustment 引用该处置 id 解除。HMAC 切换前的旧版绑定版本
+  按各历史时代算法与成员推导语义兼容比对，同参重交时迁移绑定
+  到当前版本，不整批变 stale。冲销用 `kind=adjustment` 且须关联旧修正（supersede
+  stale 已改状态终态，或 `linkedDispositionId` 指向同事件同
+  成员已改状态处置），无关联返回
+  `409 MUSE_DISPOSITION_ADJUSTMENT_UNLINKED`，来源合法但冲销量超过剩余可冲量返回 `409 MUSE_DISPOSITION_ADJUSTMENT_QUOTA_EXCEEDED`；一笔 adjustment
+  金额只归属 `linkedDispositionId` 指向的来源（无 linked 的
+  存量归属 supersedes），不得双覆盖两个扣减；非管理员
+  adjustment 续冲资格统一口径（第九轮 P1-N2）：只限来源已在
+  history 的 stale 残留链、来源本身为当前 stale 终态、管理员
+  部分 adjustment 已冲一部分后的剩余量、或 orphan 解除；
+  直接冲销当前有效终态须管理员批准（拒绝码
+  `MUSE_DISPOSITION_ADJUSTMENT_REQUIRES_ADMIN`）；来源扣减量以实际状态差为准
+  （gate 阈值与冲销上限同口径），足额冲销可解除。事件消失
+  的 orphan 解除只在对账覆盖完整时受理（覆盖不完整时查不到
+  不等于消失）；`backfill`/
+  `today_read` 零天修正拒绝（零天用 `no_action`）。
+- **成员绑定**：成员集合只认审计/待审/入账/零余额决定/解析
+  目标姓名证据，发送者不无条件入集（代打卡不得修发送者）；
+  逐人终态必须精确成员匹配，无 `userId` 终态不通配多人事件，
+  有成员或成员未解析时无 `userId` 处置返回
+  `409 MUSE_DISPOSITION_MEMBER_REQUIRED`。修正目标不在事件成员
+  集合返回 `409 MUSE_DISPOSITION_MEMBER_MISMATCH`；成员姓名/标识
+  未解析标 `memberIdentityUncertain` 独立阻塞 gate，须管理员
+  确认成员（`memberConfirmation=true` + `admin_approved` +
+  `unresolvedMemberRef` 逐个确认）处置才解除；自报与代报混合
+  时本人（「我」/发送者姓名）同样入成员集合；无稳定消息标识（`messageIdentityUncertain=true`）
+  禁止终态处置 `409 MUSE_DISPOSITION_IDENTITY_UNCERTAIN`；该成员
+  已正常入账返回 `409 MUSE_DISPOSITION_NOT_REQUIRED`，不得重复
+  修正。registerOnly 同约束。零余额幂等忽略以处理时持久化的
+  决定为准（审计 `details.idempotentIgnoredDecisions`：成员+
+  当时余额+业务日+消息版本），gate 不按当前余额重推断；本口径
+  上线前处理的消息无决定记录，gate fail-closed 须处置或重处理。
 - **失败与改参**：状态修正失败记 `failed`、不计入 gate，可同参数
-  重试，也可改参 supersede（旧记录进新处置的 `history`，含
-  `supersededAt`）。`applying` 超过 5 分钟未释放视为执行方崩溃：
-  未 `stateApplied` 的可同参接管或改参 supersede；已
-  `stateApplied` 的只许同参 finalize（状态已按旧参变更，改参
-  `409 MUSE_DISPOSITION_CONFLICT`）。`handled`/`registered` 为
-  终态，改参仍 conflict，不静默覆盖。
-- **finalize 重试**：状态变更后先持久化
-  `stateApplied`+`previousState`/`nextState` 再写审计；`stateApplied`
-  已持久化后 finalize 失败释放 claim，同参数重试只补审计/落
-  `handled`，不重复改状态。**残余风险**：若状态已变更但
-  `stateApplied` 持久化本身失败（返 `503`），账本未记录已执行，
-  过期接管重试可能重复改状态——此时不得直接重试，先人工核对账本
-  与当前读经状态，确认后再同参重试。
-  `handledBy` 恒为状态变更执行者，审计 operator 与之一致，异
-  Token 重试 finalize 不改写。
+  重试（执行前复核版本/分类/入账/成员），也可改参 supersede
+  （旧记录进 `history`，每次执行尝试记 `attempts`）。
+- **执行不确定**：执行意图先持久化（`state_executing`），状态
+  事件 id 按 dispositionId 确定化去重。崩溃/落账失败后接管前先
+  核实执行凭证：查到凭证只 finalize 不重放（消息已编辑也可
+  补审计落终态，随后 stale 独立阻塞）；证明未执行才可重执行，
+  且重执行前复核分类/入账/成员/当前状态。双路凭证查询为空
+  本身不证明未执行：只有执行意图标记原子凭证（状态+确定化
+  事件 `disp-state:`+确定化审计 `disp-state-audit:` 同事务、
+  `disp-` 审计豁免 5000 条裁剪）时空结果才算未执行证明，
+  其余一律无法证明、不得按余额相等推断；状态命令处置无事务
+  协调器时 fail-closed 不执行，不走分步回退。无法证明返回
+  `409 MUSE_DISPOSITION_EXECUTION_UNCERTAIN`，禁止自动重放与
+  改参接管，先人工核对状态与审计。处置执行全程按群串行锁
+  （单进程前提，多进程部署须改跨进程锁）。
+- **审计**：处置审计 id 按 dispositionId 确定化去重；审计未确认
+  持久化 `audit_pending` 并返回 `503 MUSE_DISPOSITION_AUDIT_PENDING`，
+  不进终态，同参重试补写/查回后 finalize。
+  `registerOnly`/`dismissed`/`no_action` 未执行状态命令，
+  `stateApplied=false`，以 `executionStage` 区分阶段。原事件
+  已消失/撤回时同参重试仍可补审计 finalize。
 - **处置后发送**：处置落库后必须重取 readiness/previewHash 再
   发送统计，不沿用处置前 hash。
-- 账本落 `DATA_DIR/muse-message-dispositions.json`（600 权限，保留
-  365 天），并尝试写读经状态审计（关联 eventId）；成功后通知留痕。
+- 账本按群分区落 `DATA_DIR/muse-message-dispositions.<群哈希>.json`
+  （600 权限，保留 365 天独立定时清理，主记录与 history 分别到期，
+  时间损坏记录隔离 `quarantined` 待人工核对）；单区损坏只
+  fail-closed 本区。旧全群账本 `muse-message-dispositions.json`
+  只读兼容合并（已登记处置继续有效），启动时一次性迁移各群
+  条目入分区并落迁移标记、旧文件保留；迁移后旧文件损坏不再
+  跨群阻断。旧三段键与分区键双键并存时双终态独立阻塞，
+  不得互相遮蔽。
 - `registerOnly` 供部署后补登记部署前已人工修正的条目：只登记
-  算式/原因/批准依据，不再改状态，登记后 gate 放行。
+  算式/原因/批准依据，不再改状态，登记后逐成员核对放行。
+  旧补登记兼容分层：强兼容只认旧三段键迁移、无版本、
+  `stateApplied=true` 的顶层条目，只覆盖其自身成员（无
+  userId 登记只认 fingerprint 以当前恰单成员重算命中的
+  归属证明，无证明不覆盖、须管理员逐成员确认受控恢复；零成员不归属；当前分类已
+  recorded/duplicate 时不再匹配，防与自动入账叠加被掩盖；
+  `parse:unknown` 未知目标归属不明，旧登记一律不解除，
+  只认逐 ref 管理员确认终态；有 userId 登记须在当前成员
+  集合内，零已识别成员不冒充归属），事件消失 orphan 豁免
+  只认强兼容。弱兼容恢复其他无版本历史形态
+  （`stateApplied=false`/缺失、非旧三段键）：批准完整
+  （admin 结构完整或 designated_handler 带经办人+说明）、
+  扣减可证、当前分类与原分类一致或审计缺失漂移
+  non_report 时只认自身成员（漂移另一阻塞类不沿用，须新
+  处置受控恢复；无 userId 同样不覆盖），不享 orphan 豁免、
+  不解除 `parse:unknown`。存量盘点用只读脱敏脚本
+  `scripts/muse-legacy-inventory.mjs`（只出计数/字段形态，
+  可 `--date=` 限定业务日，任何人可在数据副本独立重跑）。
+  新写入 registerOnly 带版本绑定不享旧兼容、不得整表豁免
+  多人/未解析核对。
+- **正文提取契约**：mapper 递归解包全部受支持容器（任意
+  嵌套组合）后提取文本、媒体 caption、按钮/列表/模板文案、
+  位置名称/地址、联系人/投票/商品文本为正文落流水。提取
+  三分：有正文正常落流水；已知类型正文字段确为空（无
+  caption 照片、纯位置等）真无正文不落流水，gate 对存量
+  同类空正文流水不整日误挡；未知包装/类型无法证明无正文，
+  落 `unrecognizedMessage` 标记流水判阻塞待人工处置，
+  不静默丢弃，标记保存失败重试后上抛 fail-closed 不静默
+  继续。正文字段全部提取拼接（联系人数组、发票备注、订单
+  留言、多字段不只取首个）；字段存在但类型不可解释、仅
+  元数据载荷判 unrecognized 不冒充无正文。系统事件
+  （带 `messageStubType` 的 stub、撤回 protocol、投票更新、
+  deviceSent 自身发送）不产生阻塞标记；空载荷无 stub 标记
+  无法证明无正文，同样落标记。未知载荷键与正文并存、投票
+  options 非数组判 unrecognized。标记保存失败除上抛外落
+  `DATA_DIR/unrecognized-marker-failures.jsonl` 持久证据，
+  gate 同群同日判流水不可用阻塞，人工核对后删行解除；
+  同批后续消息不因一条失败丢失。编辑成未知包装落带载荷
+  摘要的唯一标记（每次未知编辑可区分、绑定原业务日）；
+  编辑成已知无正文按正文移除走撤销语义，编辑行以空正文+
+  已知类型+edited 标记更新原流水（保留原时间戳，gate 与
+  mapper 共用已知叶类型闭集，编辑为空的文本/协议类型不
+  整日阻塞），旧记录撤销重算；编辑流水保存失败重试后上抛
+  `EDIT_MESSAGE_SAVE_FAILED`、编排器不执行不静默不一致；
+  编辑带载荷摘要+上游时间，仓储（SQLite/JSON 同口径）拒绝
+  旧编辑重放覆盖新编辑。普通消息实时入库失败同样重试
+  3 次后落同源持久证据（`message_save_failed`，绑定群+
+  消息业务日）并上抛 `MESSAGE_SAVE_FAILED`、编排器不
+  执行，gate 同群同日阻塞，不得只记日志静默吞掉。fetch
+  历史补入的协议编辑递归提取原消息 ID（包装内编辑
+  亦然）并绑原业务日：仓储流水原行时间为准，同批原
+  消息时间不得覆盖、只在无仓储原行且为有限正数有效
+  时间戳时采用，marker 时间戳取原行时间，gate 原日
+  阻塞、编辑日不误挡；原行查不到、同 ID 时间跨业务日
+  冲突或任一来源时间缺失/异常（合成回退时间不算已
+  确认原日；Long 形态 low/high 须为有符号 32 位整数，
+  超范围/带小数或 toNumber 返回非数值一律异常，不得
+  截断冒充合法时间；对象同时带 low/high 任一字段与
+  toNumber 时先验字段、字段非法不得经 toNumber 返回
+  正常时间绕过，字段合法时 toNumber 须与字段换算
+  一致、不一致亦异常；无 low/high 字段的纯 toNumber
+  形态结果先验类型/有限/为正，异常判无效不抛错）时
+  marker 带 `originalDayUnknown` 并
+  落持久证据 `fetch_edit_original_day_unknown`（幂等、
+  记原消息 ID/编辑时间供人工核对），因原日未知 gate 对
+  该群任何查询日阻塞，人工核对后删证据行解除，不得只
+  阻塞编辑日。records 结构校验相关性与下游
+  `expandRecordCoverageDates` 同语义：覆盖终点为记录
+  日期（`dateSource=timestamp` 时为时间戳业务日），自
+  终点向前覆盖 `days` 天、不向未来覆盖；记录日期等于
+  目标日直接相关，`days` 存在但非正整数（小数/负数/
+  非数值）按可能相关处理（不默认 1、不产生零天区间，
+  终点不早于目标日者阻塞，终点明确早于目标日者按方向
+  语义不覆盖），窗口外正常历史无效记录仍不阻塞。
+- **零余额逐行对应**：决定 `rowKey` 为行内容摘要+出现序，
+  审计 results 带同 rowKey 的忽略行；gate 核对 rowKey 对应
+  实际行、决定与忽略行/普通行按成员逐行身份一对一消费
+  （忽略行是决定子集，剩余决定覆盖普通行；现行生产审计
+  普通行恒带 line、忽略行带 rowKey+line，普通行带 rowKey
+  精确匹配、带 line 按行摘要匹配；存量审计全部决定无
+  rowKey 时按成员一对一计数兼容，混合形态不兼容；同一
+  决定不得重复满足两行），自造 rowKey 不覆盖。
+- **凭证与账本生命周期**：启动顺序迁移→账本清理→凭证清理；
+  迁移失败/部分失败不启动清理，未迁入数据不被删改，修复
+  旧文件重启后迁移成功才恢复清理，未迁移群读路径
+  fail-closed。清理与 POST 同群执行锁互斥，分区群标识
+  不可读时不取锁不清理。仍被非终态账本条目（含隔离条目
+  history）引用的处置凭证不按自身时间删除；核实双空只在
+  凭证保留窗内（intent 时间不得在未来）证明未执行，超窗/
+  时间损坏一律 uncertain 不重放。
+- **净额批准单一来源**：一份管理员 `no_action` 只覆盖
+  `linkedDispositionId` 指向的来源（无 linked 才认
+  supersedes），多来源残留须逐笔核对；管理员净额确认保留
+  后（含管理员 corrected supersede 覆盖）非管理员不得续冲，
+  反向修正须管理员批准（拒绝码
+  `MUSE_DISPOSITION_ADMIN_NET_CONFIRMED`）；管理员部分
+  adjustment 冲销不等于净额确认，剩余量仍可续冲。adjustment
+  已冲销量以实际状态回升量为准，不按公式虚报。
+
+### 独立证据复跑（非施工方，原始输出整份保存）
+
+盘点、比对、golden 三项证据由非施工方在生产只读副本/
+本仓重跑，原始输出整份保存为证据文件，不摘录计数、
+不只报一行摘要；执行人、快照时间、脚本提交以环境变量
+注入随输出记录：
+
+```bash
+# 1) 存量盘点全量 + 2026-12-31（原始 JSON 各一份）
+INVENTORY_EXECUTOR=<执行人> SNAPSHOT_AT=<快照ISO时间> \
+SCRIPT_COMMIT=$(git rev-parse HEAD) DATA_DIR=<生产数据只读副本> \
+  node scripts/muse-legacy-inventory.mjs > inventory-full.json
+INVENTORY_EXECUTOR=<执行人> SNAPSHOT_AT=<快照ISO时间> \
+SCRIPT_COMMIT=$(git rev-parse HEAD) DATA_DIR=<生产数据只读副本> \
+  node scripts/muse-legacy-inventory.mjs --date=2026-12-31 \
+  > inventory-2026-12-31.json
+# 须含 registerOnlyNoVersionNoUserId / byApprovalBasis /
+# previousNextStateNull；NoUserId 非 0 时附管理员逐成员
+# 确认受控恢复记录。
+
+# 2) 第7项 eventId/detector 脱敏比对（GET 原始 JSON 只存
+#    本地不入仓，比对输出不含 eventId/userId/群ID/原文）
+python3 ~/workspace/custom-connectors/custom.xq-040103-xyz/bin/xq.py \
+  capabilities
+python3 ~/workspace/custom-connectors/custom.xq-040103-xyz/bin/xq.py \
+  message-events west 2026-12-31 > message-events-2026-12-31.json
+EVIDENCE_EXECUTOR=<执行人> SNAPSHOT_AT=<快照ISO时间> \
+SCRIPT_COMMIT=$(git rev-parse HEAD) \
+SERVER_COMMIT=<服务端提交或镜像标识> \
+DATA_DIR=<生产数据只读副本> \
+  node scripts/muse-legacy-evidence-compare.mjs \
+  --date=2026-12-31 --get=message-events-2026-12-31.json \
+  > legacy-compare-2026-12-31.json
+# 逐条须 eventIdMatchesCurrentGet=true、当前分类、
+# memberFieldPresent=true 且
+# memberContainsRegisteredUserId=true、
+# unresolvedFieldPresent=true 且
+# unresolvedMemberCount=0、handled=true、
+# handledByLegacyRegisterOnly=true（绑定 dispositionId
+# 唯一匹配、匹配登记自身 handled=true、排除同成员带
+# boundMessageVersion 登记与重复登记）且
+# otherHandledDispositionCount=0（同事件全部成员的其他
+# handled 处置，跨成员也计）；全局
+# identityUncertainFieldPresent=true 且
+# balanced=true、identityUncertainBlocking=0。
+# 输出含 snapshotAt/serverCommit/getRange（日期/事件数/
+# 覆盖完整性/窗口，不含群ID）与字段存在性标记
+# memberFieldPresent/unresolvedFieldPresent/
+# identityUncertainFieldPresent 及各自 source：生产旧版
+# GET 无 memberUserIds 等字段时成员回退
+# userId+reportedUserId、未解析/身份为 null 并标
+# present=false，不得冒充 0；unresolved/identity 的
+# 0 须以运行本仓提交的服务端 GET 复跑取得。
+
+# 3) golden 原始 stderr + 退出码（stderr 首行含执行人/
+#    node/平台/HEAD/脚本 blob 哈希，逐 era 完整哈希与
+#    向量，末行 OK）
+GOLDEN_EXECUTOR=<执行人> \
+  node scripts/generate-message-version-golden.mjs --check \
+  2> golden-check.stderr; echo "exit=$?" >> golden-check.stderr
+```
 
 ### 待审最小原文片段（已启用，林宏 2027-01-01 批准）
 

@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { BusEvents } from '../../messaging/message-bus.js'
 import { buildUserLookupMap } from '../../../api/_lib/user-mapping.js'
 import { appendAutoCheckinAuditLog } from './auto-checkin-audit-log-service.js'
@@ -7,6 +8,7 @@ import {
   shiftOperationalDate,
 } from './recompute-service.js'
 import { publishCheckinLiveSync } from './live-sync-service.js'
+import { appendMessageFailureEvidence } from '../../message-failure-evidence.js'
 
 const { detectAndSave, hasKeyword, buildPendingReviewCandidate } = await import('../../checkin-detector.js')
 
@@ -34,7 +36,22 @@ export class CheckinOrchestrator {
     this.messageBus.on(BusEvents.MESSAGE_EDITED, (msgInfo) => {
       this._editQueue = this._editQueue
         .then(() => this.applyEditedCheckin(msgInfo))
-        .catch(err => console.error('编辑打卡处理失败:', err))
+        .catch(err => {
+          console.error('编辑打卡处理失败:', err)
+          // 保存成功、编排器失败（第十轮 R9-P1-2）：流水已
+          // 更新而记录未撤销，落 gate 可见持久证据（同群
+          // 同原业务日阻塞），不静默不一致；人工核对后
+          // 删除证据行解除。
+          try {
+            appendMessageFailureEvidence({
+              groupId: msgInfo?.chatId,
+              timestamp: msgInfo?.raw?.originalTimestamp
+                || msgInfo?.timestamp,
+              markerId: msgInfo?.id,
+              kind: 'edit_orchestrator_failed',
+            })
+          } catch { /* 证据文件不可写时保留日志告警 */ }
+        })
     })
     this.messageBus.on(BusEvents.MESSAGE_REVOKED, (msgInfo) => {
       this._editQueue = this._editQueue
@@ -99,7 +116,14 @@ export class CheckinOrchestrator {
       }
     })
 
-    appendAutoCheckinAuditLog({
+    // 审计 await 落盘：零余额忽略决定须在处理返回前持久化，
+    // gate 随后消费决定不重推断（B-P1-2）。审计失败且带零余额
+    // 决定时不吞错（双模第三轮）：决定未持久化就返回成功会让
+    // gate 无决定 fail-closed 或误判，抛错使上层可重试（零余额
+    // 忽略无状态变更，重试安全）。rawTextHash 绑定文本版本，
+    // 长文本 rawText 截断 1000 字仍可核对闭环。
+    try {
+    await appendAutoCheckinAuditLog({
       type: 'auto_checkin_message',
       phase: 'event_driven',
       groupId: messageInfo.chatId,
@@ -123,8 +147,16 @@ export class CheckinOrchestrator {
         pendingReview: result?.pendingReview || [],
         pendingReviewPersisted: result?.pendingReviewPersisted !== false,
         ...(result?.pendingReviewError ? { pendingReviewError: result.pendingReviewError } : {}),
+        ...(result?.idempotentIgnoredDecisions?.length
+          ? { idempotentIgnoredDecisions: result.idempotentIgnoredDecisions } : {}),
+        rawTextHash: createHash('sha256')
+          .update(String(messageInfo.message || '')).digest('hex'),
       },
-    }).catch(err => console.warn('写入自动统计诊断日志失败:', err.message))
+    })
+    } catch (err) {
+      if (result?.idempotentIgnoredDecisions?.length) throw err
+      console.warn('写入自动统计诊断日志失败:', err.message)
+    }
 
     if (result?.success) {
       this.messageBus.emit(BusEvents.CHECKIN_DETECTED, {
@@ -168,14 +200,16 @@ export class CheckinOrchestrator {
     const deletableOld = inWindowOld.filter(record => !record.locked)
 
     if (outOfWindowOld.length > 0) {
-      this._appendEditAudit(messageInfo, {
+      // await 落盘（双模第四轮 B-P1-2）：不留未处理 rejection；
+      // 无零余额决定时 _appendEditAudit 内部吞错只告警。
+      await this._appendEditAudit(messageInfo, {
         result: 'ignored',
         reason: 'edit_out_of_window',
         details: { skipped: outOfWindowOld.map(record => record.id) },
       })
     }
     if (lockedOld.length > 0) {
-      this._appendEditAudit(messageInfo, {
+      await this._appendEditAudit(messageInfo, {
         result: 'ignored',
         reason: 'edit_skipped_locked',
         details: { skipped: lockedOld.map(record => record.id) },
@@ -298,7 +332,7 @@ export class CheckinOrchestrator {
       }
     }
 
-    this._appendEditAudit(messageInfo, {
+    await this._appendEditAudit(messageInfo, {
       result: 'processed',
       reason: protectedOld ? 'edit_protected_record' : (shouldRebuild ? 'edit_rebuilt' : 'edit_revoked'),
       userId: rebuildResult?.user?.id || rebuildResult?.results?.[0]?.userId || null,
@@ -307,11 +341,18 @@ export class CheckinOrchestrator {
         revoked: deletableOld.map(record => record.id),
         rebuilt: shouldRebuild,
         saved: rebuildResult?.saved || 0,
+        // 逐行结果（含零余额忽略行 rowKey）随编辑审计落盘，
+        // gate 决定与审计行逐行对应（第六轮 B-P1-2）。
+        results: rebuildResult?.results || [],
         reason: rebuildResult?.reason || rebuildResult?.pendingReview?.[0]?.reason || null,
         closedPendingIds: closedPending.closedIds || [],
         pendingReviewIds: rebuildResult?.pendingReviewIds || [],
         pendingReview: rebuildResult?.pendingReview || [],
         pendingReviewPersisted: rebuildResult?.pendingReviewPersisted !== false,
+        ...(rebuildResult?.idempotentIgnoredDecisions?.length
+          ? { idempotentIgnoredDecisions: rebuildResult.idempotentIgnoredDecisions } : {}),
+        rawTextHash: createHash('sha256')
+          .update(String(messageInfo.message || '')).digest('hex'),
       },
     })
 
@@ -345,7 +386,9 @@ export class CheckinOrchestrator {
       ? await this.db.closePendingReviewInbox({ groupId: chatId, messageId, closedBy: 'revoke' })
         .catch(() => ({ closedIds: [] }))
       : { closedIds: [] }
-    appendAutoCheckinAuditLog({
+    // 撤回审计 await 落盘（第五轮 B-P1-2）：不留未处理
+    // rejection，gate 随后读审计分类不竞态。
+    await appendAutoCheckinAuditLog({
       type: 'auto_checkin_message',
       phase: 'revoke',
       groupId: chatId,
@@ -424,7 +467,7 @@ export class CheckinOrchestrator {
   }
 
   _appendEditAudit(messageInfo, { result, reason, userId = null, userName = null, details = {} }) {
-    appendAutoCheckinAuditLog({
+    return appendAutoCheckinAuditLog({
       type: 'auto_checkin_message',
       phase: 'edit',
       groupId: messageInfo?.chatId || null,
@@ -437,6 +480,10 @@ export class CheckinOrchestrator {
       result,
       reason,
       details,
-    }).catch(err => console.warn('写入编辑打卡诊断日志失败:', err.message))
+    }).catch(err => {
+      // 带零余额决定的编辑审计失败不吞错（同 applyAutoCheckin）。
+      if (details?.idempotentIgnoredDecisions?.length) throw err
+      console.warn('写入编辑打卡诊断日志失败:', err.message)
+    })
   }
 }

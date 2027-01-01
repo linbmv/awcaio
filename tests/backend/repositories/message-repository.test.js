@@ -64,6 +64,26 @@ describe('message-repository runtime DB primary storage', () => {
     expect(messages.map(message => message.id)).toEqual(['runtime-1']);
   });
 
+  it('无原消息 id 时首次持久化生成稳定唯一内部标识，DB 与 JSON 同 id', async () => {
+    const first = await repository.saveWhatsAppMessage({
+      chatId: 'group@g.us', from: { id: 'user@s.whatsapp.net', name: 'User' },
+      message: 'synthetic no id one', timestamp: Date.parse('2026-05-14T01:00:00.000Z'),
+    });
+    const second = await repository.saveWhatsAppMessage({
+      chatId: 'group@g.us', from: { id: 'user@s.whatsapp.net', name: 'User' },
+      message: 'synthetic no id two', timestamp: Date.parse('2026-05-14T01:00:00.000Z'),
+    });
+    expect(first.messageId).toMatch(/^internal:/u);
+    expect(second.messageId).toMatch(/^internal:/u);
+    expect(first.messageId).not.toBe(second.messageId);
+    const messages = await repository.getWhatsAppMessages({ chatId: 'group@g.us', fromTimestamp: 0 });
+    expect(messages.map(message => message.id).sort())
+      .toEqual([first.messageId, second.messageId].sort());
+    const json = JSON.parse(await fs.readFile(path.join(dataDir, 'whatsapp-messages.json'), 'utf8'));
+    expect(json.map(message => message.id).sort())
+      .toEqual([first.messageId, second.messageId].sort());
+  });
+
   it('JSON 兼容副本写入失败不影响 runtime DB 主写入', async () => {
     // 先在 JSON 源不存在时完成严格的一次性迁移；随后制造的目录只用于验证
     // 在线兼容镜像写失败，不能被误当作损坏的启动迁移源。

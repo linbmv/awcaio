@@ -45,6 +45,10 @@ export async function listReadingStateAuditEntries(filters = {}) {
   const db = await getRuntimeDb();
   const conditions = [];
   const params = [];
+  if (filters.id) {
+    conditions.push('id = ?');
+    params.push(String(filters.id));
+  }
   if (filters.userId) {
     conditions.push('user_id = ?');
     params.push(String(filters.userId));
@@ -115,9 +119,12 @@ export function insertReadingStateAuditEntryInTx(db, entry = {}) {
     nextEntry.operatorRole ? String(nextEntry.operatorRole) : null,
   );
 
+  // disp- 确定化处置审计豁免 5000 条裁剪（双模第三轮 P0-2）：
+  // 执行凭证被裁掉会使 uncertain 核实失去完整性；处置量级小，
+  // 保留期随处置账本 365 天口径人工/后续清理，不在此截断。
   db.prepare(`
-    DELETE FROM reading_state_audit WHERE id IN (
-      SELECT id FROM reading_state_audit
+    DELETE FROM reading_state_audit WHERE id NOT LIKE 'disp-%' AND id IN (
+      SELECT id FROM reading_state_audit WHERE id NOT LIKE 'disp-%'
       ORDER BY timestamp DESC, id DESC
       LIMIT -1 OFFSET ?
     )
@@ -139,12 +146,88 @@ export async function appendReadingStateAuditEntry(entry = {}) {
     } catch (rollbackError) {
       error.rollbackError = rollbackError;
     }
+    // 确定化 id 幂等去重（双模第二轮 C-P1-2）：id 为主键唯一
+    // 约束，同 id 重试（审计已落、账本确认失败后补写/并发重试）
+    // 返回既有行，不重复插入；同 id 属其他用户是冲突、照抛。
+    const isUniqueConflict = /UNIQUE constraint failed/i.test(String(error?.message || ''));
+    if (isUniqueConflict && entry?.id) {
+      const row = db.prepare('SELECT * FROM reading_state_audit WHERE id = ?')
+        .get(String(entry.id));
+      const existing = rowToEntry(row);
+      // ID 冲突全字段比对（双模第三轮 N-P1-3）：同 id 同用户但
+      // 业务内容不同不是幂等重试，是冲突，照抛不冒领既有行。
+      // timestamp/createdAt 为写入时刻、重试可不同，不参与比对。
+      const sameField = (a, b) => String(a ?? '') === String(b ?? '');
+      const sameState = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      if (existing
+        && sameField(existing.userId, entry.userId)
+        && sameField(existing.action, entry.action)
+        && sameField(existing.source, entry.source)
+        && sameField(existing.businessDate, entry.businessDate)
+        && sameField(existing.eventId, entry.eventId)
+        && sameField(existing.recordId, entry.recordId)
+        && sameState(existing.previousState, entry.previousState)
+        && sameState(existing.nextState, entry.nextState)
+        && sameField(existing.reason, entry.reason)
+        && sameField(existing.operatorId, entry.operatorId)
+        && sameField(existing.operatorRole, entry.operatorRole)) {
+        return existing;
+      }
+      if (existing) {
+        throw Object.assign(
+          new Error('reading_state_audit_id_conflict'),
+          { code: 'READING_STATE_AUDIT_ID_CONFLICT', cause: error },
+        );
+      }
+    }
     throw error;
   }
   return result;
 }
 
+// 处置凭证保留期（第五轮 C-P0-2）：disp- 审计豁免 5000 裁剪
+// 但不永久保留——与处置账本 365 天同口径到期清理，核实窗口
+// 内凭证必达、窗口外随账本一并到期。事件凭证同事务清理。
+export const DISPOSITION_CREDENTIAL_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+export async function pruneExpiredDispositionCredentials({
+  now = Date.now(), protectedDispositionIds = [],
+} = {}) {
+  const db = await getRuntimeDb();
+  const cutoff = now - DISPOSITION_CREDENTIAL_RETENTION_MS;
+  // 凭证清理与账本生命周期绑定（第六轮 C-P0-2）：仍被非终态
+  // 账本条目引用的 dispositionId 凭证永不按自身时间单独删除，
+  // 否则核实路径双空误判未执行重复执行。调用方（muse 路由
+  // 清理链）扫描账本传入受保护 id；账本条目到期隔离/删除后
+  // 下一轮清理才释放凭证。
+  const protectedIds = [...new Set((Array.isArray(protectedDispositionIds)
+    ? protectedDispositionIds : []).map(id => String(id)).filter(Boolean))];
+  const auditProtected = protectedIds.flatMap(id => [
+    `disp-audit:${id}`, `disp-state-audit:${id}`,
+  ]);
+  const eventProtected = protectedIds.map(id => `disp-state:${id}`);
+  const notIn = ids => (ids.length
+    ? ` AND id NOT IN (${ids.map(() => '?').join(', ')})` : '');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const audit = db.prepare(
+      `DELETE FROM reading_state_audit WHERE id LIKE 'disp-%' AND timestamp < ?${notIn(auditProtected)}`,
+    ).run(cutoff, ...auditProtected);
+    const events = db.prepare(
+      `DELETE FROM reading_state_events WHERE id LIKE 'disp-state:%' AND timestamp < ?${notIn(eventProtected)}`,
+    ).run(cutoff, ...eventProtected);
+    db.exec('COMMIT');
+    return {
+      auditRemoved: Number(audit?.changes) || 0,
+      eventRemoved: Number(events?.changes) || 0,
+    };
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* 原错误优先 */ }
+    throw error;
+  }
+}
+
 export default {
   listReadingStateAuditEntries,
   appendReadingStateAuditEntry,
+  pruneExpiredDispositionCredentials,
 };

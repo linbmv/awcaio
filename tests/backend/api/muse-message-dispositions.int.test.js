@@ -9,7 +9,10 @@ import request from 'supertest';
 import { jest } from '@jest/globals';
 import { requireAdminAuth } from '../../../backend/middleware/auth.js';
 import { generateApiToken } from '../../../backend/routes/api-token.js';
-import { acquireDispositionClaim, buildMuseRouter } from '../../../backend/routes/muse.js';
+import {
+  acquireDispositionClaim, appendSnippetAccessAudit, buildMuseRouter,
+  pruneSnippetAccessAudit, startSnippetAccessAuditCleanup,
+} from '../../../backend/routes/muse.js';
 import { signAccessToken } from '../../../backend/auth/jwt.js';
 
 const G1 = '100000000000000001@g.us';
@@ -44,9 +47,9 @@ beforeEach(async () => {
   process.env.MUSE_ROLE_ENABLED = 'true';
   process.env.MUSE_STATS_SEND_MODE = 'gated';
   users = [
-    { id: 'u1', name: 'Synthetic User A', primaryGroupId: G1, isRead: false, unreadDays: 6, frozen: false, maxUnreadDays: 7 },
-    { id: 'u2', name: 'Synthetic User B', primaryGroupId: G2, isRead: true, unreadDays: 0, frozen: false, maxUnreadDays: 7 },
-    { id: 'u3', name: 'Synthetic User C', primaryGroupId: G3, isRead: false, unreadDays: 2, frozen: false, maxUnreadDays: 7 },
+    { id: 'u1', name: 'Synthetic User A', primaryGroupId: G1, isRead: false, unreadDays: 6, frozen: false, maxUnreadDays: 7, whatsapp_contact_id: '10000000001@s.whatsapp.net' },
+    { id: 'u2', name: 'Synthetic User B', primaryGroupId: G2, isRead: true, unreadDays: 0, frozen: false, maxUnreadDays: 7, whatsapp_contact_id: '10000000002@s.whatsapp.net' },
+    { id: 'u3', name: 'Synthetic User C', primaryGroupId: G3, isRead: false, unreadDays: 2, frozen: false, maxUnreadDays: 7, whatsapp_contact_id: '10000000003@s.whatsapp.net' },
   ];
   messagesByGroup = { [G1]: [], [G2]: [], [G3]: [] };
   inboxByGroup = { [G1]: [], [G2]: [], [G3]: [] };
@@ -74,6 +77,20 @@ beforeEach(async () => {
     updateUser: jest.fn(async (id, updates) => ({ ...(users.find(user => user.id === id) || {}), ...updates })),
     appendReadingStateEvent: jest.fn(async event => ({ id: 'ev-syn', ...event })),
     appendReadingStateAuditEntry: jest.fn(async audit => ({ id: 'au-syn', ...audit })),
+    // 原子事务桩（双模第三轮 P0-3）：transform（含 guard）+事件+
+    // 审计同调用完成，模拟 applyReadingStateMutation 语义。
+    applyReadingStateMutation: jest.fn(async (id, transform, { buildEvent, buildAudit } = {}) => {
+      const before = { ...(users.find(item => item.id === id) || {}) };
+      const user = await db.modifyUser(id, transform);
+      const changed = Boolean(user) && (before.unreadDays !== user.unreadDays
+        || before.isRead !== user.isRead || before.frozen !== user.frozen);
+      if (!changed) return { found: Boolean(user), changed: false, user, event: null, audit: null };
+      const eventPayload = buildEvent ? buildEvent(user) : null;
+      const event = eventPayload ? await db.appendReadingStateEvent(eventPayload) : null;
+      const auditPayload = buildAudit ? buildAudit(user, event) : null;
+      const audit = auditPayload ? await db.appendReadingStateAuditEntry(auditPayload) : null;
+      return { found: true, changed: true, user, event, audit };
+    }),
   };
   sendStats = jest.fn(async () => ({ success: true }));
   app = express();
@@ -104,10 +121,10 @@ beforeEach(async () => {
     return res.body.token;
   };
   chiefToken = await makeToken('synthetic-chief', {
-    allowDiagnostics: true, allowReadingStateWrite: true,
+    allowDiagnostics: true, allowReadingStateWrite: true, allowAdminApprovalProxy: true,
   });
   g1Token = await makeToken('synthetic-g1', {
-    allowedGroupIds: [G1], allowDiagnostics: true, allowReadingStateWrite: true,
+    allowedGroupIds: [G1], allowDiagnostics: true, allowReadingStateWrite: true, allowAdminApprovalProxy: true,
   });
   noWriteToken = await makeToken('synthetic-readonly', {
     allowedGroupIds: [G1], allowDiagnostics: true,
@@ -158,8 +175,10 @@ test('send is server-blocked on unrecorded, disposition flips gate, re-fetched p
   expect(event.classification).toBe('unrecorded_invalid_date');
   expect(event.handled).toBe(false);
   expect(event.disposition).toBeNull();
-  // 待审片段已启用：未处置未入账条目带约 80 字掩码片段。
-  expect(event.snippet).toBe('合成补读汇报');
+  // 待审片段已启用：未处置未入账条目只带必要片段，短消息
+  // 绝不回完整原文（Astra P0）。
+  expect(event.snippet).toBe('补读');
+  expect(JSON.stringify(before)).not.toContain('合成补读汇报');
   expect(JSON.stringify(before)).not.toContain('msg-syn-unrecorded-1');
   // 访问审计落账：只记 eventId，不记片段原文。
   const auditRaw = await fs.readFile(
@@ -231,7 +250,7 @@ test('three groups reconcile independently: clean group sends while others block
   messagesByGroup[G2] = [{
     id: 'msg-syn-recorded', chatId: G2,
     from: { id: '10000000002@s.whatsapp.net', name: 'Synthetic User B' },
-    message: '合成补读三天完成', timestamp: at('18:00:00'),
+    message: '补读三天完成', timestamp: at('18:00:00'),
   }];
   messagesByGroup[G3] = [{
     id: 'msg-syn-ambiguous', chatId: G3,
@@ -293,12 +312,13 @@ test('registerOnly records audit without changing state and unblocks gate', asyn
       groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
       registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
       reason: '合成补登记部署前已人工修正', approvalBasis: 'admin_approved',
-      approvalNote: '合成批准记录',
+      approvalNote: '批准人：合成管理员；出处：合成批准记录',
     });
   expect(created.status).toBe(201);
   expect(created.body.disposition).toMatchObject({
     status: 'registered', handled: true, registerOnly: true,
     dispositionType: 'registered', handledBy: 'synthetic-g1',
+    stateApplied: false, stateCommandRequired: false,
   });
   expect(users[0].unreadDays).toBe(1);
   expect(db.modifyUser).not.toHaveBeenCalled();
@@ -320,7 +340,7 @@ test('disposition auth, scope, and payload validation fail closed', async () => 
   const base = {
     groupId: G1, date: DATE, eventId: event.eventId, userId: 'u1',
     registerOnly: true, correctionDays: 5, formulaText: '未读6−5=1',
-    reason: '合成校验', approvalBasis: 'admin_approved', approvalNote: '合成批准记录',
+    reason: '合成校验', approvalBasis: 'admin_approved', approvalNote: '批准人：合成管理员；出处：合成批准记录',
   };
   const noWrite = await request(app).post('/api/muse/message-events/dispositions')
     .set(auth(noWriteToken)).send(base);
@@ -441,12 +461,137 @@ test('pending_review carries snippet; out-of-retention date never does', async (
   const body = await messageEvents(G1);
   expect(body.events[0].classification).toBe('pending_review');
   expect(body.events[0].snippet).toContain('补读');
+  const auditBefore = JSON.parse(await fs.readFile(
+    path.join(dir, 'muse-pending-snippet-access.json'), 'utf8',
+  ));
 
+  // 超期业务日确定存在未处置待审事件：先断言事件存在、分类与
+  // 未处置状态，再断言无片段、无新增访问审计（Astra P2-2，
+  // 防空循环假绿）。
+  messagesByGroup[G1] = [{
+    id: 'msg-syn-pending-old', chatId: G1,
+    from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+    message: '合成含糊补读几天',
+    timestamp: Date.parse('2026-12-01T17:00:00+08:00'),
+  }];
+  inboxByGroup[G1] = [{
+    id: 'inbox-syn-old', groupId: G1, date: '2026-12-01', status: 'pending',
+    type: 'ambiguous_days', reason: 'ambiguous', messageId: 'msg-syn-pending-old',
+  }];
   const old = await request(app).get('/api/muse/message-events')
     .query({ groupId: G1, date: '2026-12-01' }).set(auth(chiefToken));
   expect(old.status).toBe(200);
   expect(old.body.coverage.withinRetention).toBe(false);
-  for (const event of old.body.events) expect(event).not.toHaveProperty('snippet');
+  expect(old.body.events).toHaveLength(1);
+  expect(old.body.events[0].classification).toBe('pending_review');
+  expect(old.body.events[0].handled).toBe(false);
+  expect(old.body.events[0]).not.toHaveProperty('snippet');
+  const auditAfter = JSON.parse(await fs.readFile(
+    path.join(dir, 'muse-pending-snippet-access.json'), 'utf8',
+  ));
+  expect(auditAfter.entries).toHaveLength(auditBefore.entries.length);
+});
+
+test('snippet audit prunes after 7 days without new access, even with kill switch off', async () => {
+  const accessedAt = new Date(`${DATE}T10:00:00+08:00`);
+  await appendSnippetAccessAudit({
+    accessedBy: 'synthetic-chief', groupId: G1, date: DATE,
+    eventIds: ['msg:synthetic-old'], now: accessedAt,
+  });
+  const auditPath = path.join(dir, 'muse-pending-snippet-access.json');
+  expect(JSON.parse(await fs.readFile(auditPath, 'utf8')).entries).toHaveLength(1);
+
+  // 模拟时钟推进 8 天且无新增访问：独立清理删除超期审计；
+  // kill switch 关闭片段输出后清理照常（Astra P1-2）。
+  process.env.MUSE_PENDING_SNIPPET_ENABLED = 'false';
+  try {
+    const removed = await pruneSnippetAccessAudit({
+      now: new Date(accessedAt.getTime() + 8 * 24 * 60 * 60 * 1000),
+    });
+    expect(removed).toBe(1);
+    expect(JSON.parse(await fs.readFile(auditPath, 'utf8')).entries).toEqual([]);
+
+    // 启动清理同样独立执行：再种一条超期记录，启动即清。
+    await appendSnippetAccessAudit({
+      accessedBy: 'synthetic-chief', groupId: G1, date: DATE,
+      eventIds: ['msg:synthetic-old-2'], now: accessedAt,
+    });
+    const cleanup = startSnippetAccessAuditCleanup({
+      intervalMs: 60 * 1000,
+      nowProvider: () => new Date(accessedAt.getTime() + 8 * 24 * 60 * 60 * 1000),
+    });
+    try {
+      await cleanup.ready;
+      expect(JSON.parse(await fs.readFile(auditPath, 'utf8')).entries).toEqual([]);
+    } finally {
+      cleanup.stop();
+    }
+  } finally {
+    delete process.env.MUSE_PENDING_SNIPPET_ENABLED;
+  }
+});
+
+test('malformed snippet audit ledger fails closed and preserves the original file', async () => {
+  seedUnrecordedG1();
+  const auditPath = path.join(dir, 'muse-pending-snippet-access.json');
+  // 既有账本 entries 非数组：不得静默重建丢历史（Astra P1-3）。
+  const malformed = JSON.stringify({ version: 1, entries: { legacy: true } });
+  await fs.writeFile(auditPath, malformed, 'utf8');
+  const body = await messageEvents(G1);
+  expect(body.snippetAuditUnavailable).toBe(true);
+  expect(body.events[0]).not.toHaveProperty('snippet');
+  expect(JSON.stringify(body)).not.toContain('合成补读汇报');
+  expect(await fs.readFile(auditPath, 'utf8')).toBe(malformed);
+
+  // 版本异常同样 fail-closed、原文件不变；清理也不覆盖。
+  const wrongVersion = JSON.stringify({ version: 99, entries: [] });
+  await fs.writeFile(auditPath, wrongVersion, 'utf8');
+  await expect(pruneSnippetAccessAudit({ now: new Date() }))
+    .rejects.toMatchObject({ code: 'SNIPPET_ACCESS_LEDGER_MALFORMED' });
+  expect(await fs.readFile(auditPath, 'utf8')).toBe(wrongVersion);
+});
+
+test('zero-balance all-catch-up and plain today classify duplicate, gate balanced', async () => {
+  // 定案 A：余额 0 全部补完/明确今日入账 0 幂等忽略，
+  // message-events 不得误判 unrecorded 挡 gate。
+  users[0].unreadDays = 0;
+  users[0].whatsapp_contact_id = '10000000001@s.whatsapp.net';
+  messagesByGroup[G1] = [
+    {
+      id: 'msg-syn-zero-all', chatId: G1,
+      from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+      message: '全部补完', timestamp: at('17:00:00'),
+    },
+    {
+      id: 'msg-syn-zero-plain', chatId: G1,
+      from: { id: '10000000001@s.whatsapp.net', name: 'Synthetic User A' },
+      message: '读经完成', timestamp: at('18:00:00'),
+    },
+  ];
+  // B-P1-2：gate 只消费处理时持久化的忽略决定（审计 details），
+  // 不再按当前余额重新推断；无决定时不判 duplicate。
+  const noDecision = await messageEvents(G1);
+  expect(noDecision.events.map(event => event.classification))
+    .not.toEqual(['duplicate', 'duplicate']);
+  auditByGroup[G1] = messagesByGroup[G1].map((message, index) => ({
+    id: `a-zero-${index}`, createdAt: `${DATE}T09:00:00.000Z`,
+    phase: 'event_driven', groupId: G1, messageId: message.id,
+    result: 'processed', reason: 'idempotent_zero_balance', userId: 'u1',
+    rawText: message.message,
+    details: {
+      saved: 0, results: [],
+      idempotentIgnoredDecisions: [{
+        userId: 'u1', balance: 0, businessDate: DATE,
+        kind: index === 0 ? 'all_catch_up' : 'plain_today',
+      }],
+    },
+  }));
+  // 余额后来上调，决定仍有效不无故阻塞。
+  users[0].unreadDays = 3;
+  const body = await messageEvents(G1);
+  expect(body.events.map(event => event.classification)).toEqual(['duplicate', 'duplicate']);
+  expect(body.summary.gate.balanced).toBe(true);
+  for (const event of body.events) expect(event).not.toHaveProperty('snippet');
 });
 
 test('snippet kill switch suppresses field and capabilities', async () => {
@@ -485,7 +630,7 @@ function fingerprintFor(body) {
   })).digest('hex');
 }
 async function seedDispositionLedger(entry) {
-  const key = `${entry.date}|${entry.groupId}|${entry.eventId}`;
+  const key = `${entry.date}|${entry.groupId}|${entry.eventId}|u:${entry.userId}`;
   await fs.writeFile(
     path.join(dir, 'muse-message-dispositions.json'),
     JSON.stringify({ version: 1, entries: { [key]: entry } }),
@@ -502,6 +647,7 @@ function seededEntry(body, overrides = {}) {
     handledBy: 'synthetic-chief', handledAt: null,
     claimedAt: new Date(at('23:35:00')).toISOString(),
     claimNonce: 'seed-nonce', claimReleased: false,
+    executionStage: 'claimed', executionIntent: { credentialAtomic: true },
     stateApplied: false, previousState: null, nextState: null, changed: null,
     auditEntryId: null, fingerprint: fingerprintFor(body), history: [],
     ...overrides,
@@ -520,9 +666,10 @@ test('concurrent identical dispositions execute state change exactly once', asyn
   const post = () => request(app).post('/api/muse/message-events/dispositions')
     .set(auth(chiefToken)).send(body);
   const results = await Promise.all([post(), post()]);
-  expect(results.map(res => res.status).sort()).toEqual([201, 409]);
-  const loser = results.find(res => res.status === 409);
-  expect(loser.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  // 执行锁串行（C-P0-3）：第二请求等锁后同参幂等，不再
+  // in_progress；状态命令仍只执行一次。
+  expect(results.map(res => res.status).sort()).toEqual([200, 201]);
+  expect(results.find(res => res.status === 200).body.idempotent).toBe(true);
   expect(db.appendReadingStateEvent).toHaveBeenCalledTimes(1);
   expect(users[0].unreadDays).toBe(1);
   expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
@@ -656,7 +803,7 @@ test('stateApplied retry only finalizes: no re-execution, handledBy and audit st
   expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
 });
 
-test('concurrent finalize takeover of stale stateApplied: one 200, one in-progress, audit once', async () => {
+test('concurrent finalize takeover of stale stateApplied: serialized, audit once', async () => {
   seedUnrecordedG1();
   users[0].unreadDays = 1;
   const event = (await messageEvents(G1)).events[0];
@@ -676,9 +823,7 @@ test('concurrent finalize takeover of stale stateApplied: one 200, one in-progre
   const post = () => request(app).post('/api/muse/message-events/dispositions')
     .set(auth(chiefToken)).send(body);
   const results = await Promise.all([post(), post()]);
-  expect(results.map(res => res.status).sort()).toEqual([200, 409]);
-  const loser = results.find(res => res.status === 409);
-  expect(loser.body.code).toBe('MUSE_DISPOSITION_IN_PROGRESS');
+  expect(results.map(res => res.status).sort()).toEqual([200, 200]);
   expect(db.appendReadingStateAuditEntry).toHaveBeenCalledTimes(1);
   expect(db.modifyUser).not.toHaveBeenCalled();
   expect((await messageEvents(G1)).summary.gate.balanced).toBe(true);
@@ -698,7 +843,7 @@ test('acquireDispositionClaim supersede without record returns retry and leaves 
   const ledgerPath = path.join(dir, 'muse-message-dispositions.json');
   const before = await fs.readFile(ledgerPath, 'utf8');
   const claim = await acquireDispositionClaim(
-    `${DATE}|${G1}|${event.eventId}`,
+    `${DATE}|${G1}|${event.eventId}|u:u1`,
     {
       record: null, fingerprint: fingerprintFor(bodyFp1),
       handledBy: 'synthetic-g1', now: new Date(at('23:35:00')),

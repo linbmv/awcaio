@@ -159,7 +159,7 @@ beforeEach(async () => {
   }));
   app.use('/api/admin/muse-onboarding-requests', buildMuseOnboardingAdminRouter({ db }));
   app.use((error, _req, res, _next) => res.status(error.statusCode || 500).json({ error: error.message, code: error.code }));
-  const west = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({ name: 'west', role: 'muse', permissions: ['read', 'write'], scope: { allowedGroupIds: [WEST], allowDiagnostics: true, allowReadingStateWrite: true, allowOnboardingProposal: true } });
+  const west = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({ name: 'west', role: 'muse', permissions: ['read', 'write'], scope: { allowedGroupIds: [WEST], allowDiagnostics: true, allowReadingStateWrite: true, allowAdminApprovalProxy: true, allowOnboardingProposal: true } });
   expect(west.status).toBe(200); westToken = west.body.token;
   const global = await request(app).post('/api/auth/tokens').set('Authorization', admin()).send({ name: 'global', role: 'muse', permissions: ['read', 'write'] });
   expect(global.status).toBe(200); globalToken = global.body.token;
@@ -169,7 +169,7 @@ beforeEach(async () => {
     permissions: ['read', 'write'],
     scope: {
       allowDiagnostics: true,
-      allowReadingStateWrite: true,
+      allowReadingStateWrite: true, allowAdminApprovalProxy: true,
       allowOnboardingProposal: true,
       allowOnboardingReview: true,
       allowScheduleWrite: true,

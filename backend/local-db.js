@@ -98,6 +98,7 @@ const db = {
   appendReadingStateEvent: readingStateEventRepo.appendReadingStateEvent,
   listReadingStateAuditEntries: readingStateAuditRepo.listReadingStateAuditEntries,
   appendReadingStateAuditEntry: readingStateAuditRepo.appendReadingStateAuditEntry,
+  pruneExpiredDispositionCredentials: readingStateAuditRepo.pruneExpiredDispositionCredentials,
 
   // ===== 联系人 =====
   readContacts: contactsRepo.readContacts,
@@ -155,6 +156,10 @@ const cleanupInterval = setInterval(() => {
   cleanupOldReadingStatus().catch((error) => {
     console.error('定时清理每日状态文件失败:', error?.message || error);
   });
+  // 处置凭证清理不在此裸执行（第六轮 C-P0-2）：须与账本生命
+  // 周期绑定（非终态条目引用保护），唯一路径为 muse 路由
+  // 清理链（迁移->账本清理->带保护凭证清理）；路由未构建时
+  // 凭证保守保留，不双空误判。
 }, 24 * 60 * 60 * 1000);
 
 // 避免该定时器阻止一次性脚本进程退出（例如 server-cron）
